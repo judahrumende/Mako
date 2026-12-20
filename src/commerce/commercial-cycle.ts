@@ -138,10 +138,10 @@ async function executeCommercialCycle(now:number){
       profitDue:progress.profitDeadline!==null && now>=progress.profitDeadline});
     if(!hasAuthority(revision)) return;
     try { refreshCommercialDeliveryLessons(now); } catch { /* Learning must not block commercial work. */ }
-    let specialistWork:ReturnType<typeof dispatchBusinessCases>|undefined;
+    let intakeReady=false;
     try{
       reconcileUniversalIntake(now);
-      specialistWork=dispatchBusinessCases(now);
+      intakeReady=true;
     }catch{
       invalidateUniversalIntake();
       console.warn("Specialist case evidence unavailable.");
@@ -154,8 +154,17 @@ async function executeCommercialCycle(now:number){
     const staffingScopes=new Map(staffingAssessments.map(a=>[a.businessId,a.managerId]));
     const staffing=[...staffingScopes].map(([business,manager])=>latestStaffingLifecycle(business,manager));
     if(!hasAuthority(revision))return;
-    dispatchAvailableBusinessWork(now);
     const teams=await dispatchTeams(now);
+    if(!hasAuthority(revision)) return;
+    let specialistWork:ReturnType<typeof dispatchBusinessCases>|undefined;
+    if(intakeReady){
+      try{specialistWork=dispatchBusinessCases(now);}
+      catch{
+        invalidateUniversalIntake();
+        console.warn("Specialist case evidence unavailable.");
+      }
+    }
+    dispatchAvailableBusinessWork(now);
     if(!hasAuthority(revision)) return;
     financialProgress(launch,now);
     const dispatchEvidence=readReviewed();
