@@ -45,8 +45,9 @@ it.each(["light","dark"])("classifies an existing cost and allocates a shared co
     expect(response.ok()).toBe(true);
     expect(response.request().postDataJSON()).toMatchObject({action:"allocate-cost",sourceId:"RECEIPT",target:"INV",
       category:"cash",amountCents:100,evidence:"Original receipt",purpose:"support"});
-    await page.getByText("Verified profit",{exact:true}).waitFor();
-    expect(await page.getByText("Verified profit",{exact:true}).locator("../..").innerText()).toMatch(/98[.,]00/);
+    const profit=page.getByText("Verified profit",{exact:true}).locator("../..");
+    await profit.getByText(/98[.,]00/).waitFor();
+    expect(await profit.innerText()).toMatch(/98[.,]00/);
     await page.getByText("Customer and agent economics",{exact:true}).click();
     const allocate=page.getByRole("button",{name:"Allocate a reconciled cost"}).locator("..");
     await allocate.getByLabel("Cost purpose",{exact:true}).selectOption("shared");

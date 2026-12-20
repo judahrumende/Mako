@@ -22,10 +22,12 @@ import { allServices as services } from "../commerce/service-catalog.js";
 import { createHmac,randomBytes } from "node:crypto";
 import { publicOffer } from "../commerce/public-offer.js";
 import { judgePortfolio } from "../commerce/commercial-judge.js";
+import { readCommercialGrowthPlan } from "../commerce/commercial-growth-evidence.js";
 import { growthSnapshot } from "../commerce/growth-service.js";
 import { commercialChecks, commercialEnabled, commercialMandate, decideOperation, saveOperationReport } from "../commerce/commercial-mandate.js";
 import { ownerProgress, recordOwnerReceipt } from "../commerce/owner-progress.js";
 import { commercialLaunchClock, startCommercialClockIfReady } from "../commerce/commercial-launch-clock.js";
+import { commercialReadiness, confirmCommercialReadiness } from "../commerce/commercial-readiness.js";
 import { dispatchTeams, teamRoster } from "../commerce/team-dispatch.js";
 import { runChiefCycle } from "../commerce/chief-cycle.js";
 import { businessSalesStatus } from "../integrations/business-sales.js";
@@ -110,7 +112,8 @@ export async function commercialTick(now=Date.now()){
     if(!commercialEnabled() || commercialMandate()?.revision!==revision) return;
     const drafts=prepareParallelDrafts(20);
     const parallel={...intake,reviewed:reviews.length,drafts};
-    const judge=judgePortfolio(latest,fresh,now);
+    const growthPlan=readCommercialGrowthPlan(now);
+    const judge=judgePortfolio(latest,fresh,now,growthPlan);
     const hours=(now-launch)/3600000;
     const ids=approvedServiceIds();
     const signals=serviceSignals(ids,now);
@@ -125,7 +128,7 @@ export async function commercialTick(now=Date.now()){
     const preferred=ranks.find(r=>r.score>=0);
     const service=services.find(s=>s.id===preferred?.serviceId);
     const focus=service && preferred ? {template:service.id,name:service.name,scope:service.scope,reason:preferred.reason} : undefined;
-    const chief=runChiefCycle(now,{decision:decision?{warnings:decision.warnings,pivot:decision.strongestPivot,ownerDecision:decision.ownerDecision,
+    const chief=runChiefCycle(now,{growthPlan,decision:decision?{warnings:decision.warnings,pivot:decision.strongestPivot,ownerDecision:decision.ownerDecision,
       review:{focus:decision.focus,deadline:decision.deadline,netCents:decision.netCents,gapCents:decision.gapCents,
         backlog:decision.backlog,refundCents:decision.refundCents,reversedCents:decision.reversedCents,
         bank:decision.bank,unknowns:decision.unknowns,
@@ -144,7 +147,7 @@ export async function commercialTick(now=Date.now()){
     if(next)linkVentureTrial(next);
     const assignment=next && dispatchVenture(next,now);
     if(assignment?.jobId)markVentureAdmitted(assignment.jobId);
-    saveOperationReport(revision,now,{chief,teams,judge,ventures,assignment,parallel,fulfilled,checkoutRefresh,focus});
+    saveOperationReport(revision,now,{chief,teams,judge,growthPlan,ventures,assignment,parallel,fulfilled,checkoutRefresh,focus});
   }catch{
     saveOperationReport(revision,now,{error:"Review unavailable. Check Jobs and Finance."});
   }
@@ -171,7 +174,10 @@ function status(clockOnly:boolean){
     const {limits,blockers,binding}=commercialChecks();
     if(!progress.available) blockers.push("Check the financial records.");
     const changed=enabled && !blockers.length && binding!==mandate.binding;
-    return {...basic,changed,confirmation:confirmation(binding,revision),revision,limits,blockers,channels:channels(),
+    const readiness=commercialReadiness(now);
+    return {...basic,readiness:{ready:readiness.ready,items:readiness.items.map(({binding:scopeBinding,...item})=>({
+      ...item,confirmation:scopeBinding?confirmation(scopeBinding,0):null
+    }))},changed,confirmation:confirmation(binding,revision),revision,limits,blockers,channels:channels(),
       ventures:launch?ventureSummary():undefined,offerDecisions:offerReviewPage(),teams:teamRoster(),lastCheck:mandate?.lastCheck,report:mandate?.report?JSON.parse(mandate.report):null};
   } catch {
     return {...basic,revision,teams:[],channels:[],blockers:["Check sales connections, funded assignments and Finance."]};
@@ -238,6 +244,12 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
     }
     if(request.method==="POST"){
       const body=await readJsonBody(request,98304) as Record<string,unknown>;
+      if(body.action==="readiness-confirm"){
+        const item=commercialReadiness().items.find(i=>i.id===body.id);
+        if(!item || body.confirmation!==confirmation(item.binding,0))throw Error("Readiness changed");
+        confirmCommercialReadiness(item.id,body.source as string,body.confirmed===true,Date.now(),item.binding);
+        return sendJson(response,200,status(false));
+      }
       if(body.action==="offer"){
         const email=mailbox();
         if(!commercialEnabled() || !email || channels().length)throw Error("Check inbox");
@@ -288,7 +300,7 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
         else replaceCustomerFinder(body.businessId);
       }else if(body.action==="start" || body.action==="stop"){
         const start=body.action==="start";
-        if(start && (body.confirmation!==confirmation(commercialChecks().binding,commercialMandate()?.revision??0) || channels().length || !ownerProgress(commercialMandate()?.launch??null,Date.now()).available))
+        if(start && (body.confirmation!==confirmation(commercialChecks().binding,commercialMandate()?.revision??0) || !commercialReadiness().ready || channels().length || !ownerProgress(commercialMandate()?.launch??null,Date.now()).available))
           throw Error("Incomplete setup");
         decideOperation(start,body.revision as number,body.confirmed===true);
       }else if(body.action==="receipt"){

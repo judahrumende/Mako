@@ -1,3 +1,4 @@
+import {confirmFixtureReadiness} from "./fixtures/commercial-readiness-fixture.js";
 import { it,expect,vi } from "vitest";
 import { type Server } from "node:http";
 import { mkdtempSync,rmSync,readFileSync,writeFileSync } from "node:fs";
@@ -93,6 +94,7 @@ it("runs an authorised service through the dashboard and isolated buyer download
 
     const account="owner@example.invalid";
     vi.spyOn(mail,"mailStatus").mockReturnValue({connected:true,email:account});
+    confirmFixtureReadiness();
     const setup=await read(url);
     expect(setup.blockers).toEqual([]);
     expect(setup.channels).toEqual([]);

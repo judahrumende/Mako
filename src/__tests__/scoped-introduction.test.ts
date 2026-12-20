@@ -4,6 +4,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {createDashboardServer} from "../dashboard/server.js";
+import {evaluateDecision} from "../commerce/commercial-decisions.js";
 import { createConfiguredAgent } from "../local-config.js";
 import { withFinanceDatabase,withFinance } from "../manual-finance.js";
 import { setUnattended } from "../local-config.js";
@@ -30,13 +32,14 @@ import { revokeCommunicationChannel } from "../commerce/communication-channel.js
 import { pauseFleet } from "../state/fleet-state.js";
 import { claimBuyerContact, suppressBuyerContact } from "../commerce/portfolio-buyers.js";
 import { recordScopedInbound, runScopedInbound } from "../commerce/scoped-inbound.js";
+import { confirmFixtureReadiness } from "./fixtures/commercial-readiness-fixture.js";
 
 vi.mock("../dashboard/dashboard-runtime.js",()=>({startDashboardRuntime:()=>{}}));
 vi.mock("../commerce/growth-service.js", async original=>({...await original<typeof import("../commerce/growth-service.js")>(),growthWorkerActive:()=>true}));
 const homes:string[]=[];
 afterEach(()=>{vi.restoreAllMocks();vi.unstubAllGlobals();vi.unstubAllEnvs();for(const h of homes.splice(0))rmSync(h,{recursive:true,force:true});});
 
-async function setup(twoBusinesses=false){
+async function setup(twoBusinesses=false,cohortSize=1){
   const home=mkdtempSync(join(tmpdir(),"mako-intro-"));homes.push(home);vi.stubEnv("ARCHIPELAGO_HOME",home);
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL",undefined);vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN",undefined);
   if(!twoBusinesses)vi.spyOn(commercial,"commercialEnabled").mockReturnValue(true);
@@ -81,33 +84,43 @@ async function setup(twoBusinesses=false){
     setUnattended(chief,{monthlyLimitNanos:100000000,maxRequestNanos:2000000});
     privateWrite("openai-connection.json",JSON.stringify({key:"fixture",checkedAt:Date.now()}));
     withFinance(f=>f.saveBudget({seedCents:4000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200}));
-    const {decideOperation}=await import("../commerce/commercial-mandate.js");
-    decideOperation(true,0,true,Date.now()-60000);
-    (await import("../commerce/commercial-launch-clock.js")).startCommercialClockIfReady(Date.now()-60000);
   }
-  const source:DiscoverySource={id:"fixture-requests",kind:"requests",
-    inventory:()=>({key:"fixture",permission:"Owner-approved isolated requests",dailyPages:1,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
-    async read({businessId}){return {nextCursor:null,costCents:0,prospects:[{
-      identity:businessId===finder.businessId?"buyer@example.net":"private@example.net",
-      source:"request:"+businessId,observedAt:now-1000,fit:"CSV cleanup",need:"Please clean our CSV",
-      sourceKind:"request",offerId:"csv-cleanup",fitEvidence:"supported",contact:"unknown"}]};}};
-  await runDiscoverySchedules(now,[source]);
-  const buyer=managerQualifications(finder.businessId,finder.managerId,0,Date.now(),"csv-cleanup")[0];
   selectServices(["csv-cleanup"],0,catalogueRevision,true);
   withSales(db=>{
     demandStore(db);copySchema(db);
     db.prepare(`INSERT INTO demand_experiments(id,hypothesis,market,channel,startedAt,timeLimitMinutes,automatic,serviceId)
       VALUES(1,'trial','Australia','inbound',?,360,1,'csv-cleanup')`).run(now);
+    if(twoBusinesses){
+      const parent=demandStore(db).start({serviceOnly:true,hypothesis:"Fixture parent",market:"AU",channel:"inbound",
+        timeLimitMinutes:360,businessCeilingMills:100,offerVersion:"standard",lossLimitCents:0,usdRateCents:null,fxEvidence:null})!;
+      db.prepare("UPDATE demand_experiments SET startedAt=? WHERE id=?").run(now-120000,parent.id);
+      db.prepare("UPDATE demand_experiments SET parentId=? WHERE id=1").run(parent.id);
+    }
     db.prepare(`INSERT INTO business_copies(id,template,brand,identity,snapshot,experimentId)
       VALUES('copy','csv-cleanup','North','north','{}',1)`).run();
   });
   configureBusinessInbox("copy","seller@example.com",true);
+  if(twoBusinesses){
+    const launch=Date.now()-60000;
+    commercial.decideOperation(true,0,true,launch);
+    confirmFixtureReadiness(launch);
+    (await import("../commerce/commercial-launch-clock.js")).startCommercialClockIfReady(launch);
+  }
+  const recipients=Array.from({length:cohortSize},(_,i)=>cohortSize===1?"buyer@example.net":"buyer"+i+"@example.net");
+  const source:DiscoverySource={id:"fixture-requests",kind:"requests",
+    inventory:()=>({key:"fixture",permission:"Owner-approved isolated requests",dailyPages:1,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+    async read({businessId}){return {nextCursor:null,costCents:0,prospects:Array.from({length:cohortSize},(_,i)=>({
+      identity:businessId===finder.businessId?recipients[i]:"private@example.net",
+      source:cohortSize===1?"request:"+businessId:"request:"+businessId+":"+i,observedAt:now-1000,fit:"CSV cleanup",need:"Please clean our CSV",
+      sourceKind:"request" as const,offerId:"csv-cleanup",fitEvidence:"supported",contact:"unknown" as const}))};}};
+  await runDiscoverySchedules(now,[source]);
+  const buyer=managerQualifications(finder.businessId,finder.managerId,0,Date.now(),"csv-cleanup")[0];
   operationStore(true,db=>{
     db.exec(`CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,serviceId TEXT,enabled INTEGER,approvedAt INTEGER,revision INTEGER)`);
     db.prepare("INSERT INTO discovery_trial_bindings VALUES(?,1,'csv-cleanup',1,?,1)").run(finder.businessId,now);
   });
   decideCommunication({businessId:finder.businessId,seller:"seller@example.com",offerId:"csv-cleanup",
-    recipients:["buyer@example.net"],channel:"email",classes:["introduction","reply"],maxPerRecipient:10,windowHours:24,maxPerWindow:5,expiresAt:now+86400000},0,true);
+    recipients,channel:"email",classes:["introduction","reply"],maxPerRecipient:10,windowHours:24,maxPerWindow:cohortSize===1?5:20,expiresAt:now+86400000},0,true);
   decideCommunicationChannel({businessId:finder.businessId,seller:"seller@example.com",offerId:"csv-cleanup",revision:1,
     lawfulBasis:"Owner reviewed Australian requested email",platformBasis:"Provider permits requested email",expiresAt:now+86400000,approved:true});
   const permission={businessId:finder.businessId,buyerId:buyer.buyerId,offerId:"csv-cleanup",recipient:"buyer@example.net",
@@ -342,10 +355,7 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
       {key:"demand:1",name:"North trial",brief:"CSV",startedAt:now-1000,exposure:0,netCents:null,pending:true,completed:false,priority:1,evidence:"Evidence"}
     ],now);
     withSales(db=>{
-      const parent=demandStore(db).start({serviceOnly:true,hypothesis:"Fixture parent",market:"AU",channel:"inbound",
-        timeLimitMinutes:360,businessCeilingMills:100,offerVersion:"standard",lossLimitCents:0,usdRateCents:null,fxEvidence:null})!;
-      db.prepare("UPDATE demand_experiments SET startedAt=? WHERE id=?").run(Date.now()-10000,parent.id);
-      db.prepare("UPDATE demand_experiments SET parentId=?,startedAt=? WHERE id=1").run(parent.id,Date.now()-5000);
+      db.prepare("UPDATE demand_experiments SET startedAt=? WHERE id=1").run(Date.now()-5000);
     });
     (await import("../commerce/commercial-launch-clock.js")).startCommercialClockIfReady(Date.now()-60000);
     const capacity={serviceId:"csv-cleanup",minutes:30,hourlyCents:6000,otherCents:100,availableMinutes:600,
@@ -455,6 +465,8 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     reconcileCustomerRepeats();
     expect(retentionSnapshot().links).toContainEqual(expect.objectContaining({
       reference:repeat.reference,originalReference:reference,repeatCents:250000,currency:"USD"}));
+    expect(retentionSnapshot().orderCohorts).toContainEqual(expect.objectContaining({
+      currency:"USD",paidBuyers:1,repeatBuyers:1,deliveredOrders:2,netCents:500000,repeatCents:250000}));
     board=await (await fetch(owner+"/api/portfolio-scoreboard")).json();
     expect(board.customer.netCents).toBe(500000);
     expect((await live()).orders).toHaveLength(2);
@@ -467,6 +479,123 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     expect(correctedLive.orders).toContainEqual(expect.objectContaining({key:firstLive.orders[0].key,cents:250000,refunds:0}));
     expect(correctedLive.orders).toContainEqual(expect.objectContaining({cents:250000,refunds:50000}));
     expect(retentionSnapshot().links[0].repeatCents).toBe(200000);
+    expect(retentionSnapshot().orderCohorts).toContainEqual(expect.objectContaining({
+      currency:"USD",paidBuyers:1,repeatBuyers:1,deliveredOrders:2,netCents:450000,repeatCents:200000}));
     expect(intro.enabled).toBe(1);
   }finally{await close(ownerServer);await close(buyerServer);vi.unstubAllGlobals();}
 },120000);
+
+it("keeps a small permitted cohort inconclusive and distinguishes explicit buyer rejection",async()=>{
+  const {home,finder}=await setup(true,10);
+  withSales(db=>{
+    db.prepare("UPDATE demand_experiments SET startedAt=? WHERE id=1").run(Date.now()-5000);
+  });
+  (await import("../commerce/commercial-launch-clock.js")).startCommercialClockIfReady(Date.now()-60000);
+  const buyers=managerQualifications(finder.businessId,finder.managerId,0,Date.now(),"csv-cleanup");
+  const server=createDashboardServer();
+  await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));
+  const address=server.address();
+  if(!address || typeof address==="string")throw Error("No local listener.");
+  const origin="http://127.0.0.1:"+address.port;
+  const post=(body:object)=>fetch(origin+"/api/commercial-operation",{method:"POST",
+    headers:{origin,"content-type":"application/json"},body:JSON.stringify(body)});
+  const action=async(body:object)=>{
+    const response=await post(body);
+    const result=await response.json();
+    expect(response.status,JSON.stringify(result)).toBe(200);
+    return result;
+  };
+  const read=async()=>{
+    const params=new URLSearchParams({detail:"1",businessId:finder.businessId,trialId:"1",source:"fixture-requests"});
+    const response=await fetch(origin+"/api/commercial-proof/funnel?"+params);
+    expect(response.status).toBe(200);
+    return (await response.json()).cohort;
+  };
+  const scoreboard=async()=>{
+    const response=await fetch(origin+"/api/portfolio-scoreboard");
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const decide=(cohort:Awaited<ReturnType<typeof read>>)=>evaluateDecision({
+    launch:Date.now()-48*3600000,now:Date.now(),netCents:0,refundCents:0,reversedCents:0,bank:null,
+    unknowns:[],backlog:0,credibleBuys:0,capacityCents:null,days:[],cohorts:[cohort]
+  }).pivots[0];
+  const adapter={send:vi.fn(async(_lease:unknown,spec:{recipient:string})=>({
+    id:"sent-"+spec.recipient,threadId:"thread-"+spec.recipient})),confirm:vi.fn(async()=>null)};
+  const permit=async(i:number)=>action({action:"introduction-permission",confirmed:true,
+    businessId:finder.businessId,buyerId:buyers[i].buyerId,offerId:"csv-cleanup",
+    recipient:buyers[i].evidence.identity,evidence:"Buyer requested a CSV cleanup quote",expiresAt:Date.now()+86400000});
+  const send=()=>withSalesLock(home,lease=>runScopedIntroductions(lease,adapter));
+  try{
+    expect(buyers).toHaveLength(10);
+    const before=await scoreboard();
+    for(let i=0;i<3;i++)await permit(i);
+    await send();
+    const small=await read();
+    expect(small).toMatchObject({evidenceStrength:"inconclusive",conversion:{exposed:3,paid:0},
+      bottleneck:{stage:"engagement"}});
+    expect(decide(small).action).toMatchObject({variable:"observe",conclusive:false,
+      test:expect.stringContaining("inconclusive")});
+    for(let i=3;i<10;i++)await permit(i);
+    await send();
+    expect(adapter.send).toHaveBeenCalledTimes(10);
+    const unanswered=await read();
+    expect(unanswered).toMatchObject({evidenceStrength:"observed",conversion:{exposed:10,paid:0},
+      bottleneck:{stage:"engagement"}});
+    expect(decide(unanswered).action).toMatchObject({variable:"message",conclusive:true});
+    for(let i=0;i<10;i++)recordScopedInbound("seller@example.com",{
+      id:"decline-"+i,threadId:"thread-"+buyers[i].evidence.identity,from:buyers[i].evidence.identity,
+      subject:"Re: [North] CSV cleanup",text:"Not interested. Please stop emailing.",receivedAt:Date.now()
+    });
+    const rejected=await read();
+    expect(rejected).toMatchObject({evidenceStrength:"observed",conversion:{exposed:10,paid:0},
+      bottleneck:{stage:"quotes"}});
+    expect(rejected.stages.find((s:{name:string})=>s.name==="engagement")?.count).toBe(10);
+    expect(decide(rejected).action).toMatchObject({variable:"offer",conclusive:true});
+    const withdrawn=managerQualifications(finder.businessId,finder.managerId,0,Date.now(),"csv-cleanup");
+    expect(withdrawn.map(b=>b.buyerId).sort()).toEqual(buyers.map(b=>b.buyerId).sort());
+    expect(withdrawn.every(b=>b.evidence.contact==="denied")).toBe(true);
+    for(const buyer of buyers){
+      const retry=await post({action:"introduction-permission",confirmed:true,businessId:finder.businessId,
+        buyerId:buyer.buyerId,offerId:"csv-cleanup",recipient:buyer.evidence.identity,
+        evidence:"Old request",expiresAt:Date.now()+86400000});
+      expect(retry.status).toBe(409);
+    }
+    await send();
+    expect(adapter.send).toHaveBeenCalledTimes(10);
+    const after=await scoreboard();
+    expect(after.customer).toEqual(before.customer);
+    const live=async()=>{
+      const response=await fetch(origin+"/api/mako-live");
+      expect(response.status).toBe(200);return (await response.json()).orders;
+    };
+    const boardBefore=await scoreboard();
+    expect(boardBefore.launch).toEqual(expect.any(Number));
+    expect(boardBefore.customer).toMatchObject({netCents:0,refundedCents:0});
+    const ordersBefore=await live();
+    expect(ordersBefore).toEqual([]);
+    const scope={businessId:finder.businessId,trialId:1,source:"fixture-requests",
+      deadline:boardBefore.milestones[0].deadline};
+    const now=Date.now(),e=(value:number)=>({value,source:"Isolated capacity rehearsal",observedAt:now});
+    const evidence={reachableBuyers:e(20),deliverySlots:e(3),settlementDelayMs:e(3600000)};
+    const url=origin+"/api/commercial-proof/feasibility";
+    const save=await fetch(url,{method:"POST",headers:{origin,"content-type":"application/json"},
+      body:JSON.stringify({scope,evidence,confirmed:true})});
+    expect(save.status,await save.text()).toBe(200);
+    const params=new URLSearchParams({detail:"1",businessId:scope.businessId,trialId:String(scope.trialId),
+      source:scope.source,deadline:String(scope.deadline)});
+    const response=await fetch(url+"?"+params);
+    expect(response.status).toBe(200);
+    const saved=await response.json();
+    expect(saved.cohort).toMatchObject({planningScope:scope,scenario:{evidence:{...evidence,
+      priceUsdCents:null,conversion:{value:{exposed:10,paid:0}}},
+      ceilingCents:null,limitingFactor:"unknown"}});
+    const {checkedAt:_beforeTime,...beforeScore}=boardBefore;
+    const {checkedAt:_afterTime,...afterScore}=await scoreboard();
+    expect(afterScore).toEqual(beforeScore);
+    expect(await live()).toEqual(ordersBefore);
+  }finally{
+    server.closeAllConnections();
+    await new Promise<void>(r=>server.close(()=>r()));
+  }
+});

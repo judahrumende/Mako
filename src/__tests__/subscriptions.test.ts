@@ -44,7 +44,7 @@ import {subscriptionBuyer} from "../dashboard/subscription-buyer.js";
 
 function stripeFixture(suffix="fixture"){
   let session:Record<string,any>|undefined,sub:Record<string,any>|undefined;
-  let lostCreate=true,lostCancel=true,renewal=false,failed=true,refund=0,wrong=false;
+  let lostCreate=true,lostCancel=true,renewal=false,failed=true,refund=0,wrong=false,prepaid=false;
   let chargeOffset=0,disputed:boolean|undefined=false;
   let balanceGate:{started:()=>void;wait:Promise<void>}|undefined;
   const keys:string[]=[];
@@ -103,7 +103,7 @@ function stripeFixture(suffix="fixture"){
       const suffix=path.split("_").at(-1)!;
       return response({object:"charge",id:"ch_"+suffix,invoice:"in_"+suffix,customer:"cus_fixture",
         livemode:live,currency:"aud",amount:4900,amount_captured:4900,captured:true,paid:true,
-        created:initial+(suffix==="renewal"?month:0)+chargeOffset,amount_refunded:suffix==="initial"?refund:0,
+        created:initial+(suffix==="renewal" && !prepaid?month:0)+chargeOffset,amount_refunded:suffix==="initial"?refund:0,
         balance_transaction:"txn_"+suffix,payment_intent:"pi_"+suffix,disputed});
     }
     if(path.startsWith("/v1/balance_transactions/")){
@@ -116,7 +116,7 @@ function stripeFixture(suffix="fixture"){
     throw Error("Unexpected provider request "+path);
   }));
   return {keys,initial,month,complete:()=>{session!.status="complete";session!.subscription="sub_fixture";session!.customer_details={email:session!.customer_email};},
-    renewal:()=>{renewal=true;},retry:()=>{failed=false;},refund:()=>{refund=4900;},wrong:()=>{wrong=true;},
+    renewal:()=>{renewal=true;},prepay:()=>{prepaid=true;},retry:()=>{failed=false;},refund:()=>{refund=4900;},wrong:()=>{wrong=true;},
     refundAmount:(n:number)=>{refund=n;},chargeOffset:(n:number)=>{chargeOffset=n;},disputed:(v:boolean|undefined)=>{disputed=v;},
     holdNextBalance:()=>{
       let started!:()=>void,release!:()=>void;
@@ -161,18 +161,33 @@ it("authorises, reconciles distinct periods, retries uncertain effects, cancels 
     expect(await refreshSubscriptions()).toEqual({refreshed:1,failed:0});
     expect(readCustomerPaymentLedger().payments).toMatchObject([{reference:"in_initial",netCents:4900,state:"settled"}]);
     expect((await downloadSubscription(created.token,"in_initial")).filename).toBeTruthy();
+    const retention=async()=>await (await fetch(dashboardUrl+"/api/subscriptions")).json() as {
+      retention:{cohorts:{paidBuyers:number;eligibleBuyers:number;retainedBuyers:number;cancelledBuyers:number;
+        settledPeriods:number;deliveredPeriods:number;netCents:number}[]}};
+    expect((await retention()).retention.cohorts[0]).toMatchObject({
+      paidBuyers:1,eligibleBuyers:0,retainedBuyers:0,settledPeriods:1,deliveredPeriods:1,netCents:4900});
     now+=provider.month*1000;
     provider.renewal();
     expect(await refreshSubscriptions()).toEqual({refreshed:1,failed:0});
     expect(readCustomerPaymentLedger().payments).toHaveLength(1);
+    expect((await retention()).retention.cohorts[0]).toMatchObject({
+      eligibleBuyers:1,retainedBuyers:0,settledPeriods:1,netCents:4900});
     await expect(downloadSubscription(created.token,"in_renewal")).rejects.toThrow();
     provider.retry();
     now+=61000;
     expect(await refreshSubscriptions()).toEqual({refreshed:1,failed:0});
     expect(readCustomerPaymentLedger().payments.map(p=>p.netCents)).toEqual([4900,4900]);
+    expect((await retention()).retention.cohorts[0]).toMatchObject({
+      paidBuyers:1,eligibleBuyers:1,retainedBuyers:1,settledPeriods:2,deliveredPeriods:1,netCents:9800});
     expect((await call("cancel",{approved:false})).status).toBe(409);
     expect((await call("cancel",{approved:true})).status).toBe(409);
     expect((await call("cancel",{approved:true})).status).toBe(200);
+    expect((await retention()).retention.cohorts[0]).toMatchObject({
+      eligibleBuyers:1,retainedBuyers:1,cancelledBuyers:1,activeBuyers:0,netCents:9800});
+    provider.refundAmount(1000);now+=61000;
+    expect(await refreshSubscriptions()).toEqual({refreshed:1,failed:0});
+    expect((await retention()).retention.cohorts[0]).toMatchObject({
+      eligibleBuyers:1,retainedBuyers:1,settledPeriods:2,netCents:8800});
     provider.refund();now+=61000;
     expect(await refreshSubscriptions()).toEqual({refreshed:1,failed:0});
     const payments=readCustomerPaymentLedger().payments;
@@ -180,6 +195,8 @@ it("authorises, reconciles distinct periods, retries uncertain effects, cancels 
     expect(payments.find(p=>p.reference==="in_renewal")).toMatchObject({state:"settled",netCents:4900});
     await expect(downloadSubscription(created.token,"in_initial")).rejects.toThrow();
     expect((await downloadSubscription(created.token,"in_renewal")).filename).toBeTruthy();
+    expect((await retention()).retention.cohorts[0]).toMatchObject({
+      eligibleBuyers:0,retainedBuyers:0,cancelledBuyers:0,settledPeriods:1,deliveredPeriods:1,netCents:4900});
     provider.wrong();
     await expect(downloadSubscription(created.token,"in_renewal")).rejects.toThrow();
     expect(readCustomerPaymentLedger().payments.every(p=>p.netCents===0)).toBe(true);
@@ -260,12 +277,30 @@ async function authorisedLive(){
   vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_KEY","sk_live_fixture");
   vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_LIVE","1");
   const provider=stripeFixture();
-  const offer=createSubscriptionOffer({businessId:"copy",buyer:"buyer@example.invalid",input:"a,b\n1,2",approved:true});
+  const offer=createSubscriptionOffer({businessId:"copy",buyer:"buyer@example.invalid",input:"a,b\n1,2",approved:true,
+    independenceEvidence:"Verified independent fixture buyer"});
   await expect(authoriseSubscription(offer.token,true)).rejects.toThrow();
   await authoriseSubscription(offer.token,true);
   provider.complete();
   return {provider,offer};
 }
+
+it("does not count a prepaid future period until its start",async()=>{
+  const {provider,offer}=await authorisedLive();
+  let now=Date.now();
+  vi.spyOn(Date,"now").mockImplementation(()=>now);
+  provider.renewal();provider.retry();provider.prepay();
+  await refreshSubscription(offer.token);
+  const {subscriptionRetention}=await import("../commerce/subscriptions.js");
+  expect(readCustomerPaymentLedger().payments.map(p=>p.reference)).toEqual(["in_initial"]);
+  expect(subscriptionRetention().cohorts[0]).toMatchObject({
+    settledPeriods:1,eligibleBuyers:0,retainedBuyers:0,netCents:4900});
+  await expect(downloadSubscription(offer.token,"in_renewal")).rejects.toThrow();
+  now+=provider.month*1000;
+  expect(readCustomerPaymentLedger().payments.map(p=>p.reference).sort()).toEqual(["in_initial","in_renewal"]);
+  expect(subscriptionRetention().cohorts[0]).toMatchObject({
+    settledPeriods:2,eligibleBuyers:1,retainedBuyers:1,netCents:9800});
+});
 
 it("rejects future charge timestamps and missing dispute evidence before releasing output",async()=>{
   const {provider,offer}=await authorisedLive();
