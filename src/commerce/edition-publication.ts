@@ -10,6 +10,8 @@ import {productServices} from "./products/index.js";
 import {editionsFor} from "./product-editions.js";
 import {fulfilService,verifyService} from "./service-catalog.js";
 import type {ServiceEvidence} from "./service-discovery.js";
+import {commercialAccountingVerified} from "./commercial-evidence.js";
+import {growthSnapshot} from "./growth-snapshot.js";
 
 const grant="direct-editions.json";
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
@@ -129,6 +131,7 @@ export function isEditionPublished(serviceId:string,index:number){
 // subsequent releases. Missing costs, reversals or losses stop expansion.
 export function releaseBasis(e:ServiceEvidence,count:number,last:number,now:number){
   if([e.requests,e.qualified,e.offers,e.completed,count,last,now].some(n=>!Number.isSafeInteger(n)||n<0) ||
+    (e.netCents!==null && (!Number.isSafeInteger(e.netCents)||e.netCents<0)) ||
     e.pending || (e.offers>=10 && !e.completed))return;
   if(e.completed>0){
     if(!Number.isSafeInteger(e.netCents)||e.netCents!<=0)return;
@@ -152,6 +155,7 @@ export function publishEditions(signals:readonly ServiceEvidence[],now=Date.now(
       "SELECT count(*) n,COALESCE(max(releasedAt),0) last FROM product_releases WHERE binding=? AND serviceId=?");
     const add=db.prepare("INSERT INTO product_releases VALUES(?,?,?,?,?,?)");
     let added=0;
+    let accountingVerified:boolean|undefined;
     for(const p of review.products){
       const e=signals.find(s=>s.serviceId===p.id);
       if(!e)continue;
@@ -159,6 +163,16 @@ export function publishEditions(signals:readonly ServiceEvidence[],now=Date.now(
       const next=p.editions[n];
       const basis=releaseBasis(e,n,last,now);
       if(!basis||!next)continue;
+      // Initial trials establish demand without requiring a financial history.
+      // Every expansion, including a demand-only second trial, requires
+      // reconciled costs and provider usage at the time of publication.
+      if(n>0){
+        if(accountingVerified===undefined){
+          try{accountingVerified=commercialAccountingVerified(growthSnapshot(),now);}
+          catch{accountingVerified=false;}
+        }
+        if(!accountingVerified)continue;
+      }
       added+=add.run(review.binding,p.id,n,next.checksum,now,basis).changes;
     }
     return added;

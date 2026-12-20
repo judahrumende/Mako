@@ -17,6 +17,7 @@ import {recordProposalCapacity} from "../commerce/service-proposals.js";
 import {allServices} from "../commerce/service-catalog.js";
 import {editionReview,publishEditions,setEditionPublishing} from "../commerce/edition-publication.js";
 import {serviceSignals} from "../commerce/service-discovery.js";
+import {growthService} from "../commerce/growth-service.js";
 import {downloadServiceOrder,confirmServicePayment,issueServiceOrder,fulfilServiceOrders} from "../commerce/service-orders.js";
 import * as sales from "../sales.js";
 
@@ -48,6 +49,8 @@ it.each([0,1,2])("locks all 50 fixed editions at index %i to their own quotes, s
     const {binding}=editionReview();
     setEditionPublishing(binding);
     expect(publishEditions(serviceSignals(ids))).toBe(50);
+    growthService({action:"reconcile",approved:true,evidence:"Fixture reconciliation",cashExpensesCents:0,
+      laborCents:0,holdsCents:0,otherCommitmentsCents:0});
     const signals=serviceSignals(ids).map(e=>({...e,completed:2,offers:2,netCents:1400}));
     for(let step=1;step<=index;step++)expect(publishEditions(signals,Date.now()+step*86400000)).toBe(50);
     const account="seller@example.invalid";
