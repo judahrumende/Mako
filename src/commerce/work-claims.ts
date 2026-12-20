@@ -91,8 +91,14 @@ function subjectOwner(db:Database.Database,r:Row) {
 function routedEligibility(db:Database.Database,r:Row,id:string) {
   const candidates=JSON.parse(r.eligible) as string[];
   if(candidates.includes(id))return true;
-  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='baseline_assignments'").get())return false;
+  const target=businessStackAssignment(id);
   const scope=businessWorkScope(r.businessId);
+  if(target && (target.business===scope.id || target.business===scope.key) &&
+    candidates.some(candidate=>{
+      const source=businessStackAssignment(candidate);
+      return source?.role===target.role && (source.business===scope.id || source.business===scope.key);
+    }))return true;
+  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='baseline_assignments'").get())return false;
   const assignments=db.prepare<[string],{agentId:string;managerId:string;linkedAgentId:string|null;role:string}>(
     "SELECT agentId,managerId,linkedAgentId,role FROM baseline_assignments WHERE businessId=? AND paused=0 AND resolution IS NULL").all(scope.id);
   const binding=businessStackAssignment(id);

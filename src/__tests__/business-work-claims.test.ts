@@ -244,7 +244,7 @@ it("reclaims an expired unstarted claim and fences its old claimant",async()=>{
 it("divides forty independent results as peers become available without moving active work",async()=>{
   const close=await fleet();
   try{
-    const base=Date.now()+1000;
+    const base=Date.now()+60000;
     const ids=Array.from({length:40},(_,i)=>"item-"+i);
     for(const id of ids)offerBusinessWork("mira",unit(id));
     const first=dispatchBusinessWork(business,"mira",base+0)!;
