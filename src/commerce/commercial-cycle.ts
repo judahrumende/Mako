@@ -1,3 +1,4 @@
+import {reconcileSpecialistHires} from "./specialist-hiring.js";
 import {withFleetLock} from "../dispatch-lock.js";
 import {fleetDirectory} from "../fleet-paths.js";
 import {refreshSubscriptions} from "./subscriptions.js";
@@ -145,6 +146,8 @@ async function executeCommercialCycle(now:number){
       console.warn("Specialist case evidence unavailable.");
     }
     cloneDecisions.reconcile(now);
+    const specialistHires=await reconcileSpecialistHires(now);
+    if(!hasAuthority(revision))return;
     dispatchAvailableBusinessWork(now);
     const teams=await dispatchTeams(now);
     if(!hasAuthority(revision)) return;
@@ -157,7 +160,7 @@ async function executeCommercialCycle(now:number){
     if(next)linkVentureTrial(next);
     const assignment=next && dispatchVenture(next,now);
     if(assignment?.jobId)markVentureAdmitted(assignment.jobId);
-    saveOperationReport(revision,now,{chief,teams,specialistWork,judge,growthPlan,ventures,assignment,parallel,fulfilled,checkoutRefresh,focus});
+    saveOperationReport(revision,now,{chief,teams,specialistHires,specialistWork,judge,growthPlan,ventures,assignment,parallel,fulfilled,checkoutRefresh,focus});
   }catch{
     saveOperationReport(revision,now,{error:"Review unavailable. Check Jobs and Finance."});
   }
