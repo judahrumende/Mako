@@ -9,6 +9,7 @@ import { InferenceStop, type ProviderClient } from "../inference/client.js";
 import type { AgentTurn, AutomatonDatabase, InferenceToolDefinition, ToolCallResult } from "../types.js";
 import type { JobCheckpoint } from "../state/jobs.js";
 import { roleSkills, type Role, type JobSkillSnapshot } from "../skills/role-skills.js";
+import { serviceQuote } from "../commerce/service-quotes.js";
 import { catalogInputs, catalogReportFile, compareCatalogs } from "../skills/catalog-report.js";
 import { withFinance } from "../manual-finance.js";
 import { salesLeads, draftSalesMail } from "../sales.js";
@@ -227,6 +228,20 @@ export async function runLocalAutomaton(options: RunOptions): Promise<void> {
         writtenFiles.add(catalogReportFile);
         catalogPrepared = true;
         return `Saved ${catalogReportFile}. Changed items: ${expected.size}.`;
+      },
+    });
+  }
+  const salesProcedure = options.role?.assignment.skills.find(skill =>
+    skill.origin?.startsWith("business-stack:sales-assistant:"));
+  if (salesProcedure && options.role?.assignment.role === "sales-assistant") {
+    tools.set("preview_service_quote", {
+      description: "Preview an approved service quote from the current catalogue. This creates no message, order or payment. The result requires separate owner approval for any send.",
+      fields: { service_id: "string", expires_at: "integer" },
+      run: args => {
+        const service = text(args, "service_id", 80);
+        if (typeof args.expires_at !== "number") throw new Error("Invalid expiry.");
+        return JSON.stringify({ procedure: salesProcedure.origin, quote: serviceQuote(service, args.expires_at),
+          unavailable: ["send", "accept", "charge", "release"] });
       },
     });
   }

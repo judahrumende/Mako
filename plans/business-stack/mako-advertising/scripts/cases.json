@@ -1,0 +1,36 @@
+[
+  {
+    "inputs": {
+      "limit_cents": 10000,
+      "reported_cents": 6300,
+      "pending_cents": 1800,
+      "lag_cents": 1200,
+      "fresh": 1
+    },
+    "expect": {
+      "review_headroom": 700
+    }
+  },
+  {
+    "inputs": {
+      "limit_cents": 10000,
+      "reported_cents": 6300,
+      "pending_cents": 1800,
+      "lag_cents": 1200,
+      "fresh": 0
+    },
+    "expect": {
+      "review_headroom": null
+    }
+  },
+  {
+    "inputs": {
+      "limit_cents": -1,
+      "reported_cents": 6300,
+      "pending_cents": 1800,
+      "lag_cents": 1200,
+      "fresh": 1
+    },
+    "reject": true
+  }
+]

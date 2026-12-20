@@ -1,0 +1,42 @@
+[
+  {
+    "inputs": {
+      "on_hand": 18,
+      "reserved": 4,
+      "quarantine": 2,
+      "inbound": 3,
+      "demand": 20,
+      "buffer": 0,
+      "pack": 6
+    },
+    "expect": {
+      "proposed_units": 6
+    }
+  },
+  {
+    "inputs": {
+      "on_hand": 18,
+      "reserved": 4,
+      "quarantine": 2,
+      "inbound": 8,
+      "demand": 20,
+      "buffer": 0,
+      "pack": 6
+    },
+    "expect": {
+      "proposed_units": 0
+    }
+  },
+  {
+    "inputs": {
+      "on_hand": -1,
+      "reserved": 4,
+      "quarantine": 2,
+      "inbound": 3,
+      "demand": 20,
+      "buffer": 0,
+      "pack": 6
+    },
+    "reject": true
+  }
+]

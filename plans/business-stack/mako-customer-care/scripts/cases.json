@@ -1,0 +1,30 @@
+[
+  {
+    "inputs": {
+      "cases": 20,
+      "ever_closed": 16,
+      "reopened": 4
+    },
+    "expect": {
+      "still_open": 8
+    }
+  },
+  {
+    "inputs": {
+      "cases": 20,
+      "ever_closed": 16,
+      "reopened": 0
+    },
+    "expect": {
+      "resolved_pct": 80
+    }
+  },
+  {
+    "inputs": {
+      "cases": -1,
+      "ever_closed": 16,
+      "reopened": 4
+    },
+    "reject": true
+  }
+]

@@ -1,0 +1,33 @@
+[
+  {
+    "inputs": {
+      "remaining_cents": 10000,
+      "protected_cents": 2500,
+      "reserved_cents": 4500,
+      "proposal_cents": 4000
+    },
+    "expect": {
+      "shortfall_cents": 1000
+    }
+  },
+  {
+    "inputs": {
+      "remaining_cents": 10000,
+      "protected_cents": 2500,
+      "reserved_cents": 9000,
+      "proposal_cents": 4000
+    },
+    "expect": {
+      "existing_deficit_cents": 1500
+    }
+  },
+  {
+    "inputs": {
+      "remaining_cents": -1,
+      "protected_cents": 2500,
+      "reserved_cents": 4500,
+      "proposal_cents": 4000
+    },
+    "reject": true
+  }
+]
