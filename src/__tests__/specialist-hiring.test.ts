@@ -5,6 +5,9 @@ import {it,expect,vi} from "vitest";
 import {createConfiguredAgent} from "../local-config.js";
 import {businessStackCatalogue} from "../skills/business-stack.js";
 import {withFinanceDatabase} from "../manual-finance.js";
+import {growthAccounting} from "../growth-accounting.js";
+import {growthCostFingerprint} from "../growth-cost-sources.js";
+import {recordAuthorizedStaffingEvidence} from "../commerce/authorized-staffing-evidence.js";
 import {reconcileVentures,venturePage} from "../commerce/ventures.js";
 import {reconcileBaselineTeams} from "../commerce/baseline-roster.js";
 import {recordBusinessOperatingEvidence} from "../commerce/team-staffing-assessment.js";
@@ -29,6 +32,14 @@ vi.mock("../commerce/growth-service.js",async orig=>({...await orig<typeof impor
 vi.mock("../inference/openai-session.js",async orig=>({...await orig<typeof import("../inference/openai-session.js")>(),openAiStatus:()=>({connected:true}),openAiKey:()=>"fixture"}));
 vi.mock("../inference/chatgpt-session.js",async orig=>({...await orig<typeof import("../inference/chatgpt-session.js")>(),chatGptStatus:()=>({connected:true})}));
 
+function reconcileFinance(now:number){
+  withFinanceDatabase((db,finance)=>{
+    finance.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200});
+    growthAccounting(db).reconcile({evidence:"Fixture bank review",cashExpensesCents:0,laborCents:0,
+      holdsCents:0,otherCommitmentsCents:0,reconciledAt:now,sourceFingerprint:growthCostFingerprint()!,usdRateCents:160});
+  });
+}
+
 async function setupFleet(now:number){
   const assignment={method:9,plan:1,revision:"v1",procedure:"Manage",lessons:[],workerCapUsdCents:100};
   for(const id of ["chief-of-staff","retail"]){
@@ -43,9 +54,10 @@ async function setupFleet(now:number){
       CREATE TABLE IF NOT EXISTS growth_worker_commitments(jobId TEXT,agentId TEXT,reference TEXT,amountCents INTEGER,actualCents INTEGER,evidence TEXT,closedAt INTEGER)`);
     const request={id,name:id,instructions:"Manage",provider:"openai",approval:{jobId:proposal,fingerprint:"abc",lessonIds:[],method:9,plan:1}};
     db.prepare("INSERT INTO worker_approvals VALUES(?,?,?,?,?,1,1,NULL)").run(proposal,id,JSON.stringify(request),JSON.stringify(assignment),id);
-    db.prepare("INSERT INTO growth_worker_commitments VALUES(?,?,?,100,0,NULL,NULL)").run(proposal,id,id);
+    db.prepare("INSERT INTO growth_worker_commitments VALUES(?,?,?,160,0,NULL,NULL)").run(proposal,id,id);
     });
   }
+  reconcileFinance(now);
   reconcileVentures([{key:"method-9-plan-1-v1",name:"Retail",managerId:"retail",brief:"Stocked goods",
     startedAt:now-1000,exposure:0,netCents:null,pending:false,completed:false,priority:1,evidence:"Verified"}],now);
   const business=(venturePage().items as {id:string}[])[0].id;
@@ -62,7 +74,7 @@ it("hires one Inventory Manager, runs the dated stock review, and replays withou
     const facts={offer:{revision:"offer-1",description:"Stocked goods",fulfilment:"stock" as const},channels:[],commitments:[],access:[],
       needs:[{kind:"stock-tracking" as const,reference:"stock-ledger",revision:"stock-1",observedAt:now-1000,
         dueAt:now+86400000,reason:"Check stock shortage before shipment",result:"Review stock shortages"}]};
-    recordBusinessOperatingEvidence(business,"retail",0,facts,now);
+    recordAuthorizedStaffingEvidence(business,"retail",0,facts,now);
     const [hire]=await reconcileSpecialistHires(now);
     expect(hire.state).toBe("offered");
     const peer=hire.agentId!;
@@ -134,6 +146,7 @@ it("blocks an unfunded hire without publishing an Agent",async()=>{
     withCommercialJobs("retail",(_,db)=>db.prepare(`INSERT INTO provider_usage
       (attempt_id,started_at,purpose,provider,model,status,cost_nanos) VALUES(?,?,?,'openai','fixture','actual',?)`)
       .run("spent",new Date(now).toISOString(),"fixture",990000000));
+    reconcileFinance(now);
     recordBusinessOperatingEvidence(business,"retail",0,{
       offer:{revision:"1",description:"Stocked goods",fulfilment:"stock"},channels:[],commitments:[],access:[],
       needs:[{kind:"stock-tracking",reference:"stock",revision:"1",observedAt:now, dueAt:now+1000,
@@ -226,6 +239,7 @@ it("keeps competing roles within the last approved allowance",async()=>{
     withCommercialJobs("retail",(_,db)=>db.prepare(`INSERT INTO provider_usage
       (attempt_id,started_at,purpose,provider,model,status,cost_nanos) VALUES(?,?,?,'openai','fixture','actual',?)`)
       .run("spent",new Date(now).toISOString(),"fixture",980000000));
+    reconcileFinance(now);
     const intents=["inventory-manager","developer"].map(role=>{
       const revision=businessStackCatalogue().roles.find(r=>r.role===role)!.revision;
       const origin={kind:"hire" as const,id:"review-"+role,revision:"1"};
@@ -266,5 +280,101 @@ it.each(["before","after"] as const)("holds uncertain publication and releases o
     expect((await reconcileSpecialistHires(now+3))[0]).toMatchObject({state:"offered"});
     expect(managedHireReconciliation(business,"retail")).toMatchObject({
       confirmed:1,reservedNanos:20000000,unresolved:[]});
+  }finally{gate.publicationFailure="";vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("keeps identical needs separate while enforcing the fleet's protected cash",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"specialist-fleet-funding-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  const now=Date.now();
+  try{
+    const first=await setupFleet(now);
+    const assignment={method:10,plan:1,revision:"v1",procedure:"Manage",lessons:[],workerCapUsdCents:100};
+    const dir=await createConfiguredAgent({id:"retail-two",name:"retail",instructions:"Manage",openRouterKey:"fixture",
+      businessAssignment:assignment,proposalJobId:"approved-retail-two"});
+    const file=join(dir,"agent.json");
+    writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file,"utf8")),providerChain:["chatgpt","openai"],
+      monthlyLimitNanos:1000000000,unattended:{maxRequestNanos:10000000}}));
+    withFinanceDatabase((db,finance)=>{
+      finance.saveBudget({seedCents:1200,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200});
+      const request={id:"retail-two",name:"retail",instructions:"Manage",provider:"openai",
+        approval:{jobId:"approved-retail-two",fingerprint:"abc",lessonIds:[],method:10,plan:1}};
+      db.prepare("INSERT INTO worker_approvals VALUES(?,?,?,?,?,1,1,NULL)")
+        .run("approved-retail-two","retail-two",JSON.stringify(request),JSON.stringify(assignment),"retail-two");
+      db.prepare("INSERT INTO growth_worker_commitments VALUES(?,?,?,160,0,NULL,NULL)")
+        .run("approved-retail-two","retail-two","retail-two");
+      growthAccounting(db).reconcile({evidence:"Fixture bank review",cashExpensesCents:0,laborCents:0,
+        holdsCents:0,otherCommitmentsCents:0,reconciledAt:now,sourceFingerprint:growthCostFingerprint()!,usdRateCents:160});
+    });
+    reconcileVentures([
+      {key:"method-9-plan-1-v1",name:"Retail",managerId:"retail",brief:"Stocked goods",startedAt:now-1000,
+        exposure:0,netCents:null,pending:false,completed:false,priority:1,evidence:"Verified"},
+      {key:"method-10-plan-1-v1",name:"Retail",managerId:"retail-two",brief:"Stocked goods",startedAt:now-1000,
+        exposure:0,netCents:null,pending:false,completed:false,priority:1,evidence:"Verified"}
+    ],now);
+    const second=(venturePage().items as {id:string;managerId:string}[]).find(b=>b.managerId==="retail-two")!.id;
+    reconcileBaselineTeams(now);
+    const facts={offer:{revision:"1",description:"Stocked goods",fulfilment:"stock" as const},channels:[],
+      commitments:[],access:[],needs:[{kind:"stock-tracking" as const,reference:"stock",revision:"1",
+        observedAt:now,dueAt:now+1000,reason:"Stock shortage",result:"Review shortage"}]};
+    recordAuthorizedStaffingEvidence(first,"retail",0,facts,now);
+    recordAuthorizedStaffingEvidence(second,"retail-two",0,facts,now);
+    const blocked=await reconcileSpecialistHires(now);
+    expect(blocked.filter(r=>r.state==="blocked")).toHaveLength(2);
+    expect(managedAgents().filter(a=>a.state==="active")).toEqual([]);
+    withFinanceDatabase((db,finance)=>{
+      finance.saveBudget({seedCents:1400,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200});
+      growthAccounting(db).reconcile({evidence:"Additional verified seed",cashExpensesCents:0,laborCents:0,
+        holdsCents:0,otherCommitmentsCents:0,reconciledAt:now+1,sourceFingerprint:growthCostFingerprint()!,usdRateCents:160});
+    });
+    await Promise.all([reconcileSpecialistHires(now+1),reconcileSpecialistHires(now+1)]);
+    await reconcileSpecialistHires(now+2);
+    const active=managedAgents().filter(a=>a.state==="active");
+    expect(active.map(a=>a.businessId).sort()).toEqual([first,second].sort());
+    expect(new Set(active.map(a=>a.id)).size).toBe(2);
+    expect(managedHireReconciliation(first,"retail").reservedNanos).toBe(20000000);
+    expect(managedHireReconciliation(second,"retail-two").reservedNanos).toBe(20000000);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("rejects the old Manager and resumes the original pending hire under the new Manager",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"specialist-handover-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  const now=Date.now();
+  try{
+    const business=await setupFleet(now);
+    const facts={offer:{revision:"1",description:"Stocked goods",fulfilment:"stock" as const},
+      channels:[],commitments:[],access:[],needs:[{kind:"stock-tracking" as const,reference:"stock",
+        revision:"1",observedAt:now,dueAt:now+1000,reason:"Stock shortage",result:"Review shortage"}]};
+    recordAuthorizedStaffingEvidence(business,"retail",0,facts,now);
+    gate.publicationFailure="before";
+    await reconcileSpecialistHires(now);
+    const [pending]=managedAgents();
+    const assignment={method:9,plan:1,revision:"v1",procedure:"Manage",lessons:[],workerCapUsdCents:100};
+    const dir=await createConfiguredAgent({id:"replacement",name:"Replacement",instructions:"Manage",openRouterKey:"fixture",
+      businessAssignment:assignment,proposalJobId:"approved-replacement"});
+    const file=join(dir,"agent.json");
+    writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file,"utf8")),providerChain:["chatgpt","openai"],
+      monthlyLimitNanos:1000000000,unattended:{maxRequestNanos:10000000}}));
+    withFinanceDatabase(db=>{
+      db.prepare("UPDATE worker_approvals SET retiredAt=? WHERE agentId='retail'").run(now+1);
+      db.prepare("UPDATE growth_worker_commitments SET closedAt=? WHERE agentId='retail'").run(now+1);
+      const request={id:"replacement",name:"Replacement",instructions:"Manage",provider:"openai",
+        approval:{jobId:"approved-replacement",fingerprint:"abc",lessonIds:[],method:9,plan:1}};
+      db.prepare("INSERT INTO worker_approvals VALUES(?,?,?,?,?,1,1,NULL)")
+        .run("approved-replacement","replacement",JSON.stringify(request),JSON.stringify(assignment),"replacement");
+      db.prepare("INSERT INTO growth_worker_commitments VALUES(?,?,?,160,0,NULL,NULL)")
+        .run("approved-replacement","replacement","replacement");
+    });
+    reconcileVentures([{key:"method-9-plan-1-v1",name:"Retail",managerId:"replacement",brief:"Stocked goods",
+      startedAt:now-1000,exposure:0,netCents:null,pending:false,completed:false,priority:1,evidence:"Verified"}],now+1);
+    await expect(provisionManagedAgent(pending,now+1,()=>true)).rejects.toThrow("Current Manager authority");
+    expect(()=>recordAuthorizedStaffingEvidence(business,"retail",1,facts,now+1)).toThrow();
+    expect(recordAuthorizedStaffingEvidence(business,"replacement",0,facts,now+1)).toBe(2);
+    gate.publicationFailure="";
+    expect((await reconcileSpecialistHires(now+1))[0]).toMatchObject({state:"offered",agentId:pending.id});
+    expect(managedAgents()).toMatchObject([{id:pending.id,managerId:"replacement",state:"active"}]);
+    expect(managedHireReconciliation(business,"replacement")).toMatchObject({confirmed:1,reservedNanos:20000000});
+    expect(()=>managedHireReconciliation(business,"retail")).toThrow();
   }finally{gate.publicationFailure="";vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });

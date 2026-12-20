@@ -3,6 +3,27 @@ import {join} from "node:path";
 import type Database from "better-sqlite3";
 import {fleetDirectory} from "../fleet-paths.js";
 import {operationStore} from "./commercial-store.js";
+import {readFinanceProjection,withFinanceDatabase} from "../manual-finance.js";
+
+function fundedManager(capital:ReturnType<Parameters<Parameters<typeof withFinanceDatabase>[0]>[1]["cashCapital"]>["capital"],
+  manager:string,ceiling:number){
+  const rate=capital.review?.usdRateCents;
+  const backing=capital.workers.find(w=>w.agentId===manager);
+  return capital.reconciled&&capital.reserveShortfallCents===0&&!!rate&&!!backing&&backing.closedAt===null&&
+    backing.amountCents>=Math.ceil(ceiling*rate/1_000_000_000);
+}
+
+export function managedFundingAvailable(manager:string,ceiling:number,now:number){
+  return readFinanceProjection((_,finance)=>fundedManager(finance.cashCapital(undefined,now).capital,manager,ceiling));
+}
+
+export function withManagedFunding<T>(manager:string,ceiling:number,now:number,action:()=>T){
+  return withFinanceDatabase((db,finance)=>db.transaction(()=>{
+    if(!fundedManager(finance.cashCapital(undefined,now).capital,manager,ceiling))
+      throw Error("Reconcile the Manager's funded allowance and protected reserve in Finance.");
+    return action();
+  }).immediate());
+}
 
 function schema(db:Database.Database){
   db.exec(`CREATE TABLE IF NOT EXISTS managed_budgets(

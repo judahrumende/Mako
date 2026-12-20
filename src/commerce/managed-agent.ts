@@ -7,7 +7,7 @@ import {createManagedConfiguredAgent,loadAgent,stateFile} from "../local-config.
 import {approvedModelSpending} from "../inference/approved-model-spending.js";
 import {businessStackCatalogue,bindBusinessStackRole} from "../skills/business-stack.js";
 import {operationStore} from "./commercial-store.js";
-import {enrollManagedBudgetInTransaction,releaseUnusedManagedAllocationInTransaction} from "./managed-budget.js";
+import {enrollManagedBudgetInTransaction,releaseUnusedManagedAllocationInTransaction,withManagedFunding} from "./managed-budget.js";
 import {businessWorkMember} from "./team-dispatch.js";
 import {withFleetLock} from "../dispatch-lock.js";
 
@@ -97,7 +97,7 @@ export async function provisionManagedAgent(intent:ManagedIntent,now:number,auth
       if(policy?.provider!=="openai"||!policy.automatic||policy.budget.approvedPlanLimitNanos===undefined)
         throw Error("Manager has no approved business allowance.");
       const source=new Database(stateFile(agentDirectory(intent.managerId)),{fileMustExist:true,timeout:100});
-      try{source.transaction(()=>operationStore(true,db=>{
+      try{withManagedFunding(intent.managerId,policy.budget.approvedPlanLimitNanos!,now,()=>source.transaction(()=>operationStore(true,db=>{
         schema(db);
         db.transaction(()=>{
           db.prepare("INSERT OR IGNORE INTO managed_agents VALUES(?,?,?,'provisioning',NULL,?)")
@@ -110,7 +110,7 @@ export async function provisionManagedAgent(intent:ManagedIntent,now:number,auth
           enrollManagedBudgetInTransaction(db,intent.managerId,intent.id,policy.budget.approvedPlanLimitNanos!,
             intent.maximumCostNanos,source);
         }).immediate();
-      })).immediate();}
+      })).immediate());}
       finally{source.close();}
       if(!authorize()||!businessWorkMember(intent.businessId,intent.managerId,true))throw Error("Manager authority changed.");
       const dir=agentDirectory(intent.id);
