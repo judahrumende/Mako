@@ -1,7 +1,8 @@
 import {hasSqliteTable as has} from "./sqlite-table.js";
 import {randomUUID} from "node:crypto";
 import type Database from "better-sqlite3";
-import {managedAgents,managedReportingCurrent} from "./managed-agent.js";
+import {managedAgents,managedReportingCurrent,type ManagedAgent} from "./managed-agent.js";
+import {managedCapacityAllowsAdmission} from "./managed-retirement.js";
 import {businessWorkMember} from "./team-dispatch.js";
 import {businessStackAssignment} from "../skills/business-stack.js";
 
@@ -25,22 +26,20 @@ export function finderGrantSchema(db:Store){
 export function revokeFinderGrants(db:Store,businessId:string){
   if(has(db,"finder_peer_grants"))db.prepare("UPDATE finder_peer_grants SET active=0 WHERE businessId=?").run(businessId);
 }
-function peerAllowed(businessId:string,agentId:string){
+function peerAllowed(businessId:string,peer:ManagedAgent|undefined){
   try{
-    const peer=managedAgents().find(a=>a.id===agentId && a.businessId===businessId &&
-      a.role==="customer-finder" && a.state==="active");
-    const binding=businessStackAssignment(agentId);
-    return !!peer && managedReportingCurrent(peer) && !!binding &&
-      binding.business===businessId && binding.role==="customer-finder" && businessWorkMember(businessId,agentId);
+    if(!peer || peer.businessId!==businessId || peer.role!=="customer-finder" || peer.state!=="active")return false;
+    const binding=businessStackAssignment(peer.id);
+    return managedReportingCurrent(peer) && !!binding && binding.business===businessId &&
+      binding.role==="customer-finder" && businessWorkMember(businessId,peer.id);
   }catch{return false;}
 }
-
 // Called in the source claim transaction. A source has one cursor and one
 // outstanding request, regardless of how many peers are available.
 export function issueFinderGrant(db:Store,input:Omit<Grant,"id"|"agentId"|"active">){
   finderGrantSchema(db);
   const peers=managedAgents().filter(a=>a.businessId===input.businessId && a.role==="customer-finder" &&
-    a.state==="active" && peerAllowed(input.businessId,a.id)).map(a=>a.id).sort();
+    a.state==="active" && managedCapacityAllowsAdmission(input.businessId,a.id) && peerAllowed(input.businessId,a)).map(a=>a.id).sort();
   const busy=new Set(db.prepare<[string,string],{agentId:string}>(`
     SELECT DISTINCT g.agentId FROM finder_peer_grants g JOIN discovery_jobs j
       ON j.businessId=g.businessId AND j.sourceId=g.sourceId AND j.requestId=g.requestId
@@ -65,7 +64,7 @@ export function currentFinderGrant(db:Store,id:string,businessId:string,finderId
       AND j.requestId=g.requestId AND j.scopeKey=g.scopeKey AND j.cursor IS g.cursor
     WHERE g.id=? AND g.businessId=? AND g.finderId=? AND g.active=1
       AND j.state='received'`).get(id,businessId,finderId);
-  if(!g || g.agentId!==finderId && !peerAllowed(businessId,g.agentId))return;
+  if(!g || g.agentId!==finderId && !peerAllowed(businessId,managedAgents().find(a=>a.id===g.agentId)))return;
   return g;
 }
 export function recordFinderContribution(db:Store,g:NonNullable<ReturnType<typeof currentFinderGrant>>,observations:number,at:number){

@@ -268,3 +268,47 @@ it("shares the original fleet source allowance and serves the waiting Business f
     expect(new Set(calls)).toEqual(new Set(finders.map(f=>f.businessId)));
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 },30000);
+
+it("stops fresh Finder grants while draining and retains a paid source obligation until reconciled",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"finder-drain-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  vi.stubEnv("ARCHIPELAGO_ALLOW_PAID","1");
+  const now=Date.now();
+  try{
+    const {business,finder}=await fleet(now,true);
+    const peer=managed.managedAgents().find(a=>a.businessId===business && a.role==="customer-finder")!.id;
+    const {businessWorkClaims,withdrawBusinessWork}=await import("../commerce/work-claims.js");
+    for(const work of businessWorkClaims(business).filter(w=>w.subject.kind==="clone-rehearsal"))
+      withdrawBusinessWork("retail",work,"Rehearsal complete",now);
+    const {beginManagedDrain,readManagedDrain,reconcileManagedDrains,proposeManagedRetirement}=await import("../commerce/managed-retirement.js");
+    let release!:()=>void,started!:()=>void;
+    const ready=new Promise<void>(r=>{started=r;});
+    const blocked=new Promise<void>(r=>{release=r;});
+    const grants:{source:string;agent:string}[]=[];
+    const sources:DiscoverySource[]=["a","b"].map(id=>({id,kind:"requests",
+      inventory:()=>({key:"approved",permission:"Offer",dailyPages:2,dailyCostCents:20,pageCostCents:10,intervalMs:1000}),
+      async read({finder:g}){
+        grants.push({source:id,agent:g!.agentId});
+        if(grants.length===2)started();
+        await blocked;
+        throw Error("Unknown paid outcome");
+      }}));
+    const running=runDiscoverySchedules(now,sources);
+    await ready;
+    expect(grants.map(g=>g.agent).sort()).toEqual([finder.id,peer].sort());
+    beginManagedDrain("retail",business,peer,now);
+    expect(readManagedDrain("retail",business,peer)?.snapshot.obligations.join(" ")).toContain("Finder");
+    release();
+    await running;
+    reconcileManagedDrains(now+1000);
+    expect(readManagedDrain("retail",business,peer)?.snapshot.obligations.join(" ")).toContain("Finder");
+    expect(()=>proposeManagedRetirement("retail",business,peer,now+1000)).toThrow();
+    const fresh: string[]=[];
+    const next:DiscoverySource={...sources[0],id:"fresh",async read({finder:g}){
+      fresh.push(g!.agentId);return {nextCursor:null,costCents:10,prospects:[]};
+    }};
+    await runDiscoverySchedules(now+2000,[next]);
+    expect(fresh).toEqual([finder.id]);
+    expect(readManagedDrain("retail",business,peer)?.state).toBe("draining");
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},30000);

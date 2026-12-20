@@ -96,6 +96,13 @@ function observe(db:Database.Database,business:string,id:string,now:number,owner
       db.prepare("SELECT 1 FROM business_work_effects WHERE effectId=? AND state='unknown'").get(r.effectId))
       obligations.push("Effect "+r.effectId+" requires reconciliation.");
   }
+  if(has(db,"finder_peer_grants") && has(db,"discovery_attempts")){
+    const requests=db.prepare<[string,string],{requestId:string}>(`SELECT DISTINCT g.requestId
+      FROM finder_peer_grants g JOIN discovery_attempts a ON a.id=g.requestId
+      WHERE g.businessId=? AND g.agentId=? AND
+        (a.state='running' OR (a.reserved>0 AND a.state='uncertain'))`).all(business,id);
+    for(const request of requests)obligations.push("Finder source request "+request.requestId+" requires reconciliation.");
+  }
   if(has(db,"business_work_subjects")){
     const subjects=db.prepare<[string,string],{kind:string;subjectId:string}>(
       "SELECT kind,subjectId FROM business_work_subjects WHERE businessId=? AND ownerId=?").all(business,id);
