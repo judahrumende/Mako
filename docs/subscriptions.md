@@ -48,7 +48,7 @@ remain separate from the isolated lifecycle tests.
 
 ## Verification
 
-Run `pnpm exec vitest run src/__tests__/subscriptions.test.ts --minWorkers=1 --maxWorkers=1`
+Run `pnpm exec vitest run src/__tests__/subscriptions.test.ts --maxWorkers=1`
 under Node 22. The tests use disposable data and a deterministic Stripe
 fixture, including simulated lost acknowledgements, failed charges,
 cancellation, refund, test-mode exclusion and seller mismatch. Set

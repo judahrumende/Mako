@@ -4,8 +4,8 @@ Run from the repository root with Node 22 and the installed dependencies.
 
 ```sh
 export PATH=/opt/homebrew/opt/node@22/bin:$PATH
-ARCHIPELAGO_CAPACITY_BENCH=1 pnpm exec vitest run src/__tests__/finder-capacity.bench.test.ts --minWorkers=1 --maxWorkers=1 --reporter=verbose
-pnpm exec vitest run src/__tests__/discovery-{scheduler,signals,inbound,requests,directory,tenders,marketplace,referrals}.test.ts src/__tests__/customer-finder.test.ts src/__tests__/acquisition-measures.test.ts --minWorkers=1 --maxWorkers=1
+ARCHIPELAGO_CAPACITY_BENCH=1 pnpm exec vitest run src/__tests__/finder-capacity.bench.test.ts --maxWorkers=1 --reporter=verbose
+pnpm exec vitest run src/__tests__/discovery-{scheduler,signals,inbound,requests,directory,tenders,marketplace,referrals}.test.ts src/__tests__/customer-finder.test.ts src/__tests__/acquisition-measures.test.ts --maxWorkers=1
 ```
 
 The opt-in benchmark creates a temporary `ARCHIPELAGO_HOME` and removes it on

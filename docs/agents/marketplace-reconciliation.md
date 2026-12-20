@@ -43,7 +43,7 @@ Refunds or conflicting evidence require review of the previous payout.
 
 ## Repeatable verification
 
-    pnpm exec vitest run src/__tests__/marketplace-reconciliation.test.ts --minWorkers=1 --maxWorkers=1
+    pnpm exec vitest run src/__tests__/marketplace-reconciliation.test.ts --maxWorkers=1
     pnpm typecheck
 
 The isolated fixture exercises the normal reviewed campaign, authenticated

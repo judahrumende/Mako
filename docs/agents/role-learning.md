@@ -32,7 +32,7 @@ No live sends, charges, publication or Owner canvas writes occur.
 Run the focused acceptance checks under Node 22
 
 ```sh
-pnpm exec vitest run src/__tests__/role-learning.test.ts src/__tests__/autonomy.test.ts --maxWorkers=1 --minWorkers=1
+pnpm exec vitest run src/__tests__/role-learning.test.ts src/__tests__/autonomy.test.ts --maxWorkers=1
 pnpm typecheck
 pnpm build:workspace
 ```

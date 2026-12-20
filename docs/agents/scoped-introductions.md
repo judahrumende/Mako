@@ -22,5 +22,5 @@ The isolated tests exercise real SQLite stores and the Sales lease with a
 deterministic mailbox adapter. They do not establish live delivery, legal
 compliance in a jurisdiction, or revenue. No live provider action is required.
 
-Run `pnpm exec vitest run src/__tests__/scoped-introduction.test.ts --maxWorkers=1 --minWorkers=1`
+Run `pnpm exec vitest run src/__tests__/scoped-introduction.test.ts --maxWorkers=1`
 under Node 22.
