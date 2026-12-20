@@ -67,8 +67,8 @@ function queueAssessment(db:Database.Database,team:Team,scope:WorkloadScope,now:
   const roleMembers=team.agentIds.filter(id=>team.roles?.[id]===scope.role);
   const observations:Observation[]=[];
   for(const row of rows){
-    if(row.state!=="completed"||!row.claimant||!row.jobId||!roleMembers.includes(row.claimant))continue;
-    const job=stores.get(row.claimant)?.items.find(j=>j.id===row.jobId);
+    if(row.state!=="completed"||!row.claimant||!row.jobId||!roleMembers.some(id=>id===row.claimant || storeFor(team,id)===row.claimant && (JSON.parse(row.eligible) as string[]).includes(id)))continue;
+    const job=[...stores.values()].flatMap(s=>s.items).find(j=>j.id===row.jobId);
     if(job?.state==="succeeded" && job.finished!==null && job.workMs>0)
       observations.push({kind:row.action,durationMs:job.workMs,finishedAt:job.finished});
   }
@@ -78,7 +78,7 @@ function queueAssessment(db:Database.Database,team:Team,scope:WorkloadScope,now:
     const store=stores.get(id)!;
     const physical=storeFor(team,id);
     const unknownRunning=store.items.some(j=>j.state==="running" &&
-      !rows.some(r=>r.claimant===id && r.jobId===j.id));
+      !rows.some(r=>r.claimant===physical && r.jobId===j.id));
     const commitments=rows.filter(r=>r.claimant && storeFor(team,r.claimant)===physical &&
       ["assigned","started","blocked"].includes(r.state)).map(r=>{
       const samples=observations.filter(o=>o.kind===r.action).map(o=>o.durationMs).sort((a,b)=>a-b);
