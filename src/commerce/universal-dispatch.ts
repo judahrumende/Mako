@@ -1,3 +1,4 @@
+import {hasSqliteTable as has} from "./sqlite-table.js";
 import {createHash} from "node:crypto";
 import type Database from "better-sqlite3";
 import {existsSync} from "node:fs";
@@ -37,7 +38,7 @@ function schema(db:Database.Database){
     caseId TEXT NOT NULL,revision TEXT NOT NULL,role TEXT NOT NULL,source TEXT NOT NULL,evidence TEXT NOT NULL,
     PRIMARY KEY(caseId,revision,role));`);
 }
-function has(db:Database.Database,name:string){return !!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);}
+
 function team(businessId:string,managerId:string){
   const rows=baselineRoster(businessId);
   if(!rows.length || rows.some(r=>r.managerId!==managerId))throw Error("Business Manager scope denied.");

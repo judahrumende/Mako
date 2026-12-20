@@ -1,3 +1,4 @@
+import {hasSqliteTable as has} from "./sqlite-table.js";
 import {randomUUID} from "node:crypto";
 import type Database from "better-sqlite3";
 import {managedAgents,managedReportingCurrent} from "./managed-agent.js";
@@ -20,9 +21,7 @@ export function finderGrantSchema(db:Store){
       finderId TEXT NOT NULL,agentId TEXT NOT NULL,sourceId TEXT NOT NULL,observations INTEGER NOT NULL,
       admittedAt INTEGER NOT NULL);`);
 }
-function has(db:Store,name:string){
-  return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(name);
-}
+
 export function revokeFinderGrants(db:Store,businessId:string){
   if(has(db,"finder_peer_grants"))db.prepare("UPDATE finder_peer_grants SET active=0 WHERE businessId=?").run(businessId);
 }

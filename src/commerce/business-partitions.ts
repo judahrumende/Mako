@@ -1,3 +1,4 @@
+import {hasSqliteTable as has} from "./sqlite-table.js";
 import {recordBusinessWorkQualityFailure} from "./business-work-report.js";
 import {createHash} from "node:crypto";
 import type Database from "better-sqlite3";
@@ -90,9 +91,7 @@ function write<T>(fn:(db:Database.Database)=>T){
 function read<T>(fn:(db:Database.Database)=>T):T{
   return operationStore(false,db=>db.transaction(()=>fn(db))());
 }
-function has(db:Database.Database,name:string){
-  return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(name);
-}
+
 function active(db:Database.Database,reference:string){
   const row=has(db,"business_partitions")?db.prepare<[string],StoredPlan>(
     "SELECT * FROM business_partitions WHERE reference=? AND state!='superseded'").get(reference):undefined;

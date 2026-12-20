@@ -1,3 +1,4 @@
+import {hasSqliteTable as has} from "./sqlite-table.js";
 import {revokeFinderGrants} from "./finder-grants.js";
 import {createHash} from "node:crypto";
 import {existsSync} from "node:fs";
@@ -34,9 +35,7 @@ function schema(db:Database.Database){
       assignmentId TEXT PRIMARY KEY,businessId TEXT NOT NULL,managerId TEXT NOT NULL,
       role TEXT NOT NULL,agentId TEXT NOT NULL,createdAt INTEGER NOT NULL);`);
 }
-function has(db:Database.Database,table:string){
-  return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
-}
+
 function businesses(db:Database.Database):Team[]{
   if(!has(db,"ventures"))return [];
   const roster=teamRoster();
