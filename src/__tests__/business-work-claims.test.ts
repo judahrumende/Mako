@@ -11,7 +11,7 @@ import { withCommercialJobs } from "../commerce/team-dispatch.js";
 import { operationStore } from "../commerce/commercial-store.js";
 import { work } from "../agent/worker.js";
 import * as localLoop from "../agent/local-loop.js";
-import { offerBusinessWork, dispatchBusinessWork, businessWorkClaims, startBusinessWork, completeBusinessWork, beginBusinessEffect, confirmBusinessEffect, renewBusinessWork, reconcileBusinessWork, handoverBusinessSubject, businessWorkAllowed, withdrawBusinessWork } from "../commerce/work-claims.js";
+import { offerBusinessWork, dispatchBusinessWork, businessWorkClaims, startBusinessWork, completeBusinessWork, beginBusinessEffect, confirmBusinessEffect, renewBusinessWork, reconcileBusinessWork, handoverBusinessSubject, businessWorkAllowed, withdrawBusinessWork, recoverExpiredBusinessWork, reconcileBoundBusinessEffect } from "../commerce/work-claims.js";
 
 const gate=vi.hoisted(()=>({enabled:true,funded:true}));
 vi.mock("../commerce/commercial-mandate.js",async orig=>({
@@ -128,7 +128,8 @@ it("keeps protected owners, rejects stale generations and reconciles uncertain e
     startBusinessWork("mira",claim.jobId,1001);
     renewBusinessWork(claim,1002,"Checking order");
     expect(businessWorkClaims(business)[0]).toMatchObject({claimant:"mira",progress:"Checking order",expiresAt:901002});
-    beginBusinessEffect(claim,1003);
+    const binding={provider:"fixture",account:"original",operationId:"op-1",reservationId:"reservation-1"};
+    beginBusinessEffect(claim,1003,binding);
     expect(()=>beginBusinessEffect(claim,1004)).toThrow();
     expect(()=>completeBusinessWork(claim,"result",1004)).toThrow();
     expect(()=>reconcileBusinessWork("mira",claim,{kind:"retry-safe",evidence:"Lease expired"},901003)).toThrow();
@@ -139,6 +140,8 @@ it("keeps protected owners, rejects stale generations and reconciles uncertain e
     handoverBusinessSubject(business,"mira",protectedWork.subject,"mira","lee","Owner approved transfer",901005);
     expect(dispatchBusinessWork(business,"lee",901006)).toBeUndefined();
     const transferred=businessWorkClaims(business)[0];
+    expect(await reconcileBoundBusinessEffect("mira",transferred,901006,async()=>({kind:"unknown"}))).toBe(false);
+    expect(await reconcileBoundBusinessEffect("mira",transferred,901006,async original=>({kind:"confirmed",binding:original,receipt:"receipt-1"}))).toBe(true);
     reconcileBusinessWork("mira",transferred,{kind:"completed",evidence:"Provider confirmed receipt",receipt:"receipt-1",output:"verified"},901007);
     expect(businessWorkClaims(business)[0]).toMatchObject({state:"completed",output:"verified"});
   } finally { close(); }
@@ -216,5 +219,24 @@ it("uses the durable Business identity when a Team has a legacy key",async()=>{
     expect(businessWorkClaims("business-1")).toEqual(businessWorkClaims(business));
     operationStore(true,db=>db.prepare("UPDATE ventures SET state='retired' WHERE id='business-1'").run());
     expect(dispatchBusinessWork("business-1","mira",1001)).toBeUndefined();
+  } finally { close(); }
+});
+
+
+it("reclaims an expired unstarted claim and fences its old claimant",async()=>{
+  const close=await fleet();
+  try {
+    offerBusinessWork("mira",unit("interrupted"));
+    const old=dispatchBusinessWork(business,"mira",1000)!;
+    expect(dispatchBusinessWork(business,"lee",901001)).toBeUndefined();
+    expect(recoverExpiredBusinessWork(business,901001)).toMatchObject([{state:"ready"}]);
+    const next=dispatchBusinessWork(business,"lee",901002)!;
+    expect(next.effectId).toBe(old.effectId);
+    expect(next.generation).toBeGreaterThan(old.generation);
+    expect(()=>startBusinessWork("mira",old.jobId,901003)).toThrow();
+    expect(()=>renewBusinessWork(old,901003)).toThrow();
+    expect(()=>completeBusinessWork(old,"late",901003)).toThrow();
+    startBusinessWork("lee",next.jobId,901003);
+    completeBusinessWork(next,"verified",901004);
   } finally { close(); }
 });
