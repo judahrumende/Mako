@@ -534,12 +534,14 @@ async function saveFinanceStep(step) {
   };
   if (Object.entries(payload).every(([field, value]) => savedFinance[section]?.[field] === value) &&
       (section !== "budget" || savedFinance.budget.configured)) return;
+  const changedBudget = section === "budget" && savedFinance.budget.configured;
+  if (changedBudget && !confirm("Change the saved spending limits for the entire workspace?")) throw new Error("Spending limits were not changed.");
   saving = next.disabled = back.disabled = true;
   $("create-status").textContent = "Saving workspace settings…";
   try {
     await get("/api/payments", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: section, ...payload }),
+      body: JSON.stringify({ action: section, ...payload, ...(changedBudget ? { confirmed: true } : {}) }),
     });
     savedFinance[section] = section === "budget" ? { ...payload, configured: true } : payload;
     if (section === "budget" && chief) investment.value = (payload.seedCents / 100).toFixed(2);
