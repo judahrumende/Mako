@@ -244,18 +244,19 @@ it("reclaims an expired unstarted claim and fences its old claimant",async()=>{
 it("divides forty independent results as peers become available without moving active work",async()=>{
   const close=await fleet();
   try{
+    const base=Date.now()+1000;
     const ids=Array.from({length:40},(_,i)=>"item-"+i);
     for(const id of ids)offerBusinessWork("mira",unit(id));
-    const first=dispatchBusinessWork(business,"mira",1000)!;
-    expect(startBusinessWork("mira",first.jobId,1001).kind).toBe("started");
-    const peer=dispatchBusinessWork(business,"lee",1001)!;
+    const first=dispatchBusinessWork(business,"mira",base+0)!;
+    expect(startBusinessWork("mira",first.jobId,base+1).kind).toBe("started");
+    const peer=dispatchBusinessWork(business,"lee",base+1)!;
     expect(peer.subject.id).not.toBe(first.subject.id);
-    startBusinessWork("lee",peer.jobId,1002);
-    withCommercialJobs("lee",j=>j.complete(j.claim(1002,2000,false,peer.jobId)!,peer.subject.id));
-    completeBusinessWork(peer,peer.subject.id,1003);
-    withCommercialJobs("mira",j=>j.complete(j.claim(1002,2000,false,first.jobId)!,first.subject.id));
-    completeBusinessWork(first,first.subject.id,1004);
-    let now=1005;
+    startBusinessWork("lee",peer.jobId,base+2);
+    withCommercialJobs("lee",j=>j.complete(j.claim(base+2,base+1000,false,peer.jobId)!,peer.subject.id));
+    completeBusinessWork(peer,peer.subject.id,base+3);
+    withCommercialJobs("mira",j=>j.complete(j.claim(base+2,base+1000,false,first.jobId)!,first.subject.id));
+    completeBusinessWork(first,first.subject.id,base+4);
+    let now=base+5;
     for(let i=0;i<19;i++){
       const a=dispatchBusinessWork(business,"mira",now)!;
       const b=dispatchBusinessWork(business,"lee",now)!;
