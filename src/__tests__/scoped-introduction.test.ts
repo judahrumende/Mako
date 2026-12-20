@@ -148,9 +148,9 @@ it("never treats a qualified public address as permission",async()=>{
 it.each(["withdrawal","pause","lockdown","channel","revision","expiry","ownership","suppression"] as const)(
   "blocks a queued introduction after %s",async condition=>{
     const {home,finder,buyer,permission,adapter}=await setup();
-    if(condition==="expiry")permission.expiresAt=Date.now()+1000;
     recordIntroductionPermission(permission);
-    prepareScopedIntroduction(finder.businessId,buyer.buyerId);
+    const queued=prepareScopedIntroduction(finder.businessId,buyer.buyerId);
+    expect(queued.state).toBe("queued");
     if(condition==="withdrawal")revokeIntroductionPermission(finder.businessId,buyer.buyerId,true);
     if(condition==="pause")pauseFleet(true);
     if(condition==="lockdown")vi.spyOn(commercial,"commercialEnabled").mockReturnValue(false);
