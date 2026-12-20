@@ -33,6 +33,10 @@ it("records one decision per need and preserves the evidence of withdrawn recomm
   expect(next.find(a=>a.evidence[0].reference==="bug")).toMatchObject({decision:"blocked",missingPermissions:["site"]});
   expect(staffingLifecycle(id,"retail").at(-1)).toMatchObject({previous:expect.any(Array),current:next});
   expect(staffingLifecycle(id,"retail").at(-1)?.previous).toEqual(first);
+  expect(staffingLifecycle(id,"retail").at(-1)).toMatchObject({
+    previousEvidence:{access:[{name:"site",available:true}]},
+    currentEvidence:{access:[{name:"site",available:false}]}
+  });
 });
 
 it("keeps repeated observations stable and rejects unapproved Manager writes",async()=>{

@@ -229,7 +229,7 @@ function evaluate(b:Venture,input:ReturnType<typeof inputs>,now:number):Assessme
   return (results.length?results:[none]).map(result=>({...result,revision:hash(result),assessedAt:now}));
 }
 
-type Lifecycle={previous:Assessment[];current:Assessment[];at:number;
+type Lifecycle={previous:Assessment[];current:Assessment[];at:number;previousEvidence?:BusinessOperatingEvidence|null;currentEvidence?:BusinessOperatingEvidence|null;
   actions:{reference:string|null;decision:Decision;reason:string;nextReview:string;incrementalCommitmentNanos:number;action:string}[]};
 type SavedCycle=Lifecycle & {signature:string;commitments?:Record<string,number>};
 function decodeCycle(body:string):SavedCycle{
@@ -261,7 +261,8 @@ export function assessBusinessStaffingNeeds(business:string,manager:string,now=D
   return operationStore(true,db=>db.transaction(()=>{
     schema(db);
     const b=scope(db,business,manager);
-    const current=evaluate(b,inputs(db,b),now);
+    const input=inputs(db,b);
+    const current=evaluate(b,input,now);
     const old=latestCycle(db,business,manager);
     const sig=signature(current);
     const amounts=commitments(db,business);
@@ -280,7 +281,7 @@ export function assessBusinessStaffingNeeds(business:string,manager:string,now=D
           a.decision==="blocked"?"Hold recommendation":"No action"};
     });
     const cycle:SavedCycle={previous:old?.current??[],current,at:now,actions,signature:sig,
-      commitments:committed};
+      commitments:committed,previousEvidence:old?.currentEvidence??null,currentEvidence:input.facts};
     // Existing allocations remain visible when a recommendation is withdrawn.
     for(const a of cycle.previous){
       if(a.role && !current.some(c=>c.role===a.role) && amounts.has(a.role)){
@@ -325,8 +326,8 @@ export function latestStaffingLifecycle(business:string,manager:string):Lifecycl
     scope(db,business,manager);
     const cycle=latestCycle(db,business,manager);
     if(!cycle)return;
-    const {previous,current,at,actions}=cycle;
-    return {previous,current,at,actions};
+    const {previous,current,at,actions,previousEvidence,currentEvidence}=cycle;
+    return {previous,current,at,actions,previousEvidence,currentEvidence};
   });
 }
 
@@ -338,8 +339,8 @@ export function staffingLifecycle(business:string,manager:string):Lifecycle[]{
     return db.prepare<[string,string],{body:string}>(
       "SELECT body FROM business_staffing_assessments WHERE business=? AND manager=? ORDER BY seq")
       .all(business,manager).map(row=>{
-        const {previous,current,at,actions}=decodeCycle(row.body);
-        return {previous,current,at,actions};
+        const {previous,current,at,actions,previousEvidence,currentEvidence}=decodeCycle(row.body);
+        return {previous,current,at,actions,previousEvidence,currentEvidence};
       });
   });
 }
