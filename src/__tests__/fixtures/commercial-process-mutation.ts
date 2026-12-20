@@ -6,6 +6,7 @@ import {commercialTick} from "../../dashboard/commercial-operation.js";
 import {salesTick} from "../../dashboard/sales-service.js";
 import {planCommand} from "../../commerce/business-copies.js";
 import {configureBusinessInbox} from "../../commerce/business-sellers.js";
+import "./commercial-fixture-clock.js";
 
 const network=globalThis.fetch,bridge=process.env.FIXTURE_BRIDGE;
 if(!bridge || !/^http:\/\/127\.0\.0\.1:\d+$/.test(bridge))throw Error("Missing isolated bridge");
