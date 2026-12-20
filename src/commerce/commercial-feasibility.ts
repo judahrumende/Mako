@@ -180,14 +180,14 @@ type Funnel=ReturnType<typeof readCommercialFunnel>;
 export function projectCommercialFeasibility(score:Score,funnel:Funnel,now:number){
   const milestone=score.milestones.find(m=>m.deadline!==null && now<=m.deadline)??score.milestones.at(-1);
   if(!milestone)return {availability:"unavailable" as const,cohorts:[]};
-  const planningScopes=funnel.cohorts.flatMap(c=>
+  const cohortScopes=funnel.cohorts.map((c):PlanningScope|null=>
     c.trialId!==null && c.source && milestone.deadline!==null
-      ?[{businessId:c.businessId,trialId:c.trialId,source:c.source,deadline:milestone.deadline}]:[]);
+      ?{businessId:c.businessId,trialId:c.trialId,source:c.source,deadline:milestone.deadline}:null);
+  const planningScopes=cohortScopes.filter((scope):scope is PlanningScope=>scope!==null);
   const planningRead=planningEvidenceBatch(milestone.deadline,now,planningScopes);
   return {availability:funnel.availability,deadline:milestone.deadline,targetCents:milestone.targetCents,
-    cohorts:funnel.cohorts.map(c=>{
-      const scope=c.trialId!==null && c.source && milestone.deadline!==null?
-        {businessId:c.businessId,trialId:c.trialId,source:c.source,deadline:milestone.deadline}:null;
+    cohorts:funnel.cohorts.map((c,index)=>{
+      const scope=cohortScopes[index];
       const plan=scope?planningRead.plans.get(scopeKey(scope)):undefined;
       const planning=plan?.evidence;
       const scenario=calculateCommercialFeasibility({now,deadline:milestone.deadline,
