@@ -117,3 +117,30 @@ export function managedBudgetMatches(manager:string,ceiling:number|undefined){
     return db.prepare("SELECT ceiling FROM managed_budgets WHERE manager=?").pluck().get(manager)===ceiling;
   });
 }
+
+// Existing allocations already reserve their share of the Manager's
+// allowance. A replay may use its own allocation without reserving it twice.
+export function managedBudgetHeadroom(db:Database.Database,manager:string,origin:string){
+  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='managed_budgets'").get())return undefined;
+  const budget=db.prepare("SELECT ceiling,baseline FROM managed_budgets WHERE manager=?").get(manager) as
+    {ceiling:number;baseline:number}|undefined;
+  if(!budget)return undefined;
+  const own=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='managed_agents'").get()
+    ? db.prepare(`SELECT a.ceiling FROM managed_allocations a JOIN managed_agents m ON m.id=a.agent
+      WHERE a.manager=? AND m.origin=?`).pluck().get(manager,origin) as number|undefined : undefined;
+  return Math.max(0,budget.ceiling-budget.baseline-spent(db,manager)-allocated(db,manager)+(own??0));
+}
+
+export function managedOriginAllocated(db:Database.Database,origin:string){
+  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='managed_agents'").get())return false;
+  return !!db.prepare(`SELECT 1 FROM managed_allocations a JOIN managed_agents m ON m.id=a.agent
+    WHERE m.origin=?`).get(origin);
+}
+
+export function releaseUnusedManagedAllocation(db:Database.Database,agent:string){
+  if(!db.inTransaction)throw Error("A funding transaction is required.");
+  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='managed_allocations'").get())return;
+  if(db.prepare("SELECT 1 FROM managed_spend WHERE agent=?").get(agent))
+    throw Error("Managed spending requires review.");
+  db.prepare("DELETE FROM managed_allocations WHERE agent=?").run(agent);
+}
