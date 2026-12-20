@@ -19,12 +19,15 @@ try{
     shortfallCents:null,limitingFactor:"unknown",unconditionalFutureCents:0,missing:["reach"],nextTest:"Check reach",
     assumptions:[],evidence:{priceUsdCents:null,conversion:null,reachableBuyers:{value:4,source:"register",observedAt:at},deliverySlots:null,settlementDelayMs:null}};
   const cohorts=scopes.map(planningScope=>({...planningScope,planningScope,scenario}));
-  let reject=true,posts=0,detailReads=0,last,paged=false,failNext=false;
+  let reject=true,posts=0,detailReads=0,last,paged=false,failNext=false,failDetails=0,detailFailures=0,listFailures=0,
+    holdPost=null,holdDetail=null,holdList=null;
+  const delayPost=()=>{let release;const promise=new Promise(resolve=>{release=resolve;});holdPost=promise;return ()=>{holdPost=null;release();};};
   await page.route("**/api/commercial-proof/**",async route=>{
     const req=route.request(),url=new URL(req.url());
     let body;
     if(req.method()==="POST"){
       posts++;last=req.postDataJSON();
+      if(holdPost)await holdPost;
       if(reject){await route.fulfill({status:400,json:{error:"Rejected fixture"}});return;}
       body={saved:true};
     }else if(url.pathname.endsWith("/offer")){
@@ -36,10 +39,17 @@ try{
           payment:{terms:"Bank",source:"https://example.org/payment"}}};
     }else if(url.searchParams.get("detail")==="1"){
       detailReads++;
+      if(holdDetail)await holdDetail;
+      if(failDetails>0){failDetails--;await route.fulfill({status:503,json:{error:"Detail failure "+(++detailFailures)}});return;}
       body={availability:"available",cohort:cohorts.find(c=>c.businessId===url.searchParams.get("businessId"))};
+    }else if(holdList && url.pathname.endsWith("/feasibility")){
+      // Capture an older snapshot before allowing the response to complete.
+      body={availability:"available",deadline:at,targetCents:999,total:2,
+        cohorts:cohorts.map(({businessId,trialId,source,planningScope})=>({businessId,trialId,source,planningScope}))};
+      await holdList;
     }else if(failNext && url.pathname.endsWith("/feasibility")){
       failNext=false;
-      await route.fulfill({status:503,json:{error:"Unavailable fixture"}});return;
+      await route.fulfill({status:503,json:{error:"List failure "+(++listFailures)}});return;
     }else if(paged && url.pathname.endsWith("/feasibility")){
       const offset=Number(url.searchParams.get("offset")??0);
       body={availability:"available",deadline:scopes[0].deadline,targetCents:10000,total:42,
@@ -83,7 +93,12 @@ try{
     await reference.fill("edited register");
     assert.equal(await check.isChecked(),false);
     await check.check();
+    const releasePlanning=delayPost();
     await form.getByRole("button",{name:"Record planning evidence"}).click();
+    await page.waitForFunction(()=>document.querySelector("form input")?.disabled);
+    assert.equal(await reference.isDisabled(),true);
+    assert.equal(await check.isDisabled(),true);
+    releasePlanning();
     await form.getByText("Rejected fixture").waitFor();
     assert.equal(await reference.inputValue(),"edited register");
     assert.equal(await check.isChecked(),false);
@@ -114,7 +129,12 @@ try{
   await offer.getByLabel("Buyer problem").fill("Updated problem");
   assert.equal(await confirm.isChecked(),false);
   await confirm.check();
+  const releaseOffer=delayPost();
   await offer.getByRole("button",{name:"Record evidence"}).click();
+  await page.waitForFunction(()=>document.querySelector("form input")?.disabled);
+  assert.equal(await offer.getByLabel("Buyer problem").isDisabled(),true);
+  assert.equal(await offer.locator("select").isDisabled(),true);
+  releaseOffer();
   await page.getByText("Rejected fixture",{exact:true}).waitFor();
   assert.equal(await offer.getByLabel("Buyer problem").inputValue(),"Updated problem");
   assert.equal(await confirm.isChecked(),false);
@@ -132,7 +152,10 @@ try{
   const panel=page.locator("details").filter({has:page.locator("summary",{hasText:"Revenue feasibility"})}).first();
   await panel.locator("summary").first().click();
   const retry=panel.getByRole("button",{name:"Try again"});
-  await retry.waitFor();await retry.focus();await page.keyboard.press("Enter");
+  await retry.waitFor();await retry.focus();failNext=true;await page.keyboard.press("Enter");
+  await panel.getByText("List failure 2",{exact:true}).waitFor();
+  assert.equal(await retry.evaluate(e=>e===document.activeElement),true);
+  await page.keyboard.press("Enter");
   await panel.getByText("1–20 of 42").waitFor();
   assert.equal(await panel.getByRole("button",{name:"Refresh"}).evaluate(e=>e===document.activeElement),true);
   const next=panel.getByRole("button",{name:"Next"}),previous=panel.getByRole("button",{name:"Previous"}),
@@ -155,6 +178,103 @@ try{
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   await panel.getByText("21–40 of 42").waitFor();
   assert.equal(await refresh.evaluate(e=>e===document.activeElement),true);
+  // Detail retries retain keyboard focus through repeated errors and restore it to the summary on success.
+  paged=false;
+  await page.reload();
+  await page.evaluate(async()=>{
+    const {commercialProofPanels}=await import("/commercial-proof.js");
+    const root=document.createElement("main");root.append(...commercialProofPanels());document.body.replaceChildren(root);
+  });
+  const feasibility=page.locator("details").filter({has:page.locator("summary",{hasText:"Revenue feasibility"})}).first();
+  await feasibility.locator("summary").first().click();
+  const alpha=page.locator("summary").filter({hasText:/^alpha ·/}).locator("..");
+  await alpha.waitFor();failDetails=2;
+  await alpha.locator("summary").click();
+  const detailRetry=alpha.getByRole("button",{name:"Try again"});
+  await detailRetry.waitFor();await detailRetry.focus();await page.keyboard.press("Enter");
+  await alpha.getByText("Detail failure 2",{exact:true}).waitFor();
+  assert.equal(await detailRetry.evaluate(e=>e===document.activeElement),true);
+  await page.keyboard.press("Enter");
+  await alpha.getByText("Record planning evidence",{exact:true}).waitFor();
+  assert.equal(await alpha.locator("summary").first().evaluate(e=>e===document.activeElement),true);
+  const planning=alpha.locator("details").filter({has:page.locator("summary",{hasText:"Record planning evidence"})});
+  await planning.locator("summary").click();
+  reject=false;failDetails=1;
+  const form=planning.locator("form");
+  await form.getByRole("checkbox").check();
+  await form.getByRole("button",{name:"Record planning evidence"}).click();
+  await detailRetry.waitFor();
+  cohorts[0]={...cohorts[0],scenario:{...scenario,ceilingCents:12345}};
+  await detailRetry.focus();await page.keyboard.press("Enter");
+  await alpha.getByText(/Evidence recorded. This cohort has been refreshed/).waitFor();
+  assert.match(await alpha.locator("summary").first().textContent(),/Scenario US\$123\.45/);
+  assert.equal(await alpha.locator("summary").first().evaluate(e=>e===document.activeElement),true);
+  // A delayed list response must preserve edits and an in-flight rejected save.
+  let releaseList;
+  holdList=new Promise(resolve=>{releaseList=resolve;});
+  const listRefresh=feasibility.getByRole("button",{name:"Refresh"});
+  await Promise.all([page.waitForRequest(r=>r.url().includes("/feasibility?offset=0")),listRefresh.click()]);
+  const planningRace=alpha.locator("details").filter({has:page.locator("summary",{hasText:"Record planning evidence"})});
+  await planningRace.locator("summary").click();
+  const raceForm=planningRace.locator("form"),raceRef=raceForm.getByLabel("Evidence reference").first();
+  await raceRef.fill("Keep this edited reference");
+  await raceForm.getByRole("checkbox").check();
+  reject=true;
+  const releaseRacePost=delayPost();
+  await Promise.all([page.waitForRequest(r=>r.method()==="POST" && r.url().endsWith("/feasibility")),
+    raceForm.getByRole("button",{name:"Record planning evidence"}).click()]);
+  holdList=null;releaseList();
+  await feasibility.getByText(/The current view was kept/).waitFor();
+  assert.equal(await raceForm.getByRole("checkbox").isDisabled(),true);
+  releaseRacePost();
+  await raceForm.getByText("Rejected fixture").waitFor();
+  assert.equal(await raceRef.inputValue(),"Keep this edited reference");
+  assert.equal(await raceForm.getByRole("checkbox").isChecked(),false);
+  assert.equal(await feasibility.getByText(/Target · US\$100\.00/).count(),1);
+  assert.equal(await feasibility.getByText(/Target · US\$9\.99/).count(),0);
+  // Closing the form permits an intentional refresh.
+  await planningRace.locator("summary").click();
+  await Promise.all([page.waitForResponse(r=>r.url().includes("/feasibility?offset=0")),listRefresh.click()]);
+  await feasibility.getByText("1–2 of 2").waitFor();
+  // A scoped save completed after a list request must survive its stale response.
+  holdList=new Promise(resolve=>{releaseList=resolve;});
+  await Promise.all([page.waitForRequest(r=>r.url().includes("/feasibility?offset=0")),listRefresh.click()]);
+  await alpha.locator("summary").first().click();
+  await alpha.getByText("Record planning evidence",{exact:true}).waitFor();
+  await planningRace.locator("summary").click();
+  await raceForm.getByRole("checkbox").check();
+  cohorts[0]={...cohorts[0],scenario:{...scenario,ceilingCents:67890}};
+  reject=false;
+  await raceForm.getByRole("button",{name:"Record planning evidence"}).click();
+  await alpha.getByText(/Evidence recorded. This cohort has been refreshed/).waitFor();
+  await alpha.locator("summary").first().focus();
+  holdList=null;releaseList();
+  await feasibility.getByText(/The current view was kept/).waitFor();
+  assert.match(await alpha.locator("summary").first().textContent(),/Scenario US\$678\.90/);
+  assert.equal(await alpha.locator("summary").first().evaluate(e=>e===document.activeElement),true);
+  assert.equal(await feasibility.getByText(/Target · US\$100\.00/).count(),1);
+  // Moving focus into the content alone also protects it from a delayed refresh.
+  holdList=new Promise(resolve=>{releaseList=resolve;});
+  await Promise.all([page.waitForRequest(r=>r.url().includes("/feasibility?offset=0")),listRefresh.click()]);
+  await alpha.locator("summary").first().focus();
+  holdList=null;releaseList();
+  await feasibility.getByText(/The current view was kept/).waitFor();
+  assert.equal(await alpha.locator("summary").first().evaluate(e=>e===document.activeElement),true);
+  // A retry must leave focus alone if the user moves elsewhere while the read is pending.
+  const beta=page.locator("summary").filter({hasText:/^beta ·/}).locator("..");
+  failDetails=1;
+  await beta.locator("summary").first().click();
+  const betaRetry=beta.getByRole("button",{name:"Try again"});
+  await betaRetry.waitFor();
+  let releaseDetail;
+  holdDetail=new Promise(resolve=>{releaseDetail=resolve;});
+  await betaRetry.focus();
+  await Promise.all([page.waitForRequest(r=>r.url().includes("businessId=beta") && r.url().includes("detail=1")),
+    page.keyboard.press("Enter")]);
+  await alpha.locator("summary").first().focus();
+  holdDetail=null;releaseDetail();
+  await beta.getByText("Record planning evidence",{exact:true}).waitFor();
+  assert.equal(await alpha.locator("summary").first().evaluate(e=>e===document.activeElement),true);
   assert.ok(posts>=10 && detailReads>=8);
   assert.deepEqual(errors,[]);
   await context.close();

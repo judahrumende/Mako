@@ -2,7 +2,7 @@
 // binding grants read access to that trial's public request evidence only.
 import { finderAssignment } from "./customer-finder.js";
 import { operationStore } from "./commercial-mandate.js";
-import { approvedServiceIds } from "./service-mandate.js";
+import { approvedServiceIds, serviceDecision } from "./service-mandate.js";
 import { matchService } from "./service-discovery.js";
 import { readSales, publicSource } from "../sales-store.js";
 import type { DiscoverySource } from "./discovery-scheduler.js";
@@ -101,6 +101,23 @@ export const recordedRequestsSource:DiscoverySource={
     if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='discovery_trial_bindings'").get())return [];
     return db.prepare<[],{businessId:string}>("SELECT businessId FROM discovery_trial_bindings WHERE enabled=1").all().map(r=>r.businessId);
   }),
+  configuredCandidates:()=>operationStore(false,db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='discovery_trial_bindings'").get())return [];
+    return db.prepare<[],{businessId:string}>("SELECT DISTINCT businessId FROM discovery_trial_bindings").all().map(r=>r.businessId);
+  }),
+  withdrawnCandidates(businessIds){
+    return operationStore(false,db=>{
+      if(!businessIds.length || !db.prepare("SELECT 1 FROM sqlite_master WHERE name='discovery_trial_bindings'").get())
+        return new Set<string>();
+      const mandate=serviceDecision();
+      const confirmedDecision=mandate.recognized;
+      const rows=db.prepare<[string],Binding>(`SELECT * FROM discovery_trial_bindings
+        WHERE businessId IN (SELECT value FROM json_each(?))`).all(JSON.stringify(businessIds));
+      const active=new Set(rows.filter(r=>r.enabled && (!confirmedDecision || mandate.ids.includes(r.serviceId))).map(r=>r.businessId));
+      return new Set(rows.filter(r=>!active.has(r.businessId) &&
+        (!r.enabled || (confirmedDecision && !mandate.ids.includes(r.serviceId)))).map(r=>r.businessId));
+    });
+  },
   inventory:scopeFor,
   inventoryBatch:trialInventoryBatch,
   remaining(businessId,cursor,now){

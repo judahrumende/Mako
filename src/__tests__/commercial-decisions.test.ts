@@ -285,3 +285,115 @@ it("selects outstanding obligations ahead of later funnel stages for the same Bu
   for(const order of [[refund,delivery],[delivery,refund]])
     expect(chooseCohorts(order).map(c=>c.source)).toEqual(["refund"]);
 });
+
+import {reconcileVentures} from "../commerce/ventures.js";
+import {reconcileCustomerFinders} from "../commerce/customer-finder.js";
+import {withFinanceDatabase} from "../manual-finance.js";
+import {withSales} from "../sales-store.js";
+import {demandStore} from "../sales-demand.js";
+import {selectServices,catalogueRevision} from "../commerce/service-mandate.js";
+import {bindRecordedRequests,unbindRecordedRequests} from "../commerce/discovery-recorded-requests.js";
+import * as growthService from "../commerce/growth-service.js";
+
+it("keeps a same-day experiment stopped after scoped permission is withdrawn and restored",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"decision-permission-stop-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL",undefined);
+  vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN",undefined);
+  const activeWorker=vi.spyOn(growthService,"growthWorkerActive").mockReturnValue(true);
+  try{
+    const chief=await createConfiguredAgent({id:"chief-of-staff",name:"Chief",instructions:"Review",openRouterKey:"fixture"});
+    const chiefFile=join(chief,"agent.json");
+    writeFileSync(chiefFile,JSON.stringify({...JSON.parse(readFileSync(chiefFile,"utf8")),providerChain:["chatgpt","openai"],unattended:false}));
+    setUnattended(chief,{monthlyLimitNanos:100000000,maxRequestNanos:2000000});
+    privateWrite("openai-connection.json",JSON.stringify({key:"fixture",checkedAt:Date.now()}));
+    withFinance(f=>f.saveBank({name:"Fixture",bsb:"123456",accountNumber:"123456789"}));
+    withFinance(f=>f.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200}));
+    for(const [i,id] of ["mira","sol"].entries()){
+      const assignment={method:i+1,plan:1,revision:"v1",procedure:"Manage",lessons:[],workerCapUsdCents:100};
+      const dir=await createConfiguredAgent({id,name:id,instructions:"Manage",openRouterKey:"fixture",businessAssignment:assignment,proposalJobId:"approved-"+id});
+      const file=join(dir,"agent.json");
+      writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file,"utf8")),providerChain:["chatgpt","openai"],unattended:{maxRequestNanos:10000000}}));
+      withFinanceDatabase(db=>{
+        db.exec(`CREATE TABLE IF NOT EXISTS worker_approvals(jobId TEXT PRIMARY KEY,agentId TEXT,request TEXT,assignment TEXT,reference TEXT,reserved INTEGER,confirmedAt INTEGER,retiredAt INTEGER);
+          CREATE TABLE IF NOT EXISTS growth_worker_commitments(jobId TEXT,agentId TEXT,reference TEXT,amountCents INTEGER,actualCents INTEGER,evidence TEXT,closedAt INTEGER)`);
+        const job="approved-"+id;
+        const request={id,name:id,instructions:"Manage",provider:"openai",approval:{jobId:job,fingerprint:"abc",lessonIds:[],method:i+1,plan:1}};
+        db.prepare("INSERT INTO worker_approvals VALUES(?,?,?,?,?,1,?,NULL)").run(job,id,JSON.stringify(request),JSON.stringify(assignment),id,i+1);
+        db.prepare("INSERT INTO growth_worker_commitments VALUES(?,?,?,100,0,NULL,NULL)").run(job,id,id);
+      });
+    }
+    const now=Date.now();
+    decideOperation(true,0,true,now-hour);
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE IF NOT EXISTS commercial_launch(id INTEGER PRIMARY KEY,at INTEGER,revision INTEGER)");
+      db.prepare("INSERT INTO commercial_launch VALUES(1,?,1)").run(now-hour);
+    });
+    reconcileVentures(["mira","sol"].map((managerId,i)=>({key:"method-"+(i+1)+"-plan-1-v1",name:managerId,brief:"Offer",managerId,startedAt:now-1000,
+      exposure:0,netCents:null,pending:true,completed:false,priority:1,evidence:"Evidence"})),now);
+    const [first,second]=reconcileCustomerFinders();
+    expect([first.status,second.status]).toEqual(["active","active"]);
+    selectServices(["csv-cleanup","sitemap"],0,catalogueRevision,true);
+    withSales(db=>{
+      demandStore(db);
+      const add=db.prepare("INSERT INTO demand_experiments(hypothesis,market,channel,startedAt,timeLimitMinutes,serviceId,automatic) VALUES('test','AU','buyer-requests',?,60,?,1)");
+      add.run(now-1000,"csv-cleanup");add.run(now-1000,"sitemap");
+    });
+    bindRecordedRequests(first.businessId,1,true);
+    bindRecordedRequests(second.businessId,2,true);
+    operationStore(true,db=>{
+      for(const [i,f] of [first,second].entries()){
+        const buyer="buyer"+i,email="buyer"+i+"@example.org";
+        const p={identity:email,source:"request"+i,observedAt:now-1000,fit:"Fit",need:"CSV",contact:"allowed",
+          sourceKind:"request",offerId:"csv-cleanup",fitEvidence:"supported"};
+        db.prepare("INSERT INTO portfolio_buyers(id,review,suppressed,owner) VALUES(?,0,0,?)").run(buyer,f.businessId);
+        db.prepare("INSERT INTO acquisition_observations(event,business,buyer,sourceId,at,disposition,relevant) VALUES(?,?,?,?,?,'qualified',1)")
+          .run(createHash("sha256").update(JSON.stringify([f.businessId,buyer,p.source,p.observedAt,null])).digest("hex"),
+            f.businessId,buyer,i===0?"recorded-requests":"public-buying-requests",now-1000);
+        db.prepare("INSERT INTO portfolio_buyer_keys VALUES(?,?)").run(createHash("sha256").update("email:"+email).digest("hex"),buyer);
+        db.prepare("INSERT INTO finder_qualification_sources VALUES(?,?,?,?,?)").run(f.businessId,buyer,p.source,now-1000,JSON.stringify(p));
+        db.prepare("INSERT INTO finder_handoff_events VALUES(?,?,?,?,?,?)").run(f.businessId,buyer,p.source,now-1000,f.id,JSON.stringify(p));
+      }
+      db.exec("CREATE TABLE IF NOT EXISTS discovery_attempts(id TEXT PRIMARY KEY,businessId TEXT NOT NULL,sourceId TEXT NOT NULL,scopeKey TEXT NOT NULL,day TEXT NOT NULL,reserved INTEGER NOT NULL,cost INTEGER,state TEXT NOT NULL,createdAt INTEGER NOT NULL,scope TEXT NOT NULL,cursor TEXT,resultCursor TEXT,observations INTEGER)");
+      for(const [i,f] of [first,second].entries())db.prepare(
+        "INSERT INTO discovery_attempts(id,businessId,sourceId,scopeKey,day,reserved,cost,state,createdAt,scope) VALUES(?,?,'recorded-requests',?,'fixture',0,0,'complete',?,'{}')")
+        .run("attempt"+i,f.businessId,JSON.stringify([i+1,i===0?"csv-cleanup":"sitemap",1]),now-500);
+    });
+    const initial=runCommercialDecisions(now);
+    expect(initial?.experiments.find(e=>e.businessId===second.businessId)?.variable).toBe("channel");
+    expect(preferredDiscoverySource(second.businessId,now,["public-buying-requests","recorded-requests"])).toBe("recorded-requests");
+    const stops=()=>operationStore(false,db=>db.prepare("SELECT businessId,reason FROM commercial_experiment_stops ORDER BY businessId").all());
+    // Inventory revisions can change the scope key without withdrawing
+    // permission. A mismatch with the previous read does not establish a stop.
+    operationStore(true,db=>db.prepare("UPDATE discovery_attempts SET scopeKey='older-scope' WHERE id='attempt0'").run());
+    runCommercialDecisions(now);
+    expect(stops()).toEqual([]);
+    operationStore(true,db=>db.prepare("UPDATE discovery_attempts SET scopeKey=? WHERE id='attempt0'")
+      .run(JSON.stringify([1,"csv-cleanup",1])));
+    // A failed read under the same permission is inconclusive.
+    operationStore(true,db=>db.prepare("UPDATE discovery_attempts SET state='failed' WHERE id='attempt0'").run());
+    runCommercialDecisions(now+1);
+    expect(stops()).toEqual([]);
+    operationStore(true,db=>db.prepare("UPDATE discovery_attempts SET state='complete' WHERE id='attempt0'").run());
+    unbindRecordedRequests(first.businessId,true);
+    runCommercialDecisions(now+2);
+    expect(stops()).toEqual([{businessId:first.businessId,reason:"Source permission was withdrawn or revised."}]);
+    expect(preferredDiscoverySource(second.businessId,now+2,["public-buying-requests","recorded-requests"])).toBe("recorded-requests");
+    bindRecordedRequests(first.businessId,1,true);
+    runCommercialDecisions(now+3);
+    expect(stops()).toHaveLength(1);
+    unbindRecordedRequests(second.businessId,true);
+    runCommercialDecisions(now+4);
+    bindRecordedRequests(second.businessId,2,true);
+    runCommercialDecisions(now+5);
+    expect(stops()).toHaveLength(2);
+    expect(preferredDiscoverySource(second.businessId,now+5,["public-buying-requests","recorded-requests"])).toBeNull();
+    expect(runCommercialDecisions(now+6)?.experiments).toEqual(initial?.experiments);
+    // A withdrawn original source also stops a newly admitted daily experiment.
+    unbindRecordedRequests(first.businessId,true);
+    runCommercialDecisions(now+86400000);
+    expect(operationStore(false,db=>db.prepare(
+      "SELECT 1 FROM commercial_experiment_stops WHERE businessId=? AND day=?")
+      .get(first.businessId,new Date(now+86400000).toISOString().slice(0,10)))).toBeTruthy();
+  }finally{activeWorker.mockRestore();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},30000);
