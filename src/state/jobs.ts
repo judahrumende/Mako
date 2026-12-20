@@ -6,6 +6,9 @@ import type { InferenceStop } from "../inference/client.js";
 import { assertWorkerLease, type WorkerLease } from "../dispatch-lock.js";
 import { markInboxFailed, markInboxProcessed } from "./inbox-records.js";
 import { interruptSubagents } from "./subagents.js";
+import { businessStackAssignment } from "../skills/business-stack.js";
+import { resolveJobSkillRole } from "../skills/role-skills.js";
+import { fleetDirectory } from "../fleet-paths.js";
 
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "needs_review";
 type Trigger = "operator" | "message" | "followup";
@@ -296,10 +299,16 @@ export class JobStore {
     if (!prompt.trim() || prompt.length > limit) throw new Error(`Job prompt must be 1 to ${limit.toLocaleString("en-US")} characters.`);
     if (!Number.isSafeInteger(dueAt) || dueAt < 0) throw new Error("Invalid job due time.");
     const now = Date.now();
-    this.db.prepare(`
-      INSERT INTO agent_jobs (id, trigger, prompt, due_at, inbox_id, parent_id, transition_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(id, trigger, prompt, dueAt, inboxId ?? null, parentId ?? null, now);
+    this.db.transaction(() => {
+      this.db.prepare(`
+        INSERT INTO agent_jobs (id, trigger, prompt, due_at, inbox_id, parent_id, transition_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(id, trigger, prompt, dueAt, inboxId ?? null, parentId ?? null, now);
+      const identityTable = !!this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='identity'").get();
+      const agent = identityTable ? this.db.prepare("SELECT value FROM identity WHERE key='archipelago_id'").pluck().get() as string | undefined : undefined;
+      const role = agent ? businessStackAssignment(agent) : undefined;
+      if (role) resolveJobSkillRole(this.db, id, fleetDirectory(), role, undefined, prompt);
+    })();
     return id;
   }
 

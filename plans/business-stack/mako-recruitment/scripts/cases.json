@@ -1,0 +1,33 @@
+[
+  {
+    "inputs": {
+      "available_minutes": 240,
+      "interview_minutes": 40,
+      "reset_minutes": 10,
+      "meetings": 6
+    },
+    "expect": {
+      "unscheduled": 2
+    }
+  },
+  {
+    "inputs": {
+      "available_minutes": 0,
+      "interview_minutes": 40,
+      "reset_minutes": 10,
+      "meetings": 6
+    },
+    "expect": {
+      "unscheduled": 6
+    }
+  },
+  {
+    "inputs": {
+      "available_minutes": -1,
+      "interview_minutes": 40,
+      "reset_minutes": 10,
+      "meetings": 6
+    },
+    "reject": true
+  }
+]

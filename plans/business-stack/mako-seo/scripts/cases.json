@@ -1,0 +1,36 @@
+[
+  {
+    "inputs": {
+      "public_targets": 100,
+      "fetched": 90,
+      "fetch_fail": 5,
+      "blocked": 4,
+      "wrong_canonical": 3
+    },
+    "expect": {
+      "passed_observed": 78
+    }
+  },
+  {
+    "inputs": {
+      "public_targets": 100,
+      "fetched": 0,
+      "fetch_fail": 0,
+      "blocked": 0,
+      "wrong_canonical": 0
+    },
+    "expect": {
+      "coverage_pct": 0
+    }
+  },
+  {
+    "inputs": {
+      "public_targets": -1,
+      "fetched": 90,
+      "fetch_fail": 5,
+      "blocked": 4,
+      "wrong_canonical": 3
+    },
+    "reject": true
+  }
+]

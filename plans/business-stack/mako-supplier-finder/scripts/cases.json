@@ -1,0 +1,39 @@
+[
+  {
+    "inputs": {
+      "need": 75,
+      "pack": 12,
+      "minimum_packs": 8,
+      "pack_cents": 1800,
+      "extras_cents": 2500,
+      "terms_known": 1
+    },
+    "expect": {
+      "landed_cents": 16900
+    }
+  },
+  {
+    "inputs": {
+      "need": 75,
+      "pack": 12,
+      "minimum_packs": 8,
+      "pack_cents": 1800,
+      "extras_cents": 2500,
+      "terms_known": 0
+    },
+    "expect": {
+      "landed_cents": null
+    }
+  },
+  {
+    "inputs": {
+      "need": -1,
+      "pack": 12,
+      "minimum_packs": 8,
+      "pack_cents": 1800,
+      "extras_cents": 2500,
+      "terms_known": 1
+    },
+    "reject": true
+  }
+]
