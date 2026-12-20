@@ -105,7 +105,7 @@ export function executeGrowthCommand(payload: unknown) {
             demandStore(sales);
             return sales.prepare("SELECT 1 FROM demand_experiments WHERE id=? AND 'test:' || id=?").get(target.slice(5), target);
           }))) {
-        throw new Error("Choose an existing order, experiment or shared target.");
+        throw new Error("Choose an existing order or experiment, or use the shared target.");
       }
       const sourceId = salesText(input.sourceId, "unique expense or time source ID", 128).toUpperCase();
       if (sourceId.startsWith("PROVIDER:")) {
