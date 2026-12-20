@@ -50,6 +50,7 @@ export function runChiefCycle(now: number, goal?: Goal): Outcome {
         recurring:goal.growthPlan.recurring?.slice(0,20)??null,
         plans:goal.growthPlan.plans.slice(0,20).map(({businessId,trialId,plan})=>({
           businessId,trialId,decision:plan.decision,evidence:plan.evidence,scenarios:plan.scenarios,
+          assumptions:plan.assumptions,
           policyReady:plan.policy.reconciled && plan.policy.obligationsClear &&
             plan.policy.reserveShortfallCents===0 && (plan.policy.growthAvailableCents??0)>0
         }))},

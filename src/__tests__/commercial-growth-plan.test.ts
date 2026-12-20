@@ -25,6 +25,16 @@ describe("commercial growth planning",()=>{
     expect(blocked.authorizesSpending).toBe(false);
     expect(calculateCommercialGrowthPlan(evidence,{...policy,obligationsClear:false}).decision).toBe("decline expansion");
   });
+  it("separates conditional future throughput from current slots and never expands from zero slots",()=>{
+    const short=calculateCommercialGrowthPlan({...evidence,availableSlots:2,capacityWindowMs:7*86400000},policy);
+    expect(short.scenarios[0]).toMatchObject({orders:9,withinWindowOrders:2,beyondWindowOrders:7});
+    const none=calculateCommercialGrowthPlan({...evidence,availableSlots:0,capacityWindowMs:7*86400000},policy);
+    expect(none.scenarios.every(s=>s.orders===0)).toBe(true);
+    expect(none.decision).toBe("decline expansion");
+    const tooLate=calculateCommercialGrowthPlan({...evidence,availableSlots:2,capacityWindowMs:7*86400000,
+      settlementDelayMs:30*86400000},policy);
+    expect(tooLate.decision).toBe("decline expansion");
+  });
   it("accounts for settlement lag and refuses invalid or loss-making evidence",()=>{
     const delayed=calculateCommercialGrowthPlan({...evidence,settlementDelayMs:15*86400000},policy);
     expect(delayed.scenarios[0].orders).toBe(4);
