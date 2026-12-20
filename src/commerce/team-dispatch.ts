@@ -7,7 +7,9 @@ import { managerFinderContext } from "./customer-finder.js";
 // A Manager is a coordination duty, never a new credential or a second allowance.
 // Every member works exclusively on its own approved and funded assignment.
 import { createHash } from "node:crypto";
-import { lstatSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
+import { join } from "node:path";
+import { fleetDirectory } from "../fleet-paths.js";
 import Database from "better-sqlite3";
 import { growthWorkerCommitments } from "../growth-accounting.js";
 import { readFinanceDatabase } from "../manual-finance.js";
@@ -19,7 +21,7 @@ import { approvedModelSpending } from "../inference/approved-model-spending.js";
 import { remainingMonthlyAllowance, readUsage } from "../state/provider-usage.js";
 import { openAiStatus } from "../inference/openai-session.js";
 import { ventureJobActive, ventureTeamAllowed } from "./ventures.js";
-import { commercialEnabled } from "./commercial-mandate.js";
+import { commercialEnabled, operationStore } from "./commercial-mandate.js";
 import { growthWorkerActive } from "./growth-service.js";
 
 const chief = "chief-of-staff";
@@ -52,6 +54,35 @@ function roster(blocked:string[] = []) {
 
 export function teamRoster(): Team[] {
   return roster().map(({members,...team})=>team);
+}
+
+export function businessWorkScope(reference:string):{id:string;key:string;managerId?:string;active:boolean} {
+  if (!existsSync(join(fleetDirectory(),"commercial-operation.db"))) return {id:reference,key:reference,active:true};
+  return operationStore(false,db=>{
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='ventures'").get())
+      return {id:reference,key:reference,active:true};
+    const rows=db.prepare<[string,string],{id:string;key:string;managerId:string;state:string}>(`
+      SELECT id,key,managerId,state FROM ventures WHERE id=? OR (key=? AND state!='retired')`).all(reference,reference);
+    if (rows.length!==1) throw Error("Unknown or ambiguous Business.");
+    const {id,key,managerId,state}=rows[0];
+    return {id,key,managerId,active:state!=="retired"};
+  });
+}
+
+// A claim is a routing decision, never an additional grant of authority.
+export function businessWorkMember(businessId:string, agentId:string, managerOnly=false):boolean {
+  try {
+    const scope=businessWorkScope(businessId);
+    if (!scope.active || !commercialEnabled() || fleetPaused() || !openAiStatus().connected || !ventureTeamAllowed(scope.key)) return false;
+    const team=roster().find(t=>t.businessId===scope.key && (!scope.managerId || t.managerId===scope.managerId));
+    const member=team?.members.find(m=>m.id===agentId);
+    if (!team || !member || (managerOnly && team.managerId!==agentId)) return false;
+    checkAgent(chief);
+    const model=approvedModelSpending(checkAgent(agentId,member)).monetary;
+    if (model?.provider!=="openai" || !model.automatic) return false;
+    return withCommercialJobs(chief,()=>true,true) &&
+      withCommercialJobs(agentId,(_jobs,db)=>remainingMonthlyAllowance(db,model.budget)>=model.budget.maxRequestNanos,true);
+  } catch { return false; }
 }
 
 function checkAgent(id:string, member?:Member) {
