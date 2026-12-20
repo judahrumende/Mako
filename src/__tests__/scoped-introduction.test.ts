@@ -4,6 +4,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {createDashboardServer} from "../dashboard/server.js";
+import {calculateCommercialFeasibility} from "../commerce/commercial-feasibility.js";
+import {evaluateDecision} from "../commerce/commercial-decisions.js";
 import { createConfiguredAgent } from "../local-config.js";
 import { withFinanceDatabase,withFinance } from "../manual-finance.js";
 import { setUnattended } from "../local-config.js";
@@ -36,7 +39,7 @@ vi.mock("../commerce/growth-service.js", async original=>({...await original<typ
 const homes:string[]=[];
 afterEach(()=>{vi.restoreAllMocks();vi.unstubAllGlobals();vi.unstubAllEnvs();for(const h of homes.splice(0))rmSync(h,{recursive:true,force:true});});
 
-async function setup(twoBusinesses=false){
+async function setup(twoBusinesses=false,cohortSize=1){
   const home=mkdtempSync(join(tmpdir(),"mako-intro-"));homes.push(home);vi.stubEnv("ARCHIPELAGO_HOME",home);
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL",undefined);vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN",undefined);
   if(!twoBusinesses)vi.spyOn(commercial,"commercialEnabled").mockReturnValue(true);
@@ -87,10 +90,10 @@ async function setup(twoBusinesses=false){
   }
   const source:DiscoverySource={id:"fixture-requests",kind:"requests",
     inventory:()=>({key:"fixture",permission:"Owner-approved isolated requests",dailyPages:1,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
-    async read({businessId}){return {nextCursor:null,costCents:0,prospects:[{
-      identity:businessId===finder.businessId?"buyer@example.net":"private@example.net",
-      source:"request:"+businessId,observedAt:now-1000,fit:"CSV cleanup",need:"Please clean our CSV",
-      sourceKind:"request",offerId:"csv-cleanup",fitEvidence:"supported",contact:"unknown"}]};}};
+    async read({businessId}){return {nextCursor:null,costCents:0,prospects:Array.from({length:cohortSize},(_,i)=>({
+      identity:businessId===finder.businessId?(cohortSize===1?"buyer@example.net":"buyer"+i+"@example.net"):"private@example.net",
+      source:cohortSize===1?"request:"+businessId:"request:"+businessId+":"+i,observedAt:now-1000,fit:"CSV cleanup",need:"Please clean our CSV",
+      sourceKind:"request" as const,offerId:"csv-cleanup",fitEvidence:"supported",contact:"unknown" as const}))};}};
   await runDiscoverySchedules(now,[source]);
   const buyer=managerQualifications(finder.businessId,finder.managerId,0,Date.now(),"csv-cleanup")[0];
   selectServices(["csv-cleanup"],0,catalogueRevision,true);
@@ -107,7 +110,7 @@ async function setup(twoBusinesses=false){
     db.prepare("INSERT INTO discovery_trial_bindings VALUES(?,1,'csv-cleanup',1,?,1)").run(finder.businessId,now);
   });
   decideCommunication({businessId:finder.businessId,seller:"seller@example.com",offerId:"csv-cleanup",
-    recipients:["buyer@example.net"],channel:"email",classes:["introduction","reply"],maxPerRecipient:10,windowHours:24,maxPerWindow:5,expiresAt:now+86400000},0,true);
+    recipients:Array.from({length:cohortSize},(_,i)=>cohortSize===1?"buyer@example.net":"buyer"+i+"@example.net"),channel:"email",classes:["introduction","reply"],maxPerRecipient:10,windowHours:24,maxPerWindow:cohortSize===1?5:20,expiresAt:now+86400000},0,true);
   decideCommunicationChannel({businessId:finder.businessId,seller:"seller@example.com",offerId:"csv-cleanup",revision:1,
     lawfulBasis:"Owner reviewed Australian requested email",platformBasis:"Provider permits requested email",expiresAt:now+86400000,approved:true});
   const permission={businessId:finder.businessId,buyerId:buyer.buyerId,offerId:"csv-cleanup",recipient:"buyer@example.net",
@@ -470,3 +473,88 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     expect(intro.enabled).toBe(1);
   }finally{await close(ownerServer);await close(buyerServer);vi.unstubAllGlobals();}
 },120000);
+
+it("keeps a small permitted cohort inconclusive and distinguishes explicit buyer rejection",async()=>{
+  const {home,finder}=await setup(false,10);
+  const buyers=managerQualifications(finder.businessId,finder.managerId,0,Date.now(),"csv-cleanup");
+  const server=createDashboardServer();
+  await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));
+  const address=server.address();
+  if(!address || typeof address==="string")throw Error("No local listener.");
+  const origin="http://127.0.0.1:"+address.port;
+  const post=(body:object)=>fetch(origin+"/api/commercial-operation",{method:"POST",
+    headers:{origin,"content-type":"application/json"},body:JSON.stringify(body)});
+  const action=async(body:object)=>{
+    const response=await post(body);
+    const result=await response.json();
+    expect(response.status,JSON.stringify(result)).toBe(200);
+    return result;
+  };
+  const read=async()=>{
+    const params=new URLSearchParams({detail:"1",businessId:finder.businessId,trialId:"1",source:"fixture-requests"});
+    const response=await fetch(origin+"/api/commercial-proof/funnel?"+params);
+    expect(response.status).toBe(200);
+    return (await response.json()).cohort;
+  };
+  const scoreboard=async()=>{
+    const response=await fetch(origin+"/api/portfolio-scoreboard");
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const decide=(cohort:Awaited<ReturnType<typeof read>>)=>evaluateDecision({
+    launch:Date.now()-48*3600000,now:Date.now(),netCents:0,refundCents:0,reversedCents:0,bank:null,
+    unknowns:[],backlog:0,credibleBuys:0,capacityCents:null,days:[],cohorts:[cohort]
+  }).pivots[0];
+  const adapter={send:vi.fn(async(_lease:unknown,spec:{recipient:string})=>({
+    id:"sent-"+spec.recipient,threadId:"thread-"+spec.recipient})),confirm:vi.fn(async()=>null)};
+  const permit=async(i:number)=>action({action:"introduction-permission",confirmed:true,
+    businessId:finder.businessId,buyerId:buyers[i].buyerId,offerId:"csv-cleanup",
+    recipient:buyers[i].evidence.identity,evidence:"Buyer requested a CSV cleanup quote",expiresAt:Date.now()+86400000});
+  const send=()=>withSalesLock(home,lease=>runScopedIntroductions(lease,adapter));
+  try{
+    expect(buyers).toHaveLength(10);
+    const before=await scoreboard();
+    for(let i=0;i<3;i++)await permit(i);
+    await send();
+    const small=await read();
+    expect(small).toMatchObject({evidenceStrength:"inconclusive",conversion:{exposed:3,paid:0},
+      bottleneck:{stage:"engagement"}});
+    expect(decide(small).action).toMatchObject({variable:"observe",conclusive:false,
+      test:expect.stringContaining("inconclusive")});
+    for(let i=3;i<10;i++)await permit(i);
+    await send();
+    expect(adapter.send).toHaveBeenCalledTimes(10);
+    const unanswered=await read();
+    expect(unanswered).toMatchObject({evidenceStrength:"observed",conversion:{exposed:10,paid:0},
+      bottleneck:{stage:"engagement"}});
+    expect(decide(unanswered).action).toMatchObject({variable:"message",conclusive:true});
+    for(let i=0;i<10;i++)recordScopedInbound("seller@example.com",{
+      id:"decline-"+i,threadId:"thread-"+buyers[i].evidence.identity,from:buyers[i].evidence.identity,
+      subject:"Re: [North] CSV cleanup",text:"Not interested. Please stop emailing.",receivedAt:Date.now()
+    });
+    const rejected=await read();
+    expect(rejected).toMatchObject({evidenceStrength:"observed",conversion:{exposed:10,paid:0},
+      bottleneck:{stage:"quotes"}});
+    expect(rejected.stages.find((s:{name:string})=>s.name==="engagement")?.count).toBe(10);
+    expect(decide(rejected).action).toMatchObject({variable:"offer",conclusive:true});
+    const withdrawn=managerQualifications(finder.businessId,finder.managerId,0,Date.now(),"csv-cleanup");
+    expect(withdrawn.every(b=>b.evidence.contact==="denied")).toBe(true);
+    const retry=await post({action:"introduction-permission",confirmed:true,businessId:finder.businessId,
+      buyerId:buyers[0].buyerId,offerId:"csv-cleanup",recipient:buyers[0].evidence.identity,
+      evidence:"Old request",expiresAt:Date.now()+86400000});
+    expect(retry.status).toBe(409);
+    await send();
+    expect(adapter.send).toHaveBeenCalledTimes(10);
+    const after=await scoreboard();
+    expect(after.customer).toEqual(before.customer);
+    const now=Date.now(),e=<T>(value:T)=>({value,source:"Isolated capacity rehearsal",observedAt:now});
+    const scenario=calculateCommercialFeasibility({now,deadline:now+86400000,targetCents:1000000,
+      settledCents:0,priceUsdCents:e(250000),reachableBuyers:e(20),conversion:e({exposed:10,paid:2}),
+      deliverySlots:e(3),settlementDelayMs:e(3600000)});
+    expect(scenario).toMatchObject({ceilingCents:750000,shortfallCents:250000,limitingFactor:"delivery"});
+    expect((await scoreboard()).customer).toEqual(before.customer);
+  }finally{
+    server.closeAllConnections();
+    await new Promise<void>(r=>server.close(()=>r()));
+  }
+});
