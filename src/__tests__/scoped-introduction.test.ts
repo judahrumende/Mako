@@ -32,6 +32,7 @@ import { revokeCommunicationChannel } from "../commerce/communication-channel.js
 import { pauseFleet } from "../state/fleet-state.js";
 import { claimBuyerContact, suppressBuyerContact } from "../commerce/portfolio-buyers.js";
 import { recordScopedInbound, runScopedInbound } from "../commerce/scoped-inbound.js";
+import { confirmFixtureReadiness } from "./fixtures/commercial-readiness-fixture.js";
 
 vi.mock("../dashboard/dashboard-runtime.js",()=>({startDashboardRuntime:()=>{}}));
 vi.mock("../commerce/growth-service.js", async original=>({...await original<typeof import("../commerce/growth-service.js")>(),growthWorkerActive:()=>true}));
@@ -83,9 +84,27 @@ async function setup(twoBusinesses=false,cohortSize=1){
     setUnattended(chief,{monthlyLimitNanos:100000000,maxRequestNanos:2000000});
     privateWrite("openai-connection.json",JSON.stringify({key:"fixture",checkedAt:Date.now()}));
     withFinance(f=>f.saveBudget({seedCents:4000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200}));
-    const {decideOperation}=await import("../commerce/commercial-mandate.js");
-    decideOperation(true,0,true,Date.now()-60000);
-    (await import("../commerce/commercial-launch-clock.js")).startCommercialClockIfReady(Date.now()-60000);
+  }
+  selectServices(["csv-cleanup"],0,catalogueRevision,true);
+  withSales(db=>{
+    demandStore(db);copySchema(db);
+    db.prepare(`INSERT INTO demand_experiments(id,hypothesis,market,channel,startedAt,timeLimitMinutes,automatic,serviceId)
+      VALUES(1,'trial','Australia','inbound',?,360,1,'csv-cleanup')`).run(now);
+    if(twoBusinesses){
+      const parent=demandStore(db).start({serviceOnly:true,hypothesis:"Fixture parent",market:"AU",channel:"inbound",
+        timeLimitMinutes:360,businessCeilingMills:100,offerVersion:"standard",lossLimitCents:0,usdRateCents:null,fxEvidence:null})!;
+      db.prepare("UPDATE demand_experiments SET startedAt=? WHERE id=?").run(now-120000,parent.id);
+      db.prepare("UPDATE demand_experiments SET parentId=? WHERE id=1").run(parent.id);
+    }
+    db.prepare(`INSERT INTO business_copies(id,template,brand,identity,snapshot,experimentId)
+      VALUES('copy','csv-cleanup','North','north','{}',1)`).run();
+  });
+  configureBusinessInbox("copy","seller@example.com",true);
+  if(twoBusinesses){
+    const launch=Date.now()-60000;
+    commercial.decideOperation(true,0,true,launch);
+    confirmFixtureReadiness(launch);
+    (await import("../commerce/commercial-launch-clock.js")).startCommercialClockIfReady(launch);
   }
   const recipients=Array.from({length:cohortSize},(_,i)=>cohortSize===1?"buyer@example.net":"buyer"+i+"@example.net");
   const source:DiscoverySource={id:"fixture-requests",kind:"requests",
@@ -96,15 +115,6 @@ async function setup(twoBusinesses=false,cohortSize=1){
       sourceKind:"request" as const,offerId:"csv-cleanup",fitEvidence:"supported",contact:"unknown" as const}))};}};
   await runDiscoverySchedules(now,[source]);
   const buyer=managerQualifications(finder.businessId,finder.managerId,0,Date.now(),"csv-cleanup")[0];
-  selectServices(["csv-cleanup"],0,catalogueRevision,true);
-  withSales(db=>{
-    demandStore(db);copySchema(db);
-    db.prepare(`INSERT INTO demand_experiments(id,hypothesis,market,channel,startedAt,timeLimitMinutes,automatic,serviceId)
-      VALUES(1,'trial','Australia','inbound',?,360,1,'csv-cleanup')`).run(now);
-    db.prepare(`INSERT INTO business_copies(id,template,brand,identity,snapshot,experimentId)
-      VALUES('copy','csv-cleanup','North','north','{}',1)`).run();
-  });
-  configureBusinessInbox("copy","seller@example.com",true);
   operationStore(true,db=>{
     db.exec(`CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,serviceId TEXT,enabled INTEGER,approvedAt INTEGER,revision INTEGER)`);
     db.prepare("INSERT INTO discovery_trial_bindings VALUES(?,1,'csv-cleanup',1,?,1)").run(finder.businessId,now);
@@ -345,10 +355,7 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
       {key:"demand:1",name:"North trial",brief:"CSV",startedAt:now-1000,exposure:0,netCents:null,pending:true,completed:false,priority:1,evidence:"Evidence"}
     ],now);
     withSales(db=>{
-      const parent=demandStore(db).start({serviceOnly:true,hypothesis:"Fixture parent",market:"AU",channel:"inbound",
-        timeLimitMinutes:360,businessCeilingMills:100,offerVersion:"standard",lossLimitCents:0,usdRateCents:null,fxEvidence:null})!;
-      db.prepare("UPDATE demand_experiments SET startedAt=? WHERE id=?").run(Date.now()-10000,parent.id);
-      db.prepare("UPDATE demand_experiments SET parentId=?,startedAt=? WHERE id=1").run(parent.id,Date.now()-5000);
+      db.prepare("UPDATE demand_experiments SET startedAt=? WHERE id=1").run(Date.now()-5000);
     });
     (await import("../commerce/commercial-launch-clock.js")).startCommercialClockIfReady(Date.now()-60000);
     const capacity={serviceId:"csv-cleanup",minutes:30,hourlyCents:6000,otherCents:100,availableMinutes:600,
@@ -481,10 +488,7 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
 it("keeps a small permitted cohort inconclusive and distinguishes explicit buyer rejection",async()=>{
   const {home,finder}=await setup(true,10);
   withSales(db=>{
-    const parent=demandStore(db).start({serviceOnly:true,hypothesis:"Fixture parent",market:"AU",channel:"inbound",
-      timeLimitMinutes:360,businessCeilingMills:100,offerVersion:"standard",lossLimitCents:0,usdRateCents:null,fxEvidence:null})!;
-    db.prepare("UPDATE demand_experiments SET startedAt=? WHERE id=?").run(Date.now()-10000,parent.id);
-    db.prepare("UPDATE demand_experiments SET parentId=?,startedAt=? WHERE id=1").run(parent.id,Date.now()-5000);
+    db.prepare("UPDATE demand_experiments SET startedAt=? WHERE id=1").run(Date.now()-5000);
   });
   (await import("../commerce/commercial-launch-clock.js")).startCommercialClockIfReady(Date.now()-60000);
   const buyers=managerQualifications(finder.businessId,finder.managerId,0,Date.now(),"csv-cleanup");
