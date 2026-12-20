@@ -68,9 +68,11 @@ export async function connectBusinessTools(fixture: BusinessSalesFixture) {
     await page.getByRole("button", { name: "Create inbox for US$2" }).click();
     await expect.poll(async () => (await state()).business.mailboxPending).toBe(true);
     const beforeRecovery = (await state()).business;
+    // The remaining finance scenarios require a reported charge for every read.
+    fixture.replacementCharge = "0";
     expect((await post({ action: "recover-business-inbox" })).status).toBe(200);
     expect((await state()).business).toMatchObject({ email: fixture.email, expiresAt: fixture.inboxExpiry, mailboxActive: true, pending: null,
-      unreportedReadCalls: beforeRecovery.unreportedReadCalls + 1, reservedMills: beforeRecovery.reservedMills });
+      unreportedReadCalls: beforeRecovery.unreportedReadCalls, reservedMills: beforeRecovery.reservedMills });
     expect(fixture.inboxes).toBe(1);
     expect((await post({ action: "provision-business-inbox", approved: true })).status).toBe(400);
 

@@ -74,7 +74,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
   try{
     await api("/api/openai",{key:"fixture"});
     await api("/api/agents",{id:"chief-of-staff",name:"Chief",instructions:"Review sales",provider:"openai"});
-    await api("/api/payments",{action:"budget",seedCents:1000000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200});
+    await api("/api/payments",{action:"budget",seedCents:1000000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200,confirmed:true});
     await sales({action:"connect-business",key:fixture.key});
     await sales({action:"configure-business",market:"Australia",allowance:"5.00",enabled:true,approved:true});
     await sales({action:"provision-business-inbox",approved:true});

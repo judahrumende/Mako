@@ -23,9 +23,10 @@ export async function exerciseCommercialFinance(fixture: BusinessSalesFixture, c
     expect((await growth({ action: "accept", id: second.id, customerId: "different-organization",
       evidence: "Fixture proof", deliveryCostCents: 1000, approved: true })).status).toBe(400);
     expect((await growth({ action: "accept", id: second.id, customerId: "fixture-distributor",
-      evidence: "Fixture proof", deliveryCostCents: 1000, approved: true })).status).toBe(200);
+      evidence: "Fixture proof", deliveryCostCents: 1000, legacyGstCents: 0,
+      taxEvidence: "Fixture seller is not GST registered", approved: true })).status).toBe(200);
     expect((await growth({ action: "reconcile", evidence: "Fixture charges and bank statement", cashExpensesCents: 2000,
-      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, approved: true })).status).toBe(200);
+      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(200);
     expect(await (await growth()).json()).toMatchObject({ stage: 2, customers: 1, acceptedCents: 54800,
       contributionCents: 49800, productPreorderReady: false, softwareReady: false, reconciled: true });
     expect((await state()).experiments[0].paidCustomers).toBe(1);
@@ -47,7 +48,7 @@ export async function exerciseCommercialFinance(fixture: BusinessSalesFixture, c
     expect(await (await growth()).json()).toMatchObject({ customerCorrections: 0, dueFollowUps: 1 });
     expect((await (await growth()).json()).reconciled).toBe(false);
     expect((await growth({ action: "reconcile", evidence: "Fixture charges including corrected delivery", cashExpensesCents: 2000,
-      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, approved: true })).status).toBe(200);
+      laborCents: 3000, holdsCents: 5000, otherCommitmentsCents: 0, usdRateCents: 160, approved: true })).status).toBe(200);
     const expense = { action: "allocate-cost", sourceId: "fixture-bank-charge", target: invoice.invoiceId,
       category: "cash", amountCents: 1000, evidence: "Verified direct cost", approved: true };
     const allocated = await growth(expense);
