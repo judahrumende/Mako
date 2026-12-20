@@ -8,6 +8,7 @@ import { createConfiguredAgent } from "../local-config.js";
 import { withFinanceDatabase } from "../manual-finance.js";
 import { pauseFleet } from "../state/fleet-state.js";
 import { withCommercialJobs } from "../commerce/team-dispatch.js";
+import { operationStore } from "../commerce/commercial-store.js";
 import { work } from "../agent/worker.js";
 import * as localLoop from "../agent/local-loop.js";
 import { offerBusinessWork, dispatchBusinessWork, businessWorkClaims, startBusinessWork, completeBusinessWork, beginBusinessEffect, confirmBusinessEffect, renewBusinessWork, reconcileBusinessWork, handoverBusinessSubject, businessWorkAllowed, withdrawBusinessWork } from "../commerce/work-claims.js";
@@ -197,5 +198,23 @@ it("separates identical subjects by Business and records protected handover",asy
     expect(dispatchBusinessWork(business,"mira",1002)).toBeUndefined();
     expect(dispatchBusinessWork(business,"lee",1002)?.claimant).toBe("lee");
     expect(businessWorkClaims(other.businessId)).toHaveLength(1);
+  } finally { close(); }
+});
+
+it("uses the durable Business identity when a Team has a legacy key",async()=>{
+  const close=await fleet();
+  try {
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE ventures(id TEXT PRIMARY KEY,key TEXT,managerId TEXT,state TEXT)");
+      db.prepare("INSERT INTO ventures VALUES(?,?,?,'active')").run("business-1",business,"mira");
+    });
+    const a=offerBusinessWork("mira",{...unit("one"),businessId:"business-1"});
+    const b=offerBusinessWork("mira",unit("one"));
+    expect(a.key).toBe(b.key);
+    expect(b.businessId).toBe("business-1");
+    expect(dispatchBusinessWork(business,"lee",1000)?.businessId).toBe("business-1");
+    expect(businessWorkClaims("business-1")).toEqual(businessWorkClaims(business));
+    operationStore(true,db=>db.prepare("UPDATE ventures SET state='retired' WHERE id='business-1'").run());
+    expect(dispatchBusinessWork("business-1","mira",1001)).toBeUndefined();
   } finally { close(); }
 });

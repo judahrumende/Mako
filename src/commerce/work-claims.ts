@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { operationStore } from "./commercial-store.js";
-import { businessWorkMember, teamRoster, withCommercialJobs } from "./team-dispatch.js";
+import { businessWorkMember, businessWorkScope, teamRoster, withCommercialJobs } from "./team-dispatch.js";
 
 type Subject = { kind:string; id:string };
 type WorkState = "ready" | "assigned" | "started" | "blocked" | "completed" | "withdrawn";
@@ -97,7 +97,8 @@ function current(db:Database.Database,claim:WorkClaim,now:number,states:WorkStat
 
 // Only a current Manager can publish work or change its accepted source.
 export function offerBusinessWork(managerId:string,offer:WorkOffer) {
-  const {businessId,subject,action,revision,prompt,dueAt}=offer;
+  const {subject,action,revision,prompt,dueAt}=offer;
+  const businessId=businessWorkScope(offer.businessId).id;
   [businessId,subject.kind,subject.id,action,revision,...offer.eligible].forEach(valid);
   if (!prompt.trim() || prompt.length>4000) throw Error("Invalid work prompt.");
   time(dueAt);
@@ -145,6 +146,7 @@ export function offerBusinessWork(managerId:string,offer:WorkOffer) {
 // available to its original Agent for idempotent enqueue.
 export function dispatchBusinessWork(businessId:string,agentId:string,now:number):WorkClaim|undefined {
   time(now);
+  try { businessId=businessWorkScope(businessId).id; } catch { return; }
   if (!businessWorkMember(businessId,agentId)) return;
   return withCommercialJobs(agentId,jobs=>{
     if (jobs.running() || jobs.next(false)) return;
@@ -185,6 +187,7 @@ export function dispatchAvailableBusinessWork(now:number) {
   return dispatched;
 }
 export function businessWorkClaims(businessId:string):BusinessWork[] {
+  businessId=businessWorkScope(businessId).id;
   return read(db=>!exists(db)?[]:db.prepare<[string],Row>("SELECT * FROM business_work WHERE businessId=? ORDER BY rowid")
     .all(businessId).map(decode));
 }
@@ -292,6 +295,7 @@ export function reconcileBusinessWork(managerId:string,claim:BusinessWork,decisi
 
 export function handoverBusinessSubject(businessId:string,managerId:string,subject:Subject,
   from:string,to:string,evidence:string,now:number) {
+  businessId=businessWorkScope(businessId).id;
   time(now); valid(evidence); manager(businessId,managerId);
   if (from===to || !businessWorkMember(businessId,to)) throw Error("Invalid successor.");
   write(db=>{
@@ -326,6 +330,7 @@ export function withdrawBusinessWork(managerId:string,work:BusinessWork,evidence
 }
 
 export function businessWorkHistory(businessId:string) {
+  businessId=businessWorkScope(businessId).id;
   return read(db=>!exists(db)?[]:db.prepare<[string],{workKey:string;generation:number;at:number;event:string;evidence:string}>(`
     SELECT e.workKey,e.generation,e.at,e.event,e.evidence FROM business_work_events e
     JOIN business_work w ON w.key=e.workKey WHERE w.businessId=? ORDER BY e.sequence`).all(businessId));

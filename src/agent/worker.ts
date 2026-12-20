@@ -149,7 +149,6 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         }
         try { assertBusinessStackPins(stackAssignment); } catch {
           throw new InferenceStop("auth", "The approved Business Stack revision was revoked.");
-
         }
         if (commercial && !commercialJobAllowed(id, job.id)) throw new InferenceStop("limit", "Commercial authority is inactive or has changed.");
         if (Date.now() >= deadline) throw new InferenceStop("limit", "Job chain active time limit reached.");
