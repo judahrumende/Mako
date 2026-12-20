@@ -16,8 +16,8 @@ function init(db:Database.Database){
     PRIMARY KEY(business,requester,role));
     CREATE TABLE IF NOT EXISTS workload_assessments(
     seq INTEGER PRIMARY KEY,business TEXT NOT NULL,requester TEXT NOT NULL,role TEXT NOT NULL,
-    revision TEXT NOT NULL,reason TEXT NOT NULL,body TEXT NOT NULL,
-    UNIQUE(business,requester,role,revision));`);
+    revision TEXT NOT NULL,reason TEXT NOT NULL,body TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS workload_assessment_scope ON workload_assessments(business,requester,role,seq);`);
 }
 function jobs(id:string){
   const file=stateFile(agentDirectory(id));
@@ -122,7 +122,7 @@ export function createWorkloadEvidence(resolveTeams:()=>Team[]=teamRoster){
             JSON.stringify(old.independent)!==JSON.stringify(result.independent)?"Independent queue changed.":
             JSON.stringify(old.windows)!==JSON.stringify(result.windows)?"Deadlines, durations or available capacity changed.":
             "Capacity or historical observations changed.";
-          db.prepare(`INSERT OR IGNORE INTO workload_assessments(business,requester,role,revision,reason,body)
+          db.prepare(`INSERT INTO workload_assessments(business,requester,role,revision,reason,body)
             VALUES(?,?,?,?,?,?)`).run(scope.businessId,scope.requesterId,scope.role,result.revision,reason,JSON.stringify(result));
           return reason;
         }).immediate();
