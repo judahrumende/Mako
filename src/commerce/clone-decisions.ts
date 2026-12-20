@@ -146,6 +146,7 @@ export function createCloneDecisions(requests:Requests=cloneRequests,authority:A
       const history=requests.listForManager(team.managerId,team.businessId);
       const reconsidered=new Set(history.map(r=>r.reconsideredFrom).filter(Boolean));
       for(const prior of history){
+        if(prior.state!=="declined" || reconsidered.has(prior.id))continue;
         const decision=prior.decision, review=decision?.review, requirement=review?.requirement;
         // Older automatic reviews recorded the structured review and its
         // funding requirement before the code was added. Manual declines
@@ -153,21 +154,21 @@ export function createCloneDecisions(requests:Requests=cloneRequests,authority:A
         const legacyFunding=!!review && !requirement?.code && !!prior.roleFingerprint &&
           review.roleFingerprint===prior.roleFingerprint &&
           requirement?.reason.split(/(?<=\.) /).includes(reconcileFunding);
-        if(prior.state!=="declined" || reconsidered.has(prior.id) ||
-          decision?.approverId!==prior.managerId || decision.revision!==prior.revision ||
+        if(decision?.approverId!==prior.managerId || decision.revision!==prior.revision ||
           decision.sourceRole!==prior.role || requirement?.owner!=="Owner" ||
           (requirement.code!=="funding-reconciliation" && !legacyFunding))continue;
         try{
-          requests.submit(prior.requesterId,{businessId:team.businessId,requesterId:prior.requesterId,role:prior.role},now,
+          const submitted=requests.submit(prior.requesterId,{businessId:team.businessId,requesterId:prior.requesterId,role:prior.role},now,
             (r,db,current)=>{
               if(r.id!==prior.id)return false;
               const live=authority({...r,evidence:current},db,now);
               return !live.missing.length && !live.privateAccess.length && !live.pendingCovers &&
                 live.slots>=1 && live.maximumCostNanos>0 && live.availableCostNanos>=live.maximumCostNanos;
             });
+          if(submitted && !history.some(r=>r.id===submitted.id))history.push(submitted);
         }catch{/* Unavailable authority cannot authorize reconsideration. */}
       }
-      for(const request of requests.listForManager(team.managerId,team.businessId)){
+      for(const request of history){
         if(request.state==="approved" && (request.decision?.expiresAt??Infinity)<=now){
           try{requests.releaseApproval(team.managerId,team.businessId,request.id,now);}catch{}
         }else if(request.state==="requested"){
