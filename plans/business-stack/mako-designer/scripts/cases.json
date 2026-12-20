@@ -1,0 +1,42 @@
+[
+  {
+    "inputs": {
+      "widths": 3,
+      "themes": 2,
+      "states": 4,
+      "motions": 2,
+      "excluded": 4,
+      "tested": 40,
+      "failing": 2
+    },
+    "expect": {
+      "needs_attention": 6
+    }
+  },
+  {
+    "inputs": {
+      "widths": 3,
+      "themes": 2,
+      "states": 4,
+      "motions": 2,
+      "excluded": 4,
+      "tested": 44,
+      "failing": 0
+    },
+    "expect": {
+      "needs_attention": 0
+    }
+  },
+  {
+    "inputs": {
+      "widths": -1,
+      "themes": 2,
+      "states": 4,
+      "motions": 2,
+      "excluded": 4,
+      "tested": 40,
+      "failing": 2
+    },
+    "reject": true
+  }
+]

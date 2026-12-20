@@ -1,0 +1,36 @@
+[
+  {
+    "inputs": {
+      "promised": 5,
+      "verified": 4,
+      "transmitted": 3,
+      "accepted": 2,
+      "release_current": 1
+    },
+    "expect": {
+      "eligible_for_release_review": 1
+    }
+  },
+  {
+    "inputs": {
+      "promised": 5,
+      "verified": 4,
+      "transmitted": 3,
+      "accepted": 2,
+      "release_current": 0
+    },
+    "expect": {
+      "eligible_for_release_review": 0
+    }
+  },
+  {
+    "inputs": {
+      "promised": -1,
+      "verified": 4,
+      "transmitted": 3,
+      "accepted": 2,
+      "release_current": 1
+    },
+    "reject": true
+  }
+]

@@ -1,0 +1,36 @@
+[
+  {
+    "inputs": {
+      "a_cases": 20,
+      "a_net_cents": 10000,
+      "b_cases": 25,
+      "b_net_cents": 15000,
+      "minimum_cases": 20
+    },
+    "expect": {
+      "observed_delta_cents": 100
+    }
+  },
+  {
+    "inputs": {
+      "a_cases": 5,
+      "a_net_cents": 10000,
+      "b_cases": 25,
+      "b_net_cents": 15000,
+      "minimum_cases": 20
+    },
+    "expect": {
+      "observed_delta_cents": null
+    }
+  },
+  {
+    "inputs": {
+      "a_cases": -1,
+      "a_net_cents": 10000,
+      "b_cases": 25,
+      "b_net_cents": 15000,
+      "minimum_cases": 20
+    },
+    "reject": true
+  }
+]

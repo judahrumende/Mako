@@ -1,0 +1,39 @@
+[
+  {
+    "inputs": {
+      "claims": 12,
+      "sourced": 10,
+      "expired": 2,
+      "assets": 4,
+      "previewed": 3,
+      "rights_missing": 1
+    },
+    "expect": {
+      "claims_to_fix": 4
+    }
+  },
+  {
+    "inputs": {
+      "claims": 12,
+      "sourced": 12,
+      "expired": 0,
+      "assets": 4,
+      "previewed": 4,
+      "rights_missing": 0
+    },
+    "expect": {
+      "review_ready": true
+    }
+  },
+  {
+    "inputs": {
+      "claims": -1,
+      "sourced": 10,
+      "expired": 2,
+      "assets": 4,
+      "previewed": 3,
+      "rights_missing": 1
+    },
+    "reject": true
+  }
+]

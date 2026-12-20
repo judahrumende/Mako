@@ -18,6 +18,7 @@ import { LearnedSkills } from "./learned-skills.js";
 import { openWorkspace } from "./workspace.js";
 import { activeSharedLearning, recordSharedOutcome, sharedLearningCommand } from "../skills/shared-learning.js";
 import { resolveJobSkillRole, roleForAgent, markJobSkillViewed } from "../skills/role-skills.js";
+import { assertBusinessStackPins, businessStackAssignment } from "../skills/business-stack.js";
 import { activeRoleLearning, recordCatalogLearning, roleLearningList, roleLearningReview, roleLearningTargets, unsafeLearnedDraft } from "../skills/role-learning.js";
 import { catalogInputs, catalogReport, catalogReportFile } from "../skills/catalog-report.js";
 import { reportJobPaymentActive } from "../order-operations.js";
@@ -132,7 +133,11 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       timer = setTimeout(stop, Math.max(0, deadline - Date.now()));
       db.setAgentState("running");
       let delegatedTask: string | undefined;
+      let stackAssignment: ReturnType<typeof businessStackAssignment>;
       const active = () => {
+        try { assertBusinessStackPins(stackAssignment); } catch {
+          throw new InferenceStop("auth", "The approved Business Stack revision was revoked.");
+        }
         if (commercial && !commercialJobAllowed(id, job.id)) throw new InferenceStop("limit", "Commercial authority is inactive or has changed.");
         if (Date.now() >= deadline) throw new InferenceStop("limit", "Job chain active time limit reached.");
         if (!reportJobPaymentActive(id, job.id)) throw new InferenceStop("limit", "The report payment is reversed or needs settlement review.");
@@ -158,7 +163,13 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const schedule = jobs.scheduleFor(job.id);
         const workspace = path.join(directory, "workspace");
         const fleet = fleetDirectory();
-        const baseAssignment = roleForAgent(fleet, id);
+        let baseAssignment: ReturnType<typeof roleForAgent>;
+        try {
+          stackAssignment = businessStackAssignment(id);
+          baseAssignment = stackAssignment ?? roleForAgent(fleet, id);
+        } catch {
+          throw new InferenceStop("auth", "The Business Stack assignment requires review.");
+        }
         const learned = activeSharedLearning(baseAssignment) ?? activeRoleLearning(db.raw, baseAssignment);
         const assignment = learned && baseAssignment
           ? { ...baseAssignment, skills: [...baseAssignment.skills, learned.item] } : baseAssignment;

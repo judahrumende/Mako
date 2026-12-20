@@ -1,0 +1,39 @@
+[
+  {
+    "inputs": {
+      "ordered": 20,
+      "accepted": 10,
+      "billed": 20,
+      "approved_cents": 20000,
+      "invoice_cents": 20000,
+      "terms_match": 1
+    },
+    "expect": {
+      "unmatched_units": 10
+    }
+  },
+  {
+    "inputs": {
+      "ordered": 20,
+      "accepted": 20,
+      "billed": 20,
+      "approved_cents": 20000,
+      "invoice_cents": 20000,
+      "terms_match": 1
+    },
+    "expect": {
+      "hold": false
+    }
+  },
+  {
+    "inputs": {
+      "ordered": -1,
+      "accepted": 10,
+      "billed": 20,
+      "approved_cents": 20000,
+      "invoice_cents": 20000,
+      "terms_match": 1
+    },
+    "reject": true
+  }
+]

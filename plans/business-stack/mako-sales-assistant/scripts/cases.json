@@ -1,0 +1,33 @@
+[
+  {
+    "inputs": {
+      "eligible": 24,
+      "quoted": 16,
+      "accepted": 8,
+      "settled": 6
+    },
+    "expect": {
+      "acceptance_pct": 50
+    }
+  },
+  {
+    "inputs": {
+      "eligible": 24,
+      "quoted": 16,
+      "accepted": 8,
+      "settled": 0
+    },
+    "expect": {
+      "settled_per_eligible_pct": 0
+    }
+  },
+  {
+    "inputs": {
+      "eligible": -1,
+      "quoted": 16,
+      "accepted": 8,
+      "settled": 6
+    },
+    "reject": true
+  }
+]

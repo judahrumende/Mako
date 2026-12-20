@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type Database from "better-sqlite3";
 import { openWorkspace } from "../agent/workspace.js";
+import { assertBusinessStackPins, businessStackContent } from "./business-stack.js";
 
 interface ApprovedSkill {
   name: string;
@@ -116,6 +117,7 @@ function words(value: string): string[] {
 
 function applicable(item: ApprovedSkill, prompt: string): boolean {
   if (item.status && item.status !== "active") return false;
+  if (item.origin?.startsWith("business-stack:")) return true;
   if (item.appliesTo?.length) return item.appliesTo.some(term => prompt.toLowerCase().includes(term));
   const terms = new Set(words(prompt));
   return words(item.name + " " + item.description).some(term => terms.has(term));
@@ -134,6 +136,7 @@ export function resolveJobSkillRole(db: Database.Database, jobId: string, fleet:
   const existing = db.prepare<[string], { snapshot: string }>("SELECT snapshot FROM job_skill_snapshots WHERE job_id=?").get(jobId);
   if (existing) {
     const saved = JSON.parse(existing.snapshot) as JobSkillSnapshot;
+    assertBusinessStackPins(saved.role);
     if (saved.inputHash !== inputHash || saved.role?.business !== assignment?.business ||
         saved.role?.role !== assignment?.role || saved.role?.agent !== assignment?.agent) {
       throw new Error("The job's role or catalog inputs changed.");
@@ -151,12 +154,14 @@ export function resolveJobSkillRole(db: Database.Database, jobId: string, fleet:
     }
   }
   const selected = assignment?.skills.filter(item => applicable(item, prompt)) ?? [];
+  assertBusinessStackPins(assignment);
   const contents: JobSkillSnapshot["contents"] = {};
   for (const item of selected) {
     const files: Record<string, string> = {};
     for (const [file, hash] of Object.entries(item.files)) {
-      const body = file === "SKILL.md" && virtual?.[item.name] !== undefined
-        ? virtual[item.name]! : openWorkspace(fleet).read(`skills/${item.name}/${item.files["SKILL.md"]}/${file}`);
+      const bundled = businessStackContent(item.origin, file);
+      const body = bundled ?? (file === "SKILL.md" && virtual?.[item.name] !== undefined
+        ? virtual[item.name]! : openWorkspace(fleet).read(`skills/${item.name}/${item.files["SKILL.md"]}/${file}`));
       if (Buffer.byteLength(body) > 12_000 || sha256(body) !== hash) throw new Error("Skill file failed verification.");
       files[file] = body;
     }
@@ -192,6 +197,9 @@ export function markJobSkillViewed(db: Database.Database, jobId: string, name: s
 
 export function roleSkills(fleet: string, role: Role, availableTools: ReadonlySet<string>, previouslyLoaded: readonly string[],
   snapshot?: JobSkillSnapshot, onViewed?: (name: string) => void) {
+  assertBusinessStackPins(role);
+  if (role.skills.some(item => item.origin?.startsWith("business-stack:") &&
+      item.requiredTools.some(tool => !availableTools.has(tool)))) throw Error("A required Business Stack tool is unavailable.");
   const allowed = role.skills.filter(item => item.requiredTools.every(tool => availableTools.has(tool)));
   const loaded = new Set(previouslyLoaded);
   return {
@@ -204,7 +212,7 @@ export function roleSkills(fleet: string, role: Role, availableTools: ReadonlySe
       }
       if (!loaded.has(name) && (file !== "SKILL.md" || loaded.size >= 3)) throw new Error("Load the skill body before its references.");
       const body = snapshot ? snapshot.contents[item.name]?.[file] :
-        openWorkspace(fleet).read(`skills/${item.name}/${item.files["SKILL.md"]}/${file}`);
+        businessStackContent(item.origin, file) ?? openWorkspace(fleet).read(`skills/${item.name}/${item.files["SKILL.md"]}/${file}`);
       if (body === undefined) throw new Error("Pinned skill file missing.");
       if (Buffer.byteLength(body) > 12_000 || sha256(body) !== item.files[file]) throw new Error("Skill file failed verification.");
       if (file === "SKILL.md") onViewed?.(name);
