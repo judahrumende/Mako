@@ -3,14 +3,19 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {expect,it,vi} from "vitest";
 import {createConfiguredAgent} from "../local-config.js";
+import {pauseFleet} from "../state/fleet-state.js";
 import {growthAccounting} from "../growth-accounting.js";
 import {growthCostFingerprint} from "../growth-cost-sources.js";
 import {withFinanceDatabase} from "../manual-finance.js";
 import {reconcileVentures,venturePage} from "../commerce/ventures.js";
+import {recordAuthorizedStaffingEvidence} from "../commerce/authorized-staffing-evidence.js";
 import {reconcileBaselineTeams,baselineRoster} from "../commerce/baseline-roster.js";
 import {provisionManagedAgent,managedAgentId,managedAgent} from "../commerce/managed-agent.js";
+import {cloneRequests,cloneWorkload} from "../commerce/clone-requests.js";
+import {cloneDecisions} from "../commerce/clone-decisions.js";
+import {provisionApprovedClone,reconcileCloneProvisioning} from "../commerce/clone-provisioning.js";
 import {businessWorkMember,withCommercialJobs} from "../commerce/team-dispatch.js";
-import {offerBusinessWork,dispatchBusinessWork} from "../commerce/work-claims.js";
+import {offerBusinessWork,dispatchBusinessWork,businessWorkClaims,withdrawBusinessWork,startBusinessWork,beginBusinessEffect} from "../commerce/work-claims.js";
 import {managedCapacityAllowsAdmission,beginManagedDrain,readManagedDrain,proposeManagedRetirement,decideManagedRetirement,executeManagedRetirement,reconcileManagedDrains,proposeManagedHandover,acknowledgeManagedHandover} from "../commerce/managed-retirement.js";
 
 vi.mock("../commerce/commercial-mandate.js",async orig=>({...await orig<typeof import("../commerce/commercial-mandate.js")>(),commercialEnabled:()=>true}));
@@ -53,6 +58,8 @@ async function fleet(now:number){
     managerGeneration:1,role:"inventory-manager",revision:"business-stack-1",maximumCostNanos:10000000,
     reviewCondition:"Review demand",origin:{kind:"hire",id:"hire",revision:"r1"}},now,()=>true);
   expect(peer).toMatchObject({state:"active",reason:null});
+  recordAuthorizedStaffingEvidence(business,"retail",0,{offer:{revision:"offer-1",description:"Stocked goods",
+    fulfilment:"stock"},channels:[],commitments:[],access:[],needs:[]},now);
   return {business,peer:peer.id,close:()=>{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}};
 }
 
@@ -106,7 +113,7 @@ it("transfers a ready customer case only after successor acknowledgement",async(
   try{
     const successor=await provisionManagedAgent({id:managedAgentId("successor"),businessId:business,managerId:"retail",
       managerGeneration:1,role:"inventory-manager",revision:"business-stack-1",maximumCostNanos:10000000,
-      reviewCondition:"Review demand",origin:{kind:"hire",id:"successor",revision:"r1"}},now,()=>true);
+      reviewCondition:"Review demand",origin:{kind:"clone",id:"successor",revision:"r1"}},now,()=>true);
     expect(successor.state).toBe("active");
     const subject={kind:"order",id:"order-1"};
     const work=offerBusinessWork("retail",{businessId:business,subject,action:"review",revision:"r1",
@@ -120,5 +127,82 @@ it("transfers a ready customer case only after successor acknowledgement",async(
     const claim=dispatchBusinessWork(business,successor.id,now)!;
     expect(claim).toMatchObject({key:work.key,effectId:work.effectId,claimant:successor.id});
     expect(dispatchBusinessWork(business,peer,now)).toBeUndefined();
+  }finally{close();}
+},30000);
+
+it("retires a confirmed clone without replaying its publication or rehearsal",async()=>{
+  const now=Date.now();
+  const {business,peer,close}=await fleet(now);
+  try{
+    vi.spyOn(Date,"now").mockReturnValue(now-2000);
+    withCommercialJobs(peer,j=>j.enqueueOnce("sample","Private completed work"));
+    const sample=withCommercialJobs(peer,j=>j.claim(now-2000,now+5000,false,"sample"))!;
+    vi.spyOn(Date,"now").mockReturnValue(now-1000);
+    withCommercialJobs(peer,j=>j.complete(sample,"Verified"));
+    const units=withCommercialJobs(peer,j=>Array.from({length:8},(_,i)=>{
+      const id="pending-"+i;j.enqueueOnce(id,"Private review");
+      return {id,ownerId:peer,kind:"review",dueAt:now+5000,estimateMs:1000,independent:true,blocker:null,arrivedAt:now-1000};
+    }));
+    const scope={businessId:business,requesterId:peer,role:"inventory-manager"};
+    cloneWorkload.recordPlan("retail",scope,{units:[{id:"sample",ownerId:peer,kind:"review",dueAt:now+5000,
+      estimateMs:1000,independent:true,blocker:null,arrivedAt:now-3000},...units],
+      capacity:[{businessId:business,agentId:peer,role:scope.role,start:now-2000,end:now+1000,
+        observedAt:now-1000,source:"Reviewed shift",kind:"active",unavailable:[],commitments:[]}]});
+    vi.restoreAllMocks();
+    const request=cloneRequests.submit(peer,scope,now)!;
+    expect(cloneDecisions.decide("retail",business,request.id,now).state).toBe("approved");
+    expect((await provisionApprovedClone("retail",business,request.id,now)).state).toBe("active");
+    const clone=managedAgentId(request.id);
+    const rehearsal=businessWorkClaims(business).find(w=>w.subject.kind==="clone-rehearsal")!;
+    withdrawBusinessWork("retail",rehearsal,"Rehearsal no longer needed",now);
+    beginManagedDrain("retail",business,clone,now);
+    for(let day=1;day<=7;day++)reconcileManagedDrains(now+day*86400000);
+    proposeManagedRetirement("retail",business,clone,now+week);
+    decideManagedRetirement("chief-of-staff",business,clone,"retire",now+week);
+    expect((await executeManagedRetirement("retail",business,clone,now+week)).state).toBe("retired");
+    expect(await reconcileCloneProvisioning(now+week)).toMatchObject([{state:"active",peerId:clone}]);
+    expect(managedAgent(clone)?.state).toBe("retired");
+    expect(businessWorkMember(business,clone)).toBe(false);
+    expect(baselineRoster(business)).toHaveLength(6);
+  }finally{vi.restoreAllMocks();close();}
+},30000);
+
+it("restarts the review after a pause and restores the same peer when demand returns",async()=>{
+  const now=Date.now();
+  const {business,peer,close}=await fleet(now);
+  try{
+    beginManagedDrain("retail",business,peer,now);
+    pauseFleet(true);
+    reconcileManagedDrains(now+86400000);
+    expect(readManagedDrain("retail",business,peer)?.snapshot.paused).toBe(true);
+    pauseFleet(false);
+    reconcileManagedDrains(now+2*86400000);
+    expect(readManagedDrain("retail",business,peer)?.startedAt).toBe(now+2*86400000);
+    offerBusinessWork("retail",{businessId:business,subject:{kind:"review",id:"returned"},action:"review",
+      revision:"r1",eligible:[peer],prompt:"Review stock",dueAt:now+2*86400000});
+    reconcileManagedDrains(now+2*86400000+1);
+    expect(readManagedDrain("retail",business,peer)?.state).toBe("retained");
+    expect(managedCapacityAllowsAdmission(business,peer)).toBe(true);
+    expect(dispatchBusinessWork(business,peer,now+2*86400000+1)?.claimant).toBe(peer);
+  }finally{pauseFleet(false);close();}
+},30000);
+
+it("keeps an ambiguous effect and its owner until reconciliation",async()=>{
+  const now=Date.now();
+  const {business,peer,close}=await fleet(now);
+  try{
+    const subject={kind:"order",id:"uncertain"};
+    offerBusinessWork("retail",{businessId:business,subject,action:"review",revision:"r1",
+      eligible:[peer],ownerId:peer,prompt:"Review order",dueAt:now});
+    const claim=dispatchBusinessWork(business,peer,now)!;
+    startBusinessWork(peer,claim.jobId,now+1);
+    beginBusinessEffect(claim,now+2,{provider:"fixture",account:"private",operationId:"order-1",reservationId:null});
+    beginManagedDrain("retail",business,peer,now+3);
+    for(let day=1;day<=7;day++)reconcileManagedDrains(now+3+day*86400000);
+    const drain=readManagedDrain("retail",business,peer)!;
+    expect(drain.snapshot.obligations.join(" ")).toContain(claim.effectId);
+    expect(drain.snapshot.owner).toBe("retail");
+    expect(()=>proposeManagedRetirement("retail",business,peer,now+3+week)).toThrow();
+    expect(managedAgent(peer)?.state).toBe("active");
   }finally{close();}
 },30000);

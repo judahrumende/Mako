@@ -353,3 +353,13 @@ export function reconcileBusinessStaffing(now=Date.now()){
     "SELECT id,managerId FROM ventures WHERE state!='retired' ORDER BY id").all():[]);
   return businesses.flatMap(b=>assessBusinessStaffingNeeds(b.id,b.managerId,now));
 }
+
+export function currentBusinessOperatingEvidence(business:string,manager:string){
+  if(!exists())return;
+  return operationStore(false,db=>{
+    const b=scope(db,business,manager);
+    const record=latest(db,business,manager);
+    if(!record || record.sourceRevision!==operatingSource(db,b))return;
+    return {revision:record.revision,evidence:JSON.parse(record.body) as BusinessOperatingEvidence};
+  });
+}

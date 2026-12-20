@@ -11,16 +11,18 @@ import {withFleetLock} from "../dispatch-lock.js";
 import {businessStackAssignment} from "../skills/business-stack.js";
 import {operationStore,commercialEnabled} from "./commercial-mandate.js";
 import {managedAgent,managedAgents,managedIdentityConfirmed,managedReportingCurrent} from "./managed-agent.js";
-import {businessWorkMember,businessWorkScope} from "./team-dispatch.js";
+import {businessWorkMember} from "./team-dispatch.js";
+import {assessBusinessStaffingNeeds,currentBusinessOperatingEvidence} from "./team-staffing-assessment.js";
 import {settleRetiredManagedAllocationInTransaction} from "./managed-budget.js";
 
 const windowMs=7*86400000;
 const chief="chief-of-staff";
 type State="draining"|"proposed"|"retained"|"authorized"|"retired";
 type Snapshot={at:number;from:number;available:number;upcoming:number;completed:number;qualityIssues:number;
-  costNanos:number;unconfirmedCost:boolean;obligations:string[];nextCheck:string;owner:string;paused:boolean};
+  costNanos:number;unconfirmedCost:boolean;obligations:string[];nextCheck:string;nextCheckAt:number;
+  commitments:number|null;owner:string;paused:boolean};
 type Drain={businessId:string;agentId:string;managerId:string;state:State;startedAt:number;
-  snapshot:Snapshot;decision:string|null;decidedAt:number|null};
+  snapshot:Snapshot;decision:string|null;decidedAt:number|null;basis?:string};
 type Work={key:string;kind:string;subjectId:string;eligible:string;claimant:string|null;generation:number;
   jobId:string|null;state:string;dueAt:number;effectId:string};
 const has=(db:Database.Database,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(name);
@@ -74,6 +76,14 @@ function source(id:string){
 function workRows(db:Database.Database,business:string):Work[]{
   return has(db,"business_work")?db.prepare<[string],Work>("SELECT * FROM business_work WHERE businessId=?").all(business):[];
 }
+function basis(db:Database.Database,business:string,manager:string,id:string){
+  const operating=has(db,"business_operating_evidence")?db.prepare<[string,string],{revision:number;sourceRevision:string}>(
+    "SELECT revision,sourceRevision FROM business_operating_evidence WHERE business=? AND manager=? ORDER BY revision DESC LIMIT 1")
+    .get(business,manager):undefined;
+  const work=workRows(db,business).filter(r=>r.claimant===id || (JSON.parse(r.eligible) as string[]).includes(id))
+    .map(r=>[r.key,r.generation,r.state]).sort();
+  return createHash("sha256").update(JSON.stringify([operating,work])).digest("hex");
+}
 function observe(db:Database.Database,business:string,id:string,now:number,owner:string):Snapshot{
   const from=now-windowMs;
   const rows=workRows(db,business);
@@ -122,11 +132,18 @@ function observe(db:Database.Database,business:string,id:string,now:number,owner
     if(existsSync(credentials) && readdirSync(credentials).length)obligations.push("Private account responsibility requires Owner review.");
     const costNanos=agent.prepare("SELECT COALESCE(SUM(cost_nanos),0) FROM provider_usage WHERE status='actual' AND started_at>=?")
       .pluck().get(new Date(from).toISOString()) as number;
-    const paused=fleetPaused() || !!jobs.pauseReason() || !commercialEnabled() || !businessWorkMember(business,owner,true);
-    return {at:now,from,available:paused?0:1,upcoming:upcoming.length,completed:recent.length,qualityIssues,
+    const paused=fleetPaused() || !!jobs.pauseReason() || !commercialEnabled() ||
+      !businessWorkMember(business,owner,true) || !businessWorkMember(business,id);
+    const role=managedAgent(id)?.role;
+    const available=paused?0:managedAgents().filter(p=>p.businessId===business && p.role===role &&
+      p.state==="active" && managedCapacityAllowsAdmission(business,p.id) && businessWorkMember(business,p.id)).length;
+    const operating=currentBusinessOperatingEvidence(business,owner);
+    const commitments=operating?operating.evidence.commitments
+      .filter(c=>c.dueAt===null || c.dueAt<=now+windowMs).length:null;
+    return {at:now,from,available,upcoming:upcoming.length,completed:recent.length,qualityIssues,commitments,
       costNanos,unconfirmedCost:!!usage.unresolved,obligations:[...new Set(obligations)],
-      nextCheck:obligations.length?"Manager checks the listed obligations and provider receipts before retirement.":"Review demand and authority at the next daily check.",
-      owner,paused};
+      nextCheck:obligations.length?"Manager checks "+obligations[0]:"Manager reviews demand and authority.",
+      nextCheckAt:now+86400000,owner,paused};
   }finally{agent.close();}
 }
 function demand(db:Database.Database,business:string,id:string){
@@ -153,7 +170,7 @@ export function beginManagedDrain(manager:string,business:string,id:string,now:n
     const prior=read(db,id);
     if(prior && prior.state!=="retained")return prior;
     const d:Drain={businessId:business,agentId:id,managerId:manager,state:"draining",startedAt:now,
-      snapshot:observe(db,business,id,now,manager),decision:null,decidedAt:null};
+      snapshot:observe(db,business,id,now,manager),decision:null,decidedAt:null,basis:basis(db,business,manager,id)};
     save(db,d,now,"draining");return d;
   }).immediate());
 }
@@ -168,7 +185,7 @@ function review(db:Database.Database,d:Drain,now:number){
     if(c.at-last>2*86400000 || observed.snapshot.paused || observed.startedAt!==d.startedAt)return false;
     last=c.at;return true;
   }) && now-last<=2*86400000;
-  if(!continuous || snapshot.paused || now-d.startedAt<windowMs || demand(db,d.businessId,d.agentId) ||
+  if(!continuous || snapshot.paused || snapshot.commitments===null || now-d.startedAt<windowMs || demand(db,d.businessId,d.agentId) ||
     snapshot.obligations.length || snapshot.qualityIssues)
     throw Error("A sustained, settled review without returning demand is required.");
   return snapshot;
@@ -198,7 +215,7 @@ export function decideManagedRetirement(actor:string,business:string,id:string,d
     if(!live || live.state!=="proposed" || live.managerId!==d.managerId)throw Error("Handover changed.");
     live.snapshot=decision==="retire"?review(db,live,now):observe(db,business,id,now,live.managerId);
     live.state=decision==="retire"?"authorized":"retained";
-    live.decision=decision;live.decidedAt=now;save(db,live,now,"chief-"+decision);return live;
+    live.decision=decision;live.decidedAt=now;live.basis=basis(db,business,live.managerId,id);save(db,live,now,"chief-"+decision);return live;
   }).immediate());
 }
 export async function executeManagedRetirement(manager:string,business:string,id:string,now:number){
@@ -251,16 +268,25 @@ export function reconcileManagedDrains(now:number){
     }
     if(d.state!=="draining" && d.state!=="proposed" && d.state!=="authorized")continue;
     try{
-      managerFor(d.managerId,d.businessId,d.agentId);
       operationStore(true,db=>db.transaction(()=>{
         const live=read(db,d.agentId);
         if(!live || live.state!==d.state)return;
         const snapshot=observe(db,d.businessId,d.agentId,now,d.managerId);
-        if(!snapshot.paused && demand(db,d.businessId,d.agentId)){
+        if(!snapshot.paused && (live.snapshot.paused || now-live.snapshot.at>2*86400000)){
+          live.state="draining";live.startedAt=now;live.decision=null;live.decidedAt=null;
+          live.snapshot=snapshot;save(db,live,now,"draining");
+        }else if(!snapshot.paused && demand(db,d.businessId,d.agentId)){
           live.state="retained";live.decision="demand-returned";live.decidedAt=now;
+          live.basis=basis(db,d.businessId,d.managerId,d.agentId);
           live.snapshot=snapshot;save(db,live,now,"demand-returned");
         }else{
-          live.snapshot=snapshot;save(db,live,now,"review");
+          const prior=live.snapshot;
+          live.snapshot=snapshot;
+          if(Math.floor(prior.at/86400000)!==Math.floor(now/86400000) || prior.paused!==snapshot.paused ||
+            prior.upcoming!==snapshot.upcoming || prior.completed!==snapshot.completed ||
+            prior.qualityIssues!==snapshot.qualityIssues || prior.costNanos!==snapshot.costNanos ||
+            JSON.stringify(prior.obligations)!==JSON.stringify(snapshot.obligations))save(db,live,now,"review");
+          else db.prepare("UPDATE managed_drains SET body=? WHERE agentId=?").run(JSON.stringify(live),live.agentId);
         }
       }).immediate());
     }catch{/* Preserve the last confirmed review while authority is unavailable. */}
@@ -279,12 +305,12 @@ function transferable(db:Database.Database,business:string,from:string,subject:S
   const rows=db.prepare<[string,string,string],Work & {revision:string}>(`SELECT * FROM business_work
     WHERE businessId=? AND kind=? AND subjectId=? ORDER BY key`).all(business,subject.kind,subject.id);
   const pending=rows.filter(r=>!["completed","withdrawn"].includes(r.state));
-  if(!pending.length || pending.some(r=>r.state!=="ready" || r.claimant || r.jobId ||
+  if(!rows.length || pending.some(r=>r.state!=="ready" || r.claimant || r.jobId ||
     !(JSON.parse(r.eligible) as string[]).includes(from) ||
     has(db,"business_work_effects") && db.prepare(
       "SELECT 1 FROM business_work_effects WHERE effectId=? AND state!='not-dispatched'").get(r.effectId)))
     throw Error("Only unclaimed work with no unresolved effect can be transferred.");
-  return pending;
+  return rows;
 }
 function successorFor(business:string,from:string,to:string){
   const p=peerFor(business,from);
@@ -322,6 +348,7 @@ export function acknowledgeManagedHandover(actor:string,business:string,id:strin
     db.prepare("UPDATE business_work_subjects SET ownerId=? WHERE businessId=? AND kind=? AND subjectId=? AND ownerId=?")
       .run(actor,business,t.subject.kind,t.subject.id,t.fromId);
     for(const r of rows){
+      if(r.state!=="ready")continue;
       const eligible=[...new Set((JSON.parse(r.eligible) as string[]).map(id=>id===t.fromId?actor:id))];
       db.prepare("UPDATE business_work SET generation=generation+1,eligible=?,progress='Acknowledged handover' WHERE key=?")
         .run(JSON.stringify(eligible),r.key);
@@ -332,4 +359,51 @@ export function acknowledgeManagedHandover(actor:string,business:string,id:strin
     db.prepare("UPDATE managed_handover SET body=?,state='acknowledged' WHERE id=?").run(JSON.stringify(t),id);
     return t;
   }).immediate());
+}
+
+// The commercial cycle uses current operating evidence to stand down surplus
+// specialists. A missing or stale operating record cannot authorize removal.
+export async function reconcileManagedCapacity(now:number){
+  validTime(now);
+  reconcileManagedDrains(now);
+  const results:Drain[]=[];
+  const assessments=new Map<string,ReturnType<typeof assessBusinessStaffingNeeds>>();
+  for(const p of managedAgents()){
+    if(p.state!=="active")continue;
+    try{
+      if(!businessWorkMember(p.businessId,p.managerId,true))continue;
+      let needs=assessments.get(p.businessId);
+      if(!needs){
+        needs=assessBusinessStaffingNeeds(p.businessId,p.managerId,now);
+        assessments.set(p.businessId,needs);
+      }
+      const operating=needs[0]?.sourceRevisions.operating;
+      if(!operating || !/^\d+$/.test(operating))continue;
+      const needed=needs.some(n=>n.role===p.role && n.decision!=="none");
+      let d=readManagedDrain(p.managerId,p.businessId,p.id);
+      if(needed){
+        if(d && ["draining","proposed","authorized"].includes(d.state)){
+          d=operationStore(true,db=>db.transaction(()=>{
+            const live=read(db,p.id);
+            if(!live || !["draining","proposed","authorized"].includes(live.state))return live;
+            live.state="retained";live.decision="demand-returned";live.decidedAt=now;
+            live.basis=basis(db,p.businessId,p.managerId,p.id);
+            live.snapshot=observe(db,p.businessId,p.id,now,p.managerId);
+            save(db,live,now,"demand-returned");return live;
+          }).immediate());
+          if(d)results.push(d);
+        }
+        continue;
+      }
+      if(d?.state==="retained" && d.basis===operationStore(false,db=>basis(db,p.businessId,p.managerId,p.id)))continue;
+      if(!d || d.state==="retained")d=beginManagedDrain(p.managerId,p.businessId,p.id,now);
+      if(d.state==="draining"){
+        try{d=proposeManagedRetirement(p.managerId,p.businessId,p.id,now);}catch{results.push(d);continue;}
+      }
+      if(d.state==="proposed")d=decideManagedRetirement(chief,p.businessId,p.id,"retire",now);
+      if(d.state==="authorized")d=await executeManagedRetirement(p.managerId,p.businessId,p.id,now);
+      results.push(d);
+    }catch{/* An unavailable review keeps the existing identity and obligations. */}
+  }
+  return results;
 }
