@@ -28,8 +28,13 @@ function settle(){
   });
 }
 function reconcile(){
-  withFinanceDatabase(db=>growthAccounting(db).reconcile({evidence:"Actual costs",cashExpensesCents:900,laborCents:1000,
-    holdsCents:4000,otherCommitmentsCents:1000,reconciledAt:Date.now(),sourceFingerprint:growthCostFingerprint()!,usdRateCents:160}));
+  withFinanceDatabase(db=>{
+    const growth=growthAccounting(db);
+    growth.reconcile({evidence:"Actual costs",cashExpensesCents:900,laborCents:1000,
+      holdsCents:4000,otherCommitmentsCents:1000,reconciledAt:Date.now(),sourceFingerprint:growthCostFingerprint()!,usdRateCents:160});
+    growth.allocateCost({sourceId:"delivery-receipt",target:"INV",category:"cash",purpose:"delivery",
+      amountCents:500,evidence:"Delivery included in reconciled cash expenses"});
+  });
 }
 it("reads without creating a ledger and excludes unverified earnings, seed and holds",()=>{
   expect(ownerProgress(null)).toMatchObject({available:false,revenueCents:null,paidCents:0,profitCents:null});

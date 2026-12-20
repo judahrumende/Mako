@@ -25,7 +25,12 @@ export type GrowthReconciliation = {
 };
 export type GrowthCostAllocation = {
   sourceId: string; target: string; category: "cash" | "labor"; amountCents: number; evidence: string;
+  purpose?: "acquisition" | "delivery" | "support" | "shared" | null;
 };
+
+function allocationPurpose(row:GrowthCostAllocation):NonNullable<GrowthCostAllocation["purpose"]>|null {
+  return row.purpose ?? (/^test:[1-9]\d*$/.test(row.target)?"acquisition":null);
+}
 
 type WorkerCommitment = {
   jobId: string; agentId: string; reference: string; amountCents: number;
@@ -87,6 +92,9 @@ export function growthAccounting(db: Database.Database) {
   if (!db.prepare<[], { name: string }>("PRAGMA table_info(growth_sale_tax)").all().some(column => column.name === "evidence")) {
     db.exec("ALTER TABLE growth_sale_tax ADD COLUMN evidence TEXT NOT NULL DEFAULT 'Pinned invoice tax treatment'");
   }
+  if (!db.prepare<[], { name: string }>("PRAGMA table_info(growth_cost_allocations)").all().some(column => column.name === "purpose")) {
+    db.exec("ALTER TABLE growth_cost_allocations ADD COLUMN purpose TEXT CHECK(purpose IN ('acquisition','delivery','support','shared'))");
+  }
   return growthAccountingStore(db, growthAccountingReads(db));
 }
 
@@ -105,7 +113,8 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
     SELECT evidence,cashExpensesCents,laborCents,holdsCents,otherCommitmentsCents,reconciledAt,sourceFingerprint,usdRateCents
     FROM growth_reconciliation WHERE id=1`)).get();
   const allocations = () => growthWorkerCommitments(db);
-  const costAllocations = () => db.prepare<[], GrowthCostAllocation>(sql("SELECT * FROM growth_cost_allocations ORDER BY sourceId")).all();
+  const costAllocations = () => db.prepare<[], GrowthCostAllocation>(sql("SELECT * FROM growth_cost_allocations ORDER BY sourceId"))
+    .all().map(row=>({...row,purpose:allocationPurpose(row)}));
   const acceptanceHistory = () => db.prepare<[], GrowthAcceptance>(sql("SELECT * FROM growth_acceptances UNION ALL SELECT * FROM growth_card_acceptances")).all();
   const workerCommitmentHistory = () => db.prepare<[], WorkerCommitment & {releasedAt:number|null}>(sql(`
     SELECT jobId,agentId,reference,amountCents,actualCents,evidence,closedAt,NULL AS releasedAt FROM growth_worker_commitments
@@ -188,18 +197,35 @@ function growthAccountingStore(db: Database.Database, reads: ReturnType<typeof g
       }
     },
     allocateCost(record: GrowthCostAllocation) {
+      const existing = db.prepare<[string], GrowthCostAllocation>("SELECT * FROM growth_cost_allocations WHERE sourceId=?").get(record.sourceId);
+      const purpose=record.purpose??(existing?allocationPurpose(existing):
+        record.target==="shared"?"shared":/^test:[1-9]\d*$/.test(record.target)?"acquisition":null);
+      if ((purpose!==null && !["acquisition","delivery","support","shared"].includes(purpose)) ||
+          (purpose==="shared" && record.target!=="shared") ||
+          (record.target==="shared" && purpose!=="shared") ||
+          (purpose==="acquisition" && !/^test:[1-9]\d*$/.test(record.target)) ||
+          ((purpose==="delivery" || purpose==="support") && (record.target.startsWith("test:") || record.target==="shared")) ||
+          !Number.isSafeInteger(record.amountCents) || record.amountCents<0) {
+        throw new Error("Choose a valid cost purpose and target.");
+      }
       const review = reconciliation();
       if (!review) throw new Error("Reconcile actual costs before allocating them.");
-      const existing = db.prepare<[string], GrowthCostAllocation>("SELECT * FROM growth_cost_allocations WHERE sourceId=?").get(record.sourceId);
       if (existing) {
+        const priorPurpose=allocationPurpose(existing);
         if (existing.target !== record.target || existing.category !== record.category || existing.amountCents !== record.amountCents ||
-            existing.evidence !== record.evidence) throw new Error("This expense source already has a different allocation.");
+            existing.evidence !== record.evidence || (priorPurpose!==null && priorPurpose!==purpose)) {
+          throw new Error("This expense source already has a different allocation.");
+        }
+        if (priorPurpose===null && purpose!==null) {
+          db.prepare("UPDATE growth_cost_allocations SET purpose=? WHERE sourceId=?").run(purpose,record.sourceId);
+        }
         return;
       }
       const total = costAllocations().filter(row => row.category === record.category).reduce((sum, row) => sum + row.amountCents, 0);
       const limit = record.category === "cash" ? review.cashExpensesCents : review.laborCents;
       if (total + record.amountCents > limit) throw new Error("Allocations exceed the reconciled cost total.");
-      db.prepare("INSERT INTO growth_cost_allocations VALUES (@sourceId,@target,@category,@amountCents,@evidence)").run(record);
+      db.prepare(`INSERT INTO growth_cost_allocations (sourceId,target,category,amountCents,evidence,purpose)
+        VALUES (@sourceId,@target,@category,@amountCents,@evidence,@purpose)`).run({...record,purpose});
     },
     accept(record: GrowthAcceptance & { gstCents: number }, now = Date.now()) {
       const payment = activePayments(db, now, { reference: record.reference })[0];

@@ -53,7 +53,8 @@ it("records growth decisions without spending on inference or invalidating a fre
     } finally {
       db.close();
     }
-    expect(growthSnapshot().reconciled).toBe(true);
+    expect(growthSnapshot()).toMatchObject({reconciled:true,financial:{currency:"AUD",verifiedProfitCents:0,
+      sharedOrUnallocatedCents:0}});
     withFinanceDatabase((db, finance) => {
       growthAccounting(db).reserveWorker("fixture-reservation", "reserved-worker", "fixture-order", 500);
       expect(() => finance.saveBudget({ seedCents: 1200, reserveCents: 1000, reinvestPercent: 25, minimumReturnPercent: 200 }))
@@ -69,7 +70,8 @@ it("records growth decisions without spending on inference or invalidating a fre
     } finally {
       db.close();
     }
-    expect(growthSnapshot()).toMatchObject({ reconciled: false, growthAvailableCents: 0, availableCents: 0 });
+    expect(growthSnapshot()).toMatchObject({ reconciled: false, growthAvailableCents: 0, availableCents: 0,
+      financial:{verifiedProfitCents:null} });
   } finally {
     vi.unstubAllEnvs();
     fs.rmSync(home, { recursive: true, force: true });

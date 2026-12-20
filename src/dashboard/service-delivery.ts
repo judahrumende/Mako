@@ -131,13 +131,14 @@ export function createDeliveryServer(origin:string){
 
 let activeOrigin:string|null=null;
 export const runningDeliveryOrigin=()=>activeOrigin;
-export function startDeliveryServer(server:import("node:http").Server){
+export function startDeliveryServer(server:import("node:http").Server, testPort?:number){
   const origin=deliveryOrigin();
-  const port=Number(process.env.ARCHIPELAGO_DELIVERY_PORT);
-  if(!origin || !Number.isInteger(port) || port<1024 || port>65535 ||
+  const port=testPort ?? Number(process.env.ARCHIPELAGO_DELIVERY_PORT);
+  if(!origin || !Number.isInteger(port) || (port<1024 && !(testPort===0)) || port>65535 ||
     process.env.ARCHIPELAGO_PORTFOLIO_ORIGIN || process.env.ARCHIPELAGO_FIXTURE_URL)return;
   const gateway=createDeliveryServer(origin);
   gateway.on("error",()=>console.warn("Buyer download listener unavailable."));
   server.once("listening",()=>gateway.listen(port,"127.0.0.1",()=>{activeOrigin=origin;}));
   server.once("close",()=>{activeOrigin=null;gateway.close();});
+  return gateway;
 }

@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import {verifiedGrowthProfit} from "./verified-growth-profit.js";
 import { readFinanceProjection } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { evaluateGrowth } from "../growth-policy.js";
@@ -62,7 +63,8 @@ function inspectGrowth(db: Database.Database, finance: Finance, growth: ReturnTy
   const experimentEconomics = experiments.map(test => {
     const records = economics.filter(order => order.experimentId === test.id);
     const customers = new Set(records.flatMap(order => order.customerId && firstAccepted.get(order.customerId) === order.reference ? [order.customerId] : [])).size;
-    const acquisitionCents = costAllocations.filter(row => row.target === `test:${test.id}`).reduce((sum, row) => sum + row.amountCents, 0);
+    const acquisitionCents = costAllocations.filter(row => row.target === `test:${test.id}` && row.purpose==="acquisition")
+      .reduce((sum, row) => sum + row.amountCents, 0);
     return { id: test.id, hypothesis: test.hypothesis, customers, acquisitionCents, ownerMinutes: test.minutes,
       acquisitionCostPerCustomerCents: customers && reconciled && unallocatedCash === 0 && unallocatedLabor === 0 && budget.spentCents === 0
         ? Math.ceil(acquisitionCents / customers) : null,
@@ -100,7 +102,20 @@ function inspectGrowth(db: Database.Database, finance: Finance, growth: ReturnTy
     demandBlocker: demand?.blocker, demandNextAction,
     customerCorrections: corrections.length, dueFollowUps: dueFollowUps.length,
   }, now);
-  return { ...policy, configured: budget.configured, reserveCents: budget.reserveCents,
+  const attributed=(purpose:string)=>costAllocations.filter(row=>row.purpose===purpose)
+    .reduce((sum,row)=>sum+row.amountCents,0);
+  const financial={
+    currency:"AUD" as const,
+    orderAllocationsCents:attributed("delivery")+attributed("support"),
+    deliveryAllocationsCents:attributed("delivery"),
+    supportAllocationsCents:attributed("support"),
+    acquisitionAllocationsCents:attributed("acquisition"),
+    sharedOrUnallocatedCents:capital.review?attributed("shared")+unallocatedCash+unallocatedLabor:null,
+    taxCents:capital.missingTax.length?null:capital.gstCents,
+    feeCents:capital.cardFeesCents,
+    verifiedProfitCents:verifiedGrowthProfit(capital,growth,source,budget.spentCents,now),
+  };
+  return { ...policy, financial, configured: budget.configured, reserveCents: budget.reserveCents,
     revenueCents: budget.revenueCents, acceptedCents: capital.acceptedCents,
     contributionCents: capital.contributionCents, availableCents: capital.availableCents, gstCents: capital.gstCents, cardFeesCents: capital.cardFeesCents,
     growthCommittedCents: capital.growthCommittedCents, reserveShortfallCents: capital.reserveShortfallCents,

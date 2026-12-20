@@ -77,6 +77,7 @@ export async function loadGrowth(root) {
       stage,
       el("div", "ws-growth-funds ws-stack-small",
         metric(state.configured ? aud(state.availableCents) : "Not configured", "Available operating funds"),
+        row("Verified profit", state.financial.verifiedProfitCents === null ? "Unconfirmed" : aud(state.financial.verifiedProfitCents)),
         row("Protected reserve", aud(state.reserveCents)),
         state.configured && state.reserveShortfallCents > 0 ? row("Reserve shortfall", aud(state.reserveShortfallCents)) : null,
         row("Reinvestment committed or spent", aud(state.growthCommittedCents)),
@@ -121,12 +122,52 @@ export async function loadGrowth(root) {
       ], values => ({ action: "reconcile", evidence: values.get("evidence"),
         usdRateCents: values.get("usdRateCents") ? Number(values.get("usdRateCents")) : null,
         ...Object.fromEntries(costs.map(name => [name, Number(values.get(name))])) })));
-    const target = el("select");
+    function purposeSelect(choices) {
+      const select = el("select", "ar-input", new Option("Select a purpose", ""));
+      select.name = "purpose";
+      select.required = true;
+      select.setAttribute("aria-label", "Cost purpose");
+      select.options[0].disabled = true;
+      for (const [value, text] of choices) select.append(new Option(text, value));
+      return select;
+    }
+    const purposes = [["delivery", "Delivery"], ["support", "Support"], ["acquisition", "Acquisition"], ["shared", "Shared"]];
+    const purpose = purposeSelect(purposes);
+    const target = el("select", "ar-input");
     target.name = "target";
-    for (const order of state.economics) target.append(new Option(order.reference, order.reference));
-    for (const test of state.experimentEconomics) target.append(new Option(test.hypothesis, `test:${test.id}`));
-    const category = el("select", "", new Option("Cash expense", "cash"), new Option("Economic labor", "labor"));
+    target.required = true;
+    target.setAttribute("aria-label", "Cost target");
+    function updateTargets() {
+      target.replaceChildren(new Option("Select a target", ""));
+      target.options[0].disabled = true;
+      if (purpose.value === "shared") target.append(new Option("Shared costs", "shared"));
+      if (purpose.value === "acquisition") {
+        for (const test of state.experimentEconomics) target.append(new Option(test.hypothesis, `test:${test.id}`));
+      }
+      if (["delivery", "support"].includes(purpose.value)) {
+        const orders = new Set([...state.economics.map(order => order.reference), ...state.pilots.map(pilot => pilot.reference)]);
+        for (const order of orders) target.append(new Option(order, order));
+      }
+      target.disabled = !purpose.value;
+      if (target.options.length === 2) target.selectedIndex = 1;
+    }
+    purpose.addEventListener("change", updateTargets);
+    updateTargets();
+    const selectField = (name, select) => el("label", "ar-field", label(name), select);
+    const costReviews = state.costAllocations.filter(cost => !cost.purpose).map(cost => {
+      const classification = purposeSelect(purposes.filter(([value]) =>
+        cost.target === "shared" ? value === "shared" : cost.target.startsWith("test:") ? value === "acquisition" :
+          ["delivery", "support"].includes(value)));
+      return disclosure(`Unclassified cost · ${cost.sourceId}`,
+        meta(`${cost.target} · ${cost.category} · ${aud(cost.amountCents)}`),
+        el("p", "ws-meta", cost.evidence),
+        form("Classify cost", [selectField("Cost purpose", classification)],
+          values => ({ action: "allocate-cost", sourceId: cost.sourceId, target: cost.target,
+            category: cost.category, amountCents: cost.amountCents, evidence: cost.evidence, purpose: values.get("purpose") })));
+    });
+    const category = el("select", "ar-input", new Option("Cash expense", "cash"), new Option("Economic labor", "labor"));
     category.name = "category";
+    category.setAttribute("aria-label", "Cost type");
     const economics = disclosure("Customer and agent economics",
       el("p", "ws-meta", "Accepted payments and recorded costs don’t show final profit. Shared and unallocated costs are separate."),
       row("Unallocated cash expenses", aud(state.unallocatedCash)),
@@ -151,9 +192,10 @@ export async function loadGrowth(root) {
         ...((state.providerCosts ?? []).slice(-100).map(source => el("div", "sales-message ws-stack-small",
           el("p", "", `${source.agentId} · ${source.provider} · ${source.costNanos === null ? "Charge unresolved" : `US$${(source.costNanos / 1e9).toFixed(6)}`}`),
           el("p", "ws-meta", source.sourceId), source.target ? el("p", "ws-meta", `Attributed job: ${source.target}`) : null)))),
-      state.reconciled && target.options.length ? form("Allocate a reconciled cost", [
-        field("Unique transaction or time record ID", "sourceId"), el("label", "", "Order or acquisition test", target),
-        el("label", "", "Cost type", category), field("Actual AUD cents", "amountCents", "number"),
+      state.reconciled ? form("Allocate a reconciled cost", [
+        field("Unique transaction or time record ID", "sourceId"), selectField("Cost purpose", purpose),
+        selectField("Cost target", target),
+        selectField("Cost type", category), field("Actual AUD cents", "amountCents", "number"),
         field("Verified expense or labor evidence", "evidence"),
       ], values => ({ action: "allocate-cost", ...Object.fromEntries(values), amountCents: Number(values.get("amountCents")) })) : null);
     const allocations = state.workers.map(worker => {
@@ -216,7 +258,7 @@ export async function loadGrowth(root) {
       pilot.activePaid ? form("Record actual bank reversal or refund", [field("Actual reversal evidence", "reason")],
         values => ({ action: "reverse", id: pilot.id, reason: values.get("reason") })) : null,
       !pilot.fulfilled && pilot.cancelledAt === null ? form("Cancel pilot", [], () => ({ action: "cancel", id: pilot.id })) : null));
-    root.replaceChildren(status, summary, ...acceptance, ...taxReviews, reconcile, progress, economics, ...allocations, methods,
+    root.replaceChildren(status, summary, ...acceptance, ...taxReviews, reconcile, progress, ...costReviews, economics, ...allocations, methods,
       el("h2", "", "Paid pilots"),
       ...(pilotForms.length || pilots.length ? [...pilotForms, ...pilots] :
         [el("p", "ws-empty", "Product and software pilots unlock after verified demand and sufficient funds.")]));

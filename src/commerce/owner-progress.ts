@@ -2,7 +2,7 @@ import type Database from "better-sqlite3";
 import { cents, readFinanceDatabase, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccountingReads } from "../growth-accounting.js";
 import { growthCostFingerprint, growthCostSources } from "../growth-cost-sources.js";
-import { businessSalesStatus } from "../integrations/business-sales.js";
+import { verifiedGrowthProfit } from "./verified-growth-profit.js";
 import { activePayments } from "../payment-evidence.js";
 import { launchDeadline, ownerClock, type OwnerReceipt } from "./owner-clock.js";
 
@@ -21,15 +21,13 @@ function project(db: Database.Database, launch: number | null, now: number) {
     FROM purchase_requests`).get()!;
   const costs = growthCostSources();
   const fingerprint = growthCostFingerprint(costs);
-  const capital = growthAccountingReads(db).capital({
+  const growth=growthAccountingReads(db);
+  const capital = growth.capital({
     ...(policy ?? {seedCents:0,reserveCents:1000,reinvestPercent:0}),
     revenueCents, spentCents:pending.spent, committedCents:pending.spent + pending.approved, availableCents:0,
   }, fingerprint, now);
   const review = capital.review;
-  const known = capital.reconciled && review && review.reconciledAt <= now &&
-    !costs.unreportedCalls && !businessSalesStatus().unreportedReadCalls &&
-    costs.usage.every(agent => agent.charges.every(c => c.status === "actual" && c.costNanos !== null));
-  const profitCents = known ? capital.contributionCents : null;
+  const profitCents = verifiedGrowthProfit(capital,growth,costs,pending.spent,now);
   const history = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='owner_earnings'").get()
     ? db.prepare<[],Row>(`SELECT e.statementId id, e.reference, e.cents, e.at, e.deposit,
       v.reversedAt reversal, r.statementId currentDeposit FROM owner_earnings e
