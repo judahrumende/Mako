@@ -1,3 +1,4 @@
+import {readBusinessWorkReport,recordBusinessWorkQualityFailure} from "../commerce/business-work-report.js";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -240,3 +241,46 @@ it("reclaims an expired unstarted claim and fences its old claimant",async()=>{
     completeBusinessWork(next,"verified",901004);
   } finally { close(); }
 });
+
+it("divides forty independent results as peers become available without moving active work",async()=>{
+  const close=await fleet();
+  try{
+    const base=Date.now()+60000;
+    const ids=Array.from({length:40},(_,i)=>"item-"+i);
+    for(const id of ids)offerBusinessWork("mira",unit(id));
+    const first=dispatchBusinessWork(business,"mira",base+0)!;
+    expect(startBusinessWork("mira",first.jobId,base+1).kind).toBe("started");
+    const peer=dispatchBusinessWork(business,"lee",base+1)!;
+    expect(peer.subject.id).not.toBe(first.subject.id);
+    startBusinessWork("lee",peer.jobId,base+2);
+    withCommercialJobs("lee",j=>j.complete(j.claim(base+2,base+1000,false,peer.jobId)!,peer.subject.id));
+    completeBusinessWork(peer,peer.subject.id,base+3);
+    withCommercialJobs("mira",j=>j.complete(j.claim(base+2,base+1000,false,first.jobId)!,first.subject.id));
+    completeBusinessWork(first,first.subject.id,base+4);
+    let now=base+5;
+    for(let i=0;i<19;i++){
+      const a=dispatchBusinessWork(business,"mira",now)!;
+      const b=dispatchBusinessWork(business,"lee",now)!;
+      expect(a.subject.id).not.toBe(b.subject.id);
+      startBusinessWork("mira",a.jobId,now);
+      startBusinessWork("lee",b.jobId,now);
+      withCommercialJobs("mira",j=>j.complete(j.claim(now,now+1000,false,a.jobId)!,a.subject.id));
+      withCommercialJobs("lee",j=>j.complete(j.claim(now,now+1000,false,b.jobId)!,b.subject.id));
+      completeBusinessWork(a,a.subject.id,now+1);
+      completeBusinessWork(b,b.subject.id,now+1);
+      now+=2;
+    }
+    const results=businessWorkClaims(business);
+    expect(results.filter(r=>r.state==="completed")).toHaveLength(40);
+    expect(results.map(r=>r.output).sort()).toEqual([...ids].sort());
+    expect(results.filter(r=>r.claimant==="mira")).toHaveLength(20);
+    expect(results.filter(r=>r.claimant==="lee")).toHaveLength(20);
+    recordBusinessWorkQualityFailure("mira",results[0],"Reviewed fixture quality failure",now);
+    recordBusinessWorkQualityFailure("mira",results[0],"Reviewed fixture quality failure",now);
+    const report=readBusinessWorkReport("mira",business,now);
+    expect(report.totals).toMatchObject({completed:40,unresolved:0,withdrawn:0,
+      qualityFailures:1,knownCostNanos:0,unknownCostJobs:40});
+    expect(report.agents.map(a=>a.completed).sort()).toEqual([20,20]);
+    expect(()=>readBusinessWorkReport("nora",business,now)).toThrow();
+  }finally{close();}
+},30000);

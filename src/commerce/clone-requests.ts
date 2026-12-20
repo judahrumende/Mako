@@ -356,3 +356,16 @@ export function reconcileCloneRequests(now:number){
   if(!baselineTeamEligibility().some(t=>t.eligible))return;
   cloneRequests.reconcile(now);
 }
+
+// Evaluate real ready work for each confirmed role before the Manager decides.
+export function discoverCloneRequests(now:number){
+  for(const team of cloneTeams()){
+    if(!baselineTeamEligibility().some(t=>t.businessId===team.businessId && t.eligible))continue;
+    for(const requesterId of team.agentIds){
+      const role=team.roles?.[requesterId];
+      if(!role)continue;
+      try{cloneRequests.submit(requesterId,{businessId:team.businessId,requesterId,role},now);}
+      catch{/* Missing or unavailable evidence cannot authorize growth. */}
+    }
+  }
+}

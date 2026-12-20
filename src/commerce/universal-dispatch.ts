@@ -148,7 +148,7 @@ export function dispatchBusinessCases(now:number){
         ].join("\n");
         const work=offerBusinessWork(c.managerId,{businessId:c.businessId,
           subject:{kind:"universal-case-review",id:c.id+"-"+hash(c.revision)},action:synthesis?"care-synthesis":role,
-          revision:hash(c.revision),eligible:[c.managerId],prompt,dueAt:c.observedAt});
+          revision:hash(c.revision),eligible:[row.agentId],prompt,dueAt:c.observedAt});
         const jobId=work.jobId??"commercial-work-"+work.key+"-"+(work.generation+1);
         operationStore(true,db=>{
           schema(db);

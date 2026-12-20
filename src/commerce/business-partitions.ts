@@ -1,3 +1,4 @@
+import {recordBusinessWorkQualityFailure} from "./business-work-report.js";
 import {createHash} from "node:crypto";
 import type Database from "better-sqlite3";
 import {existsSync} from "node:fs";
@@ -257,8 +258,10 @@ function verifiedPart(plan:Plan,a:Attempt,source:string){
      usage[0].costNanos<0||usage[0].costNanos>a.ceiling)
     throw Error("Unit "+a.unitId+" lacks verified Job and cost evidence. Review or retry this unit.");
   const content=canonicalCsv(job.output);
-  if(content!==fulfilService("csv-cleanup",source).content)
+  if(content!==fulfilService("csv-cleanup",source).content){
+    recordBusinessWorkQualityFailure(plan.managerId,work,"CSV output failed validation for "+a.unitId,Date.now());
     throw Error("Unit "+a.unitId+" has invalid output. Retry this unit.");
+  }
   return {id:a.unitId,content,hash:digest(content),jobId:job.id,cost:usage[0].costNanos};
 }
 function recordUnitEvidence(plan:Plan,input:string,now:number){
