@@ -4,9 +4,35 @@ Run from the repository root with Node 22 and the installed dependencies.
 
 ```sh
 export PATH=/opt/homebrew/opt/node@22/bin:$PATH
-ARCHIPELAGO_CAPACITY_BENCH=1 pnpm exec vitest run src/__tests__/finder-capacity.bench.test.ts --maxWorkers=1 --reporter=verbose
-pnpm exec vitest run src/__tests__/discovery-{scheduler,signals,inbound,requests,directory,tenders,marketplace,referrals}.test.ts src/__tests__/customer-finder.test.ts src/__tests__/acquisition-measures.test.ts --maxWorkers=1
+ARCHIPELAGO_CAPACITY_BENCH=1 pnpm exec vitest run src/__tests__/finder-capacity.bench.test.ts --minWorkers=1 --maxWorkers=1 --reporter=verbose
+pnpm exec vitest run src/__tests__/discovery-{scheduler,signals,inbound,requests,directory,tenders,marketplace,referrals}.test.ts src/__tests__/customer-finder.test.ts src/__tests__/acquisition-measures.test.ts --minWorkers=1 --maxWorkers=1
 ```
+
+## 100,000 target verification
+
+The two-Business run used two isolated funded Manager fixtures and synthetic
+request pages. Each Business admitted 100,000 distinct relevant buyers. The
+portfolio union was 199,000 because 1,000 buyers were shared. Two replay pages
+earned no extra credit. The 402 pages required 201 scheduler invocations.
+Local admission took 219.79 seconds with peak RSS of 269 MiB and 685 MiB of
+SQLite data. The test advances the supplied scheduler time. At one invocation
+every 30 seconds, 201 invocations require about 101 minutes before overhead.
+
+A separate single-Business run imported 100,000 synthetic buyer-owned public
+signals through the registered adapter and default source registry. Import took
+18.809 seconds, 200 scheduler invocations took 121.977 seconds and measurement
+took 3.794 seconds. SQLite occupied 576 MiB. The acquisition read confirmed
+100,000 first-relevant organisations, zero qualified requests and zero
+contactable buyers. The 30-second clock was advanced in the test. No external
+company, mail, payment or permission was created. These are processing tests.
+They cannot establish sustained daily acquisition, available disk for ongoing
+retention, or provider inventory. The MCP fixture is tested separately.
+
+To repeat just the two volume cases, append
+`-t '100,000 new relevant|registered public signal'` to the first command.
+Use disposable storage with room for the database and SQLite temporary files.
+The separate ten-Business case retains its original 10,000 input per Business
+and now expects a 90,000 shortfall for each.
 
 The opt-in benchmark creates a temporary `ARCHIPELAGO_HOME` and removes it on
 completion. It uses the actual scheduler, Finder handoff, buyer index,
@@ -30,13 +56,12 @@ request that remains under review without redispatch.
 The dashboard calls commercial review every 30 seconds. The scheduler admits
 at most four source pages per invocation and 500 observations per page.
 Even with full pages, no overlap, no latency or other review work, this is at
-most 5.76 million observations per day. The hypothetical 30 million daily
-target for 3,000 operating Businesses exceeds that ideal ceiling by 24.24
-million. The position test covers one page per position only. Real inventory,
+most 5.76 million observations per day. At the current target, 3,000 operating Businesses require 300 million daily
+matches. This exceeds the ideal ceiling by 294.24 million. The position test covers one page per position only. Real inventory,
 provider limits, processing and source intervals can reduce throughput further.
 No live sustainable throughput or conversion rate is established.
 
-## Local run, 2026-12-19
+## Historical 10,000 target run, 2026-12-19
 
 In the final run, ten Businesses admitted 10,000 relevant matches each.
 Each Business met its own target with zero shortfall. The portfolio union was

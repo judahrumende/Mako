@@ -1,12 +1,12 @@
 import {operationStore} from "./commercial-mandate.js";
-import { approvedServiceIds } from "./service-mandate.js";
+import { approvedServiceIds,serviceMandate } from "./service-mandate.js";
 import { publicRequestRows, publicRequestCurrent } from "./public-request-records.js";
 import type { DiscoverySource } from "./discovery-scheduler.js";
 export { importPublicRequest } from "./public-request-records.js";
 
-function requestScope(businessId:string){
-  return {key:"owner-public-requests-v1:"+businessId,permission:"Owner-attested public request snapshots for this Business",
-    dailyPages:100,dailyCostCents:0,pageCostCents:0,intervalMs:1000};
+function requestScope(businessId:string,version=serviceMandate().version){
+  return {key:"owner-public-requests-v2:"+version+":"+businessId,permission:"Owner-attested public request snapshots for this Business",
+    dailyPages:400,dailyCostCents:0,pageCostCents:0,intervalMs:1000};
 }
 
 export const requestsSource:DiscoverySource={
@@ -17,7 +17,8 @@ export const requestsSource:DiscoverySource={
       if(!businessIds.length || !db.prepare("SELECT 1 FROM sqlite_master WHERE name='public_request_observations'").get())return result;
       const rows=db.prepare<[string],{businessId:string}>(`SELECT DISTINCT businessId FROM public_request_observations
         WHERE businessId IN (SELECT value FROM json_each(?))`).all(JSON.stringify(businessIds));
-      for(const {businessId} of rows)result.set(businessId,requestScope(businessId));
+      const version=serviceMandate().version;
+      for(const {businessId} of rows)result.set(businessId,requestScope(businessId,version));
       return result;
     });
   },
@@ -36,12 +37,12 @@ export const requestsSource:DiscoverySource={
   },
   async read({businessId,scope,cursor,signal}){
     signal.throwIfAborted();
-    if(scope.key!=="owner-public-requests-v1:"+businessId || (cursor!==null && !/^\d+$/.test(cursor)))
+    if(scope.key!==requestScope(businessId).key || (cursor!==null && !/^\d+$/.test(cursor)))
       throw Error("Invalid public request scope.");
-    const rows=publicRequestRows(businessId,Number(cursor??0),101);
-    const page=rows.slice(0,100);
+    const rows=publicRequestRows(businessId,Number(cursor??0),501);
+    const page=rows.slice(0,500);
     const allowed=approvedServiceIds();
-    return {nextCursor:rows.length>100?String(page[page.length-1].seq):null,costCents:0,
+    return {exhausted:rows.length<=500,nextCursor:page.length?String(page[page.length-1].seq):cursor,costCents:0,
       prospects:page.flatMap(r=>{
         if(!publicRequestCurrent(r) || !allowed.includes(r.serviceId))return [];
         return [{identity:r.identity,intentKey:r.source,source:r.source,observedAt:r.observedAt,

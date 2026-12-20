@@ -88,3 +88,70 @@ it("keeps public problem signals distinct from requests and resumes a free read"
     expect(managerProspects(f.businessId,f.managerId)[0]).toMatchObject({disposition:"withdrawn"});
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
+
+it("pages verified multi-site signals automatically across pause without contact authority",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"finder-bulk-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a,b]}=await fixture();
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    const records=Array.from({length:501},(_,i)=>{
+      const organization="Acme"+i, buyerUrl="https://acme"+i+".example/";
+      const text=organization+" reports CSV cleanup problems caused by duplicate rows.";
+      return {signalId:"item",sourceUrl:buyerUrl+"news",buyerUrl,organization,serviceId:"csv-cleanup",
+        text,problemEvidence:text,observedAt:now-1000,status:"current"};
+    });
+    const base={businessId:a.businessId,confirmed:true,permission:"Fixture only",attribution:"Synthetic"};
+    expect(()=>importSignalSnapshot({...base,records})).toThrow();
+    expect(()=>importSignalSnapshot({...base,records:[{...records[0],sourceUrl:records[1].sourceUrl}]})).toThrow();
+    for(const part of [records.slice(0,500),records.slice(500)]){
+      expect(importSignalSnapshot({...base,records:part}).accepted).toBe(part.length);
+      expect(importSignalSnapshot({...base,records:part}).duplicates).toBe(part.length);
+    }
+    const {managerAcquisition}=await import("../commerce/acquisition-measures.js");
+    await runDiscoverySchedules(now);
+    expect(managerAcquisition(a.businessId,a.managerId)).toMatchObject({distinctRelevant:500,qualified:0,contactable:0});
+    pauseCustomerFinder(a.businessId,true);
+    await runDiscoverySchedules(now+2000);
+    expect(discoveryScheduleStatus(a.businessId,a.managerId,now).sources.find(s=>s.id===signalsSource.id)?.cursor).toBe("500");
+    pauseCustomerFinder(a.businessId,false);
+    await runDiscoverySchedules(now+4000);
+    expect(managerAcquisition(a.businessId,a.managerId)).toMatchObject({distinctRelevant:501,shortfall:99499,contactable:0});
+    expect(managerAcquisition(b.businessId,b.managerId).distinctRelevant).toBe(0);
+    const saved=()=>discoveryScheduleStatus(a.businessId,a.managerId).sources.find(s=>s.id===signalsSource.id)?.cursor;
+    expect(saved()).toBe("501");
+    const next=(Math.floor(now/86400000)+1)*86400000;
+    await runDiscoverySchedules(next);
+    expect(saved()).toBe("501");
+    const extra={...records[0],sourceUrl:"https://fresh.example/news",buyerUrl:"https://fresh.example/"};
+    importSignalSnapshot({...base,records:[extra]});
+    await runDiscoverySchedules(next+2000);
+    expect(saved()).toBe("502");
+    expect(managerAcquisition(a.businessId,a.managerId)).toMatchObject({distinctRelevant:502});
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},30000);
+
+it("routes a bound Sellbird workspace through the default scheduler to only its Manager",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"finder-mcp-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a,b]}=await fixture();
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    const {privateWrite}=await import("../inference/chatgpt-session.js");
+    const {fileURLToPath}=await import("node:url");
+    const executable=fileURLToPath(new URL("./fixtures/sellbird-mcp-fixture.mjs",import.meta.url));
+    const binding={businessId:a.businessId,offerId:"csv-cleanup",revision:"1",approvedAt:now,enabled:true,executable,home};
+    const bind=(data:unknown)=>privateWrite("sellbird-discovery.json",JSON.stringify(data));
+    bind([binding,{...binding,businessId:b.businessId}]);
+    await runDiscoverySchedules(now);
+    expect(managerProspects(a.businessId,a.managerId)).toHaveLength(0);
+    bind([binding]);
+    await runDiscoverySchedules(now+1000);
+    const {managerAcquisition}=await import("../commerce/acquisition-measures.js");
+    expect(managerProspects(a.businessId,a.managerId)[0]).toMatchObject({identity:"domain:example.com",contact:"unknown",fitEvidence:"unverified"});
+    expect(managerAcquisition(a.businessId,a.managerId)).toMatchObject({raw:1,distinctRelevant:0,contactable:0});
+    expect(managerProspects(b.businessId,b.managerId)).toHaveLength(0);
+    bind([{...binding,enabled:false}]);
+    expect(discoveryScheduleStatus(a.businessId,a.managerId).sources.find(s=>s.id==="sellbird-companies")?.state).toBe("blocked");
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},30000);

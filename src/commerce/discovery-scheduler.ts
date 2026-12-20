@@ -12,7 +12,8 @@ export type SourceScope = {
   key:string; permission:string; dailyPages:number; dailyCostCents:number;
   pageCostCents:number; intervalMs:number; fleetDailyPages?:number; fleetDailyCostCents?:number;
 };
-export type SourcePage = {nextCursor:string|null; prospects:ProspectHandoff[]; costCents:number};
+// Append-only local sources can finish the day while retaining a high-water mark.
+export type SourcePage = {exhausted?:boolean; nextCursor:string|null; prospects:ProspectHandoff[]; costCents:number};
 export type SourceRequest = {
   businessId:string; scope:SourceScope; cursor:string|null; requestId:string; signal:AbortSignal;
 };
@@ -26,6 +27,7 @@ export type DiscoverySource = {
   // scope or an adapter error cannot establish withdrawal.
   withdrawnCandidates?:(businessIds:readonly string[],now:number)=>ReadonlySet<string>;
   replacesLegacySearch?:boolean;
+  retainCursor?:(oldKey:string,newKey:string)=>boolean;
   inventory:(businessId:string,now:number)=>SourceScope|undefined;
   inventoryBatch?:(businessIds:readonly string[],now:number)=>Map<string,SourceScope>;
   // Remaining source rows, where the adapter can measure them without a paid read.
@@ -61,7 +63,7 @@ function schema(db:Store){
     CREATE INDEX IF NOT EXISTS discovery_usage ON discovery_attempts(businessId,sourceId,day);`);
 }
 function validPage(page:SourcePage,scope:SourceScope){
-  return !!page && (page.nextCursor===null || text(page.nextCursor,2000)) &&
+  return !!page && (page.exhausted===undefined || typeof page.exhausted==="boolean") && (page.nextCursor===null || text(page.nextCursor,2000)) &&
     integer(page.costCents,0,scope.pageCostCents) && Array.isArray(page.prospects) &&
     page.prospects.length<=500 && page.prospects.every(p=>p && text(p.identity,160) &&
       text(p.source,500) && text(p.fit,1000) && text(p.need,1000) &&
@@ -141,7 +143,7 @@ function deliver(b:string,source:DiscoverySource,scope:SourceScope,now:number){
       if(!current || current.requestId!==job.requestId || current.state!=="received")return;
       db.prepare(`UPDATE discovery_jobs SET cursor=?,nextRun=?,state='ready',reason=NULL,requestId=NULL,
         page=NULL,failures=0,leaseUntil=NULL WHERE businessId=? AND sourceId=?`).run(
-          page.nextCursor,page.nextCursor===null?nextDay(now):now+scope.intervalMs,b,s);
+          page.nextCursor,page.nextCursor===null || page.exhausted?nextDay(now):now+scope.intervalMs,b,s);
       db.prepare("UPDATE discovery_attempts SET state='complete' WHERE id=?").run(job.requestId);
     }).immediate();
   });
@@ -171,8 +173,8 @@ async function runOne(b:string,source:DiscoverySource,scope:SourceScope,now:numb
       }
       // A changed authorization cannot discard an outstanding effect.
       if(j.scopeKey!==scope.key && j.state==="ready" && !j.requestId){
-        db.prepare(`UPDATE discovery_jobs SET scopeKey=?,cursor=NULL,nextRun=?,reason=NULL,failures=0
-          WHERE businessId=? AND sourceId=?`).run(scope.key,now,b,s);
+        db.prepare(`UPDATE discovery_jobs SET scopeKey=?,cursor=?,nextRun=?,reason=NULL,failures=0
+          WHERE businessId=? AND sourceId=?`).run(scope.key,source.retainCursor?.(j.scopeKey,scope.key)?j.cursor:null,now,b,s);
         j=getJob(db,b,s)!;
       }
       if(j.state==="running" && (j.leaseUntil??0)<=now){

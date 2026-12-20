@@ -1,5 +1,5 @@
 import { referralDisposition } from "./discovery-source-referrals.js";
-import { signalDisposition } from "./discovery-source-signals.js";
+import { publicSignalState, signalDisposition } from "./discovery-source-signals.js";
 import { tenderDisposition } from "./discovery-source-tenders.js";
 import { acquisitionSchema, recordAcquisition, type AcquisitionOrigin } from "./acquisition-ledger.js";
 import { recordBuyerObservationsInStore } from "./portfolio-buyers.js";
@@ -21,6 +21,8 @@ import { remainingMonthlyAllowance } from "../state/provider-usage.js";
 import { commercialEnabled, operationStore } from "./commercial-mandate.js";
 import { teamRoster, withCommercialJobs } from "./team-dispatch.js";
 import { growthWorkerActive } from "./growth-service.js";
+import { leadResearchBrief, leadResearchRank } from "./lead-finder.js";
+import { leadPaidFeedback } from "./lead-finder-feedback.js";
 
 type Store = Database.Database;
 type Assignment = {
@@ -265,7 +267,7 @@ export type ManagerQualification = {
 
 // All sources are ranked before paging. A buyer appears once, using their
 // strongest current evidence. The source table retains the other windows.
-function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:string,offset=0,limit=100,buyerId?:string):ManagerQualification[] {
+function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:string,offset=0,limit=100,buyerId?:string,researchOrder=false):ManagerQualification[] {
   const exists=(name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
   if(!exists("finder_handoffs"))return [];
   const source=exists("finder_qualification_sources")
@@ -295,7 +297,20 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
     WHERE o.businessId=@business AND NOT EXISTS(SELECT 1 FROM referral_observations n
       WHERE n.businessId=o.businessId AND n.source=o.source AND n.seq>o.seq)`
     : "SELECT NULL source,NULL status WHERE 0";
-  const approved=new Set(approvedServiceIds());
+  const ids=approvedServiceIds();
+  const approved=new Set(ids);
+  // Read the latest signal through the same connection and snapshot as the
+  // ranking query. The source index supports a bounded lookup by source.
+  type SignalRow={observedAt:number;status:string;text:string;problemEvidence:string;
+    organization:string;serviceId:string;permission:string;attribution:string};
+  const hasSignals=exists("public_signal_observations");
+  const signalState=(raw:string|null,observedAt:number)=>{
+    if(!raw)return;
+    const r=JSON.parse(raw) as SignalRow;
+    let disposition:string=publicSignalState(r,now,ids);
+    if(disposition==="eligible" && r.observedAt>observedAt)disposition="superseded";
+    return {disposition,permission:r.permission+" · "+r.attribution};
+  };
   db.function("finderReferralApproved",(id:string)=>+approved.has(id));
   const state=(disposition:string|null,deadline:number|null,observed:number|null,service:string|null)=>{
     if(disposition===null)return undefined;
@@ -304,22 +319,42 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
     return disposition;
   };
   db.function("finderPublicState",state);
-  db.function("finderQualificationScore",(raw:string,status:string|null)=>{
+  db.function("finderQualificationScore",(raw:string,status:string|null,signal:string|null)=>{
     const evidence=JSON.parse(raw) as ProspectHandoff;
-    return qualifyProspect({...evidence,...signalDisposition(businessId,evidence.source,now,evidence.observedAt),...inboundDisposition(businessId,evidence.source,now),...directoryDisposition(businessId,evidence.source,now),...marketplaceDisposition(businessId,evidence.source,now),...tenderDisposition(businessId,evidence.source,now,evidence.observedAt),...referralDisposition(businessId,evidence.source,now),...(status?{disposition:status}:{})},now,offerId).score;
+    return qualifyProspect({...evidence,...signalState(signal,evidence.observedAt),...inboundDisposition(businessId,evidence.source,now),...directoryDisposition(businessId,evidence.source,now),...marketplaceDisposition(businessId,evidence.source,now),...tenderDisposition(businessId,evidence.source,now,evidence.observedAt),...referralDisposition(businessId,evidence.source,now),...(status?{disposition:status}:{})},now,offerId).score;
   });
+  db.function("finderResearchScore",(raw:string,status:string|null,suppressed:number,signal:string|null)=>{
+    const p=JSON.parse(raw) as ProspectHandoff;
+    const evidence={...p,...signalState(signal,p.observedAt),
+      ...(status?{disposition:status}:{}),...(suppressed?{contact:"denied" as const}:{})};
+    return leadResearchRank(evidence,now).score;
+  });
+  const ordering=researchOrder
+    ? "research DESC,score DESC,observedAt DESC,buyer ASC"
+    : "score DESC,observedAt DESC,buyer ASC";
+  const within=researchOrder
+    ? "research DESC,score DESC,observedAt DESC,source ASC"
+    : "score DESC,observedAt DESC,source ASC";
+  const signalJoin=hasSignals ? `LEFT JOIN public_signal_observations sig ON sig.seq=(
+    SELECT x.seq FROM public_signal_observations x WHERE x.businessId=@business AND x.source=s.source
+    ORDER BY x.observedAt DESC LIMIT 1)` : "";
+  const signalJson=hasSignals ? `CASE WHEN sig.seq IS NULL THEN NULL ELSE json_object(
+    'observedAt',sig.observedAt,'status',sig.status,'text',sig.text,'problemEvidence',sig.problemEvidence,
+    'organization',sig.organization,'serviceId',sig.serviceId,'permission',sig.permission,
+    'attribution',sig.attribution) END` : "NULL";
   const rows=db.prepare(`WITH sources AS (${source}), seen AS (${seen}), requests AS (${requests} UNION ALL ${marketplace}), referrals AS (${referrals}),
-    joined AS (SELECT s.*,v.firstAt,v.suppressed,
+    joined AS (SELECT s.*,v.firstAt,v.suppressed,${signalJson} signal,
       coalesce(finderPublicState(r.disposition,r.deadline,r.observedAt,r.serviceId),t.status) status
-      FROM sources s LEFT JOIN seen v ON v.buyer=s.buyer LEFT JOIN requests r ON r.source=s.source LEFT JOIN referrals t ON t.source=s.source
+      FROM sources s LEFT JOIN seen v ON v.buyer=s.buyer LEFT JOIN requests r ON r.source=s.source LEFT JOIN referrals t ON t.source=s.source ${signalJoin}
       WHERE coalesce(v.review,0)=0 AND (@buyer IS NULL OR s.buyer=@buyer)),
-    scored AS (SELECT *,finderQualificationScore(evidence,status) score FROM joined),
-    ranked AS (SELECT *,row_number() OVER(PARTITION BY buyer ORDER BY score DESC,observedAt DESC,source ASC) rn FROM scored)
-    SELECT * FROM ranked WHERE rn=1 ORDER BY score DESC,observedAt DESC,buyer ASC LIMIT @limit OFFSET @offset`)
-    .all({business:businessId,limit,offset,buyer:buyerId??null,...(exists("referral_observations")?{now}:{})}) as {buyer:string;evidence:string;firstAt:number|null;suppressed:number;status:string|null}[];
+    scored AS (SELECT *,finderQualificationScore(evidence,status,signal) score,
+      ${researchOrder?"finderResearchScore(evidence,status,suppressed,signal)":"0"} research FROM joined),
+    ranked AS (SELECT *,row_number() OVER(PARTITION BY buyer ORDER BY ${within}) rn FROM scored)
+    SELECT * FROM ranked WHERE rn=1 ORDER BY ${ordering} LIMIT @limit OFFSET @offset`)
+    .all({business:businessId,limit,offset,buyer:buyerId??null,...(exists("referral_observations")?{now}:{})}) as {buyer:string;evidence:string;firstAt:number|null;suppressed:number;status:string|null;signal:string|null}[];
   return rows.map(row=>{
     const raw=JSON.parse(row.evidence) as ProspectHandoff;
-    const evidence={...raw,...signalDisposition(businessId,raw.source,now,raw.observedAt),...inboundDisposition(businessId,raw.source,now),...directoryDisposition(businessId,raw.source,now),...tenderDisposition(businessId,raw.source,now,raw.observedAt),...marketplaceDisposition(businessId,raw.source,now),...referralDisposition(businessId,raw.source,now),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
+    const evidence={...raw,...signalState(row.signal,raw.observedAt),...inboundDisposition(businessId,raw.source,now),...directoryDisposition(businessId,raw.source,now),...tenderDisposition(businessId,raw.source,now,raw.observedAt),...marketplaceDisposition(businessId,raw.source,now),...referralDisposition(businessId,raw.source,now),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
     return {buyerId:row.buyer,firstSeenAt:row.firstAt??raw.observedAt,evidence,
       buyerDisposition:raw.disposition??"repeat",qualification:qualifyProspect(evidence,now,offerId)};
   });
@@ -367,8 +402,29 @@ export function managerFinderContext(managerId:string):string {
       if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='finder_handoffs'").get()) return "";
       const team=operatingTeams(db).find(t=>t.managerId===managerId);
       if (!team) return "";
-      const rows=qualificationsInStore(db,team.businessId,Date.now(),undefined,0,20);
-      return rows.length ? JSON.stringify(rows) : "";
+      const now=Date.now();
+      const rows=qualificationsInStore(db,team.businessId,now,undefined,0,100,undefined,true);
+      if(!rows.length)return "";
+      const brief=leadResearchBrief(rows,now);
+      let paid:ReturnType<typeof leadPaidFeedback>|{available:false}={available:false};
+      try{paid=leadPaidFeedback(db,team.businessId,now);}catch{/* Missing ledger evidence stays unavailable. */}
+      // Compact, complete JSON. Bound source text before serializing.
+      const context={profile:{...brief.profile,offers:brief.profile.offers.slice(0,3),paid},
+        shortlist:[...brief.shortlist,...brief.watch.map(row=>({row,research:{score:0,fit:0,signal:0,reach:0}}))].slice(0,4).map(({row,research})=>({
+          buyerId:row.buyerId,identity:row.evidence.identity.slice(0,80),offerId:row.evidence.offerId,source:row.evidence.source.slice(0,120),
+          need:row.evidence.need.slice(0,100),fit:row.evidence.fit.slice(0,80),
+          observedAt:row.evidence.observedAt,contact:row.evidence.contact,
+          qualification:row.qualification.state,research
+        }))};
+      let json=JSON.stringify(context);
+      while(json.length>1700 && context.shortlist.length>1){
+        context.shortlist.pop();json=JSON.stringify(context);
+      }
+      if(json.length>1700){
+        return JSON.stringify({profile:{basis:brief.profile.basis,sample:brief.profile.sample,
+          qualified:brief.profile.qualified},shortlist:context.shortlist});
+      }
+      return json;
     });
   } catch { return ""; }
 }

@@ -17,9 +17,9 @@ import { discoverySources } from "../commerce/discovery-sources.js";
 vi.mock("../commerce/growth-service.js",async original=>({...await original<typeof import("../commerce/growth-service.js")>(),growthWorkerActive:()=>true}));
 vi.mock("../commerce/commercial-mandate.js",async original=>({...await original<typeof import("../commerce/commercial-mandate.js")>(),commercialEnabled:()=>true}));
 
-async function setup() {
+async function setup(count=10) {
   const now=Date.now();
-  const managers=Array.from({length:10},(_,i)=>"bench-manager-"+i);
+  const managers=Array.from({length:count},(_,i)=>"bench-manager-"+i);
   for (const [i,id] of managers.entries()) {
     const assignment={method:i+1,plan:1,revision:"v1",procedure:"Manage",lessons:[],workerCapUsdCents:100};
     const dir=await createConfiguredAgent({id,name:id,instructions:"Manage",openRouterKey:"fixture",businessAssignment:assignment,proposalJobId:"approved-"+id});
@@ -37,7 +37,7 @@ async function setup() {
   reconcileVentures(managers.map((managerId,i)=>({key:"method-"+(i+1)+"-plan-1-v1",name:managerId,brief:"Offer",managerId,startedAt:now-1000,
     exposure:0,netCents:null,pending:true,completed:false,priority:1,evidence:"Fixture"})),now);
   const finders=finder.reconcileCustomerFinders();
-  expect(finders).toHaveLength(10);
+  expect(finders).toHaveLength(count);
   expect(finders.every(f=>f.status==="active")).toBe(true);
   return finders;
 }
@@ -57,6 +57,68 @@ it("registers unique adapters for all seven discovery contracts",()=>{
 });
 
 describe.runIf(process.env.ARCHIPELAGO_CAPACITY_BENCH==="1")("isolated Finder capacity",()=>{
+  it("admits 100,000 new relevant organisations per Business through the scheduler",async()=>{
+    const env=disposable();
+    try {
+      const finders=await setup(2);
+      const observed=Date.now()-1000;
+      let active=0,peak=0,calls=0;
+      const source:DiscoverySource={
+        id:"scale-requests",kind:"requests",
+        inventory:()=>({key:"scale-v1",permission:"Isolated synthetic provider",
+          dailyPages:201,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+        async read({businessId,cursor}){
+          active++;peak=Math.max(peak,active);calls++;
+          await Promise.resolve();
+          const business=finders.findIndex(f=>f.businessId===businessId);
+          const page=cursor?Number(cursor):0;
+          const prospects=[];
+          if(page<200) {
+            for(let i=0;i<500;i++){
+              const index=page*500+i;
+              const name=(index<1000?"shared":"b"+business)+"-"+index;
+              prospects.push({identity:"domain:"+name+".example",source:"fixture:"+name,
+                observedAt:observed,fit:"Supported",need:"Documented buying need",
+                contact:"unknown" as const,sourceKind:"request" as const,
+                fitEvidence:"supported" as const,offerId:"offer"});
+            }
+          } else {
+            const name="shared-0";
+            prospects.push({identity:"domain:"+name+".example",source:"fixture:"+name,
+              observedAt:observed,fit:"Supported",need:"Documented buying need",
+              contact:"unknown" as const,sourceKind:"request" as const,
+              fitEvidence:"supported" as const,offerId:"offer"});
+          }
+          active--;
+          return {nextCursor:page===200?null:String(page+1),costCents:0,prospects};
+        }
+      };
+      const start=performance.now(),cpuStart=process.cpuUsage();
+      let tick=0;
+      while(calls<402 && tick<500){
+        await runDiscoverySchedules(observed+1000+tick*1000,[source]);
+        tick++;
+      }
+      const elapsed=performance.now()-start,cpu=process.cpuUsage(cpuStart);
+      expect(calls).toBe(402);
+      expect(peak).toBeLessThanOrEqual(4);
+      for(const f of finders){
+        const m=managerAcquisition(f.businessId,f.managerId,Date.now(),[source]);
+        expect(m.distinctRelevant).toBe(100000);
+        expect(m.shortfall).toBe(0);
+        expect(buyerCounts(f.businessId)).toMatchObject({firstSeen:100000});
+      }
+      const portfolio=portfolioAcquisition();
+      expect(portfolio.distinctRelevant).toBe(199000);
+      const dbBytes=operationStore(false,db=>db.pragma("page_count",{simple:true}) as number)*
+        operationStore(false,db=>db.pragma("page_size",{simple:true}) as number);
+      report("two-business-100k",{elapsedMs:Math.round(elapsed),cpuMs:Math.round((cpu.user+cpu.system)/1000),
+        rssPeakMiB:Math.round(process.resourceUsage().maxRSS/1024),ticks:tick,peakConcurrency:peak,
+        pages:calls,dbMiB:Math.round(dbBytes/1048576),perBusiness:100000,
+        portfolioUnion:portfolio.distinctRelevant,syntheticCostCents:0});
+    } finally {env.close();}
+  },600000);
+
   it("measures ten Businesses with overlapping sources, aliases, invalid fit, replay and rollover",async()=>{
     const env=disposable();
     try {
@@ -125,14 +187,14 @@ describe.runIf(process.env.ARCHIPELAGO_CAPACITY_BENCH==="1")("isolated Finder ca
         expect(buyerCounts(f.businessId)).toMatchObject({firstSeen:10007});
         const m=managerAcquisition(f.businessId,f.managerId,Date.now(),sources);
         expect(m.distinctRelevant).toBe(10000);
-        expect(m.shortfall).toBe(0);
+        expect(m.shortfall).toBe(90000);
         expect(m.irrelevant).toBe(7);
         expect(m.qualified).toBeGreaterThan(8000);
       }
       expect(buyerCounts()).toEqual({businesses:10,union:91070});
       const portfolio=portfolioAcquisition();
       expect(portfolio.distinctRelevant).toBe(91000);
-      expect(portfolio.shortfall).toBe(9000);
+      expect(portfolio.shortfall).toBe(909000);
       const beforeRolloverCalls=Object.fromEntries(sourceCalls);
       const nextDay=(Math.floor(Date.now()/86400000)+1)*86400000;
       await runDiscoverySchedules(nextDay,sources);
@@ -202,7 +264,7 @@ describe.runIf(process.env.ARCHIPELAGO_CAPACITY_BENCH==="1")("isolated Finder ca
         .toMatchObject({state:"review",pagesToday:1,costTodayCents:2});
       const scarce=finders[1];
       const m=managerAcquisition(scarce.businessId,scarce.managerId,Date.now(),[source]);
-      expect(m).toMatchObject({distinctRelevant:2,shortfall:9998,qualified:0});
+      expect(m).toMatchObject({distinctRelevant:2,shortfall:99998,qualified:0});
       expect(m.sources[0]).toMatchObject({remainingPages:0,usablePages:0});
       const priorReconciles=reconciles;
       source.candidates=()=>[interrupted.businessId];
@@ -242,7 +304,36 @@ describe.runIf(process.env.ARCHIPELAGO_CAPACITY_BENCH==="1")("isolated Finder ca
       expect(calls).toBe(3000);expect(seen.size).toBe(3000);expect(peak).toBeLessThanOrEqual(4);
       report("positions",{positions:3000,elapsedMs:Math.round(elapsed),peakConcurrency:peak,
         rssPeakMiB:Math.round(process.resourceUsage().maxRSS/1024),pages:calls,
-        hypotheticalDailyTarget:30000000,syntheticCostCents:0});
+        hypotheticalDailyTarget:300000000,syntheticCostCents:0});
     } finally {env.close();}
   },600000);
 });
+
+it.runIf(process.env.ARCHIPELAGO_CAPACITY_BENCH==="1")("processes 100k through the registered public signal adapter",async()=>{
+  const env=disposable();
+  try{
+    const [f]=await setup(1);
+    const {selectServices,catalogueRevision}=await import("../commerce/service-mandate.js");
+    const {importSignalSnapshot}=await import("../commerce/discovery-source-signals.js");
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    const start=performance.now(),observedAt=Date.now()-1000;
+    for(let page=0;page<200;page++){
+      const records=Array.from({length:500},(_,i)=>{
+        const id=page*500+i,organization="Example"+id,buyerUrl="https://buyer"+id+".example/";
+        const text=organization+" reports CSV cleanup problems caused by duplicate rows.";
+        return {organization,buyerUrl,text,sourceUrl:buyerUrl+"news",signalId:"problem",observedAt,
+          problemEvidence:text,status:"current",serviceId:"csv-cleanup"};
+      });
+      expect(importSignalSnapshot({businessId:f.businessId,permission:"Isolated fixture",attribution:"Synthetic",
+        confirmed:true,records}).accepted).toBe(500);
+    }
+    const imported=performance.now(),now=Date.now();
+    for(let i=0;i<200;i++)await runDiscoverySchedules(now+i*30000);
+    const admitted=performance.now();
+    const actual=managerAcquisition(f.businessId,f.managerId);
+    expect(actual).toMatchObject({distinctRelevant:100000,shortfall:0,qualified:0,contactable:0});
+    const dbMiB=operationStore(false,db=>Number(db.pragma("page_count",{simple:true}))*Number(db.pragma("page_size",{simple:true}))/1048576);
+    report("public-signals",{importMs:Math.round(imported-start),admitMs:Math.round(admitted-imported),
+      measureMs:Math.round(performance.now()-admitted),dbMiB:Math.round(dbMiB),raw:actual.raw,distinct:actual.distinctRelevant});
+  }finally{env.close();}
+},900000);
