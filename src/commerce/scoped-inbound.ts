@@ -124,6 +124,21 @@ function routeFor(db:Database.Database,event:Event):Route {
   return route;
 }
 
+// Only the current message on an unambiguously routed thread is visible.
+export function routedBusinessInquiries(now:number){
+  return readSales(db=>{
+    if(!table(db,"communication_inbound"))return [];
+    const rows=db.prepare<[],Event>(`SELECT i.* FROM communication_inbound i
+      WHERE NOT EXISTS(SELECT 1 FROM communication_inbound n WHERE n.account=i.account AND n.threadId=i.threadId
+        AND (n.receivedAt>i.receivedAt OR (n.receivedAt=i.receivedAt AND n.rowid>i.rowid)))`).all();
+    return rows.flatMap(event=>{
+      if(event.receivedAt>now || optOut.test(event.text) || optOut.test(event.subject))return [];
+      try{return [{...routeFor(db,event),id:event.id,receivedAt:event.receivedAt,text:event.text}];}
+      catch{return [];}
+    });
+  })??[];
+}
+
 type Intent={kind:"reply"|"sample"|"follow-up";due?:number;answer:string};
 // Full-message matching keeps arbitrary buyer text from becoming instructions
 // or promises. Anything beyond these bounded questions needs review.
