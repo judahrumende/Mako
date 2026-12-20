@@ -4,7 +4,7 @@ import {fleetDirectory} from "../fleet-paths.js";
 import {refreshSubscriptions} from "./subscriptions.js";
 import {reconcileCustomerRepeats} from "./customer-retention.js";
 import {reconcileBaselineTeams} from "./baseline-roster.js";
-import {reconcileBusinessStaffing} from "./team-staffing-assessment.js";
+import {reconcileBusinessStaffing,latestStaffingLifecycle} from "./team-staffing-assessment.js";
 import {reconcileCustomerFinders} from "./customer-finder.js";
 import {runCommercialDecisions} from "./commercial-decisions.js";
 import {runDiscoverySchedules} from "./discovery-scheduler.js";
@@ -150,6 +150,9 @@ async function executeCommercialCycle(now:number){
     await reconcileCloneProvisioning(now);
     if(!hasAuthority(revision)) return;
     const specialistHires=await reconcileSpecialistHires(now);
+    const staffingAssessments=reconcileBusinessStaffing(now);
+    const staffingScopes=new Map(staffingAssessments.map(a=>[a.businessId,a.managerId]));
+    const staffing=[...staffingScopes].map(([business,manager])=>latestStaffingLifecycle(business,manager));
     if(!hasAuthority(revision))return;
     dispatchAvailableBusinessWork(now);
     const teams=await dispatchTeams(now);
@@ -163,7 +166,7 @@ async function executeCommercialCycle(now:number){
     if(next)linkVentureTrial(next);
     const assignment=next && dispatchVenture(next,now);
     if(assignment?.jobId)markVentureAdmitted(assignment.jobId);
-    saveOperationReport(revision,now,{chief,teams,specialistHires,specialistWork,judge,growthPlan,ventures,assignment,parallel,fulfilled,checkoutRefresh,focus});
+    saveOperationReport(revision,now,{chief,teams,specialistHires,staffing,specialistWork,judge,growthPlan,ventures,assignment,parallel,fulfilled,checkoutRefresh,focus});
   }catch{
     saveOperationReport(revision,now,{error:"Review unavailable. Check Jobs and Finance."});
   }
