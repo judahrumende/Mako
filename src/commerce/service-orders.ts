@@ -1,3 +1,4 @@
+import {hasBusinessPartition} from "./business-partition-reservations.js";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -384,7 +385,7 @@ export function fulfilServiceOrders(limit=20){
   for(const order of due){
     if(!commercialEnabled())break;
     count+=paidResult(order.reference,(db,row)=>{
-      if(row.output!==null || row.review)return 0;
+      if(row.output!==null || row.review || hasBusinessPartition(row.reference))return 0;
       try{
         const edition=preflight(db,row);
         const output=fulfilService(row.serviceId,row.input);

@@ -9,6 +9,7 @@ import {reconcileCustomerFinders} from "./customer-finder.js";
 import {runCommercialDecisions} from "./commercial-decisions.js";
 import {runDiscoverySchedules} from "./discovery-scheduler.js";
 import {nextEditionBrief,publishEditions} from "./edition-publication.js";
+import {advanceBusinessPartitions} from "./business-partitions.js";
 import {fulfilServiceOrders} from "./service-orders.js";
 import {refreshDueCustomerCheckouts} from "./customer-checkout.js";
 import {approvedServiceIds} from "./service-mandate.js";
@@ -63,6 +64,7 @@ async function executeCommercialCycle(now:number){
     startCommercialClockIfReady(now);
     const checkoutRefresh=await refreshDueCustomerCheckouts(1);
     if(!hasAuthority(revision))return;
+    advanceBusinessPartitions(now);
     const fulfilled=fulfilServiceOrders();
     reconcileCustomerRepeats();
     financialProgress(launch,now);
