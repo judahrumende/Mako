@@ -48,6 +48,17 @@ export function enrollManagedBudgetInTransaction(db:Database.Database,manager:st
   db.prepare("INSERT INTO managed_allocations VALUES(?,?,?)").run(agent,manager,amount);
 }
 
+// Retirement keeps confirmed cost charged to the original allowance. The
+// caller must first reconcile the peer's provider ledger and stop execution.
+export function settleRetiredManagedAllocationInTransaction(db:Database.Database,agent:string,confirmedSpend:number){
+  if(!db.inTransaction||!Number.isSafeInteger(confirmedSpend)||confirmedSpend<0)throw Error("Invalid retirement funding.");
+  schema(db);
+  const prior=db.prepare("SELECT ceiling FROM managed_allocations WHERE agent=?").pluck().get(agent) as number|undefined;
+  if(prior===undefined||confirmedSpend>prior||spent(db,agent)>confirmedSpend)
+    throw Error("Allocation requires reconciliation.");
+  db.prepare("UPDATE managed_allocations SET ceiling=? WHERE agent=?").run(confirmedSpend,agent);
+}
+
 export function reserveManagedSpend(agent:string,attempt:string,amount:number){
   if(!positive(amount))throw Error("Invalid managed reservation.");
   if(!existsSync(join(fleetDirectory(),"commercial-operation.db")))return;

@@ -11,16 +11,19 @@ import {reconcileBaselineTeams,baselineRoster} from "../commerce/baseline-roster
 import {provisionManagedAgent,managedAgentId,managedAgent} from "../commerce/managed-agent.js";
 import {businessWorkMember,withCommercialJobs} from "../commerce/team-dispatch.js";
 import {offerBusinessWork,dispatchBusinessWork} from "../commerce/work-claims.js";
-import {managedCapacityAllowsAdmission,beginManagedDrain,readManagedDrain,proposeManagedRetirement,decideManagedRetirement,executeManagedRetirement,reconcileManagedDrains} from "../commerce/managed-retirement.js";
+import {managedCapacityAllowsAdmission,beginManagedDrain,readManagedDrain,proposeManagedRetirement,decideManagedRetirement,executeManagedRetirement,reconcileManagedDrains,proposeManagedHandover,acknowledgeManagedHandover} from "../commerce/managed-retirement.js";
 
 vi.mock("../commerce/commercial-mandate.js",async orig=>({...await orig<typeof import("../commerce/commercial-mandate.js")>(),commercialEnabled:()=>true}));
 vi.mock("../commerce/growth-service.js",async orig=>({...await orig<typeof import("../commerce/growth-service.js")>(),growthWorkerActive:()=>true}));
 vi.mock("../inference/openai-session.js",async orig=>({...await orig<typeof import("../inference/openai-session.js")>(),openAiStatus:()=>({connected:true}),openAiKey:()=>"fixture"}));
 
+vi.mock("../inference/chatgpt-session.js",async orig=>({...await orig<typeof import("../inference/chatgpt-session.js")>(),chatGptStatus:()=>({connected:true})}));
+
 const week=7*86400000;
 async function fleet(now:number){
   const home=mkdtempSync(join(tmpdir(),"managed-drain-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);
+  vi.stubEnv("ARCHIPELAGO_ALLOW_PAID","1");
   const assignment={method:9,plan:1,revision:"v1",procedure:"Manage",lessons:[],workerCapUsdCents:100};
   for(const id of ["chief-of-staff","retail"]){
     const proposal="approved-"+id;
@@ -49,7 +52,7 @@ async function fleet(now:number){
   const peer=await provisionManagedAgent({id:managedAgentId("hire"),businessId:business,managerId:"retail",
     managerGeneration:1,role:"inventory-manager",revision:"business-stack-1",maximumCostNanos:10000000,
     reviewCondition:"Review demand",origin:{kind:"hire",id:"hire",revision:"r1"}},now,()=>true);
-  expect(peer.state).toBe("active");
+  expect(peer).toMatchObject({state:"active",reason:null});
   return {business,peer:peer.id,close:()=>{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}};
 }
 
@@ -68,5 +71,54 @@ it("drains a funded hire without removing baseline coverage and requires a susta
     expect(baselineRoster(business)).toHaveLength(6);
     expect(businessWorkMember(business,peer)).toBe(true);
     expect(managedAgent(peer)?.state).toBe("active");
+  }finally{close();}
+},30000);
+
+it("preserves a retained Agent and retires only after a sustained Chief review",async()=>{
+  const now=Date.now();
+  const {business,peer,close}=await fleet(now);
+  try{
+    const review=(start:number)=>{
+      for(let day=1;day<=7;day++)reconcileManagedDrains(start+day*86400000);
+      return start+week;
+    };
+    beginManagedDrain("retail",business,peer,now);
+    const first=review(now);
+    proposeManagedRetirement("retail",business,peer,first);
+    expect(()=>decideManagedRetirement("retail",business,peer,"retire",first)).toThrow();
+    expect(decideManagedRetirement("chief-of-staff",business,peer,"retain",first).state).toBe("retained");
+    expect(managedCapacityAllowsAdmission(business,peer)).toBe(true);
+    beginManagedDrain("retail",business,peer,first+1);
+    const second=review(first+1);
+    proposeManagedRetirement("retail",business,peer,second);
+    decideManagedRetirement("chief-of-staff",business,peer,"retire",second);
+    expect((await executeManagedRetirement("retail",business,peer,second)).state).toBe("retired");
+    expect((await executeManagedRetirement("retail",business,peer,second+1)).state).toBe("retired");
+    expect(managedAgent(peer)?.state).toBe("retired");
+    expect(businessWorkMember(business,peer)).toBe(false);
+    expect(baselineRoster(business)).toHaveLength(6);
+  }finally{close();}
+},30000);
+
+it("transfers a ready customer case only after successor acknowledgement",async()=>{
+  const now=Date.now();
+  const {business,peer,close}=await fleet(now);
+  try{
+    const successor=await provisionManagedAgent({id:managedAgentId("successor"),businessId:business,managerId:"retail",
+      managerGeneration:1,role:"inventory-manager",revision:"business-stack-1",maximumCostNanos:10000000,
+      reviewCondition:"Review demand",origin:{kind:"hire",id:"successor",revision:"r1"}},now,()=>true);
+    expect(successor.state).toBe("active");
+    const subject={kind:"order",id:"order-1"};
+    const work=offerBusinessWork("retail",{businessId:business,subject,action:"review",revision:"r1",
+      eligible:[peer,successor.id],ownerId:peer,prompt:"Review order",dueAt:now});
+    beginManagedDrain("retail",business,peer,now);
+    const transfer=proposeManagedHandover("retail",business,peer,successor.id,subject,now);
+    expect(dispatchBusinessWork(business,successor.id,now)).toBeUndefined();
+    expect(()=>acknowledgeManagedHandover(peer,business,transfer,now)).toThrow();
+    acknowledgeManagedHandover(successor.id,business,transfer,now);
+    acknowledgeManagedHandover(successor.id,business,transfer,now);
+    const claim=dispatchBusinessWork(business,successor.id,now)!;
+    expect(claim).toMatchObject({key:work.key,effectId:work.effectId,claimant:successor.id});
+    expect(dispatchBusinessWork(business,peer,now)).toBeUndefined();
   }finally{close();}
 },30000);

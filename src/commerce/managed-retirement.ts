@@ -13,7 +13,6 @@ import {operationStore,commercialEnabled} from "./commercial-mandate.js";
 import {managedAgent,managedAgents,managedIdentityConfirmed,managedReportingCurrent} from "./managed-agent.js";
 import {businessWorkMember,businessWorkScope} from "./team-dispatch.js";
 import {settleRetiredManagedAllocationInTransaction} from "./managed-budget.js";
-import {readBusinessStaffingAssessment} from "./team-staffing-assessment.js";
 
 const windowMs=7*86400000;
 const chief="chief-of-staff";
@@ -160,7 +159,16 @@ export function beginManagedDrain(manager:string,business:string,id:string,now:n
 }
 function review(db:Database.Database,d:Drain,now:number){
   const snapshot=observe(db,d.businessId,d.agentId,now,d.managerId);
-  if(snapshot.paused || now-d.startedAt<windowMs || demand(db,d.businessId,d.agentId) ||
+  const checks=db.prepare<[string,number,number],{at:number;body:string}>(`SELECT at,body FROM managed_drain_events
+    WHERE agentId=? AND at>=? AND at<=? AND event IN ('draining','review') ORDER BY at,seq`)
+    .all(d.agentId,d.startedAt,now);
+  let last=d.startedAt;
+  const continuous=checks.length>1 && checks.every(c=>{
+    const observed=JSON.parse(c.body) as Drain;
+    if(c.at-last>2*86400000 || observed.snapshot.paused || observed.startedAt!==d.startedAt)return false;
+    last=c.at;return true;
+  }) && now-last<=2*86400000;
+  if(!continuous || snapshot.paused || now-d.startedAt<windowMs || demand(db,d.businessId,d.agentId) ||
     snapshot.obligations.length || snapshot.qualityIssues)
     throw Error("A sustained, settled review without returning demand is required.");
   return snapshot;
@@ -205,13 +213,16 @@ export async function executeManagedRetirement(manager:string,business:string,id
       return agent.transaction(()=>{
         const jobs=new JobStore(agent,false);
         if(jobs.pauseReason() || jobs.reviews().length || readUsage(agent).unresolved ||
+          agent.prepare("SELECT 1 FROM provider_usage WHERE status='actual' AND cost_nanos IS NULL LIMIT 1").get() ||
           agent.prepare("SELECT 1 FROM agent_jobs WHERE state IN ('queued','running','needs_review') LIMIT 1").get())
           throw Error("Agent obligations remain.");
         return operationStore(true,db=>db.transaction(()=>{
           const d=read(db,id);
           if(!d || d.state!=="authorized" || d.decision!=="retire")throw Error("Decision changed.");
           d.snapshot=review(db,d,now);
-          settleRetiredManagedAllocationInTransaction(db,id,d.snapshot.costNanos);
+          const confirmedSpend=agent.prepare("SELECT COALESCE(SUM(cost_nanos),0) FROM provider_usage WHERE status='actual'")
+            .pluck().get() as number;
+          settleRetiredManagedAllocationInTransaction(db,id,confirmedSpend);
           db.prepare("UPDATE managed_agents SET state='retired',reason='Chief authorized retirement.' WHERE id=? AND state='active'").run(id);
           jobs.pause("Retired by Chief decision.");
           d.state="retired";save(db,d,now,"retired");return d;
@@ -228,6 +239,16 @@ export function reconcileManagedDrains(now:number){
   const drains=operationStore(false,db=>has(db,"managed_drains")?
     (db.prepare("SELECT body FROM managed_drains").pluck().all() as string[]).map(s=>JSON.parse(s) as Drain):[]);
   for(const d of drains){
+    if(d.state==="retired"){
+      try{
+        const agent=source(d.agentId);
+        try{agent.transaction(()=>{
+          const jobs=new JobStore(agent,false);
+          if(!jobs.pauseReason())jobs.pause("Retired by Chief decision.");
+        }).immediate();}finally{agent.close();}
+      }catch{/* Keep the retired identity unavailable until its store can be checked. */}
+      continue;
+    }
     if(d.state!=="draining" && d.state!=="proposed" && d.state!=="authorized")continue;
     try{
       managerFor(d.managerId,d.businessId,d.agentId);
@@ -245,4 +266,70 @@ export function reconcileManagedDrains(now:number){
     }catch{/* Preserve the last confirmed review while authority is unavailable. */}
   }
   return drains.length;
+}
+
+type Subject={kind:string;id:string};
+type Transfer={id:string;businessId:string;fromId:string;toId:string;subject:Subject;
+  work:{key:string;generation:number;revision:string;effectId:string}[];at:number;acknowledgedAt:number|null};
+function transferable(db:Database.Database,business:string,from:string,subject:Subject){
+  if(!has(db,"business_work_subjects") || !has(db,"business_work"))throw Error("No scoped subject.");
+  const owner=db.prepare<[string,string,string],{ownerId:string|null}>(`SELECT ownerId FROM business_work_subjects
+    WHERE businessId=? AND kind=? AND subjectId=?`).get(business,subject.kind,subject.id);
+  if(owner?.ownerId!==from)throw Error("Subject ownership changed.");
+  const rows=db.prepare<[string,string,string],Work & {revision:string}>(`SELECT * FROM business_work
+    WHERE businessId=? AND kind=? AND subjectId=? ORDER BY key`).all(business,subject.kind,subject.id);
+  const pending=rows.filter(r=>!["completed","withdrawn"].includes(r.state));
+  if(!pending.length || pending.some(r=>r.state!=="ready" || r.claimant || r.jobId ||
+    !(JSON.parse(r.eligible) as string[]).includes(from) ||
+    has(db,"business_work_effects") && db.prepare(
+      "SELECT 1 FROM business_work_effects WHERE effectId=? AND state!='not-dispatched'").get(r.effectId)))
+    throw Error("Only unclaimed work with no unresolved effect can be transferred.");
+  return pending;
+}
+function successorFor(business:string,from:string,to:string){
+  const p=peerFor(business,from);
+  if(from===to || !businessWorkMember(business,to) || !managedCapacityAllowsAdmission(business,to) ||
+    businessStackAssignment(to)?.role!==p.role)throw Error("An eligible successor for the same role is required.");
+}
+export function proposeManagedHandover(manager:string,business:string,from:string,to:string,subject:Subject,now:number){
+  validTime(now);managerFor(manager,business,from);successorFor(business,from,to);
+  return operationStore(true,db=>db.transaction(()=>{
+    schema(db);
+    const d=read(db,from);
+    if(!d || !["draining","proposed"].includes(d.state))throw Error("Drain required.");
+    const work=transferable(db,business,from,subject).map(({key,generation,revision,effectId})=>({key,generation,revision,effectId}));
+    const id=createHash("sha256").update(JSON.stringify([business,from,to,subject,work])).digest("hex");
+    const transfer:Transfer={id,businessId:business,fromId:from,toId:to,subject,work,at:now,acknowledgedAt:null};
+    db.prepare("INSERT OR IGNORE INTO managed_handover VALUES(?,?,?,?,?,?,?,'proposed')")
+      .run(id,business,from,to,subject.kind,subject.id,JSON.stringify(transfer));
+    return id;
+  }).immediate());
+}
+export function acknowledgeManagedHandover(actor:string,business:string,id:string,now:number){
+  validTime(now);
+  return operationStore(true,db=>db.transaction(()=>{
+    schema(db);
+    const row=db.prepare<[string,string],{body:string;state:string}>(
+      "SELECT body,state FROM managed_handover WHERE id=? AND businessId=?").get(id,business);
+    if(!row)throw Error("Unknown handover.");
+    const t=JSON.parse(row.body) as Transfer;
+    if(actor!==t.toId)throw Error("Successor acknowledgement required.");
+    if(row.state==="acknowledged")return t;
+    successorFor(business,t.fromId,t.toId);
+    const rows=transferable(db,business,t.fromId,t.subject);
+    const work=rows.map(({key,generation,revision,effectId})=>({key,generation,revision,effectId}));
+    if(JSON.stringify(work)!==JSON.stringify(t.work))throw Error("Handover evidence changed.");
+    db.prepare("UPDATE business_work_subjects SET ownerId=? WHERE businessId=? AND kind=? AND subjectId=? AND ownerId=?")
+      .run(actor,business,t.subject.kind,t.subject.id,t.fromId);
+    for(const r of rows){
+      const eligible=[...new Set((JSON.parse(r.eligible) as string[]).map(id=>id===t.fromId?actor:id))];
+      db.prepare("UPDATE business_work SET generation=generation+1,eligible=?,progress='Acknowledged handover' WHERE key=?")
+        .run(JSON.stringify(eligible),r.key);
+      db.prepare("INSERT INTO business_work_events(workKey,generation,at,event,evidence) VALUES(?,?,?,'handover',?)")
+        .run(r.key,r.generation+1,now,id);
+    }
+    t.acknowledgedAt=now;
+    db.prepare("UPDATE managed_handover SET body=?,state='acknowledged' WHERE id=?").run(JSON.stringify(t),id);
+    return t;
+  }).immediate());
 }
