@@ -191,3 +191,15 @@ export function currentNotices(profile:Profile,now:number){
     .all({...params(now),offers:JSON.stringify(profile.offers),countries:JSON.stringify(profile.countries),
       world:+profile.countries.includes("*")}).map(r=>[r.id,r.observed])));
 }
+
+// Include unmet needs that have no catalogue match. The private business
+// planner uses the same publication, refresh and withdrawal rules as Finders.
+export type DemandNotice=GlobalNotice & {offer:string|null;feed:Feed;observed:number};
+export function demandNotices(now:number):DemandNotice[]{
+  if(!existsSync(path()))throw Error("No shared demand snapshot.");
+  return store(false,db=>db.prepare<Record<string,number|string>,DemandNotice>(`
+    SELECT n.* FROM notices n JOIN sources s ON n.feed=s.feed
+    WHERE s.revision=@version AND s.refreshed>@fresh AND s.refreshed<=@now
+      AND n.observed<=@now AND n.deadline>@now AND n.published BETWEEN @cutoff AND @now
+    ORDER BY n.published,n.id`).all(params(now)));
+}

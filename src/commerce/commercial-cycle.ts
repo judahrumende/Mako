@@ -122,7 +122,7 @@ async function executeCommercialCycle(now:number,separateBulk:boolean){
     const preferred=ranks.find(r=>r.score>=0);
     const service=services.find(s=>s.id===preferred?.serviceId);
     const focus=service && preferred ? {template:service.id,name:service.name,scope:service.scope,reason:preferred.reason} : undefined;
-    const chief=runChiefCycle(now,{growthPlan,decision:decision?{warnings:decision.warnings,pivot:decision.strongestPivot,ownerDecision:decision.ownerDecision,
+    const chief=runChiefCycle(now,{publicDemand:intake.opportunities,growthPlan,decision:decision?{warnings:decision.warnings,pivot:decision.strongestPivot,ownerDecision:decision.ownerDecision,
       review:{focus:decision.focus,deadline:decision.deadline,netCents:decision.netCents,gapCents:decision.gapCents,
         backlog:decision.backlog,refundCents:decision.refundCents,reversedCents:decision.reversedCents,
         bank:decision.bank,unknowns:decision.unknowns,

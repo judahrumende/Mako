@@ -1,3 +1,6 @@
+import {readSales} from "../sales-store.js";
+import {demandStore} from "../sales-demand.js";
+import {approvedServiceIds} from "./service-mandate.js";
 import {fetchPoland,fetchUkraine} from "./eastern-feed.js";
 import {indexPublicBuyers} from "./organisation-index.js";
 import {fetchBrazil} from "./brazil-feed.js";
@@ -24,10 +27,26 @@ export function publicResearchActive(){
   if([...finderAssignmentsBatch(candidates.slice(0,8)).values()].some(f=>f.status==="active"))return true;
   return [...finderAssignmentsBatch(candidates.slice(8)).values()].some(f=>f.status==="active");
 }
+// A new approved service portfolio needs evidence before its first
+// Finder exists. This grant covers only the shared public tender feed.
+export function procurementResearchActive(){
+  if(publicResearchActive())return true;
+  if(globalBindings()!=="automatic"||!commercialEnabled()||!approvedServiceIds().length)return false;
+  const assigned=operationStore(false,db=>db.prepare("SELECT 1 FROM sqlite_schema WHERE name='customer_finders'").get()
+    &&db.prepare("SELECT 1 FROM customer_finders LIMIT 1").get());
+  if(assigned)return false;
+  try{
+    return readSales(db=>{
+      if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='demand_experiments'").get())return false;
+      const template=demandStore(db,undefined,false).parallelTemplate();
+      return template?.serviceId==="service-template"&&template.closedAt===null&&template.market.trim().toLowerCase()==="worldwide";
+    })===true;
+  }catch{return false;}
+}
 export async function refreshGlobalDiscovery(signal:AbortSignal){
   if(!globalBindings())return;
   await withFleetLock(fleetDirectory(),"global-discovery",async()=>{
-    if(!publicResearchActive())return;
+    if(!procurementResearchActive())return;
     const due=feedsDue(Date.now());
     if(!due.length)return;
     const input:Partial<Record<Feed,GlobalNotice[]>>={};
@@ -35,9 +54,9 @@ export async function refreshGlobalDiscovery(signal:AbortSignal){
       try{input[feed]=await globalFetchers[feed](AbortSignal.any([signal,AbortSignal.timeout(90000)]));}
       catch{backoffFeed(feed);console.warn("Public procurement refresh unavailable",feed);}
     }));
-    if(!signal.aborted && Object.keys(input).length && publicResearchActive()){
+    if(!signal.aborted && Object.keys(input).length && procurementResearchActive()){
       await publishPublicFeeds(input,signal);
-      if(!signal.aborted && publicResearchActive())for(const [feed,rows] of Object.entries(input)){
+      if(!signal.aborted && procurementResearchActive())for(const [feed,rows] of Object.entries(input)){
         indexPublicBuyers("procurement:"+feed,rows);
       }
     }

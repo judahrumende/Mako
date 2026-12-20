@@ -1,5 +1,5 @@
 // Real public inputs only. Discard the local database, never touch a live fleet.
-import {mkdtempSync,readFileSync,rmSync,statSync} from "node:fs";
+import {mkdtempSync,readFileSync,rmSync,statSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
 import assert from "node:assert/strict";
@@ -56,6 +56,12 @@ try{
     counts.push(buyers.size);
   }
   const firstRelevant=ledger.prepare("SELECT count(*) FROM acquisition_first").pluck().get();
+  if(process.argv[3]){
+    const totals=new Map(ledger.prepare("SELECT business,count(*) n FROM acquisition_first GROUP BY business").all().map(r=>[r.business,r.n]));
+    const lines=["simulated_profile,offer,market,provisional_buyer_keys,first_relevant"];
+    for(const [id,profile] of profiles)lines.push([id,profile.offers[0],profile.countries[0],byProfile.get(id),totals.get(id)??0].join(","));
+    writeFileSync(process.argv[3],lines.join("\n")+"\n",{flag:"wx",mode:0o600});
+  }
   ledger.close();
   const queried=performance.now();
   const replay=await publishPublicFeeds(input,signal);

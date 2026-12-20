@@ -13,7 +13,7 @@ function check(){
   if(assignments.size!==ids.length)return {met:false,reason:"Unable to verify all assignments"};
   const active=ids.filter(id=>assignments.get(id)?.status==="active");
   if(!active.length)return {met:false,activeBusinesses:0,reason:"No active Finders"};
-  return operationStore(false,db=>db.transaction(()=>discoveryProof(db,active,Number(process.argv[2]??7)))());
+  return operationStore(false,db=>db.transaction(()=>discoveryProof(db,active,Number(process.argv[2]??7),Date.now(),process.argv.includes("--per-business")))());
 }
 const result=check();
 console.log(JSON.stringify(result,null,2));

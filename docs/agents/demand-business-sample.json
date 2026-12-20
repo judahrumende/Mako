@@ -1,0 +1,478 @@
+{
+  "at": "2026-12-20T13:58:20.582Z",
+  "mode": "Public snapshot replay in an isolated workspace. No funded agents or live trials.",
+  "operatingBusinessesTested": 0,
+  "capacity": 3000,
+  "openNotices": 5517,
+  "sourceBuyerKeys": 3899,
+  "catalogueAssumption": "All catalogue offers considered for offline fit only",
+  "catalogueOffers": 56,
+  "titleMatches": 0,
+  "replayChanges": 0,
+  "privatePlans": 14,
+  "supportedTrialCandidates": 0,
+  "comparison": {
+    "earlierOpenNotices": 5517,
+    "newSourceBuyers": 2
+  },
+  "plans": [
+    {
+      "key": "research:office-cleaning:FR",
+      "name": "Office and building cleaning",
+      "market": "FR",
+      "state": "capability-needed",
+      "candidateBuyers": 12,
+      "notices": 12,
+      "countries": [
+        "FR"
+      ],
+      "additionalBuyersSinceEarlierCapture": 0,
+      "evidence": [
+        "https://ted.europa.eu/en/notice/-/detail/876793-2026",
+        "https://ted.europa.eu/en/notice/-/detail/876719-2026"
+      ]
+    },
+    {
+      "key": "research:grounds-maintenance:FR",
+      "name": "Grounds maintenance",
+      "market": "FR",
+      "state": "capability-needed",
+      "candidateBuyers": 10,
+      "notices": 10,
+      "countries": [
+        "FR"
+      ],
+      "additionalBuyersSinceEarlierCapture": 0,
+      "evidence": [
+        "https://ted.europa.eu/en/notice/-/detail/876855-2026",
+        "https://ted.europa.eu/en/notice/-/detail/876014-2026"
+      ]
+    },
+    {
+      "key": "research:office-cleaning:DE",
+      "name": "Office and building cleaning",
+      "market": "DE",
+      "state": "capability-needed",
+      "candidateBuyers": 8,
+      "notices": 10,
+      "countries": [
+        "DE"
+      ],
+      "additionalBuyersSinceEarlierCapture": 0,
+      "evidence": [
+        "https://ted.europa.eu/en/notice/-/detail/876012-2026",
+        "https://ted.europa.eu/en/notice/-/detail/875487-2026"
+      ]
+    },
+    {
+      "key": "research:custom-software:Worldwide",
+      "name": "Custom software development",
+      "market": "Worldwide",
+      "state": "capability-needed",
+      "candidateBuyers": 5,
+      "notices": 5,
+      "countries": [
+        "DE",
+        "HR",
+        "PL",
+        "SI"
+      ],
+      "additionalBuyersSinceEarlierCapture": 0,
+      "evidence": [
+        "https://ted.europa.eu/en/notice/-/detail/873277-2026",
+        "https://ted.europa.eu/en/notice/-/detail/871643-2026"
+      ]
+    },
+    {
+      "key": "research:graphic-design:Worldwide",
+      "name": "Graphic design",
+      "market": "Worldwide",
+      "state": "capability-needed",
+      "candidateBuyers": 4,
+      "notices": 4,
+      "countries": [
+        "DE",
+        "FR",
+        "IE"
+      ],
+      "additionalBuyersSinceEarlierCapture": 0,
+      "evidence": [
+        "https://ted.europa.eu/en/notice/-/detail/873983-2026",
+        "https://ted.europa.eu/en/notice/-/detail/871927-2026"
+      ]
+    },
+    {
+      "key": "research:grounds-maintenance:NL",
+      "name": "Grounds maintenance",
+      "market": "NL",
+      "state": "capability-needed",
+      "candidateBuyers": 4,
+      "notices": 4,
+      "countries": [
+        "NL"
+      ],
+      "additionalBuyersSinceEarlierCapture": 0,
+      "evidence": [
+        "https://ted.europa.eu/en/notice/-/detail/876159-2026",
+        "https://ted.europa.eu/en/notice/-/detail/870938-2026"
+      ]
+    },
+    {
+      "key": "research:grounds-maintenance:PL",
+      "name": "Grounds maintenance",
+      "market": "PL",
+      "state": "capability-needed",
+      "candidateBuyers": 3,
+      "notices": 3,
+      "countries": [
+        "PL"
+      ],
+      "additionalBuyersSinceEarlierCapture": 0,
+      "evidence": [
+        "https://ted.europa.eu/en/notice/-/detail/876933-2026",
+        "https://ted.europa.eu/en/notice/-/detail/872477-2026"
+      ]
+    },
+    {
+      "key": "research:print-production:FR",
+      "name": "Print production",
+      "market": "FR",
+      "state": "capability-needed",
+      "candidateBuyers": 3,
+      "notices": 3,
+      "countries": [
+        "FR"
+      ],
+      "additionalBuyersSinceEarlierCapture": 0,
+      "evidence": [
+        "https://www.boamp.fr/pages/avis/?q=idweb:26-123161",
+        "https://ted.europa.eu/en/notice/-/detail/868613-2026"
+      ]
+    },
+    {
+      "key": "research:web-design:Worldwide",
+      "name": "Website design and delivery",
+      "market": "Worldwide",
+      "state": "capability-needed",
+      "candidateBuyers": 3,
+      "notices": 3,
+      "countries": [
+        "DE",
+        "IE",
+        "PL"
+      ],
+      "additionalBuyersSinceEarlierCapture": 0,
+      "evidence": [
+        "https://ted.europa.eu/en/notice/-/detail/872835-2026",
+        "https://ted.europa.eu/en/notice/-/detail/867248-2026"
+      ]
+    },
+    {
+      "key": "research:grounds-maintenance:BE",
+      "name": "Grounds maintenance",
+      "market": "BE",
+      "state": "capability-needed",
+      "candidateBuyers": 2,
+      "notices": 2,
+      "countries": [
+        "BE"
+      ],
+      "additionalBuyersSinceEarlierCapture": 0,
+      "evidence": [
+        "https://ted.europa.eu/en/notice/-/detail/872844-2026",
+        "https://ted.europa.eu/en/notice/-/detail/868197-2026"
+      ]
+    },
+    {
+      "key": "research:grounds-maintenance:IT",
+      "name": "Grounds maintenance",
+      "market": "IT",
+      "state": "capability-needed",
+      "candidateBuyers": 2,
+      "notices": 3,
+      "countries": [
+        "IT"
+      ],
+      "additionalBuyersSinceEarlierCapture": 0,
+      "evidence": [
+        "https://ted.europa.eu/en/notice/-/detail/876278-2026",
+        "https://ted.europa.eu/en/notice/-/detail/867478-2026"
+      ]
+    },
+    {
+      "key": "research:office-cleaning:BE",
+      "name": "Office and building cleaning",
+      "market": "BE",
+      "state": "capability-needed",
+      "candidateBuyers": 2,
+      "notices": 3,
+      "countries": [
+        "BE"
+      ],
+      "additionalBuyersSinceEarlierCapture": 0,
+      "evidence": [
+        "https://ted.europa.eu/en/notice/-/detail/871957-2026",
+        "https://ted.europa.eu/en/notice/-/detail/871335-2026"
+      ]
+    },
+    {
+      "key": "research:office-cleaning:ES",
+      "name": "Office and building cleaning",
+      "market": "ES",
+      "state": "capability-needed",
+      "candidateBuyers": 2,
+      "notices": 2,
+      "countries": [
+        "ES"
+      ],
+      "additionalBuyersSinceEarlierCapture": 0,
+      "evidence": [
+        "https://ted.europa.eu/en/notice/-/detail/873605-2026",
+        "https://ted.europa.eu/en/notice/-/detail/869835-2026"
+      ]
+    },
+    {
+      "key": "research:office-cleaning:PL",
+      "name": "Office and building cleaning",
+      "market": "PL",
+      "state": "capability-needed",
+      "candidateBuyers": 2,
+      "notices": 2,
+      "countries": [
+        "PL"
+      ],
+      "additionalBuyersSinceEarlierCapture": 0,
+      "evidence": [
+        "https://ted.europa.eu/en/notice/-/detail/872533-2026",
+        "https://ted.europa.eu/en/notice/-/detail/870821-2026"
+      ]
+    }
+  ],
+  "catalogue": [
+    {
+      "id": "csv-cleanup",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "feedback-analysis",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "webvtt",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "calendar",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "sitemap",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "markdown-outline",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "salon-posts",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "pet-portraits",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "photo-portal",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "party-invites",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "maths-packs",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "study-cards",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "studio-workflows",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "grant-watch",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "trade-cv",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "tender-watch",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "po-extract",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "podcast-pack",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "reunion-trivia",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "phrase-decks",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "interview-practice",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "mystery-night",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "wedding-site",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "meeting-actions",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "alt-text",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "mini-course",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "venue-faq",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "deal-directory",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "word-search",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "botanical-art",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "hobby-guide",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "tone-editor",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "apparel-mockups",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "nature-hunt",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "release-notes",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "price-watch",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "inventory-app",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "manual-search",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "ai-jobs",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "colouring",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "bedtime",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "digital-paper",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "wallpapers",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "stock-art",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "wall-art",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "recipe-box",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "stickers",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "solo-rpg",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "hotel-english",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "hobby-shirts",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "novellas",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "affiliate-guide",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "ai-newsletter",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "ebook-localisation",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "soundtracks",
+      "provisionalBuyerKeys": 0
+    },
+    {
+      "id": "pet-shorts",
+      "provisionalBuyerKeys": 0
+    }
+  ],
+  "dailyYieldMeasured": false
+}

@@ -1,3 +1,4 @@
+import {demandPage} from "../commerce/demand-businesses.js";
 import {discoveryPerformance} from "../commerce/discovery-monitor.js";
 import {organisationPage} from "../commerce/organisation-discovery.js";
 import {channels,mailbox} from "../commerce/commercial-channels.js";
@@ -133,6 +134,7 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
     if(ventures){
       const offset=Number(searchParams.get("offset")??0);
       const view=searchParams.get("view")??"active";
+      if(view==="demand"&&Number.isSafeInteger(offset)&&offset>=0)return sendJson(response,200,demandPage(offset));
       if(!Number.isSafeInteger(offset)||offset<0||!["active","retired"].includes(view))
         return sendJson(response,400,{error:"Invalid business page."});
       return sendJson(response,200,venturePage(view,offset));

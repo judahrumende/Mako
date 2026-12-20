@@ -1,3 +1,11 @@
+## Demand-driven creation, 20 December 2026
+
+[Business creation and measured results](../docs/agents/demand-businesses.md)
+cover the global evidence threshold, trial admission, private capability
+gaps, pause and resumption, adjustable capacity and individual UTC counts.
+The captured-data commercial cycle produced 14 private proposals and zero
+supported trials. The operating fleet remains unverified.
+
 ## Expanded discovery and inbound measurement, 20 December 2026
 
 [Operating measurements and expanded sample](../docs/agents/organisation-monitor.md)
