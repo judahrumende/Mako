@@ -10,6 +10,7 @@ import {brandForTrial} from "./business-copies.js";
 import {quotedEdition, requestedEdition} from "./service-quotes.js";
 import {commercialDraftVariant} from "./commercial-offer-policy.js";
 import {assertServiceAvailable} from "./service-quarantine.js";
+import {buyerOfferReviewContext} from "./offer-validation.js";
 
 type DB=Database.Database;
 type Capacity={serviceId:string;minutes:number;hourlyCents:number;otherCents:number;
@@ -19,6 +20,9 @@ export type Proposal={messageId:string;revision:number;leadId:string;experimentI
   seller:BusinessIdentity;brand:string;recipient:string;currency:"AUD"|"USD";priceCents:number;floorCents:number;taxEvidence?:string;approvedTaxCents?:number;
   scope:string;inputs:string;exclusions:string;turnaroundHours:number;minutes:number;capacityRevision:number;
   milestones?:Milestone[];
+  quoteEvidence?:{checkedAt:number;offer:ReturnType<typeof buyerOfferReviewContext>;
+    capacity:{revision:number;recordedAt:number;availableMinutes:number;usedMinutes:number;availableSlots:number;
+      floorCents:number;minutes:number;validUntil:number;evidence:string}};
   expiresAt:number;acceptance:string;body:string;exceptionId?:number;experimentVariant?:"message"|"next step"};
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
 const has=(db:DB,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
@@ -60,8 +64,8 @@ export function recordProposalCapacity(input:Capacity){
 
 function capacity(db:DB,serviceId:string,exclude?:string,currency:"AUD"|"USD"="AUD"){
   if(!has(db,"proposal_capacity"))throw Error("Record current delivery cost and capacity evidence.");
-  const row=db.prepare<[string,string],{revision:number;terms:string}>(
-    "SELECT revision,terms FROM proposal_capacity WHERE serviceId=? AND COALESCE(json_extract(terms,'$.currency'),'AUD')=? ORDER BY revision DESC LIMIT 1").get(serviceId,currency);
+  const row=db.prepare<[string,string],{revision:number;terms:string;recordedAt:number}>(
+    "SELECT revision,terms,recordedAt FROM proposal_capacity WHERE serviceId=? AND COALESCE(json_extract(terms,'$.currency'),'AUD')=? ORDER BY revision DESC LIMIT 1").get(serviceId,currency);
   const identity=readFinanceProjection((_db,f)=>f.businessIdentity());
   if(!row || !identity)throw Error("Confirm seller identity and delivery cost evidence.");
   const c=JSON.parse(row.terms) as Capacity;
@@ -93,7 +97,7 @@ function capacity(db:DB,serviceId:string,exclude?:string,currency:"AUD"|"USD"="A
       used+=Math.max(c.minutes,p?(JSON.parse(p.terms) as Proposal).minutes:service.minutes);
     }
   }
-  return {revision:row.revision,identity,c,floorCents,used,availableSlots:Math.max(0,Math.floor((c.availableMinutes-used)/c.minutes))};
+  return {revision:row.revision,recordedAt:row.recordedAt,identity,c,floorCents,used,availableSlots:Math.max(0,Math.floor((c.availableMinutes-used)/c.minutes))};
 }
 // A dispatched proposal reserves capacity until its order is delivered. Recheck
 // the current assessment without repricing or replacing the accepted contract.
@@ -117,7 +121,7 @@ function build(db:DB, messageId:string, leadId:string, experimentId:number, serv
   assertServiceAvailable(db,serviceId);
   const service=allServices.find(s=>s.id===serviceId);
   if(!service || !approvedServiceIds().includes(serviceId))throw Error("Service is outside the approved catalogue.");
-  const {revision:capacityRevision,identity,c,floorCents,availableSlots}=capacity(db,serviceId,messageId,currency);
+  const {revision:capacityRevision,recordedAt,identity,c,floorCents,used,availableSlots}=capacity(db,serviceId,messageId,currency);
   if(!availableSlots)throw Error("Delivery capacity is already committed.");
   if(!Number.isSafeInteger(priceCents)||priceCents<floorCents||priceCents>100000000||
     (exceptionId===undefined && priceCents>(currency==="USD"?c.maxPriceCents!:service.priceCents)))
@@ -152,7 +156,11 @@ function build(db:DB, messageId:string, leadId:string, experimentId:number, serv
     variant==="next step"?"To proceed, reply with the exact first line below. The delivered file must meet the scope and input specification.":
       "Acceptance requires the exact first line below. The delivered file must meet the scope and input specification.",
     acceptance,"Valid until "+new Date(expiresAt).toISOString()+" (UTC). Reply stop to opt out."].join("\n\n");
-  return {...base,acceptance,body,...(milestones?{milestones}:{}),...(variant?{experimentVariant:variant}:{})};
+  const checkedAt=Date.now();
+  const offer=buyerOfferReviewContext(db,experimentId,leadId,checkedAt);
+  const quoteEvidence={checkedAt,offer,capacity:{revision:capacityRevision,recordedAt,availableMinutes:c.availableMinutes,
+    usedMinutes:used,availableSlots,floorCents,minutes:c.minutes,validUntil:c.validUntil,evidence:c.evidence}};
+  return {...base,acceptance,body,quoteEvidence,...(milestones?{milestones}:{}),...(variant?{experimentVariant:variant}:{})};
 }
 function save(db:DB,p:Proposal){
   db.prepare("INSERT INTO service_proposals VALUES(?,?,?,?,?)")

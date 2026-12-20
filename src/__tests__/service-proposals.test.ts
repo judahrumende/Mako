@@ -32,6 +32,99 @@ import * as mandate from "../commerce/commercial-mandate.js";
 import {serviceQuoteSchema,serviceQuote} from "../commerce/service-quotes.js";
 import {initializeProposal,latestProposal,reviseServiceProposal,acceptedProposalFor,checkProposal} from "../commerce/service-proposals.js";
 import {issueServiceOrder} from "../commerce/service-orders.js";
+import {offerReviewContext,recordOfferReviewEvidence} from "../commerce/offer-validation.js";
+import {saveOfferReviewEvidence} from "../commerce/offer-review-evidence.js";
+
+function observe(id:string,lead:string,at:number){
+  withSales(db=>db.prepare(
+    "INSERT INTO demand_observations(id,experimentId,kind,leadId,sourceUrl,evidence,recordedAt,details) VALUES (?,2,'buyer-request',?,'https://example.com/request',?,?, '{}')"
+  ).run(id,lead,"Problem "+id,at));
+}
+function review(observationId:string,observedAt:number){
+  return {observationId,observedAt,buyerProblem:"Original problem",urgency:"This week",
+    workaround:"Manual",price:{currency:"AUD" as const,amountMinor:3000,source:"https://example.com/price"},
+    cost:{currency:"AUD" as const,cashMinor:200,labourMinutes:20,hourlyMinor:6000,source:"https://example.com/cost"},
+    payment:{terms:"Upfront",source:"https://example.com/payment"}};
+}
+it("selects the latest observation for the quoted buyer within the trial",()=>{
+  draft();
+  otherBuyer();
+  const now=Date.now();
+  const evidence=review("buyer-a",now-3000);
+  observe("buyer-a","buyer",now-4000);
+  recordOfferReviewEvidence(2,evidence);
+  observe("buyer-b","other-buyer",now-2000);
+  expect(offerReviewContext(2).observationId).toBe("buyer-b");
+  const revise=()=>reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true});
+  const first=revise();
+  if(first.blocked)throw Error(first.reason);
+  expect(first.proposal.quoteEvidence?.offer).toMatchObject({observationId:"buyer-a",reviewEvidence:evidence});
+  // A newer observation for A supersedes A's older reviewed evidence.
+  observe("buyer-a-new","buyer",now-1000);
+  const second=revise();
+  if(second.blocked)throw Error(second.reason);
+  expect(second.proposal.quoteEvidence?.offer).toMatchObject({observationId:"buyer-a-new"});
+  expect(second.proposal.quoteEvidence?.offer?.reviewEvidence).toBeUndefined();
+  observe("buyer-a-future","buyer",now+86400000);
+  const future=revise();
+  if(future.blocked)throw Error(future.reason);
+  expect(future.proposal.quoteEvidence?.offer).toBeNull();
+});
+
+it("allows missing buyer evidence without borrowing another buyer's observation",()=>{
+  draft();
+  otherBuyer();
+  observe("other","other-buyer",Date.now()-1000);
+  const result=reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true});
+  if(result.blocked)throw Error(result.reason);
+  expect(result.proposal.quoteEvidence?.offer).toBeNull();
+});
+
+function otherBuyer(){
+  withSales(db=>db.prepare(
+    "INSERT INTO sales_leads(id,organization,sourceUrl,evidence,discoveredAt,stage,email) VALUES ('other-buyer','Other','https://example.com','Evidence',?,'qualified','other@example.invalid')"
+  ).run(Date.now()-9000));
+}
+
+it("reports unreadable research instead of treating it as missing",()=>{
+  draft();
+  withSales(db=>db.exec("ALTER TABLE demand_observations RENAME COLUMN recordedAt TO brokenTime"));
+  expect(reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true}))
+    .toMatchObject({blocked:true,reason:expect.stringContaining("recordedAt")});
+});
+
+it("preserves the stale status of a buyer's recorded review",()=>{
+  draft();
+  const now=Date.now();
+  observe("stale","buyer",now-31*86400000);
+  saveOfferReviewEvidence(2,review("stale",now-31*86400000));
+  const result=reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true});
+  if(result.blocked)throw Error(result.reason);
+  expect(result.proposal.quoteEvidence?.offer?.reviewEvidence).toMatchObject({observationId:"stale",current:false});
+});
+
+it("keeps the quote-time observation and capacity when research is replaced",()=>{
+  draft();
+  const now=Date.now();
+  observe("original","buyer",now-2000);
+  const evidence=review("original",now-1000);
+  recordOfferReviewEvidence(2,evidence);
+  const result=reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true});
+  if(result.blocked)throw Error(result.reason);
+  const pinned=result.proposal.quoteEvidence;
+  expect(pinned).toMatchObject({offer:{observationId:"original",reviewEvidence:evidence},
+    capacity:{availableMinutes:40,minutes:20,floorCents:2420,evidence:"Measured fixture"}});
+  expect(result.proposal.body).not.toContain("Original problem");
+  observe("replacement","buyer",now+1);
+  expect(withSales(db=>latestProposal(db,"draft")!.quoteEvidence)).toEqual(pinned);
+  withSales(db=>{
+    db.prepare("UPDATE sales_messages SET state='sent',sentAt=? WHERE id='draft'").run(now-3000);
+    db.prepare("INSERT INTO sales_replies VALUES ('reply','buyer','buyer@example.invalid',?,?)").run(result.proposal.acceptance,Date.now());
+  });
+  const order=issueServiceOrder({leadId:"buyer",replyId:"reply",experimentId:2,serviceId:"csv-cleanup",
+    approved:true,inputApproved:true,input:"city,total\nPerth,10"});
+  expect(acceptedProposalFor(order.reference)?.proposal.quoteEvidence).toEqual(pinned);
+});
 
 function draft(){
   withFinance(f=>f.saveBank({name:"Fixture",bsb:"032001",accountNumber:"123456"}));

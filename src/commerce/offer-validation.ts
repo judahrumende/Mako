@@ -11,6 +11,7 @@ import {products} from "./products/index.js";
 import {auditOfferVersions,auditVersion} from "../sales-store.js";
 import {saveOfferReviewEvidence,reviewEvidenceFor,type OfferReviewEvidence} from "./offer-review-evidence.js";
 import {compareCatalogs} from "../skills/catalog-report.js";
+import type Database from "better-sqlite3";
 
 const freshness=30*86400000;
 type Decision="test"|"defer"|"reject";
@@ -269,6 +270,23 @@ export function offerReviewContext(experimentId:number,now=Date.now()){
   return {experimentId,observationId:row.observationId,observedAt:row.observedAt,
     source:row.source,buyer:row.market,problem:row.evidence,kind:row.kind,
     reviewEvidence:reviewEvidenceFor(experimentId,row.observationId,now)};
+}
+
+// Proposal evidence belongs to the quoted buyer. Read it through the caller's
+// sales connection so the buyer and observation share the proposal snapshot.
+export function buyerOfferReviewContext(db:Database.Database,experimentId:number,leadId:string,now:number){
+  if(!Number.isSafeInteger(experimentId) || experimentId<1)throw Error("Choose a valid experiment.");
+  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='demand_experiments'").get() ||
+    !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='demand_observations'").get())return null;
+  const row=db.prepare<[string,number,number],{observationId:string;observedAt:number;source:string|null;
+    buyer:string;problem:string|null;kind:string|null}>(`
+    SELECT o.id observationId,o.recordedAt observedAt,o.sourceUrl source,t.market buyer,o.evidence problem,o.kind
+    FROM demand_experiments t JOIN demand_observations o ON o.experimentId=t.id
+    WHERE o.leadId=? AND t.id=? AND t.startedAt<=? AND t.closedAt IS NULL AND t.serviceId IS NOT 'service-template'
+    ORDER BY o.recordedAt DESC,o.rowid DESC LIMIT 1
+  `).get(leadId,experimentId,now);
+  if(!row || row.observedAt>now)return null;
+  return {experimentId,...row,reviewEvidence:reviewEvidenceFor(experimentId,row.observationId,now)};
 }
 
 export function offerReviewObservations(offset=0,now=Date.now()){
