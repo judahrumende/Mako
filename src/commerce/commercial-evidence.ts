@@ -168,4 +168,3 @@ export function ventureTrials(now: number) {
     `).all(now,parent?.id??null);
   }) ?? [];
 }
-

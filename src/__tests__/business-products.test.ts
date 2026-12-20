@@ -2,6 +2,7 @@ import {confirmFixtureReadiness} from "./fixtures/commercial-readiness-fixture.j
 import {recordProposalCapacity,reviseServiceProposal} from "../commerce/service-proposals.js";
 import {products,productServices} from "../commerce/products/index.js";
 import {planCommand} from "../commerce/business-copies.js";
+import {growthService} from "../commerce/growth-service.js";
 import {fulfilService,verifyService} from "../commerce/service-catalog.js";
 import {withSales} from "../sales-store.js";
 import { it,expect,vi } from "vitest";
@@ -187,6 +188,10 @@ it("runs all fifty digital products from storefront enquiry to separate verified
     const status=await read();
     expect(status.orders.filter((o:any)=>o.accepted)).toHaveLength(49);
     expect((await fetch(isolated+"/services/"+ids[0])).status).toBe(404);
+    // Reversal invalidates the previous accounting reconciliation. Review the
+    // recorded costs before expecting unrelated proven services to be listed.
+    growthService({action:"reconcile",approved:true,evidence:"Fixture costs and reversal reviewed",
+      cashExpensesCents:0,laborCents:0,holdsCents:0,otherCommitmentsCents:0});
     expect((await fetch(isolated+"/services/"+ids[1])).status).toBe(200);
     await action({action:"select",version:approved.version,catalogue:approved.catalogue,ids:[],confirmed:true});
     expect((await fetch(isolated+"/services/"+ids[1])).status).toBe(404);
