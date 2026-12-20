@@ -109,6 +109,7 @@ it("releases only settled stages in order and corrects receipts without counting
     bank(s[1].reference,"18.00","stmt-middle");
     expect((await post("/download",{ordinal:1})).status).toBe(200);
     expect((await post("/download",{ordinal:2})).status).toBe(200);
+    expect(()=>acceptMilestoneDelivery(ticket.reference,"reply",true)).toThrow(/separate evidence/);
     acceptMilestoneDelivery(ticket.reference,"Buyer confirmed",true);
     acceptMilestoneDelivery(ticket.reference,"Buyer confirmed",true);
     expect(serviceOrders()[0].accepted).toBe(true);
@@ -170,4 +171,13 @@ it("requires authenticated live provider evidence for the exact stage and exclud
   expect(payments).toHaveLength(2);
   expect(payments.reduce((n,p)=>n+p.netCents,0)).toBe(2300);
   expect(buyerMilestoneStatus(ticket.token).outstandingCents).toBe(2600);
+});
+
+it("rechecks the finance lock at milestone transmission and rejects quote evidence as delivery acceptance",()=>{
+  const ticket=order(), stages=serviceOrders()[0].milestones!;
+  bank(stages[0].reference,"10.00","stmt-first");
+  const transfer=downloadServiceOrder(ticket.token,0);
+  reverseMilestonePayment(stages[0].reference,"Fixture reversal",true);
+  expect(()=>transfer.complete()).toThrow(/active milestone payment/i);
+  expect(serviceOrders()[0].milestones![0].released).toBe(false);
 });

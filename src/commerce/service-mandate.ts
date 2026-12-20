@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fleetDirectory } from "../fleet-paths.js";
 import { withFinanceDatabase } from "../manual-finance.js";
+import { readSales } from "../sales-store.js";
 import { operationStore } from "./commercial-mandate.js";
 import { services as original, allServices as services } from "./service-catalog.js";
 
@@ -51,11 +52,22 @@ export function recordServiceCost(reference:string,cents:number,evidence:string)
     throw Error("Record all verified costs and a supporting reference.");
   // Use the same finance lock as acceptance so no later edit can race its cost snapshot.
   withFinanceDatabase(fd=>fd.transaction(()=>{
-    if(fd.prepare("SELECT 1 FROM growth_acceptances WHERE reference=?").get(reference))
-      throw Error("Delivery costs are pinned to the accepted sale.");
+    const order=readSales(db=>db.prepare("SELECT 1 FROM sqlite_schema WHERE name='service_orders'").get() &&
+      db.prepare("SELECT 1 FROM service_orders WHERE reference=?").get(reference));
+    if(!order)throw Error("Choose the originating service order.");
+    const accepted=!!fd.prepare("SELECT 1 FROM growth_acceptances WHERE reference=? UNION ALL SELECT 1 FROM growth_card_acceptances WHERE reference=?").get(reference,reference) ||
+      !!readSales(db=>
+        (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='service_delivery_acceptances'").get() &&
+          db.prepare("SELECT 1 FROM service_delivery_acceptances WHERE reference=?").get(reference)) ||
+        (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='service_milestone_acceptances'").get() &&
+          db.prepare("SELECT 1 FROM service_milestone_acceptances WHERE orderRef=?").get(reference)));
     operationStore(true,db=>{
       db.exec("CREATE TABLE IF NOT EXISTS service_costs(id INTEGER PRIMARY KEY,reference TEXT,cents INTEGER,evidence TEXT,at INTEGER)");
-      db.prepare("INSERT INTO service_costs(reference,cents,evidence,at) VALUES(?,?,?,?)").run(reference,cents,evidence,Date.now());
+      const prior=db.prepare<[string],{cents:number;evidence:string}>(
+        "SELECT cents,evidence FROM service_costs WHERE reference=? ORDER BY id DESC LIMIT 1").get(reference);
+      if(prior?.cents===cents && prior.evidence===evidence.trim())return;
+      if(accepted && prior)throw Error("Delivery costs are pinned to the accepted sale.");
+      db.prepare("INSERT INTO service_costs(reference,cents,evidence,at) VALUES(?,?,?,?)").run(reference,cents,evidence.trim(),Date.now());
     });
   }).immediate());
 }
