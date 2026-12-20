@@ -16,6 +16,9 @@ import {matchService,serviceSignals} from "../commerce/service-discovery.js";
 import {buyerDocument} from "../commerce/public-offer.js";
 import {editionReview,editionStatus,setEditionPublishing,publishedEditions,publishEditions,isEditionPublished,releaseBasis} from "../commerce/edition-publication.js";
 import {restartSalesDemandTest} from "../sales.js";
+import {withSales} from "../sales-store.js";
+import {demandStore} from "../sales-demand.js";
+import {growthService} from "../commerce/growth-service.js";
 import * as mail from "../sales-mail.js";
 
 const day=86400000;
@@ -30,6 +33,7 @@ it("scales measured contribution and waits for qualified demand elsewhere",()=>{
   expect(releaseBasis(demand,1,0,2*day)).toBe("qualified demand");
   expect(releaseBasis(demand,2,0,3*day)).toBeUndefined();
   expect(releaseBasis({...demand,qualified:0},1,0,3*day)).toBeUndefined();
+  expect(releaseBasis({...demand,netCents:-1},1,0,3*day)).toBeUndefined();
 });
 
 it("publishes all selected product types on commercial review with routable enquiries and revocable feeds",async()=>{
@@ -78,18 +82,36 @@ it("publishes all selected product types on commercial review with routable enqu
       expect(matchService(query.get("subject")+" "+query.get("body"),ids)).toBe(e.serviceId);
       expect(html).not.toContain("Example input");
     }
+    // A genuine qualified request can unlock the second trial only after
+    // accounting is reconciled and all recorded costs are allocated.
+    withSales(db=>{
+      demandStore(db);
+      const trial=db.prepare("SELECT id FROM demand_experiments ORDER BY id LIMIT 1").pluck().get() as number;
+      db.prepare(`INSERT INTO sales_leads(id,organization,sourceUrl,evidence,discoveredAt,stage,email,consentAt)
+        VALUES('qualified-fixture','Fixture buyer','https://buyer.example/fixture','Koala bedtime story',?,'qualified','buyer@example.invalid',?)`).run(now,now);
+      db.prepare("INSERT INTO demand_observations(id,experimentId,kind,leadId,evidence,recordedAt) VALUES('qualified-fixture',?,'conversation','qualified-fixture','Please make a koala bedtime story',?)").run(trial,now);
+    });
+    const reconcile=(cashExpensesCents:number)=>growthService({action:"reconcile",approved:true,
+      evidence:"Fixture reconciliation",cashExpensesCents,laborCents:0,holdsCents:0,otherCommitmentsCents:0});
+    reconcile(100);
+    const demandSignals=serviceSignals(ids,now+2*day);
+    expect(demandSignals.find(e=>e.serviceId==="bedtime")).toMatchObject({qualified:1,completed:0,netCents:null});
+    expect(publishEditions(demandSignals,now+2*day)).toBe(0);
+    reconcile(0);
+    expect(publishEditions(serviceSignals(ids,now+2*day),now+2*day)).toBe(1);
+    expect(publishEditions(serviceSignals(ids,now+2*day),now+2*day)).toBe(0);
     const signals=serviceSignals(ids);
     const winners=signals.map(e=>e.serviceId===base.serviceId?base:e);
     expect(publishEditions(winners,now+day)).toBe(1);
     expect(publishEditions(winners,now+day)).toBe(0);
     expect(publishEditions(winners,now+2*day)).toBe(1);
     expect(isEditionPublished(base.serviceId,2)).toBe(true);
-    expect(editionStatus().released).toBe(52);
+    expect(editionStatus().released).toBe(53);
     setEditionPublishing(null);
     expect(()=>page("/products.rss")).toThrow();
     expect(()=>page(releases[0].path)).toThrow();
     setEditionPublishing(review.binding);
-    expect(publishedEditions()).toHaveLength(52);
+    expect(publishedEditions()).toHaveLength(53);
     expect(nextEditionBrief(["colouring"])).toEqual({serviceId:"colouring",issued:3});
     const proposal={action:"propose-edition",template:"colouring",brand:"Pencil club",audience:"Shared wildlife drawings personalised for Banksia.",voice:"Banksia"};
     const denied=()=>{throw Error("denied");};
