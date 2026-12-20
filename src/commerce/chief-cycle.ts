@@ -10,9 +10,10 @@ import { salesLeads, salesSummary } from "../sales.js";
 import { commercialEnabled } from "./commercial-mandate.js";
 import { growthSnapshot } from "./growth-service.js";
 import { chiefConstitution, chiefReviewDecision } from "./chief-constitution.js";
+import type { readCommercialGrowthPlan } from "./commercial-growth-evidence.js";
 
 type Outcome = { status: "idle" | "blocked" | "queued"; reason: string; jobId?: string };
-type Goal = { decision?:{warnings:string[];pivot:unknown;ownerDecision:string|null;
+type Goal = { growthPlan?:ReturnType<typeof readCommercialGrowthPlan>; decision?:{warnings:string[];pivot:unknown;ownerDecision:string|null;
   review?:{focus:string|null;deadline:number;netCents:number|null;gapCents:number|null;backlog:number|null;
     refundCents:number|null;reversedCents:number|null;bank:unknown;unknowns:string[];experiment:unknown}};
   editionBrief?:{serviceId:string;issued:number}; digital?:boolean; focus?:{template?:string;name:string;scope:string;reason:string}; ventures?:{active:number;profitable:number;retired:number;capacity:number}; deadline: number | null; remainingCents: number; status: string; judge?:string; stage?:string; missedGap?:number; profitDue?:boolean };
@@ -44,6 +45,13 @@ export function runChiefCycle(now: number, goal?: Goal): Outcome {
     });
     const recovery = goal?.status === "recovery" || goal?.status === "missed";
     const evidence = {
+      growthPlan:goal?.growthPlan && {availability:goal.growthPlan.availability,
+        total:goal.growthPlan.plans.length,authorizesSpending:false,
+        plans:goal.growthPlan.plans.slice(0,20).map(({businessId,trialId,plan})=>({
+          businessId,trialId,decision:plan.decision,evidence:plan.evidence,scenarios:plan.scenarios,
+          policyReady:plan.policy.reconciled && plan.policy.obligationsClear &&
+            plan.policy.reserveShortfallCents===0 && (plan.policy.growthAvailableCents??0)>0
+        }))},
       decision:goal?.decision, funnel:chiefCommercialFunnel(now), focus:goal?.focus, editionBrief:goal?.editionBrief, digital:goal?.digital || undefined, stage: growth.stage, customers: growth.customers, acceptedCents: growth.acceptedCents,
       reconciled: growth.reconciled, availableCents: growth.availableCents, corrections: growth.customerCorrections,
       dueFollowUps: growth.dueFollowUps, paidUndelivered: growth.orders.filter(o => o.paid && !o.deliveryReceipt).length,
@@ -104,6 +112,7 @@ export function runChiefCycle(now: number, goal?: Goal): Outcome {
           goal?.editionBrief ? "For "+goal.editionBrief.serviceId+" all approved editions have been released. Use business_plan sample and editions then propose-edition to draft one new private product for seller review. Never publish arbitrary model content." : "",
           goal?.ventures ? "Portfolio (profitable means positive contribution before shared costs): "+JSON.stringify(goal.ventures)+". Keep positive contributors. For vacant places after retirement, propose a distinct feasible replacement with evidence and a no-cost test." : "",
           goal?.judge ? "Independent comparison: "+goal.judge : "",
+          goal?.growthPlan ? "Review the conditional day 30, 90, 180 and 365 growth scenarios. Decline expansion when evidence, reserves or obligations are unresolved. This plan grants no spending authority." : "",
           goal?.profitDue ? "Review the three-month A$100,000 profit objective against reconciled costs and accepted earnings. If costs are unknown, report the missing evidence." : "",
           recovery ? "Recovery review: retain the original missed target. Quantify the shortfall, distinguish reach, conversion, settlement and cost constraints, and propose a revised plan with a free comparison test." : "",
           "Rank feasible options by net cash, demand, time to payment, cost and scalability. State the binding constraint, baseline, measurable next result and stop condition. Never count a sale as an Owner payout.",
