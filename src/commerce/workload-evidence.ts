@@ -6,7 +6,8 @@ import {fleetPaused} from "../state/fleet-state.js";
 import {teamRoster} from "./team-dispatch.js";
 import {assessWorkload,type WorkUnit,type WorkCapacity,type Observation} from "./workload-assessment.js";
 
-type Team={businessId:string;managerId:string;agentIds:string[];approvedCapacity?:WorkCapacity[]};
+export type WorkloadTeam={businessId:string;managerId:string;agentIds:string[];roles?:Record<string,string>;approvedCapacity?:WorkCapacity[]};
+type Team=WorkloadTeam;
 export type WorkloadScope={businessId:string;requesterId:string;role:string};
 export type WorkloadPlan={units:(WorkUnit & {ownerId:string})[];capacity:WorkCapacity[]};
 type JobEvidence={id:string;state:string;started:number|null;finished:number|null;workMs:number;failureKind:string|null};
@@ -46,15 +47,16 @@ function validatePlan(plan:WorkloadPlan,scope:WorkloadScope,team:Team){
       typeof u.independent!=="boolean"||
       !(u.blocker===null||["buyer input","serial review","provider throttling","funding","carrier outage","other"].includes(u.blocker)))||
     plan.capacity.some(c=>c.businessId!==scope.businessId||c.role!==scope.role||!members.has(c.agentId)||
-      c.kind!=="active"||!number(c.start)||!number(c.end)||c.end<c.start||!number(c.observedAt)||!c.source||
+      (team.roles && team.roles[c.agentId]!==scope.role)||c.kind!=="active"||!number(c.start)||!number(c.end)||c.end<c.start||!number(c.observedAt)||!c.source||
       !Array.isArray(c.unavailable)||!Array.isArray(c.commitments)||
       [...c.unavailable,...c.commitments].some(i=>!number(i.start)||!number(i.end)||i.end<i.start)))
     throw Error("Invalid workload evidence");
 }
-export function createWorkloadEvidence(resolveTeams:()=>Team[]=teamRoster){
+export function createWorkloadEvidence(resolveTeams:()=>Team[]=teamRoster, storeFor:(team:Team,id:string)=>string=(_,id)=>id){
   function teamFor(scope:WorkloadScope,actorId:string){
     const team=resolveTeams().find(t=>t.businessId===scope.businessId);
     if(!team||!team.agentIds.includes(scope.requesterId)||
+      (team.roles && team.roles[scope.requesterId]!==scope.role)||
       (actorId!==scope.requesterId&&actorId!==team.managerId))throw Error("Workload access denied");
     return team;
   }
@@ -63,8 +65,8 @@ export function createWorkloadEvidence(resolveTeams:()=>Team[]=teamRoster){
       const team=teamFor(scope,actorId);
       if(actorId!==team.managerId)throw Error("Manager required");
       validatePlan(plan,scope,team);
-      const byOwner=new Map(team.agentIds.map(id=>[id,new Set(jobs(id).items.map(j=>j.id))]));
-      if(plan.units.some(u=>!byOwner.get(u.ownerId)?.has(u.id)))throw Error("Unknown scoped Job");
+      const byOwner=new Map(team.agentIds.map(id=>[id,new Set(jobs(storeFor(team,id)).items.map(j=>j.id))]));
+      if(plan.units.some(u=>(team.roles && team.roles[u.ownerId]!==scope.role)||!byOwner.get(u.ownerId)?.has(u.id)))throw Error("Unknown scoped Job");
       operationStore(true,db=>{init(db);db.prepare(`INSERT INTO workload_plans VALUES(?,?,?,?)
         ON CONFLICT(business,requester,role) DO UPDATE SET body=excluded.body`)
         .run(scope.businessId,scope.requesterId,scope.role,JSON.stringify(plan));});
@@ -80,7 +82,7 @@ export function createWorkloadEvidence(resolveTeams:()=>Team[]=teamRoster){
       });
       if(!plan)throw Error("No scoped workload evidence");
       validatePlan(plan,scope,team);
-      const stores=new Map(team.agentIds.map(id=>[id,jobs(id)]));
+      const stores=new Map(team.agentIds.map(id=>[id,jobs(storeFor(team,id))]));
       const records=new Map([...stores].map(([id,store])=>[id,new Map(store.items.map(j=>[j.id,j]))]));
       const paused=fleetPaused();
       const observations:Observation[]=[],events:{at:number;kind:"arrival"|"completion"}[]=[];

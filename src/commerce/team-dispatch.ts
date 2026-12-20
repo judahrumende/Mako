@@ -4,6 +4,7 @@ import {managerCommercialFunnelContext} from "./commercial-funnel.js";
 import { managerAcquisitionContext } from "./acquisition-measures.js";
 import { managerDiscoveryContext } from "./discovery-scheduler.js";
 import { managerFinderContext } from "./customer-finder.js";
+import {reconcileCloneRequests} from "./clone-requests.js";
 // A Manager is a coordination duty, never a new credential or a second allowance.
 // Every member works exclusively on its own approved and funded assignment.
 import { createHash } from "node:crypto";
@@ -177,6 +178,7 @@ export function dispatchTeams(now:number): DispatchResult {
     checkAgent(chief);
     withCommercialJobs(chief,()=>true,true);
   } catch { result.blocked.push("Review Chief, connection or funding"); return result; }
+  reconcileCloneRequests(now);
   for (const {members,...team} of groups) {
     if (!ventureTeamAllowed(team.businessId)) continue;
     const summary={...team,stage:"ready"};
