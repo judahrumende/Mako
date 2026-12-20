@@ -1,4 +1,7 @@
 import type {CloneRequest} from "./clone-requests.js";
+import {existsSync} from "node:fs";
+import {join} from "node:path";
+import {fleetDirectory} from "../fleet-paths.js";
 import {operationStore} from "./commercial-store.js";
 
 // The caller verifies Team membership before requesting a scoped notice.
@@ -17,6 +20,7 @@ export function recordedCloneNotices(actor:string,manager:string,business:string
   });
 }
 export function staffingContext(member:string,manager:string,key:string){
+  if(!existsSync(join(fleetDirectory(),"commercial-operation.db")))return "";
   const business=operationStore(false,db=>{
     if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='ventures'").get())return "";
     return db.prepare<[string,string],{id:string}>(`SELECT id FROM ventures WHERE key=? AND managerId=? AND state!='retired'`)

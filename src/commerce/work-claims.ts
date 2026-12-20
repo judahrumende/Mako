@@ -1,3 +1,5 @@
+import {readBusinessStaffingAssessment} from "./team-staffing-assessment.js";
+import {businessStackAssignment} from "../skills/business-stack.js";
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { jobResolvedByOwner } from "../state/jobs.js";
@@ -88,7 +90,15 @@ function subjectOwner(db:Database.Database,r:Row) {
 }
 function eligible(db:Database.Database,r:Row,id:string) {
   const owner=subjectOwner(db,r);
-  return JSON.parse(r.eligible).includes(id) && (!owner || owner===id) && businessWorkMember(r.businessId,id);
+  if(!JSON.parse(r.eligible).includes(id) || owner && owner!==id || !businessWorkMember(r.businessId,id))return false;
+  if(r.kind==="staffing-review"){
+    const scope=businessWorkScope(r.businessId);
+    if(!scope.managerId)return false;
+    const assessment=readBusinessStaffingAssessment(r.businessId,scope.managerId);
+    return assessment?.decision==="reuse" && assessment.role===businessStackAssignment(id)?.role &&
+      assessment.evidence[0]?.reference===r.subjectId && assessment.evidence[0]?.revision===r.revision;
+  }
+  return true;
 }
 function current(db:Database.Database,claim:WorkClaim,now:number,states:WorkState[]) {
   time(now);

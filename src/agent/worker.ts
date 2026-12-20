@@ -1,3 +1,4 @@
+import { managedAgent } from "../commerce/managed-agent.js";
 import { commercialJobAllowed } from "../commerce/team-dispatch.js";
 import { businessWorkAllowed, startBusinessWork, renewBusinessWork, completeBusinessWork, type WorkClaim } from "../commerce/work-claims.js";
 import path from "node:path";
@@ -142,6 +143,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       let delegatedTask: string | undefined;
       let stackAssignment: ReturnType<typeof businessStackAssignment>;
       const active = () => {
+        if (managedAgent(id) && !businessWork)
+          throw new InferenceStop("auth", "Managed Agents may run only their scoped Business work.");
         if(scopedCase && !currentCaseBinding(job.id))
           throw new InferenceStop("limit","The Business case or approved role changed.");
         if (businessWork) {

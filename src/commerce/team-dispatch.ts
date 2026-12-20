@@ -1,3 +1,6 @@
+import {managedBudgetMatches} from "./managed-budget.js";
+import {managedAgent,managedAgents,managedIdentityConfirmed,managedReportingCurrent} from "./managed-agent.js";
+import {businessStackAssignment} from "../skills/business-stack.js";
 import {staffingContext} from "./clone-notices.js";
 import {managerDeliveryLearningContext} from "./commercial-delivery-learning.js";
 import {commercialDeliveryScopes} from "./commercial-funnel.js";
@@ -49,7 +52,15 @@ function roster(blocked:string[] = []) {
   }
   return [...groups].map(([businessId, members])=>{
     members.sort((a,b)=>a.since-b.since || a.id.localeCompare(b.id));
-    return {businessId,managerId:members[0].id,agentIds:members.slice(1).map(m=>m.id),members};
+    const managerId=members[0].id;
+    for(const peer of managedAgents()){
+      if(peer.state!=="active"||peer.managerId!==managerId)continue;
+      let scope:ReturnType<typeof businessWorkScope>;
+      try{scope=businessWorkScope(peer.businessId);}catch{continue;}
+      if(scope.key!==businessId||scope.managerId!==managerId||!scope.active)continue;
+      members.push({id:peer.id,since:peer.createdAt,proposal:"managed-"+peer.id});
+    }
+    return {businessId,managerId,agentIds:members.slice(1).map(m=>m.id),members};
   });
 }
 
@@ -82,7 +93,7 @@ export function businessWorkMember(businessId:string, agentId:string, managerOnl
     const model=approvedModelSpending(checkAgent(agentId,member)).monetary;
     if (model?.provider!=="openai" || !model.automatic) return false;
     return withCommercialJobs(chief,()=>true,true) &&
-      withCommercialJobs(agentId,(_jobs,db)=>remainingMonthlyAllowance(db,model.budget)>=model.budget.maxRequestNanos,true);
+      withCommercialJobs(agentId,(_jobs,db)=>remainingMonthlyAllowance(db,model.budget)>0,true);
   } catch { return false; }
 }
 
@@ -90,6 +101,20 @@ function checkAgent(id:string, member?:Member) {
   const config = loadAgent(agentDirectory(id));
   if (config.providerMode!=="openai" || !canRunUnattended(config)) throw Error("Automatic work unavailable");
   if (!member) return config;
+  const peer=managedAgent(id);
+  if(peer){
+    const binding=businessStackAssignment(id);
+    const parent=loadAgent(agentDirectory(peer.managerId));
+    const parentPolicy=approvedModelSpending(parent).monetary;
+    if(peer.state!=="active"||!binding||binding.role!==peer.role||
+      !managedIdentityConfirmed(peer)||!managedReportingCurrent(peer)||
+      !parent.proposalJobId||parentPolicy?.provider!=="openai"||!parentPolicy.automatic||
+      !managedBudgetMatches(peer.managerId,parentPolicy.budget.approvedPlanLimitNanos))
+      throw Error("Managed Agent authority unavailable.");
+    checkAgent(peer.managerId,{id:peer.managerId,since:0,proposal:parent.proposalJobId});
+    withCommercialJobs(peer.managerId,()=>true,true);
+    return config;
+  }
   const approval = workerCreation(member.proposal);
   if (!approval || approval.retiredAt!==null || approval.request.provider!==config.providerMode ||
       config.proposalJobId!==member.proposal || approval.request.instructions!==config.instructions ||
@@ -163,6 +188,7 @@ function cycle(member:Member,manager:Member,key?:string) {
 // Recheck at execution too. A queued job is not a grant to spend later.
 export function commercialJobAllowed(id:string,jobId:string) {
   if (!/^commercial-(team|chief|venture)-/.test(jobId)) return true;
+  if(managedAgent(id))return false;
   try {
     if (!commercialEnabled() || fleetPaused() || !openAiStatus().connected) return false;
     checkAgent(chief);
@@ -219,6 +245,7 @@ export function dispatchTeams(now:number): DispatchResult {
     const manager=members[0];
     let task:string|null=null;
     for (const member of members) {
+      if(managedAgent(member.id))continue;
       const isManager=member===manager;
       if (!isManager && !task) break;
       try {

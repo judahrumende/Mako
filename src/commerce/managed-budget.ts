@@ -1,0 +1,95 @@
+import {existsSync} from "node:fs";
+import {join} from "node:path";
+import type Database from "better-sqlite3";
+import {fleetDirectory} from "../fleet-paths.js";
+import {operationStore} from "./commercial-store.js";
+
+function schema(db:Database.Database){
+  db.exec(`CREATE TABLE IF NOT EXISTS managed_budgets(
+    manager TEXT PRIMARY KEY, ceiling INTEGER NOT NULL, baseline INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS managed_allocations(
+    agent TEXT PRIMARY KEY, manager TEXT NOT NULL, ceiling INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS managed_spend(
+    attempt TEXT PRIMARY KEY, agent TEXT NOT NULL, manager TEXT NOT NULL, amount INTEGER NOT NULL);`);
+}
+function positive(n:number){return Number.isSafeInteger(n)&&n>0;}
+function write<T>(fn:(db:Database.Database)=>T){
+  return operationStore(true,db=>{schema(db);return db.transaction(()=>fn(db)).immediate();});
+}
+function total(db:Database.Database,sql:string,id:string){
+  return (db.prepare(sql).pluck().get(id) as number|null)??0;
+}
+const allocated=(db:Database.Database,id:string)=>total(db,"SELECT SUM(ceiling) FROM managed_allocations WHERE manager=?",id);
+const spent=(db:Database.Database,id:string)=>total(db,"SELECT SUM(amount) FROM managed_spend WHERE agent=?",id);
+
+// The original approved lifetime allowance funds every peer. Existing usage is
+// included before any allocation can be made.
+export function enrollManagedBudget(manager:string,agent:string,ceiling:number,amount:number,source:Database.Database){
+  return write(db=>enrollManagedBudgetInTransaction(db,manager,agent,ceiling,amount,source));
+}
+export function enrollManagedBudgetInTransaction(db:Database.Database,manager:string,agent:string,
+  ceiling:number,amount:number,source:Database.Database){
+  if(!db.inTransaction||!positive(ceiling)||!positive(amount)||manager===agent)throw Error("Invalid funding allocation.");
+  schema(db);
+  const baseline=source.prepare(`SELECT COALESCE(SUM(COALESCE(cost_nanos,reserved_cost_nanos,?)),0)
+    FROM provider_usage WHERE provider='openai' AND status<>'rejected'`).pluck().get(ceiling) as number;
+  const prior=db.prepare("SELECT manager,ceiling FROM managed_allocations WHERE agent=?").get(agent) as
+    {manager:string;ceiling:number}|undefined;
+  if(prior){
+    if(prior.manager!==manager||prior.ceiling!==amount)throw Error("Allocation identity changed.");
+    return;
+  }
+  const existing=db.prepare("SELECT ceiling,baseline FROM managed_budgets WHERE manager=?").get(manager) as
+    {ceiling:number;baseline:number}|undefined;
+  if(existing && existing.ceiling!==ceiling)throw Error("Manager allowance changed. Review funding.");
+  const initial=existing?.baseline??baseline;
+  if(initial+spent(db,manager)+allocated(db,manager)+amount>ceiling)throw Error("Insufficient approved Manager allowance.");
+  db.prepare("INSERT OR IGNORE INTO managed_budgets VALUES(?,?,?)").run(manager,ceiling,initial);
+  db.prepare("INSERT INTO managed_allocations VALUES(?,?,?)").run(agent,manager,amount);
+}
+
+export function reserveManagedSpend(agent:string,attempt:string,amount:number){
+  if(!positive(amount))throw Error("Invalid managed reservation.");
+  if(!existsSync(join(fleetDirectory(),"commercial-operation.db")))return;
+  return operationStore(true,db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='managed_budgets'").get())return;
+    return db.transaction(()=>{
+      const child=db.prepare("SELECT manager,ceiling FROM managed_allocations WHERE agent=?").get(agent) as
+        {manager:string;ceiling:number}|undefined;
+      const manager=child?.manager??agent;
+      const budget=db.prepare("SELECT ceiling,baseline FROM managed_budgets WHERE manager=?").get(manager) as
+        {ceiling:number;baseline:number}|undefined;
+      if(!budget)return;
+      const limit=child?.ceiling??budget.ceiling-budget.baseline-allocated(db,manager);
+      if(spent(db,agent)+amount>limit)throw Error("Shared Manager allowance exhausted.");
+      db.prepare("INSERT INTO managed_spend VALUES(?,?,?,?)").run(attempt,agent,manager,amount);
+    }).immediate();
+  });
+}
+export function settleManagedSpend(attempt:string,actual:number){
+  if(!Number.isSafeInteger(actual)||actual<0)return;
+  change(attempt,(db,amount)=>{
+    if(actual<=amount)db.prepare("UPDATE managed_spend SET amount=? WHERE attempt=?").run(actual,attempt);
+  });
+}
+export function releaseManagedSpend(attempt:string){
+  change(attempt,db=>{db.prepare("DELETE FROM managed_spend WHERE attempt=?").run(attempt);});
+}
+function change(attempt:string,fn:(db:Database.Database,amount:number)=>void){
+  if(!existsSync(join(fleetDirectory(),"commercial-operation.db")))return;
+  operationStore(true,db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='managed_spend'").get())return;
+    db.transaction(()=>{
+      const row=db.prepare("SELECT amount FROM managed_spend WHERE attempt=?").get(attempt) as {amount:number}|undefined;
+      if(row)fn(db,row.amount);
+    }).immediate();
+  });
+}
+
+export function managedBudgetMatches(manager:string,ceiling:number|undefined){
+  if(ceiling===undefined||!existsSync(join(fleetDirectory(),"commercial-operation.db")))return false;
+  return operationStore(false,db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='managed_budgets'").get())return false;
+    return db.prepare("SELECT ceiling FROM managed_budgets WHERE manager=?").pluck().get(manager)===ceiling;
+  });
+}
