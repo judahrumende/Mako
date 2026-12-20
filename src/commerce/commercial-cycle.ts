@@ -32,6 +32,8 @@ import {expandTrials} from "./parallel-trials.js";
 import {parallelReviews} from "./parallel-reviews.js";
 import {refreshCommercialDeliveryLessons} from "./commercial-delivery-learning.js";
 import {channels} from "./commercial-channels.js";
+import {reconcileUniversalIntake,invalidateUniversalIntake} from "./universal-intake.js";
+import {dispatchBusinessCases} from "./universal-dispatch.js";
 
 // The lock is shared by processes using this fleet directory. A busy tick
 // leaves the current review in charge; the next scheduled tick can retry.
@@ -132,6 +134,14 @@ async function executeCommercialCycle(now:number){
       profitDue:progress.profitDeadline!==null && now>=progress.profitDeadline});
     if(!hasAuthority(revision)) return;
     try { refreshCommercialDeliveryLessons(now); } catch { /* Learning must not block commercial work. */ }
+    let specialistWork:ReturnType<typeof dispatchBusinessCases>|undefined;
+    try{
+      reconcileUniversalIntake(now);
+      specialistWork=dispatchBusinessCases(now);
+    }catch{
+      invalidateUniversalIntake();
+      console.warn("Specialist case evidence unavailable.");
+    }
     cloneDecisions.reconcile(now);
     dispatchAvailableBusinessWork(now);
     const teams=await dispatchTeams(now);
@@ -145,7 +155,7 @@ async function executeCommercialCycle(now:number){
     if(next)linkVentureTrial(next);
     const assignment=next && dispatchVenture(next,now);
     if(assignment?.jobId)markVentureAdmitted(assignment.jobId);
-    saveOperationReport(revision,now,{chief,teams,judge,growthPlan,ventures,assignment,parallel,fulfilled,checkoutRefresh,focus});
+    saveOperationReport(revision,now,{chief,teams,specialistWork,judge,growthPlan,ventures,assignment,parallel,fulfilled,checkoutRefresh,focus});
   }catch{
     saveOperationReport(revision,now,{error:"Review unavailable. Check Jobs and Finance."});
   }
