@@ -1,3 +1,4 @@
+import {confirmFixtureReadiness} from "./fixtures/commercial-readiness-fixture.js";
 import {recordProposalCapacity,reviseServiceProposal} from "../commerce/service-proposals.js";
 import {products,productServices} from "../commerce/products/index.js";
 import {planCommand} from "../commerce/business-copies.js";
@@ -56,7 +57,7 @@ it("runs all fifty digital products from storefront enquiry to separate verified
     const read=async(endpoint=services)=>(await fetch(endpoint)).json();
     const action=async(body:object)=>{
       const result=await post(services,body);
-      expect(result.status).toBe(200);
+      expect(result.status,JSON.stringify(body)+" "+await result.clone().text()).toBe(200);
       return result.json();
     };
     expect((await fetch(isolated+"/api/commercial-operation/services")).status).toBe(404);
@@ -88,6 +89,7 @@ it("runs all fifty digital products from storefront enquiry to separate verified
       validUntil:Date.now()+30*86400000,evidence:"Measured fixture delivery capacity",approved:true});
     const account="owner@example.invalid";
     vi.spyOn(mail,"mailStatus").mockReturnValue({connected:true,email:account});
+    confirmFixtureReadiness();
     const setup=await read(url);
     expect((await post(url,{action:"start",revision:setup.revision,confirmation:setup.confirmation,confirmed:true})).status).toBe(200);
     vi.stubEnv("ARCHIPELAGO_PUBLIC_SALES_EMAIL",account);

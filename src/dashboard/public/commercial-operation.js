@@ -587,6 +587,34 @@ export function operationPanel(){
     const current=s.running?(checks.length||r?.error||r?.chief?.status==="blocked"||r?.teams?.blocked?.length?"Needs attention":"Enabled"):s.enabled?"Blocked":s.launch?"Stopped":"Setup";
     const body=stack(status(current,"neutral"),note("The Chief reviews sales and coordinates funded teams while this server runs. Existing model limits and purchase, message and payment approvals apply."));
     body.append(portfolioScoreboard(),decisionPanel(),servicePanel(s.commercialClock?.launch),subscriptionPanel(),offerValidationPanel(s.offerDecisions),...commercialProofPanels());
+    if(s.readiness){
+      const labels={seller:"Legal seller",receiving:"Receiving route",delivery:"Delivery",acquisition:"Acquisition authority"};
+      const prompts={
+        seller:"Reference the dated evidence that you may sell for this legal entity.",
+        receiving:"Reference your check that this account can receive business payments. A saved account alone is insufficient.",
+        delivery:"Reference the checked scope, inputs and delivery capacity for the approved services.",
+        acquisition:"Reference the permission and provider eligibility for this acquisition channel."
+      };
+      body.append(disclosure("Commercial readiness · "+(s.readiness.ready?"Verified":"Review required"),
+        note("Owner evidence expires after seven days. These records do not establish customer consent or settled payments."),
+        ...s.readiness.items.map(item=>{
+          const details=[note(item.scope+" · "+item.status),note(item.reason)];
+          if(item.evidence)details.push(note("Owner evidence · "+item.evidence.source+" · "+
+            new Date(item.evidence.observedAt).toLocaleString()+" · Expires "+new Date(item.evidence.expiresAt).toLocaleString()));
+          if(item.status==="configured" || item.status==="verified"){
+            const source=field("Evidence reference",{hint:prompts[item.id],placeholder:"Describe the check or reference its record"});
+            let confirmed=false;
+            const save=button("Record Owner evidence",()=>read({action:"readiness-confirm",id:item.id,
+              source:source.querySelector("input").value.trim(),confirmed,confirmation:item.confirmation}));
+            save.disabled=true;
+            const check=toggle("I checked this evidence for the current scope.",false,on=>{
+              confirmed=on;save.disabled=!on;
+            });
+            details.push(source,check,save);
+          }
+          return disclosure(labels[item.id]+" · "+item.status,...details);
+        })));
+    }
     const commercialClock=s.commercialClock;
     if(commercialClock){
       const usd=value=>"US$"+(value/100).toLocaleString("en-US");
@@ -626,7 +654,7 @@ export function operationPanel(){
     if(s.enabled){
       body.append(button("Stop commercial reviews",()=>read({action:"stop",revision:s.revision})),
         note("Existing sales connections and jobs have separate controls. Use fleet pause to stop all new dispatch."));
-    }else if(!checks.length){
+    }else if(!checks.length && s.readiness?.ready){
       const start=button(s.launch?"Resume commercial reviews":"Launch commercial reviews",()=>read({action:"start",confirmed:true,revision:s.revision,confirmation:s.confirmation}),primary);
       start.disabled=true;
       body.append(note("Chief API limit · US$"+(s.limits.monthlyLimitNanos/1e9).toFixed(2)+" per month. Each funded Worker keeps its own approved cap."),
