@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import { launchDeadline, ownerClock, type OwnerReceipt } from "./owner-clock.js";
+import { practiceAllocation } from "./allocation-policy.js";
 
 export interface OrderEvidence {
   id: string;
@@ -123,14 +124,14 @@ export function portfolioFinance(db:Database.Database, position:()=>Position, st
       gapAtDeadlineCents:finalProfit==null?null:Math.max(0,targetCents-finalProfit)};
     const exposure = amount(m.reservedCents) + Math.max(0,amount(m.protectedCents)-amount(m.fundsCents));
     const netCents = profitCents===null ? 0 : Math.max(0,profitCents-pendingCents-exposure);
-    const remaining = Math.max(0,netCents-clock.paidCents);
-    // Successive evidence submissions cannot repeatedly split the same surplus.
-    const surplus = Math.max(0,netCents-clock.targetCents);
-    const growthCents = clock.remainingCents ? 0 : Math.floor(surplus*0.30);
-    const reserveCents = clock.remainingCents ? 0 : surplus-Math.floor(surplus/2)-growthCents;
-    const payableCents = Math.min(remaining,Math.max(0,Math.min(netCents,clock.targetCents)+Math.floor(surplus/2)-clock.paidCents));
+    // Practice uses a fixed illustrative split, isolated from live saved policy.
+    const allocation = practiceAllocation({netCents,paidCents:clock.paidCents,targetCents:clock.targetCents,
+      remainingMinimumCents:clock.remainingCents});
+    const growthCents = allocation.growthCents;
+    const reserveCents = clock.remainingCents ? 0 : allocation.protectedCents;
+    const payableCents = allocation.payableCents;
     return {created,launch,now,clock,profitGoal,receipts,revenueCents,costsCents,profitCents,pendingCents,payableCents,
-      growthCents,reserveCents,shortfallCents:Math.max(0,clock.paidCents-netCents), orders};
+      allocationPolicy:"practice-50-30-20" as const,growthCents,reserveCents,shortfallCents:Math.max(0,clock.paidCents-netCents), orders};
   }
   const snapshot = db.transaction(calculate).immediate;
   const verify = db.transaction((id:string)=>{

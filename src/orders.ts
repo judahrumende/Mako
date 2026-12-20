@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { audCents, readFinancePayments, withFinance, withFinanceDatabase, type BankDetails, type financeStore } from "./manual-finance.js";
-import { exactPayment } from "./payment-evidence.js";
+import { paymentEvidence } from "./payment-evidence.js";
 import type { Job } from "./state/jobs.js";
 import { catalogCurrency, compareOrderCatalog, supplierContract, type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
 
@@ -99,11 +99,10 @@ function paymentProjection(agent: string, finance: Pick<ReturnType<typeof financ
   const routes = new Map(finance.cardRoutes(agent).map(route => [route.reference, route.merchantReference]));
   const payments = finance.orderPayments(agent, now);
   const reversed = finance.orderReversals(agent, now);
-  return (order: SavedOrderRow): PaymentStatus => ({
-    cardReference: routes.get(order.invoiceId),
-    state: reversed.has(order.invoiceId) ? "reversed" :
-      exactPayment(payments, { agent, reference: order.invoiceId, amountCents: order.amountCents }) ? "paid" : "awaiting",
-  });
+  return (order: SavedOrderRow): PaymentStatus => {
+    const evidence=paymentEvidence(payments,reversed,{agent,reference:order.invoiceId,amountCents:order.amountCents});
+    return {cardReference:routes.get(order.invoiceId),state:evidence.reversed?"reversed":evidence.active?"paid":"awaiting"};
+  };
 }
 
 export function readOrderStore(db: Database.Database, agent: string) {

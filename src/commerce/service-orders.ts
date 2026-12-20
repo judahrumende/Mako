@@ -17,7 +17,8 @@ import { acceptanceLine, checkEditionOutput, quotedEdition, serviceQuoteSchema }
 import { acceptedProposal, acceptedProposals, checkOrderCapacity, checkProposal, latestProposal, type Proposal } from "./service-proposals.js";
 import {readCustomerPaymentLedger} from "./customer-payment-ledger.js";
 import {createMilestones,milestoneBinding,milestoneRows,checkedMilestone,type Milestone} from "./service-milestones.js";
-import {activeCustomerSettlement,bindCustomerBank,customerCheckout} from "./customer-checkout.js";
+import {bindCustomerBank,customerCheckout} from "./customer-checkout.js";
+import {orderSettlement} from "./order-settlement.js";
 import {assertServiceAvailable,quarantineService} from "./service-quarantine.js";
 
 const chief = "chief-of-staff";
@@ -187,10 +188,6 @@ export function serviceOrders():ServiceStatus[]{
       FROM service_orders ORDER BY issuedAt,reference`).all();
   })??[];
   if(!rows.length)return [];
-  const payments=readFinancePayments(f=>({
-    amounts:new Map(f.orderPayments(chief).filter(p=>p.rail==="bank").map(p=>[p.reference,p.amountCents])),
-    reversed:f.orderReversals(chief)
-  }));
   const accepted=readFinanceDatabase(db=>new Set(db.prepare<[],{reference:string}>(
     "SELECT reference FROM growth_acceptances WHERE reference LIKE 'SV%'").all().map(row=>row.reference)));
   const proposals=acceptedProposals();
@@ -230,10 +227,10 @@ export function serviceOrders():ServiceStatus[]{
         saleState:accepted?"accepted":"pending"};
     }
     const checkout=customerCheckout(row.reference);
-    const settlement=(checkout && ["stripe","paypal","onlinepay"].includes(checkout.provider))?activeCustomerSettlement(row.reference):null;
-    const reversed=!!payments?.reversed.has(row.reference) || checkout?.state==="refunded" || checkout?.state==="disputed";
-    const paid=!reversed && ((checkout && ["stripe","paypal","onlinepay"].includes(checkout.provider)) ? !!settlement && settlement.amountCents===row.priceCents && settlement.currency===currency :
-      currency==="AUD" && payments?.amounts.get(row.reference)===row.priceCents);
+    const settlement=readFinancePayments(f=>orderSettlement({
+      reference:row.reference,amountCents:row.priceCents,currency
+    },f))??orderSettlement({reference:row.reference,amountCents:row.priceCents,currency},null);
+    const paid=settlement.active, reversed=settlement.reversed;
     const transmitted=row.transmittedAt!==null && row.transmittedAt>=row.issuedAt && row.transmittedAt<=Date.now();
     const buyerAcceptance=transmitted?buyerVersions?.accepted.get(row.reference)??null:null;
     const recordedAcceptance=!!accepted?.has(row.reference) || !!deliveryAcceptances?.has(row.reference);
@@ -276,14 +273,10 @@ export function reverseServicePayment(req:{reference:string;reason:string;approv
 export function paidResult<T>(reference:string,action:(db:Database.Database,row:RecordRow,financeDb:Database.Database)=>T){
   return withFinanceDatabase((fd,f)=>fd.transaction(()=>withSales(db=>db.transaction(()=>{
     const row=lookup(db,reference);
-    const checkout=customerCheckout(reference);
     const proposal=acceptedTerms(db,row);
     if(proposal?.milestones)throw Error("Select an agreed milestone.");
-    const settlement=(checkout && ["stripe","paypal","onlinepay"].includes(checkout.provider))?activeCustomerSettlement(reference):null;
-    const paid=!f.orderReversals(chief).has(reference) && ((checkout && ["stripe","paypal","onlinepay"].includes(checkout.provider)) ? !!settlement && settlement.amountCents===row.priceCents && settlement.currency===(proposal?.currency??"AUD") :
-      (proposal?.currency??"AUD")==="AUD" && !!f.exactPayment({reference,agent:chief,amountCents:row.priceCents,rail:"bank"}));
-    if(!paid)
-      throw Error("Active service payment required.");
+    const settlement=orderSettlement({reference,amountCents:row.priceCents,currency:proposal?.currency??"AUD"},f);
+    if(!settlement.active)throw Error("Active service payment required.");
     return action(db,row,fd);
   }).immediate())).immediate());
 }
@@ -360,6 +353,7 @@ export function acceptServiceDelivery(req:{reference:string;evidence:string;appr
     if(!("transmittedAt" in row) || typeof row.transmittedAt!=="number" || row.transmittedAt<row.issuedAt || row.transmittedAt>now ||
        row.review || !row.output || digest(row.output)!==row.checksum)
       throw Error("A verified buyer download is required.");
+    verifiedOutput(db,row);
     const evidence=req.evidence.trim();
     const quote=db.prepare<[string],{text:string}>("SELECT text FROM sales_replies WHERE id=?").get(row.replyId);
     if(evidence===row.replyId || evidence===quote?.text.trim() || evidence==="I accept "+row.serviceId+" "+price(row.priceCents))
@@ -369,6 +363,8 @@ export function acceptServiceDelivery(req:{reference:string;evidence:string;appr
       // separately until the attribution layer reconciles the payment.
       db.exec(`CREATE TABLE IF NOT EXISTS service_delivery_acceptances(
         reference TEXT PRIMARY KEY,evidence TEXT NOT NULL,acceptedAt INTEGER NOT NULL)`);
+      const prior=db.prepare<[string],{evidence:string}>("SELECT evidence FROM service_delivery_acceptances WHERE reference=?").get(row.reference);
+      if(prior && prior.evidence!==evidence)throw Error("Different delivery acceptance already recorded.");
       db.prepare("INSERT OR IGNORE INTO service_delivery_acceptances VALUES(?,?,?)").run(row.reference,evidence,now);
     }else {
       const deliveryCostCents=serviceCosts().get(row.reference);
@@ -471,17 +467,13 @@ export function serviceMilestoneStatus(orderRef:string,currency:"AUD"|"USD"):Mil
     for(const stage of stages)if(!milestoneBinding(db,stage.reference))throw Error("Invalid milestone binding.");
     return stages;
   })??[];
-  const finance=readFinancePayments(f=>({payments:f.orderPayments(chief),reversed:f.orderReversals(chief)}));
   const receipts=rows.length?readCustomerPaymentLedger().payments:[];
   let priorReleased=true;
   return rows.map(row=>{
     const s=JSON.parse(row.terms) as Milestone;
-    const checkout=customerCheckout(row.reference);
-    const hosted=!!checkout && ["stripe","paypal","onlinepay"].includes(checkout.provider);
-    const settlement=hosted?activeCustomerSettlement(row.reference):null;
-    const reversed=!!finance?.reversed.has(row.reference) || checkout?.state==="refunded" || checkout?.state==="disputed" || checkout?.state==="reversed";
-    const paid=!reversed && (hosted?!!settlement && settlement.amountCents===s.amountCents && settlement.currency===currency:
-      currency==="AUD" && !!finance?.payments.some(p=>p.reference===row.reference && p.rail==="bank" && p.amountCents===s.amountCents));
+    const terms={reference:row.reference,amountCents:s.amountCents,currency};
+    const settlement=readFinancePayments(f=>orderSettlement(terms,f))??orderSettlement(terms,null);
+    const paid=settlement.active, reversed=settlement.reversed;
     const released=row.transmittedAt!==null;
     const eligible=paid && priorReleased;
     priorReleased=eligible && released && (!row.correction || !!row.correctedAt);
@@ -527,27 +519,34 @@ export function buyerMilestoneStatus(token:string){
   return {currency:p.currency,totalCents:p.priceCents,outstandingCents:stages.reduce((n,s)=>n+s.outstandingCents,0),
     stages:stages.map(({reference:_,...s})=>s)};
 }
-function releaseMilestone(token:string,ordinal:number,buyer:boolean){
+// Keep the Finance lock until the stage's current payment and all earlier
+// releases have been checked. The transport completion takes the same lock.
+function paidMilestone<T>(token:string,ordinal:number,buyer:boolean,
+  action:(db:Database.Database,row:RecordRow,p:Proposal,stage:MilestoneStatus)=>T):T{
   const candidate=authenticatedOrder(token);
   if(!Number.isSafeInteger(ordinal) || ordinal<0)throw Error("Choose an agreed milestone.");
-  const p=readSales(db=>acceptedTerms(db,candidate));
-  if(!p?.milestones || !p.milestones[ordinal])throw Error("Choose an agreed milestone.");
-  const stage=serviceMilestoneStatus(candidate.reference,p.currency)[ordinal];
-  if(!stage?.eligible)throw Error("Active milestone payment and earlier releases required.");
-  if(candidate.review || !commercialEnabled() || !approvedServiceIds().includes(candidate.serviceId))
-    throw Error("Milestone requires review.");
-  const file=checkedMilestone(candidate.serviceId,p.milestones[ordinal]);
+  return withFinanceDatabase(fd=>fd.transaction(()=>withSales(db=>db.transaction(()=>{
+    const row=lookup(db,candidate.reference);
+    if(ticket(row,false).token!==token || (buyer && Date.now()>=row.issuedAt+90*86400000))
+      throw Error("Invalid delivery token.");
+    const p=acceptedTerms(db,row);
+    if(!p?.milestones || !p.milestones[ordinal])throw Error("Choose an agreed milestone.");
+    const stage=serviceMilestoneStatus(row.reference,p.currency)[ordinal];
+    if(!stage?.eligible)throw Error("Active milestone payment and earlier releases required.");
+    if(row.review || !commercialEnabled() || !approvedServiceIds().includes(row.serviceId))
+      throw Error("Milestone requires review.");
+    return action(db,row,p,stage);
+  }).immediate())).immediate());
+}
+function releaseMilestone(token:string,ordinal:number,buyer:boolean){
+  const file=paidMilestone(token,ordinal,buyer,(_db,row,p)=>checkedMilestone(row.serviceId,p.milestones![ordinal]));
   return {file,complete:()=>{
     if(!buyer)return;
-    // Recheck the payment and contract at transport completion.
-    const current=buyerMilestoneStatus(token).stages[ordinal];
-    if(!current?.eligible)throw Error("Active milestone payment and earlier releases required.");
-    withSales(db=>db.transaction(()=>{
-      const binding=milestoneBinding(db,stage.reference);
-      if(!binding || binding.s.checksum!==p.milestones![ordinal].checksum)throw Error("Milestone terms changed.");
+    paidMilestone(token,ordinal,true,(db,row,p,stage)=>{
+      checkedMilestone(row.serviceId,p.milestones![ordinal]);
       db.prepare("UPDATE service_milestones SET transmittedAt=COALESCE(transmittedAt,?) WHERE reference=?")
         .run(Date.now(),stage.reference);
-    }).immediate());
+    });
   }};
 }
 export function requestMilestoneCorrection(token:string,ordinal:number,evidence:string){
@@ -571,16 +570,19 @@ export function requestMilestoneCorrection(token:string,ordinal:number,evidence:
 export function acceptMilestoneDelivery(reference:string,evidence:string,approved:boolean){
   if(approved!==true || typeof evidence!=="string" || !evidence.trim() || evidence.length>1000)
     throw Error("Confirm the customer's acceptance of the delivered stages.");
-  const order=readSales(db=>lookup(db,reference));
-  const p=order && readSales(db=>acceptedTerms(db,order));
-  if(!p?.milestones || !serviceMilestoneStatus(reference,p.currency).every(s=>s.paid && s.released && !s.correctionPending))
-    throw Error("All agreed stages must be paid and released.");
-  withSales(db=>db.transaction(()=>{
+  withFinanceDatabase(fd=>fd.transaction(()=>withSales(db=>db.transaction(()=>{
+    const order=lookup(db,reference),p=acceptedTerms(db,order);
+    if(!p?.milestones || !serviceMilestoneStatus(reference,p.currency).every(s=>s.paid && s.released && !s.correctionPending) ||
+      serviceMilestoneStatus(reference,p.currency).length!==p.milestones.length)
+      throw Error("All agreed stages must be paid and released.");
+    const quote=db.prepare<[string],{text:string}>("SELECT text FROM sales_replies WHERE id=?").get(order.replyId);
+    if(evidence.trim()===order.replyId || evidence.trim()===quote?.text.trim() || evidence.trim()===p.acceptance)
+      throw Error("Record separate evidence for delivery acceptance.");
     db.exec("CREATE TABLE IF NOT EXISTS service_milestone_acceptances(orderRef TEXT PRIMARY KEY,evidence TEXT NOT NULL,acceptedAt INTEGER NOT NULL)");
     const prior=db.prepare<[string],{evidence:string}>("SELECT evidence FROM service_milestone_acceptances WHERE orderRef=?").get(reference);
     if(prior && prior.evidence!==evidence.trim())throw Error("Different delivery acceptance already recorded.");
     db.prepare("INSERT OR IGNORE INTO service_milestone_acceptances VALUES(?,?,?)").run(reference,evidence.trim(),Date.now());
-  }).immediate());
+  }).immediate())).immediate());
 }
 
 export function resolveMilestoneCorrection(reference:string,evidence:string,approved:boolean){

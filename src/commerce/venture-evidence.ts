@@ -2,114 +2,21 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fleetDirectory } from "../fleet-paths.js";
 import {renderBusinessPlan} from "./business-templates.js";
-import { businessSalesStatus } from "../integrations/business-sales.js";
 import { readSales } from "../sales-store.js";
-import { auditVersions, demandChannels, demandStore } from "../sales-demand.js";
+import { auditVersions, demandChannels } from "../sales-demand.js";
 import { workerCreation } from "../worker-approval.js";
 import { growthSnapshot } from "./growth-service.js";
 import { readUsage } from "../state/provider-usage.js";
 import { operationStore } from "./commercial-mandate.js";
 import { teamRoster, withCommercialJobs } from "./team-dispatch.js";
 import { allServices as services } from "./service-catalog.js";
-import { serviceOrders } from "./service-orders.js";
-import { approvedServiceIds, serviceCosts } from "./service-mandate.js";
+import { serviceTrialFacts, commercialAccountingVerified, ventureTrials } from "./commercial-evidence.js";
+import { approvedServiceIds } from "./service-mandate.js";
 import type { VentureInput } from "./ventures.js";
-
-type Trial = {
-  snapshot:string|null; brand:string|null; serviceId:string|null; automatic:number; withdrawn:number; focus:string; id: number; channel: typeof demandChannels[number]; offerVersion: typeof auditVersions[number];
-  startedAt: number; closedAt: number | null; offers: number; pending: number; orders: number;
-  timeLimitMinutes: number; minutes: number;
-};
-
-// The Sales screen shows only recent experiments. Read all attributed counts in one
-// statement, without fetching or passing buyer details or owner free text to jobs.
-function trials(now: number) {
-  return readSales(db => {
-    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='demand_experiments'").get())return [];
-    const parent=demandStore(db,undefined,false).parallelTemplate(now);
-    const copies=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='business_copies'").get()
-      ? "business_copies" : "(SELECT NULL AS experimentId,NULL AS snapshot,NULL AS brand WHERE 0)";
-    return db.prepare<[number,number|null], Trial>(`
-      WITH quotes AS (
-        SELECT q.experimentId,
-          COUNT(DISTINCT CASE WHEN m.state='sent' THEN q.organizationId END) AS offers,
-          COUNT(l.orderId) AS orders,
-          SUM(CASE WHEN m.state IS NOT 'sent' OR (l.orderId IS NULL AND
-            (q.expiresAt IS NULL OR q.expiresAt>=? OR EXISTS (
-              SELECT 1 FROM sales_replies r WHERE r.leadId=m.leadId AND r.receivedAt BETWEEN m.sentAt AND q.expiresAt
-              AND NOT EXISTS (SELECT 1 FROM sales_leads s WHERE s.id=m.leadId AND s.stage='declined')
-            ))) THEN 1 ELSE 0 END) AS pending
-        FROM demand_quotes q LEFT JOIN sales_messages m ON m.id=q.messageId
-        LEFT JOIN demand_order_links l ON l.messageId=q.messageId GROUP BY q.experimentId
-      ), effort AS (SELECT experimentId,SUM(minutes) AS minutes FROM demand_time GROUP BY experimentId)
-      SELECT bc.snapshot,bc.brand,t.serviceId,t.automatic, (t.automatic=1 AND t.parentId IS NOT ?) withdrawn,
-        CASE WHEN t.automatic=0 THEN ''
-          WHEN t.hypothesis LIKE 'Validate SKU matching %' THEN 'SKU matching'
-          WHEN t.hypothesis LIKE 'Validate inventory reconciliation %' THEN 'Inventory reconciliation'
-          WHEN t.hypothesis LIKE 'Validate catalogue comparison %' THEN 'Catalogue comparison'
-          ELSE 'Supplier price changes' END focus,
-        t.id,t.channel,t.offerVersion,t.startedAt,t.closedAt,t.timeLimitMinutes,
-        COALESCE(e.minutes,0) AS minutes,COALESCE(q.orders,0) AS orders,
-        COALESCE(q.offers,0) AS offers,COALESCE(q.pending,0) AS pending
-      FROM demand_experiments t LEFT JOIN ${copies} bc ON bc.experimentId=t.id LEFT JOIN quotes q ON q.experimentId=t.id
-      LEFT JOIN effort e ON e.experimentId=t.id WHERE t.id>0 ORDER BY t.id
-    `).all(now,parent?.id??null);
-  }) ?? [];
-}
-
-// Quote drafts have no exposure. Only sent quotes assigned to this service
-// count. A live reply, an uncertain send, or an unmatched order holds the trial.
-function serviceResults(now:number){
-  type Result={id:number;serviceId:string;offers:number;orders:number;unsettled:number};
-  const quotes=readSales(db=>{
-    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='service_quotes'").get())return [];
-    const hasOrders=db.prepare("SELECT 1 FROM sqlite_master WHERE name='service_orders'").get();
-    const orders=hasOrders?"service_orders":"(SELECT NULL messageId,NULL reference,NULL serviceId,NULL experimentId,NULL leadId,NULL priceCents WHERE 0)";
-    return db.prepare<[number],Result>(`
-      SELECT q.experimentId id,q.serviceId,
-        COUNT(DISTINCT CASE WHEN m.state='sent' THEN COALESCE(o.organizationId,m.leadId) END) offers,
-        COUNT(s.reference) orders,
-        SUM(CASE WHEN m.state IS NULL OR m.state IN ('sending','unconfirmed') OR a.experimentId IS NOT q.experimentId
-          OR (s.reference IS NOT NULL AND (m.state!='sent' OR s.priceCents!=q.priceCents OR
-            s.experimentId!=q.experimentId OR s.serviceId!=q.serviceId OR s.leadId!=m.leadId))
-          OR (s.reference IS NULL AND (q.expiresAt>=? OR EXISTS(
-            SELECT 1 FROM sales_replies r JOIN sales_leads l ON l.id=r.leadId
-            WHERE r.leadId=m.leadId AND r.receivedAt BETWEEN m.sentAt AND q.expiresAt AND l.stage!='declined'
-          ))) THEN 1 ELSE 0 END) unsettled
-      FROM service_quotes q LEFT JOIN sales_messages m ON m.id=q.messageId
-      LEFT JOIN demand_organizations o ON o.leadId=m.leadId
-      LEFT JOIN demand_parallel_leads a ON a.leadId=m.leadId
-      LEFT JOIN ${orders} s ON s.messageId=q.messageId GROUP BY q.experimentId,q.serviceId`).all(now);
-  }) ?? [];
-  const byTrial=new Map<number,Result>();
-  for(const q of quotes){
-    if(byTrial.has(q.id))q.unsettled++;
-    byTrial.set(q.id,q);
-  }
-  const costs=serviceCosts();
-  const balances=new Map<number,{pending:boolean;net:number;count:number;attempts:number;transmitted:number;accepted:number;reversed:number}>();
-  for(const o of serviceOrders()){
-    const b=balances.get(o.experimentId)??{pending:false,net:0,count:0,attempts:0,transmitted:0,accepted:0,reversed:0};
-    b.count++;
-    const cost=costs.get(o.reference);
-    b.attempts+=o.downloadAttempts;
-    if(o.reversed)b.reversed++;
-    const transmitted=o.transmittedAt!==null && o.transmittedAt>=o.issuedAt && o.transmittedAt<=now;
-    if(transmitted)b.transmitted++;
-    const accepted=transmitted && o.paid && !o.reversed && o.ready && !o.review && o.accepted;
-    if(accepted)b.accepted++;
-    if(!accepted || byTrial.get(o.experimentId)?.serviceId!==o.serviceId ||
-       !Number.isSafeInteger(o.gstCents) || o.gstCents<0 || o.gstCents>o.priceCents ||
-       cost===undefined || !Number.isSafeInteger(cost) || cost<0) b.pending=true;
-    else b.net+=o.priceCents-o.gstCents-cost;
-    balances.set(o.experimentId,b);
-  }
-  return {byTrial,balances};
-}
 
 export function ventureEvidence(now: number, growth = growthSnapshot()): VentureInput[] {
   const inputs: VentureInput[] = [];
-  const service=serviceResults(now);
+  const service=serviceTrialFacts(now);
   const allowed=approvedServiceIds();
   const unresolved = readSales(db=>{
     if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='demand_parallel_leads'").get())return new Set<number>();
@@ -135,14 +42,7 @@ export function ventureEvidence(now: number, growth = growthSnapshot()): Venture
     return result;
   }) : new Map<string,{key:string;managerId:string;startedAt:number}>();
   const retired = hasOperations ? operationStore(false, db => new Set(db.prepare("SELECT 1 FROM sqlite_master WHERE name='ventures'").get() ? db.prepare<[],{key:string}>("SELECT key FROM ventures WHERE state='retired' AND key LIKE 'demand:%'").all().map(row=>row.key) : [])) : new Set<string>();
-  const allocated = new Set(growth.costAllocations.filter(c => c.category === "cash").map(c => c.sourceId));
-  const tools = businessSalesStatus();
-  // Refuse attribution if the per-order totals omit a loss or shared cost.
-  const assignedNet = growth.economics.reduce((sum, r) => sum + r.contributionBeforeSharedCostsCents, 0) -
-    growth.costAllocations.reduce((sum, r) => sum + (r.target.startsWith("test:") ? r.amountCents : 0), 0);
-  const verified = assignedNet <= growth.contributionCents && !tools.pending && !tools.unreportedCalls && !tools.unreportedReadCalls && growth.configured && growth.reconciled && growth.review && growth.review.reconciledAt <= now &&
-    !growth.unallocatedCash && !growth.unallocatedLabor && !growth.unallocatedPurchases && !growth.missingTax.length &&
-    growth.providerCosts?.every(c => c.costNanos === 0 || (c.costNanos !== null && allocated.has(c.sourceId)));
+  const verified = commercialAccountingVerified(growth,now);
   const holds = !!(growth.review?.holdsCents || growth.review?.otherCommitmentsCents ||
     growth.customerCorrections || growth.dueFollowUps || growth.pilots.some(p => p.activePaid && !p.accepted));
   const balances = new Map<number, { net: number; count: number; pending: boolean }>();
@@ -160,7 +60,7 @@ export function ventureEvidence(now: number, growth = growthSnapshot()): Venture
   }
   const acquisition = new Map<string, number>();
   for (const c of growth.costAllocations) acquisition.set(c.target, (acquisition.get(c.target) ?? 0) + c.amountCents);
-  for (const t of trials(now)) {
+  for (const t of ventureTrials(now)) {
     if (retired.has("demand:"+t.id)) continue;
     if (!auditVersions.includes(t.offerVersion) || !demandChannels.includes(t.channel) || t.startedAt > now) continue;
     if(t.serviceId==="service-template")continue;
@@ -170,14 +70,14 @@ export function ventureEvidence(now: number, growth = growthSnapshot()): Venture
       if(!capability || (quotes && quotes.serviceId!==t.serviceId) || t.offers || t.orders || balances.has(t.id))t.pending++;
       t.offers=quotes?.offers??0;
       t.orders=quotes?.orders??0;
-      t.pending+=quotes?.unsettled??0;
+      t.pending+=Number(quotes?.pending??false);
       if(!allowed.includes(t.serviceId))t.withdrawn=1;
-    }else if(quotes || service.balances.has(t.id))t.pending++;
-    const delivery=t.serviceId ? service.balances.get(t.id) : undefined;
-    const b = t.serviceId ? delivery : balances.get(t.id);
+    }else if(quotes || service.byTrial.has(t.id))t.pending++;
+    const delivery=t.serviceId ? quotes : undefined;
+    const b = t.serviceId ? (delivery && {net:delivery.contribution??0,count:delivery.orders,pending:delivery.pending}) : balances.get(t.id);
     const summary=delivery ? `Download attempts: ${delivery.attempts}. Orders transmitted: ${delivery.transmitted}. ` +
       `Customer acceptances on active payments: ${delivery.accepted}. Reversed payments: ${delivery.reversed}.` : "";
-    const pending = holds || unresolved.has(t.id) || !!t.pending || !!b?.pending || (b?.count ?? 0) !== t.orders;
+    const pending = !service.available || holds || unresolved.has(t.id) || !!t.pending || !!b?.pending || (b?.count ?? 0) !== t.orders;
     const net = (b?.net ?? 0) - (acquisition.get("test:" + t.id) ?? 0);
     const ended = t.closedAt ?? Math.min(now, t.startedAt + 14 * 86_400_000);
     const stopped = !!t.withdrawn || t.closedAt !== null || now >= t.startedAt + 14 * 86_400_000 ||

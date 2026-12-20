@@ -281,8 +281,12 @@ export async function mountOwnerSetup({ gmailNotice, showPlan }) {
       ? record.budget.configured && same(policy(record.budget), payload)
       : same(record.bank, payload);
     if (matches(finance)) return;
+    const changedBudget = section === "budget" && finance.budget.configured;
+    if (changedBudget && !confirm("Change the saved spending limits for the entire workspace?")) {
+      throw new Error("Spending limits were not changed.");
+    }
     let error;
-    try { await post("/api/payments", { action: section, ...payload }); } catch (failure) { error = failure; }
+    try { await post("/api/payments", { action: section, ...payload, ...(changedBudget ? { confirmed: true } : {}) }); } catch (failure) { error = failure; }
     finance = await get("/api/payments");
     if (!matches(finance)) throw error ?? new Error("The saved settings could not be confirmed. Check them again before continuing.");
   }

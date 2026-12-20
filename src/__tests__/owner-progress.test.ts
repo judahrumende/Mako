@@ -43,8 +43,8 @@ it("reads without creating a ledger and excludes unverified earnings, seed and h
   expect(ownerProgress(launch)).toMatchObject({available:true,revenueCents:29900,paidCents:0,profitCents:null});
   expect(()=>recordOwnerReceipt(launch,claim)).toThrow();
   reconcile();
-  expect(ownerProgress(launch)).toMatchObject({profitCents:28000,payableCents:17000,paidCents:0});
-  for(const fields of [{confirmed:false},{statementId:"deposit"},{statementId:"inv"},{cents:17001},{reference:"OTHER"}]){
+  expect(ownerProgress(launch)).toMatchObject({profitCents:28000,payableCents:23000,paidCents:0});
+  for(const fields of [{confirmed:false},{statementId:"deposit"},{statementId:"inv"},{cents:23001},{reference:"OTHER"}]){
     expect(()=>recordOwnerReceipt(launch,{...claim,...fields})).toThrow();
   }
   withFinanceDatabase(db=>db.prepare("UPDATE growth_reconciliation SET sourceFingerprint='old'").run());
@@ -79,4 +79,41 @@ it("excludes pre-launch receipts and does not silently reset progress after an e
   recordOwnerReceipt(launch,claim);
   withFinanceDatabase(db=>db.exec("ALTER TABLE owner_earnings RENAME COLUMN deposit TO unavailable"));
   expect(ownerProgress(launch,launch+8*86400000)).toMatchObject({available:false,recovery:false,payableCents:0});
+});
+
+it("protects the verified payout minimum before exposing saved growth authority", async()=>{
+  const { operationStore } = await import("../commerce/commercial-store.js");
+  const { growthAccountingReads } = await import("../growth-accounting.js");
+  settle();
+  reconcile();
+  operationStore(true,db=>db.prepare("INSERT INTO operation VALUES(1,?,1,1,'test',NULL,NULL)").run(launch));
+  const growth=()=>withFinanceDatabase((db,finance)=>growthAccountingReads(db).capital(finance.budget(),growthCostFingerprint(),Date.now()));
+  expect(growth().growthAvailableCents).toBe(0);
+  recordOwnerReceipt(launch,claim);
+  expect(growth().growthAvailableCents).toBe(0);
+});
+
+it("uses the saved share only after payout, protects zero, and closes growth on reversal", async()=>{
+  const { operationStore } = await import("../commerce/commercial-store.js");
+  const { growthAccountingReads } = await import("../growth-accounting.js");
+  settle();
+  withFinanceDatabase((db,finance)=>{
+    finance.confirm({reference:"BIG",agent:"chief-of-staff",statementId:"BIG-DEPOSIT",amountCents:200000,receivedAt:Date.now()-1000});
+    growthAccounting(db).accept({reference:"BIG",customerId:"other",kind:"audit",period:null,evidence:"Accepted",
+      acceptedAt:Date.now(),deliveryCostCents:0,gstCents:0});
+  });
+  reconcile();
+  operationStore(true,db=>db.prepare("INSERT INTO operation VALUES(1,?,1,1,'test',NULL,NULL)").run(launch));
+  const growth=()=>withFinanceDatabase((db,finance)=>growthAccountingReads(db).capital(finance.budget(),growthCostFingerprint(),Date.now()));
+  expect(growth().growthAllocationCents).toBe(0);
+  recordOwnerReceipt(launch,{reference:"BIG",statementId:"PAYOUT-BIG",cents:100000,confirmed:true});
+  expect(growth().growthAllocationCents).toBe(30750);
+  expect(ownerProgress(launch).payableCents).toBe(0);
+  withFinanceDatabase((_,finance)=>finance.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:0,minimumReturnPercent:200}));
+  expect(growth().growthAllocationCents).toBe(0);
+  withFinanceDatabase((_,finance)=>finance.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:75,minimumReturnPercent:200}));
+  expect(growth().growthAllocationCents).toBe(92250);
+  withFinanceDatabase((_,finance)=>finance.reverse("BIG","chief-of-staff","Refund"));
+  expect(growth().growthAllocationCents).toBe(0);
+  expect(ownerProgress(launch).paidCents).toBe(0);
 });

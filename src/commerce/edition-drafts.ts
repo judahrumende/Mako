@@ -1,6 +1,7 @@
 import {createHash} from "node:crypto";
 import {operationStore,commercialMandate} from "./commercial-mandate.js";
 import {fulfilService,verifyService} from "./service-catalog.js";
+import {isEditionGrantCurrent} from "./edition-publication.js";
 import {editionsFor,type ProductEdition} from "./product-editions.js";
 
 type Draft=ProductEdition & {serviceId:string;key:string;digest:string;position:number|null};
@@ -50,11 +51,14 @@ export function decideDraft(binding:string,key:string,approve:boolean){
       db.prepare("DELETE FROM edition_drafts WHERE binding=? AND key=?").run(binding,key);
       return;
     }
-    if(validate(row.serviceId,row).key!==key)throw Error("Draft content changed.");
+    if(!isEditionGrantCurrent(binding))throw Error("Current seller grant required.");
+    const verified=validate(row.serviceId,row);
+    if(verified.key!==key || verified.digest!==row.digest)throw Error("Draft content changed.");
     const n=db.prepare("SELECT count(*) FROM edition_drafts WHERE binding=? AND serviceId=? AND position IS NOT NULL").pluck().get(binding,row.serviceId) as number;
     db.prepare("UPDATE edition_drafts SET position=? WHERE binding=? AND key=?").run(editionsFor(row.serviceId).length+n,binding,key);
   }).immediate());
 }
 export function verifyDraft(row:Draft){
-  if(validate(row.serviceId,row).key!==row.key)throw Error("Approved draft changed.");
+  const verified=validate(row.serviceId,row);
+  if(verified.key!==row.key || verified.digest!==row.digest)throw Error("Approved draft changed.");
 }

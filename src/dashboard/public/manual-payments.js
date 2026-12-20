@@ -11,6 +11,7 @@ const dollars = new Intl.NumberFormat("en-AU", { style: "currency", currency: "A
 const money = cents => dollars.format(cents / 100);
 let draftId = crypto.randomUUID();
 let saving = false;
+let savedBudget;
 
 function element(tag, text) {
   const result = document.createElement(tag);
@@ -82,7 +83,11 @@ function onForm(form, action, message, payload = values => values) {
   form.addEventListener("submit", event => {
     event.preventDefault();
     try {
-      void save({ action, ...payload(fields(form)) }, message, event.submitter);
+      const values = payload(fields(form));
+      const changedBudget = action === "budget" && savedBudget?.configured &&
+        Object.entries(values).some(([key,value]) => savedBudget[key] !== value);
+      if (changedBudget && !confirm("Change the saved spending limits for the entire workspace?")) return;
+      void save({ action, ...values, ...(changedBudget ? { confirmed: true } : {}) }, message, event.submitter);
     } catch (error) {
       status.textContent = error.message;
     }
@@ -209,6 +214,7 @@ let recordsKey;
 async function load(background = false) {
   const revision = ++paymentRevision;
   const { bank, budget, orders, purchases } = await request();
+  savedBudget = budget;
   if (revision !== paymentRevision || (background && saving)) return;
   const key = JSON.stringify([budget, orders, purchases]);
   if (background && (recordsKey === key || document.querySelector("#purchase-rows :focus, #invoice-rows :focus, #invoice-rows details[open], #purchase-rows details[open]"))) return;

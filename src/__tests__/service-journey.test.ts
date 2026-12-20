@@ -211,10 +211,25 @@ it("runs an authorised service through the dashboard and isolated buyer download
     }
     const accepted=await action(accept);
     expect(accepted.orders[0].accepted).toBe(true);
-    expect(accepted.ranks[0]).toMatchObject({serviceId,reason:expect.stringContaining("39.00")});
+    expect(accepted.ranks.find((rank:{serviceId:string})=>rank.serviceId===serviceId))
+      .toMatchObject({score:-2,reason:"Check delivery, buyer acceptance, costs and reversals."});
     expect((await action(accept)).orders[0].accepted).toBe(true);
     expect((await post(services,{...accept,evidence:"Changed evidence"})).status).toBe(409);
     expect((await post(services,{...cost,cents:0})).status).toBe(409);
+    // Shared accounting must be reconciled before the generic trial can be ranked.
+    const launch=Date.now()-86400000;
+    expect(ownerProgress(launch)).toMatchObject({revenueCents:4900,profitCents:null,paidCents:0});
+    withFinanceDatabase(db=>{
+      const ledger=growthAccounting(db);
+      expect(ledger.accepted()).toMatchObject([{reference,deliveryCostCents:1000,gstCents:0,amountCents:4900}]);
+      ledger.reconcile({evidence:"Fixture direct cost, included once",cashExpensesCents:1000,laborCents:0,
+        holdsCents:0,otherCommitmentsCents:0,reconciledAt:Date.now(),sourceFingerprint:growthCostFingerprint()!,usdRateCents:160});
+      ledger.allocateCost({sourceId:"fixture-delivery",target:reference,category:"cash",purpose:"delivery",
+        amountCents:1000,evidence:"Fixture direct cost, included once"});
+    });
+    expect(ownerProgress(launch)).toMatchObject({revenueCents:4900,profitCents:3900,paidCents:0});
+    expect((await read()).ranks.find((rank:{serviceId:string})=>rank.serviceId===serviceId))
+      .toMatchObject({reason:expect.stringContaining("39.00")});
     // Bind this fixture's manually created experiment to its Business copy.
     withSales(db=>{
       copySchema(db);
@@ -228,18 +243,6 @@ it("runs an authorised service through the dashboard and isolated buyer download
       evidence:"Verified independent fixture buyer",independent:true,approved:true,supersedes:null});
     expect(independence.status).toBe(200);
     expect((await read()).retention.candidates).toMatchObject([{reference,serviceId,permission:"unknown"}]);
-    // Use a launch before the statement day for the direct deposit clock.
-    const launch=Date.now()-86400000;
-    expect(ownerProgress(launch)).toMatchObject({revenueCents:4900,profitCents:null,paidCents:0});
-    withFinanceDatabase(db=>{
-      const ledger=growthAccounting(db);
-      expect(ledger.accepted()).toMatchObject([{reference,deliveryCostCents:1000,gstCents:0,amountCents:4900}]);
-      ledger.reconcile({evidence:"Fixture direct cost, included once",cashExpensesCents:1000,laborCents:0,
-        holdsCents:0,otherCommitmentsCents:0,reconciledAt:Date.now(),sourceFingerprint:growthCostFingerprint()!,usdRateCents:160});
-      ledger.allocateCost({sourceId:"fixture-delivery",target:reference,category:"cash",purpose:"delivery",
-        amountCents:1000,evidence:"Fixture direct cost, included once"});
-    });
-    expect(ownerProgress(launch)).toMatchObject({revenueCents:4900,profitCents:3900,paidCents:0});
     // An authenticated dated request authorises one follow-up on the original
     // thread. The isolated adapter records the effect without sending mail.
     const mailboxStatus=vi.spyOn(business,"businessSalesStatus").mockReturnValue({mailboxActive:true,email:account,

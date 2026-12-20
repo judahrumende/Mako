@@ -40,6 +40,7 @@ it("shows cumulative original and corrected USD receipts without mixing bank bal
       expect(data.milestones[0].correctedCents).toBe(25000);
       expect(data.bank.balanceCents).toBeNull();
       expect(data.economics.profitCents).toBeNull();
+      expect(data.economics.ownerPayoutCents).toBeNull();
       expect(data.checkedAt).toBeGreaterThanOrEqual(now);
     }finally{await new Promise<void>(r=>server.close(()=>r()));}
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
@@ -90,6 +91,8 @@ it("preserves the cutoff after a refund and requires reconciled owner bank evide
     data=await read();
     expect(data.milestones[0]).toMatchObject({originalCents:25000,correctedCents:20000,status:"missed"});
     expect(data.customer).toMatchObject({netCents:20000,refundedCents:5000});
+    expect(data.economics.ownerPayoutCents).toBeNull();
+    expect(data.bank.requiresReview).toBe(true);
     expect(data.bank.at).toBe(statement.at);
     process.env.ARCHIPELAGO_PORTFOLIO_ORIGIN="https://child.example.invalid";
     expect((await fetch(origin+"/api/portfolio-scoreboard")).status).toBe(403);

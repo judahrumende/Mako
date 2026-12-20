@@ -27,7 +27,13 @@ export async function manualPayments(agent: string | null, payload?: unknown) {
     case "bank":
       return withFinance(finance => finance.saveBank(fields));
     case "budget":
-      return withFinance(finance => finance.saveBudget(fields));
+      return withFinance(finance => {
+        const current = finance.budget();
+        const keys = ["seedCents", "reserveCents", "reinvestPercent", "minimumReturnPercent"] as const;
+        if (current.configured && keys.every(key => current[key] === fields[key])) return;
+        if (current.configured && fields.confirmed !== true) throw new Error("Confirm the spending limits before saving.");
+        return finance.saveBudget(fields);
+      });
     case "issue":
       if (agent !== null) return issueDashboardOrder(agent, fields);
       break;
