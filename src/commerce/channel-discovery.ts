@@ -1,3 +1,4 @@
+import {organisationDisposition} from "./organisation-discovery.js";
 import {inSegment} from "./buyer-segment.js";
 import {createHash} from "node:crypto";
 import type {DiscoverySource,SourceScope} from "./discovery-scheduler.js";
@@ -44,9 +45,10 @@ export const channelSource:DiscoverySource={
   }
 };
 export function channelDisposition(id:string,now:number){
+  const organisation=organisationDisposition(id,now);
   let active:Map<string,number>|undefined;
-  return (p:{intentKey?:string;observedAt:number})=>{
-    if(!p.intentKey?.startsWith("channel:"))return;
+  return (p:{intentKey?:string;observedAt:number;identity:string})=>{
+    if(!p.intentKey?.startsWith("channel:"))return organisation(p);
     if(!active){
       const profile=profiles([id]).get(id)!;
       active=channelCurrent(id,now,profile.offers,profile.countries,profile.allowPublic,configuredSiteIds(id),profile);

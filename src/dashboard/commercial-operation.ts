@@ -1,3 +1,4 @@
+import {organisationPage} from "../commerce/organisation-discovery.js";
 import {channels,mailbox} from "../commerce/commercial-channels.js";
 export {commercialTick} from "../commerce/commercial-cycle.js";
 import {commercialDeliveryLessons,reviewCommercialDeliveryLesson} from "../commerce/commercial-delivery-learning.js";
@@ -114,6 +115,11 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
         const finder=finderAssignment(businessId);
         if(!finder) throw Error("Unknown Finder");
         const offset=Number(searchParams.get("offset")??0);
+        const changes=searchParams.get("view")==="organisation-changes";
+        if(changes||searchParams.get("view")==="organisations"){
+          if(finder.status!=="active")return sendJson(response,403,{error:"An active Finder is required."});
+          return sendJson(response,200,organisationPage(businessId,offset,searchParams.get("q")??"",searchParams.get("country")??"",Date.now(),changes));
+        }
         return sendJson(response,200,{finder,acquisition:managerAcquisition(businessId,finder.managerId),schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},directory:{records:recentDirectoryRows(businessId)},tenders:{records:recentTenderRows(businessId)},signals:{records:recentSignalRows(businessId)},marketplace:{services:approvedServiceIds(),records:marketplaceRows(businessId,0,20,true)},referrals:referralPanelData(businessId),prospects:managerProspects(businessId,finder.managerId,offset),history:managerProspectHistory(businessId,finder.managerId,offset),introductions:introductionReview(businessId,offset),deliveryLessons:commercialDeliveryLessons(businessId,finder.managerId)});
       }
       const offset=Number(searchParams.get("offset")??0);

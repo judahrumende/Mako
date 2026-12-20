@@ -1,3 +1,4 @@
+import {indexPublicBuyers} from "./organisation-index.js";
 import {withFleetLock} from "../dispatch-lock.js";
 import {fleetDirectory} from "../fleet-paths.js";
 import {commercialEnabled,operationStore} from "./commercial-mandate.js";
@@ -27,7 +28,10 @@ export async function refreshChannelFeeds(signal:AbortSignal){
       let rows:ChannelEvidence[];
       try{rows=await channelFetchers[channel](AbortSignal.any([signal,AbortSignal.timeout(30000)]));}
       catch{console.warn("Public channel unavailable",channel);return;}
-      if(!signal.aborted && authorised())publishChannelFeed(channel,rows);
+      if(!signal.aborted && authorised()){
+        publishChannelFeed(channel,rows);
+        indexPublicBuyers("channel:"+channel,rows);
+      }
     }));
   });
 }

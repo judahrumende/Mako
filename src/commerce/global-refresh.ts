@@ -1,3 +1,4 @@
+import {indexPublicBuyers} from "./organisation-index.js";
 import {fetchBrazil} from "./brazil-feed.js";
 import {fetchFrance} from "./france-feed.js";
 import {fetchCanada} from "./canada-feed.js";
@@ -13,17 +14,19 @@ import {fetchAmericas} from "./americas-feed.js";
 import type {GlobalNotice} from "./global-notice.js";
 
 export const globalFetchers={world:fetchWorldBank,europe:fetchEurope,americas:fetchAmericas,canada:fetchCanada,brazil:fetchBrazil,france:fetchFrance};
-function authorised(){
+export function publicResearchActive(){
   if(!globalBindings() || !commercialEnabled())return false;
   const ids=operationStore(false,db=>db.prepare("SELECT 1 FROM sqlite_master WHERE name='customer_finders'").get()
     ?db.prepare<[],{businessId:string}>("SELECT businessId FROM customer_finders").all().map(r=>r.businessId):[]);
   const profiles=resolveProfiles(ids);
-  return [...finderAssignmentsBatch([...profiles.keys()]).values()].some(f=>f.status==="active");
+  const candidates=[...profiles.keys()];
+  if([...finderAssignmentsBatch(candidates.slice(0,8)).values()].some(f=>f.status==="active"))return true;
+  return [...finderAssignmentsBatch(candidates.slice(8)).values()].some(f=>f.status==="active");
 }
 export async function refreshGlobalDiscovery(signal:AbortSignal){
   if(!globalBindings())return;
   await withFleetLock(fleetDirectory(),"global-discovery",async()=>{
-    if(!authorised())return;
+    if(!publicResearchActive())return;
     const due=feedsDue(Date.now());
     if(!due.length)return;
     const input:Partial<Record<Feed,GlobalNotice[]>>={};
@@ -31,6 +34,11 @@ export async function refreshGlobalDiscovery(signal:AbortSignal){
       try{input[feed]=await globalFetchers[feed](AbortSignal.any([signal,AbortSignal.timeout(90000)]));}
       catch{backoffFeed(feed);console.warn("Public procurement refresh unavailable",feed);}
     }));
-    if(!signal.aborted && Object.keys(input).length && authorised())await publishPublicFeeds(input,signal);
+    if(!signal.aborted && Object.keys(input).length && publicResearchActive()){
+      await publishPublicFeeds(input,signal);
+      if(!signal.aborted && publicResearchActive())for(const [feed,rows] of Object.entries(input)){
+        indexPublicBuyers("procurement:"+feed,rows);
+      }
+    }
   });
 }

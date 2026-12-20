@@ -1,3 +1,5 @@
+import {buyerGuide} from "./buyer-guide.js";
+import {calculatorHash,inboundDemo,inboundMarker,inboundTools} from "./inbound-tools.js";
 import {currentReferenceRates,displayCurrencies,estimatedPrice,referenceRateUrl,type ReferenceRates} from "./reference-currencies.js";
 import {deliveryCopy} from "./buyer-delivery-copy.js";
 import {copy,languages,locales,localPath,translated,type Language} from "./offer-translations.js";
@@ -106,8 +108,9 @@ function renderOffer(offer:ReturnType<typeof resolveOffer>, canonical?:string,ed
     const s=services.find(item=>item.id===r.serviceId)!;
     const local=translated(s,lang);
     const subject=encodeURIComponent(edition?s.name+" [edition:"+s.id+":"+edition.idx+"]":s.name+" enquiry");
-    const body=encodeURIComponent(lang==="en"?"Please send me a quote for "+s.keywords[0]+". You may reply about this enquiry only.":
-      t.mail+" "+local.name+" ("+s.keywords[0]+"). "+t.consent);
+    const message=lang==="en"?"Please send me a quote for "+s.keywords[0]+". You may reply about this enquiry only.":
+      t.mail+" "+local.name+" ("+s.keywords[0]+"). "+t.consent;
+    const body=encodeURIComponent(message+(canonical?"\n"+inboundMarker(lang,s.id):""));
     const product=products.get(s.id),href=localPath(lang,"/services/"+s.id);
     const related=editions.filter(e=>e.serviceId===s.id);
     const options=edition?`<p lang="en">${escape(edition.summary)}</p><p>${escape(edition.format.toUpperCase())} · ${t.fixed}</p>
@@ -125,8 +128,9 @@ function renderOffer(offer:ReturnType<typeof resolveOffer>, canonical?:string,ed
     }).join(""):"";
     const currencyDetails=estimates?`<details><summary>${delivery.estimates}</summary><ul>${estimates}</ul>
       <p>${delivery.rate} · <a href="${referenceRateUrl}">${rates!.date}</a></p></details>`:"";
-    return `<section id="${s.id}">${single?"":"<h2>"+name+"</h2>"}${edition?"":"<p>"+escape(local.scope)+"</p>"}${options}${details}
-      <aside><strong>${price}</strong><a href="mailto:${address}?subject=${subject}&amp;body=${body}">${t.quote}</a></aside>${currencyDetails}${canonical && single && !estimates?`<p>${delivery.unavailable}</p>`:""}${single?`<p>${delivery.settlement}</p><p>${delivery.delivery}</p>`:""}</section>`;
+    const demo=canonical && single && !edition?inboundDemo(lang,local.scope,product?.example):"";
+    return `<section id="${s.id}">${single?"":"<h2>"+name+"</h2>"}${edition?"":"<p>"+escape(local.scope)+"</p>"}${options}${details}${demo}
+      <aside><strong>${price}</strong><a data-enquiry href="mailto:${address}?subject=${subject}&amp;body=${body}">${t.quote}</a></aside>${currencyDetails}${canonical && single && !estimates?`<p>${delivery.unavailable}</p>`:""}${single?`<p>${delivery.settlement}</p><p>${delivery.delivery}</p>`:""}</section>`;
   }).join("");
   const version = auditVersion(test?.offerVersion);
   const { amountAud } = auditOfferVersions[version];
@@ -137,7 +141,7 @@ function renderOffer(offer:ReturnType<typeof resolveOffer>, canonical?:string,ed
 <html lang="${lang==="en"?"en-AU":lang}">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${calculatorHash}'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title?escape(title):cards?t.catalog:"Supplier price audit"} · Mako</title>
@@ -165,6 +169,7 @@ section{margin-block:3rem}summary{cursor:pointer}pre{white-space:pre-wrap;overfl
 aside{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:1rem;border-top:1px solid var(--rule);margin-top:2rem;padding:1.5rem 0}
 strong{font-size:1.5rem;letter-spacing:-.04em}
 main{overflow-wrap:anywhere}li a,section>a,details a{color:inherit;text-underline-offset:.2em}li{margin:.65rem 0}h2 a{color:inherit;text-underline-offset:.15em}
+label:has(input){display:block;margin:.75rem 0}input{display:block;font:inherit;color:inherit;background:transparent;border:1px solid var(--rule);border-radius:.5rem;padding:.35rem;max-width:100%;box-sizing:border-box}output{font-weight:650}
 aside a{background:var(--ink);color:var(--paper);padding:.8rem 1.25rem;border-radius:3rem;font-weight:550;text-decoration:none}
 a:focus-visible{outline:3px solid currentColor;outline-offset:3px}aside a:focus-visible{outline-offset:-6px}
 footer{font-size:.9rem;overflow-wrap:anywhere}
@@ -174,7 +179,8 @@ footer{font-size:.9rem;overflow-wrap:anywhere}
 <body>
 <header>${canonical?`<a href="${localPath(lang,"/services")}">Mako</a>`:"Mako"}${editions.length?`<a href="/products.rss">${t.new}</a>`:""}${nav}</header>
 <main>
-${cards?"<h1>"+(title?escape(title):t.catalog)+"</h1>"+(canonical&&!single?"<p>"+t.intro+"</p>":"")+cards:""}
+${cards?"<h1>"+(title?escape(title):t.catalog)+"</h1>"+(canonical&&!single?"<p>"+t.intro+"</p>"+buyerGuide(lang,selections.map(s=>s.serviceId)):"")+cards:""}
+${canonical && single && !edition?inboundTools(lang,canonical,escape):""}
 ${test?.serviceId || digitalOnly?"":`<h1>Supplier price audit</h1>
 <p>See which prices changed between two supplier lists, with a line-by-line report you can check against your records.</p>
 <p>${scope}</p>

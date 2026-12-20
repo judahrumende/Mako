@@ -386,3 +386,63 @@ it("imports Search Console and multilingual commerce evidence without inferring 
     expect(managerAcquisition(b.businessId,b.managerId).raw).toBe(0);
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 },20000);
+
+it("monitors public and private organisation changes, expires old signals and isolates withdrawal",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"finder-org-monitor-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {finders:[a,b]}=await fixture();
+    const {selectServices,catalogueRevision}=await import("../commerce/service-mandate.js");
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    const {organisationSource,organisationPage}=await import("../commerce/organisation-discovery.js");
+    const {upsertOrganisations,withdrawOrganisations,organisationStore}=await import("../commerce/organisation-index.js");
+    const {refreshOrganisations}=await import("../commerce/organisation-refresh.js");
+    const {registryFeeds}=await import("../commerce/registry-feeds.js");
+    const {siteFeeds}=await import("../commerce/organisation-sites.js");
+    const {managerAcquisition}=await import("../commerce/acquisition-measures.js");
+    const row={key:"org-a",name:"Sample",country:"BR",url:"https://example.org/jobs",detail:"CSV cleanup"};
+    const file=join(home,"organisation-sites.json");
+    writeFileSync(file,JSON.stringify([{id:"sample",name:"Sample",country:"BR",domain:"example.org",
+      permission:"Public board test",greenhouse:"sample"}]),{mode:0o600});
+    const feed=Object.keys(siteFeeds())[0];
+    const fetcher=vi.spyOn(globalThis,"fetch").mockResolvedValueOnce(Response.json({jobs:[{title:"Accounting"}]}))
+      .mockResolvedValueOnce(Response.json({jobs:[{title:"CSV cleanup"}]}));
+    const registry=vi.spyOn(registryFeeds,"gleif").mockResolvedValue([row]);
+    vi.spyOn(registryFeeds,"franceRegistry").mockResolvedValue([]);
+    vi.spyOn(registryFeeds,"osmExtract").mockResolvedValue([]);
+    const signal=new AbortController().signal;
+    await refreshOrganisations(signal);
+    await refreshOrganisations(signal);
+    expect(registry).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(organisationSource.inventory(a.businessId,Date.now())).toBeUndefined();
+    organisationStore(true,db=>db.prepare("UPDATE org_refresh SET nextAt=0 WHERE feed=?").run(feed));
+    await refreshOrganisations(signal);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await runDiscoverySchedules(Date.now(),[organisationSource],"bulk");
+    for(const f of [a,b]){
+      expect(managerProspects(f.businessId,f.managerId)).toMatchObject([{offerId:"csv-cleanup",fitEvidence:"unverified",contact:"unknown"}]);
+      expect(managerAcquisition(f.businessId,f.managerId)).toMatchObject({raw:1,distinctRelevant:0});
+    }
+    const changes=(now=Date.now())=>organisationPage(a.businessId,0,"","",now,true).records;
+    expect(changes()).toMatchObject([{beforeText:"Public job titles: Accounting",afterText:"Public job titles: CSV cleanup"}]);
+    expect(changes(Date.now()+8*86400000)).toEqual([]);
+    writeFileSync(file,"[]");
+    expect(changes()).toEqual([]);
+    expect(managerProspects(a.businessId,a.managerId)[0].disposition).toBe("withdrawn");
+    const privateRow={...row,event:"website" as const,detail:"We need CSV cleanup."};
+    const put=()=>upsertOrganisations("association",[privateRow],a.businessId,"Permission for A");
+    expect(put().changed).toBe(1);
+    expect(put().changed).toBe(0);
+    expect(organisationPage(a.businessId,0,"sample","BR").records.map(r=>r.feed)).toEqual(["gleif","association"]);
+    expect(organisationPage(b.businessId,0,"sample","BR").records.map(r=>r.feed)).toEqual(["gleif"]);
+    expect(organisationPage(a.businessId,0,"sample","CA").records).toEqual([]);
+    expect(organisationSource.inventory(b.businessId,Date.now())).toBeUndefined();
+    expect(organisationSource.inventory(a.businessId,Date.now()+8*86400000)).toBeUndefined();
+    await runDiscoverySchedules(Date.now()+2000,[organisationSource],"bulk");
+    expect(managerProspectHistory(a.businessId,a.managerId)).toHaveLength(2);
+    expect(managerProspectHistory(b.businessId,b.managerId)).toHaveLength(1);
+    expect(withdrawOrganisations("association",a.businessId)).toBe(1);
+    expect(managerProspects(a.businessId,a.managerId).every(p=>p.disposition==="withdrawn")).toBe(true);
+  }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},20000);
