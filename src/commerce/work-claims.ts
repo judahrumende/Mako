@@ -1,0 +1,417 @@
+import { createHash } from "node:crypto";
+import type Database from "better-sqlite3";
+import { jobResolvedByOwner } from "../state/jobs.js";
+import { operationStore } from "./commercial-store.js";
+import { businessWorkMember, businessWorkScope, teamRoster, withCommercialJobs } from "./team-dispatch.js";
+
+type Subject = { kind:string; id:string };
+type WorkState = "ready" | "assigned" | "started" | "blocked" | "completed" | "withdrawn";
+export type BusinessWork = {
+  key:string; businessId:string; subject:Subject; action:string; revision:string; eligible:string[];
+  claimant:string|null; generation:number; expiresAt:number|null; state:WorkState;
+  jobId:string|null; effectId:string; progress:string; output:string|null;
+};
+type Row = {
+  key:string; businessId:string; kind:string; subjectId:string; action:string; revision:string;
+  eligible:string; claimant:string|null; generation:number; expiresAt:number|null; state:WorkState;
+  jobId:string|null; effectId:string; progress:string; output:string|null; prompt:string; dueAt:number;
+};
+export type WorkOffer = {
+  businessId:string; subject:Subject; action:string; revision:string; eligible:string[];
+  prompt:string; dueAt:number; aliases?:string[]; ownerId?:string;
+};
+export type WorkClaim = BusinessWork & { jobId:string };
+const leaseMs=15*60_000;
+const hash=(parts:unknown[])=>createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+function valid(value:string) {
+  if (typeof value!=="string" || !value.trim() || value.length>256) throw Error("Invalid work identity.");
+  return value;
+}
+function time(now:number) {
+  if (!Number.isSafeInteger(now) || now<0 || !Number.isSafeInteger(now+leaseMs)) throw Error("Invalid work time.");
+}
+function schema(db:Database.Database) {
+  db.exec(`CREATE TABLE IF NOT EXISTS business_work_subjects (
+    businessId TEXT NOT NULL, kind TEXT NOT NULL, subjectId TEXT NOT NULL, ownerId TEXT,
+    PRIMARY KEY(businessId,kind,subjectId));
+    CREATE TABLE IF NOT EXISTS business_work_aliases (
+    businessId TEXT NOT NULL, kind TEXT NOT NULL, alias TEXT NOT NULL, subjectId TEXT NOT NULL,
+    PRIMARY KEY(businessId,kind,alias));
+    CREATE TABLE IF NOT EXISTS business_work (
+    key TEXT PRIMARY KEY,businessId TEXT NOT NULL,kind TEXT NOT NULL,subjectId TEXT NOT NULL,
+    action TEXT NOT NULL,revision TEXT NOT NULL,eligible TEXT NOT NULL,prompt TEXT NOT NULL,dueAt INTEGER NOT NULL,
+    claimant TEXT,generation INTEGER NOT NULL DEFAULT 0,expiresAt INTEGER,state TEXT NOT NULL,
+    jobId TEXT UNIQUE,effectId TEXT NOT NULL UNIQUE,progress TEXT NOT NULL,output TEXT);
+    CREATE INDEX IF NOT EXISTS business_work_ready ON business_work(businessId,state,dueAt);
+    CREATE TABLE IF NOT EXISTS business_work_effects (
+    effectId TEXT PRIMARY KEY,workKey TEXT NOT NULL,generation INTEGER NOT NULL,state TEXT NOT NULL,receipt TEXT);
+    CREATE TABLE IF NOT EXISTS business_work_events (
+    sequence INTEGER PRIMARY KEY,workKey TEXT NOT NULL,generation INTEGER NOT NULL,at INTEGER NOT NULL,
+    event TEXT NOT NULL,evidence TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS business_work_effect_bindings (
+      effectId TEXT PRIMARY KEY,provider TEXT NOT NULL,account TEXT NOT NULL,
+      operationId TEXT NOT NULL,reservationId TEXT);`);
+}
+function write<T>(fn:(db:Database.Database)=>T):T {
+  return operationStore(true,db=>{schema(db);return db.transaction(()=>fn(db)).immediate();});
+}
+function read<T>(fn:(db:Database.Database)=>T):T {
+  return operationStore(false,db=>db.transaction(()=>fn(db))());
+}
+function exists(db:Database.Database) {
+  return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='business_work'").get();
+}
+function decode(r:Row):BusinessWork {
+  return {key:r.key,businessId:r.businessId,subject:{kind:r.kind,id:r.subjectId},action:r.action,
+    revision:r.revision,eligible:JSON.parse(r.eligible),claimant:r.claimant,generation:r.generation,
+    expiresAt:r.expiresAt,state:r.state,jobId:r.jobId,effectId:r.effectId,progress:r.progress,output:r.output};
+}
+function row(db:Database.Database,key:string) {
+  const r=db.prepare<[string],Row>("SELECT * FROM business_work WHERE key=?").get(key);
+  if (!r) throw Error("Unknown Business work.");
+  return r;
+}
+function event(db:Database.Database,r:Row,now:number,name:string,evidence:string) {
+  db.prepare("INSERT INTO business_work_events(workKey,generation,at,event,evidence) VALUES(?,?,?,?,?)")
+    .run(r.key,r.generation,now,name,evidence);
+}
+function manager(businessId:string,id:string) {
+  if (!businessWorkMember(businessId,id,true)) throw Error("Current Business Manager required.");
+}
+function resolve(db:Database.Database,businessId:string,subject:Subject) {
+  return db.prepare<[string,string,string],{subjectId:string}>(`SELECT subjectId FROM business_work_aliases
+    WHERE businessId=? AND kind=? AND alias=?`).get(businessId,subject.kind,subject.id)?.subjectId ?? subject.id;
+}
+function subjectOwner(db:Database.Database,r:Row) {
+  return db.prepare<[string,string,string],{ownerId:string|null}>(`SELECT ownerId FROM business_work_subjects
+    WHERE businessId=? AND kind=? AND subjectId=?`).get(r.businessId,r.kind,r.subjectId)?.ownerId;
+}
+function eligible(db:Database.Database,r:Row,id:string) {
+  const owner=subjectOwner(db,r);
+  return JSON.parse(r.eligible).includes(id) && (!owner || owner===id) && businessWorkMember(r.businessId,id);
+}
+function current(db:Database.Database,claim:WorkClaim,now:number,states:WorkState[]) {
+  time(now);
+  const r=row(db,claim.key);
+  if (r.businessId!==claim.businessId || r.claimant!==claim.claimant || r.generation!==claim.generation ||
+      r.revision!==claim.revision || r.jobId!==claim.jobId || !states.includes(r.state) ||
+      !r.claimant || (r.expiresAt??0)<=now || !eligible(db,r,r.claimant)) throw Error("Business work claim is no longer authorized.");
+  return r;
+}
+
+// Only a current Manager can publish work or change its accepted source.
+export function offerBusinessWork(managerId:string,offer:WorkOffer) {
+  const {subject,action,revision,prompt,dueAt}=offer;
+  const businessId=businessWorkScope(offer.businessId).id;
+  [businessId,subject.kind,subject.id,action,revision,...offer.eligible].forEach(valid);
+  if (!prompt.trim() || prompt.length>4000) throw Error("Invalid work prompt.");
+  time(dueAt);
+  manager(businessId,managerId);
+  if (!offer.eligible.length || new Set(offer.eligible).size!==offer.eligible.length) throw Error("Eligible Agents required.");
+  if (["thread","order"].includes(subject.kind) && !offer.ownerId) throw Error("Recorded subject owner required.");
+  if (offer.ownerId && !businessWorkMember(businessId,offer.ownerId)) throw Error("Invalid subject owner.");
+  return write(db=>{
+    const subjectId=resolve(db,businessId,subject);
+    const owner=db.prepare<[string,string,string],{ownerId:string|null}>(`SELECT ownerId FROM business_work_subjects
+      WHERE businessId=? AND kind=? AND subjectId=?`).get(businessId,subject.kind,subjectId);
+    if (owner && owner.ownerId!==(offer.ownerId??null)) throw Error("Recorded subject owner requires handover.");
+    db.prepare("INSERT OR IGNORE INTO business_work_subjects VALUES(?,?,?,?)")
+      .run(businessId,subject.kind,subjectId,offer.ownerId??null);
+    for (const alias of [subjectId,...(offer.aliases??[])]) {
+      valid(alias);
+      const resolved=resolve(db,businessId,{kind:subject.kind,id:alias});
+      const existing=db.prepare("SELECT 1 FROM business_work_subjects WHERE businessId=? AND kind=? AND subjectId=?")
+        .get(businessId,subject.kind,alias);
+      if (resolved!==alias && resolved!==subjectId || existing && alias!==subjectId) throw Error("Conflicting work alias.");
+      db.prepare("INSERT OR IGNORE INTO business_work_aliases VALUES(?,?,?,?)").run(businessId,subject.kind,alias,subjectId);
+    }
+    const key=hash([businessId,subject.kind,subjectId,action]), effectId="business-effect-"+key;
+    const prior=db.prepare<[string],Row>("SELECT * FROM business_work WHERE key=?").get(key);
+    if (prior) {
+      if (prior.revision===revision) {
+        if (prior.prompt!==prompt || prior.eligible!==JSON.stringify(offer.eligible))
+          throw Error("Work revision already describes different inputs.");
+        return decode(prior);
+      }
+      if (prior.state==="completed") throw Error("Completed action cannot be repeated.");
+      db.prepare(`UPDATE business_work SET revision=?,eligible=?,prompt=?,dueAt=?,generation=generation+1,
+        state='blocked',progress='Source changed; reconcile prior work.',expiresAt=NULL WHERE key=?`)
+        .run(revision,JSON.stringify(offer.eligible),prompt,dueAt,key);
+      const changed=row(db,key);event(db,changed,dueAt,"sourceChanged",revision);return decode(changed);
+    }
+    db.prepare(`INSERT INTO business_work(key,businessId,kind,subjectId,action,revision,eligible,prompt,dueAt,
+      state,effectId,progress) VALUES(?,?,?,?,?,?,?,?,?,'ready',?,'Awaiting claim')`)
+      .run(key,businessId,subject.kind,subjectId,action,revision,JSON.stringify(offer.eligible),prompt,dueAt,effectId);
+    return decode(row(db,key));
+  });
+}
+
+// Reserve first. A crash before queue insertion leaves the same reservation
+// available to its original Agent for idempotent enqueue.
+export function dispatchBusinessWork(businessId:string,agentId:string,now:number):WorkClaim|undefined {
+  time(now);
+  try { businessId=businessWorkScope(businessId).id; } catch { return; }
+  if (!businessWorkMember(businessId,agentId)) return;
+  return withCommercialJobs(agentId,jobs=>{
+    if (jobs.running() || jobs.next(false)) return;
+    const claim=write(db=>{
+      const rows=db.prepare<[string],Row>(`SELECT * FROM business_work WHERE businessId=?
+        AND state IN ('ready','assigned') ORDER BY dueAt,rowid`).all(businessId);
+      for (const r of rows) {
+        if (r.state==="assigned") {
+          if (r.claimant===agentId && (r.expiresAt??0)>now && eligible(db,r,agentId)) return decode(r) as WorkClaim;
+          continue;
+        }
+        if (!eligible(db,r,agentId)) continue;
+        const generation=r.generation+1, jobId="commercial-work-"+r.key+"-"+generation;
+        db.prepare(`UPDATE business_work SET claimant=?,generation=?,expiresAt=?,state='assigned',jobId=?,progress='Queued'
+          WHERE key=?`).run(agentId,generation,now+leaseMs,jobId,r.key);
+        const assigned=row(db,r.key);event(db,assigned,now,"assigned",agentId);return decode(assigned) as WorkClaim;
+      }
+    });
+    if (!claim) return;
+    const prompt=read(db=>row(db,claim.key).prompt);
+    jobs.enqueueOnce(claim.jobId,prompt);
+    return claim;
+  });
+}
+// Expiry permits inspection. Only an unstarted Job with no attempts can be
+// reassigned automatically. All other outcomes retain their original identity.
+export function recoverExpiredBusinessWork(businessId:string,now:number):BusinessWork[] {
+  time(now);
+  businessId=businessWorkScope(businessId).id;
+  return write(db=>{
+    const rows=db.prepare<[string,number],Row>(`SELECT * FROM business_work WHERE businessId=?
+      AND state IN ('assigned','started') AND expiresAt<=?`).all(businessId,now);
+    const recovered:BusinessWork[]=[];
+    for (const r of rows) {
+      if (!r.claimant || !businessWorkMember(businessId,r.claimant)) continue;
+      let job:ReturnType<import("../state/jobs.js").JobStore["get"]>;
+      try { job=withCommercialJobs(r.claimant,jobs=>r.jobId ? jobs.get(r.jobId) : undefined,true); }
+      catch { continue; }
+      const effect=db.prepare<[string],{state:string}>("SELECT state FROM business_work_effects WHERE effectId=?").get(r.effectId);
+      if (job?.state==="succeeded" && job.output?.trim() && !jobResolvedByOwner(job) && (!effect || effect.state==="confirmed")) {
+        db.prepare(`UPDATE business_work SET generation=generation+1,state='completed',expiresAt=NULL,
+          progress='Recovered verified Job result',output=? WHERE key=?`).run(job.output,r.key);
+      } else if (r.state==="assigned" && (!job || job.state==="queued" && job.attempts===0) && !effect) {
+        db.prepare(`UPDATE business_work SET generation=generation+1,state='ready',claimant=NULL,jobId=NULL,
+          expiresAt=NULL,progress='Recovered before execution' WHERE key=?`).run(r.key);
+      } else {
+        db.prepare(`UPDATE business_work SET generation=generation+1,state='blocked',expiresAt=NULL,
+          progress='Interrupted work requires reconciliation' WHERE key=?`).run(r.key);
+      }
+      const changed=row(db,r.key);
+      event(db,changed,now,"recovered",changed.progress);
+      recovered.push(decode(changed));
+    }
+    return recovered;
+  });
+}
+export function dispatchAvailableBusinessWork(now:number) {
+  time(now);
+  if (!read(db=>exists(db) && !!db.prepare("SELECT 1 FROM business_work WHERE state IN ('ready','assigned') LIMIT 1").get()))
+    return [];
+  const dispatched:WorkClaim[]=[];
+  for (const team of teamRoster()) {
+    try { recoverExpiredBusinessWork(team.businessId,now); } catch { /* Preserve unavailable obligations. */ }
+    for (const agentId of [team.managerId,...team.agentIds]) {
+      try {
+        const claim=dispatchBusinessWork(team.businessId,agentId,now);
+        if (claim) dispatched.push(claim);
+      } catch { /* An unavailable Agent must not block the rest of the Team. */ }
+    }
+  }
+  return dispatched;
+}
+export function businessWorkClaims(businessId:string):BusinessWork[] {
+  businessId=businessWorkScope(businessId).id;
+  return read(db=>!exists(db)?[]:db.prepare<[string],Row>("SELECT * FROM business_work WHERE businessId=? ORDER BY rowid")
+    .all(businessId).map(decode));
+}
+function byJob(db:Database.Database,agentId:string,jobId:string):WorkClaim {
+  const r=db.prepare<[string,string],Row>("SELECT * FROM business_work WHERE claimant=? AND jobId=?").get(agentId,jobId);
+  if (!r) throw Error("Business work does not belong to this Agent.");
+  return decode(r) as WorkClaim;
+}
+export function businessWorkAllowed(agentId:string,jobId:string,now=Date.now()) {
+  try {
+    return read(db=>{
+      const c=byJob(db,agentId,jobId);
+      if (c.state==="completed") return businessWorkMember(c.businessId,agentId);
+      current(db,c,now,["assigned","started"]);return true;
+    });
+  } catch { return false; }
+}
+export function startBusinessWork(agentId:string,jobId:string,now:number):
+  {kind:"started";claim:WorkClaim}|{kind:"completed";output:string} {
+  return write(db=>{
+    const c=byJob(db,agentId,jobId);
+    if (c.state==="completed" && c.output!==null) return {kind:"completed",output:c.output};
+    const r=current(db,c,now,["assigned"]);
+    db.prepare("UPDATE business_work SET state='started',progress='Running' WHERE key=?").run(r.key);
+    event(db,r,now,"started",agentId);
+    return {kind:"started",claim:{...c,state:"started",progress:"Running"}};
+  });
+}
+export function renewBusinessWork(claim:WorkClaim,now:number,progress="Running") {
+  write(db=>{
+    const r=current(db,claim,now,["started"]);
+    db.prepare("UPDATE business_work SET expiresAt=?,progress=? WHERE key=?").run(now+leaseMs,valid(progress),r.key);
+  });
+}
+export function completeBusinessWork(claim:WorkClaim,output:string,now:number) {
+  if (typeof output!=="string" || !output.trim()) throw Error("Result evidence required.");
+  write(db=>{
+    const r=current(db,claim,now,["started"]);
+    if (db.prepare("SELECT 1 FROM business_work_effects WHERE effectId=? AND state='unknown'").get(r.effectId))
+      throw Error("Reconcile the external effect first.");
+    db.prepare("UPDATE business_work SET state='completed',progress='Completed',output=? WHERE key=?").run(output,r.key);
+    event(db,r,now,"completed","Result recorded");
+  });
+}
+// External adapters must record uncertainty before dispatch and reconcile the
+// same effect identity with a provider receipt. A lease never authorizes resend.
+export type BusinessEffectBinding = {provider:string;account:string;operationId:string;reservationId:string|null};
+export function beginBusinessEffect(claim:WorkClaim,now:number,binding?:BusinessEffectBinding) {
+  return write(db=>{
+    const r=current(db,claim,now,["started"]);
+    const prior=db.prepare<[string],{state:string}>("SELECT state FROM business_work_effects WHERE effectId=?").get(r.effectId);
+    if (prior && prior.state!=="not-dispatched") throw Error("Effect already attempted. Reconcile its original identity.");
+    db.prepare(`INSERT INTO business_work_effects VALUES(?,?,?,'unknown',NULL)
+      ON CONFLICT(effectId) DO UPDATE SET generation=excluded.generation,state='unknown',receipt=NULL`)
+      .run(r.effectId,r.key,r.generation);
+    if (binding) {
+      [binding.provider,binding.account,binding.operationId,...(binding.reservationId?[binding.reservationId]:[])].forEach(valid);
+      const priorBinding=db.prepare<[string],BusinessEffectBinding>(
+        "SELECT provider,account,operationId,reservationId FROM business_work_effect_bindings WHERE effectId=?").get(r.effectId);
+      if (priorBinding && JSON.stringify(priorBinding)!==JSON.stringify(binding)) throw Error("Effect binding cannot change.");
+      db.prepare("INSERT OR IGNORE INTO business_work_effect_bindings VALUES(?,?,?,?,?)")
+        .run(r.effectId,binding.provider,binding.account,binding.operationId,binding.reservationId);
+    }
+    event(db,r,now,"effectStarted",r.effectId);
+    return r.effectId;
+  });
+}
+export function confirmBusinessEffect(claim:WorkClaim,receipt:string,now:number) {
+  valid(receipt);
+  write(db=>{
+    const r=current(db,claim,now,["started"]);
+    const changed=db.prepare(`UPDATE business_work_effects SET state='confirmed',receipt=?
+      WHERE effectId=? AND generation=? AND state='unknown'`).run(receipt,r.effectId,r.generation).changes;
+    if (!changed) throw Error("No matching effect to confirm.");
+    event(db,r,now,"effectConfirmed",receipt);
+  });
+}
+
+// The adapter must inspect the original provider account without dispatching.
+// An inconclusive lookup never changes the effect or releases its reservation.
+export async function reconcileBoundBusinessEffect(managerId:string,work:BusinessWork,now:number,
+  inspect:(binding:BusinessEffectBinding,effectId:string)=>Promise<
+    {kind:"confirmed";binding:BusinessEffectBinding;receipt:string} |
+    {kind:"not-dispatched";binding:BusinessEffectBinding;evidence:string} | {kind:"unknown"}>) {
+  time(now); manager(work.businessId,managerId);
+  const binding=read(db=>{
+    const r=row(db,work.key);
+    if (r.businessId!==work.businessId || r.generation!==work.generation ||
+        r.state!=="blocked" && (r.expiresAt??Infinity)>now) throw Error("Claim changed.");
+    const b=db.prepare<[string],BusinessEffectBinding>(
+      "SELECT provider,account,operationId,reservationId FROM business_work_effect_bindings WHERE effectId=?").get(r.effectId);
+    if (!b || !db.prepare("SELECT 1 FROM business_work_effects WHERE effectId=? AND state='unknown'").get(r.effectId))
+      throw Error("Original provider binding required.");
+    return b;
+  });
+  const result=await inspect(binding,work.effectId);
+  if (result.kind==="unknown") return false;
+  if (JSON.stringify(result.binding)!==JSON.stringify(binding)) throw Error("Provider evidence does not match.");
+  const evidence=valid(result.kind==="confirmed"?result.receipt:result.evidence);
+  return write(db=>{
+    manager(work.businessId,managerId);
+    const r=row(db,work.key);
+    if (r.businessId!==work.businessId || r.generation!==work.generation ||
+        r.state!=="blocked" && (r.expiresAt??Infinity)>now) throw Error("Claim changed.");
+    const changed=db.prepare("UPDATE business_work_effects SET state=?,receipt=? WHERE effectId=? AND state='unknown'")
+      .run(result.kind,evidence,r.effectId).changes;
+    if (!changed) throw Error("Effect changed.");
+    event(db,r,now,"effectReconciled",evidence);
+    return true;
+  });
+}
+
+// A Manager must establish what happened before an expired or superseded
+// claim can be reused. Evidence remains in the event history.
+export function reconcileBusinessWork(managerId:string,claim:BusinessWork,decision:
+  {kind:"retry-safe"; evidence:string; noDispatchConfirmed?:boolean} |
+  {kind:"completed"; evidence:string; output:string; receipt?:string} |
+  {kind:"unknown"; evidence:string},now:number) {
+  time(now); valid(decision.evidence); manager(claim.businessId,managerId);
+  return write(db=>{
+    const r=row(db,claim.key);
+    if (r.businessId!==claim.businessId || r.generation!==claim.generation || r.jobId!==claim.jobId ||
+        r.state==="completed" || r.state==="withdrawn") throw Error("Claim changed.");
+    if (r.state!=="blocked" && (r.expiresAt??Infinity)>now) throw Error("Live claim cannot be reclaimed.");
+    const effect=db.prepare<[string],{state:string}>("SELECT state FROM business_work_effects WHERE effectId=?").get(r.effectId);
+    if (decision.kind==="retry-safe") {
+      if (effect?.state==="confirmed" || effect?.state==="unknown")
+        throw Error("Reconcile the original external effect first.");
+      if (effect?.state==="unknown") db.prepare("UPDATE business_work_effects SET state='not-dispatched',receipt=? WHERE effectId=?")
+        .run(decision.evidence,r.effectId);
+      db.prepare(`UPDATE business_work SET generation=generation+1,state='ready',claimant=NULL,jobId=NULL,
+        expiresAt=NULL,progress='Reconciled for retry' WHERE key=?`).run(r.key);
+    } else if (decision.kind==="completed") {
+      if (!decision.output.trim() || effect?.state==="unknown")
+        throw Error("Result and any external receipt are required.");
+      if (effect?.state==="unknown") db.prepare("UPDATE business_work_effects SET state='confirmed',receipt=? WHERE effectId=?")
+        .run(valid(decision.receipt!),r.effectId);
+      db.prepare(`UPDATE business_work SET generation=generation+1,state='completed',expiresAt=NULL,
+        progress='Reconciled',output=? WHERE key=?`).run(decision.output,r.key);
+    } else {
+      db.prepare(`UPDATE business_work SET generation=generation+1,state='blocked',expiresAt=NULL,
+        progress='External outcome requires reconciliation' WHERE key=?`).run(r.key);
+    }
+    const changed=row(db,r.key);event(db,changed,now,"reconciled",decision.kind+": "+decision.evidence);
+    return decode(changed);
+  });
+}
+
+export function handoverBusinessSubject(businessId:string,managerId:string,subject:Subject,
+  from:string,to:string,evidence:string,now:number) {
+  businessId=businessWorkScope(businessId).id;
+  time(now); valid(evidence); manager(businessId,managerId);
+  if (from===to || !businessWorkMember(businessId,to)) throw Error("Invalid successor.");
+  write(db=>{
+    const id=resolve(db,businessId,subject);
+    const changed=db.prepare(`UPDATE business_work_subjects SET ownerId=? WHERE businessId=? AND kind=? AND subjectId=? AND ownerId=?`)
+      .run(to,businessId,subject.kind,id,from).changes;
+    if (!changed) throw Error("Subject ownership changed.");
+    const rows=db.prepare<[string,string,string],Row>("SELECT * FROM business_work WHERE businessId=? AND kind=? AND subjectId=?")
+      .all(businessId,subject.kind,id);
+    for (const r of rows) {
+      if (r.state==="completed" || r.state==="withdrawn") continue;
+      const state=r.state==="ready" ? "ready" : "blocked";
+      const eligible=JSON.parse(r.eligible) as string[];
+      const transferred=[...new Set(eligible.map(id=>id===from?to:id))];
+      db.prepare(`UPDATE business_work SET generation=generation+1,state=?,expiresAt=NULL,eligible=?,
+        progress='Ownership transferred; review prior work.' WHERE key=?`).run(state,JSON.stringify(transferred),r.key);
+      event(db,row(db,r.key),now,"handover",from+" to "+to+": "+evidence);
+    }
+  });
+}
+
+export function withdrawBusinessWork(managerId:string,work:BusinessWork,evidence:string,now:number) {
+  time(now);valid(evidence);manager(work.businessId,managerId);
+  write(db=>{
+    const r=row(db,work.key);
+    if (r.businessId!==work.businessId || r.generation!==work.generation || r.state==="completed")
+      throw Error("Work changed.");
+    db.prepare(`UPDATE business_work SET generation=generation+1,state='withdrawn',expiresAt=NULL,
+      progress='Withdrawn; preserve prior effects' WHERE key=?`).run(r.key);
+    event(db,row(db,r.key),now,"withdrawn",evidence);
+  });
+}
+
+export function businessWorkHistory(businessId:string) {
+  businessId=businessWorkScope(businessId).id;
+  return read(db=>!exists(db)?[]:db.prepare<[string],{workKey:string;generation:number;at:number;event:string;evidence:string}>(`
+    SELECT e.workKey,e.generation,e.at,e.event,e.evidence FROM business_work_events e
+    JOIN business_work w ON w.key=e.workKey WHERE w.businessId=? ORDER BY e.sequence`).all(businessId));
+}

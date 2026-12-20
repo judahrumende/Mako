@@ -3,6 +3,7 @@ import {fleetDirectory} from "../fleet-paths.js";
 import {refreshSubscriptions} from "./subscriptions.js";
 import {reconcileCustomerRepeats} from "./customer-retention.js";
 import {reconcileBaselineTeams} from "./baseline-roster.js";
+import {reconcileBusinessStaffing} from "./team-staffing-assessment.js";
 import {reconcileCustomerFinders} from "./customer-finder.js";
 import {runCommercialDecisions} from "./commercial-decisions.js";
 import {runDiscoverySchedules} from "./discovery-scheduler.js";
@@ -19,6 +20,7 @@ import {commercialEnabled,commercialMandate,saveOperationReport} from "./commerc
 import {ownerProgress} from "./owner-progress.js";
 import {startCommercialClockIfReady} from "./commercial-launch-clock.js";
 import {dispatchTeams} from "./team-dispatch.js";
+import {dispatchAvailableBusinessWork} from "./work-claims.js";
 import {runChiefCycle} from "./chief-cycle.js";
 import {prepareParallelDrafts} from "../sales.js";
 import {linkVentureTrial,markVentureAdmitted,proposeSuccessor,nextVenture,reconcileVentures} from "./ventures.js";
@@ -91,6 +93,7 @@ async function executeCommercialCycle(now:number){
     reconcileVentures(reviewedEvidence.fresh,now,ventureJobPending,revision);
     reconcileCustomerFinders(false);
     reconcileBaselineTeams(now);
+    reconcileBusinessStaffing(now);
     await runDiscoverySchedules(now);
     if(!hasAuthority(revision)) return;
     // Discovery may have changed obligations or financial evidence while it
@@ -135,6 +138,7 @@ async function executeCommercialCycle(now:number){
       reconcileUniversalIntake(now);
       specialistWork=dispatchBusinessCases(now);
     }catch{console.warn("Specialist case evidence unavailable.");}
+    dispatchAvailableBusinessWork(now);
     const teams=await dispatchTeams(now);
     if(!hasAuthority(revision)) return;
     financialProgress(launch,now);

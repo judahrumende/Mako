@@ -1,0 +1,260 @@
+import {createHash} from "node:crypto";
+import type Database from "better-sqlite3";
+import {existsSync} from "node:fs";
+import {join} from "node:path";
+import {fleetDirectory} from "../fleet-paths.js";
+import {fleetPaused} from "../state/fleet-state.js";
+import {operationStore} from "./commercial-store.js";
+import {commercialEnabled} from "./commercial-mandate.js";
+import {teamRoster} from "./team-dispatch.js";
+import {baselineTeamEligibility} from "./baseline-roster.js";
+import {createWorkloadEvidence,type WorkloadTeam,type WorkloadScope} from "./workload-evidence.js";
+import type {WorkloadAssessment} from "./workload-assessment.js";
+
+export type CloneTeam=WorkloadTeam & {generation:number};
+export type CloneState="requested"|"approved"|"declined"|"provisioning"|"blocked"|"active"|"cancelled"|"withdrawn"|"superseded"|"expired";
+export type CloneRequest={
+  id:string;businessId:string;role:string;requesterId:string;originalManagerId:string;managerId:string;
+  managerGeneration:number;revision:string;evidence:WorkloadAssessment;contributors:string[];
+  state:CloneState;createdAt:number;updatedAt:number;reviewAt:number;
+  expectedGain:{milliseconds:number;units:number|null};maximumCostNanos:number|null;
+  costUncertainty:string|null;reason:string;alternative?:string;reconsiderWhen?:string;
+  decision?:{approverId:string;at:number;expiresAt:number|null;maximumCostNanos:number|null};
+};
+const hash=(value:unknown)=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const validTime=(n:number)=>Number.isSafeInteger(n)&&n>0;
+function schema(db:Database.Database){
+  db.exec(`CREATE TABLE IF NOT EXISTS clone_requests(
+    id TEXT PRIMARY KEY,business TEXT NOT NULL,role TEXT NOT NULL,material TEXT NOT NULL,
+    state TEXT NOT NULL,body TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS clone_request_scope ON clone_requests(business,role,state);
+    CREATE TABLE IF NOT EXISTS clone_request_events(
+      seq INTEGER PRIMARY KEY,request TEXT NOT NULL,at INTEGER NOT NULL,state TEXT NOT NULL,body TEXT NOT NULL);`);
+}
+function save(db:Database.Database,r:CloneRequest,material:string){
+  db.prepare(`INSERT INTO clone_requests VALUES(?,?,?,?,?,?) ON CONFLICT(id)
+    DO UPDATE SET state=excluded.state,body=excluded.body,material=excluded.material`)
+    .run(r.id,r.businessId,r.role,material,r.state,JSON.stringify(r));
+  db.prepare("INSERT INTO clone_request_events(request,at,state,body) VALUES(?,?,?,?)")
+    .run(r.id,r.updatedAt,r.state,JSON.stringify(r));
+}
+function rows(db:Database.Database,business:string,role?:string):CloneRequest[]{
+  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='clone_requests'").get())return [];
+  return (db.prepare("SELECT body FROM clone_requests WHERE business=? AND (? IS NULL OR role=?) ORDER BY rowid")
+    .all(business,role??null,role??null) as {body:string}[]).map(r=>JSON.parse(r.body) as CloneRequest);
+}
+function material(e:WorkloadAssessment){
+  return hash([e.independent,e.blockers,e.windows.map(w=>[w.deadline,w.units,w.requiredMs,w.unknown]),e.missing]);
+}
+
+// Logical baseline roles execute on the Manager's scoped queue. Physical peers
+// must still be confirmed Team members with a reviewed Business Stack binding.
+export function cloneTeams():CloneTeam[]{
+  if(!existsSync(join(fleetDirectory(),"commercial-operation.db")))return [];
+  const roster=teamRoster();
+  return operationStore(false,db=>{
+    const has=(name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
+    if(!has("ventures")||!has("baseline_assignments"))return [];
+    const ventures=db.prepare("SELECT id,key,managerId,generation FROM ventures WHERE state!='retired'").all() as {id:string;key:string;managerId:string;generation:number}[];
+    return ventures.flatMap(v=>{
+      const team=roster.find(t=>t.businessId===v.key && t.managerId===v.managerId);
+      if(!team)return [];
+      const assignments=db.prepare("SELECT role,agentId,linkedAgentId FROM baseline_assignments WHERE businessId=? AND managerId=? AND paused=0 AND resolution IS NULL")
+        .all(v.id,v.managerId) as {role:string;agentId:string;linkedAgentId:string|null}[];
+      const roles:Record<string,string>={}, stores:Record<string,string>={};
+      for(const a of assignments){
+        if(a.linkedAgentId && !team.agentIds.includes(a.linkedAgentId))continue;
+        if(a.agentId===v.managerId||a.agentId==="chief-of-staff")continue;
+        roles[a.agentId]=a.role;stores[a.agentId]=a.linkedAgentId??v.managerId;
+      }
+      if(has("business_stack_bindings")){
+        const bindings=db.prepare("SELECT agent,role FROM business_stack_bindings WHERE business IN (?,?)")
+          .all(v.id,v.key) as {agent:string;role:string}[];
+        for(const b of bindings)if(team.agentIds.includes(b.agent)&&b.agent!==v.managerId&&b.agent!=="chief-of-staff"){
+          roles[b.agent]=b.role;stores[b.agent]=b.agent;
+        }
+      }
+      return [{businessId:v.id,managerId:v.managerId,generation:v.generation,
+        agentIds:Object.keys(roles),roles,stores}];
+    });
+  });
+}
+type StoredTeam=CloneTeam & {stores?:Record<string,string>};
+export const cloneWorkload=createWorkloadEvidence(cloneTeams,(team,id)=>(team as StoredTeam).stores?.[id]??id);
+
+type Evidence=ReturnType<typeof createWorkloadEvidence>;
+export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:Evidence=cloneWorkload,
+  mayRequest:(team:CloneTeam)=>boolean=team=>!fleetPaused() && commercialEnabled() && baselineTeamEligibility().some(t=>t.businessId===team.businessId && t.eligible)){
+  function teamFor(business:string){
+    const team=resolve().find(t=>t.businessId===business);
+    if(!team)throw Error("Business access denied");
+    return team;
+  }
+  function access(actor:string,business:string){
+    const t=teamFor(business);
+    if(actor!==t.managerId && !t.agentIds.includes(actor))throw Error("Clone request access denied");
+    return t;
+  }
+  function submit(actor:string,scope:WorkloadScope,now:number):CloneRequest|undefined{
+    if(!validTime(now))throw Error("Invalid request time");
+    const team=access(actor,scope.businessId);
+    if(actor!==scope.requesterId || actor===team.managerId || actor==="chief-of-staff" ||
+      !team.roles || team.roles[actor]!==scope.role)throw Error("Specialist required");
+    if(!mayRequest(team))throw Error("Business staffing is paused or unfunded");
+    const e=evidence.read(actor,scope,now);
+    if(e.recommendation!=="clone" && e.recommendation!=="review-growth")return undefined;
+    const key=material(e);
+    return operationStore(true,db=>db.transaction(()=>{
+      schema(db);
+      const all=rows(db,scope.businessId,scope.role);
+      const overlaps=(r:CloneRequest)=>r.evidence.independent.some(id=>e.independent.includes(id));
+      let prior=all.find(r=>overlaps(r) && ["requested","approved","provisioning","blocked"].includes(r.state));
+      if(prior?.state==="requested" && prior.requesterId===actor &&
+        prior.managerId===team.managerId && prior.managerGeneration===team.generation &&
+        db.prepare("SELECT material FROM clone_requests WHERE id=?").pluck().get(prior.id)!==key){
+        prior.state="superseded";prior.reason="The scoped workload changed before a decision.";prior.updatedAt=now;
+        const old=db.prepare("SELECT material FROM clone_requests WHERE id=?").pluck().get(prior.id) as string;
+        save(db,prior,old);prior=undefined;
+      }
+      if(prior){
+        if(prior.managerId!==team.managerId||prior.managerGeneration!==team.generation)
+          throw Error("Manager handover requires review");
+        if(!prior.contributors.includes(actor)){
+          prior.contributors.push(actor);prior.updatedAt=now;
+          const old=db.prepare("SELECT material FROM clone_requests WHERE id=?").pluck().get(prior.id) as string;
+          save(db,prior,old);
+        }
+        return prior;
+      }
+      if(all.some(r=>overlaps(r)&&["declined","withdrawn","superseded","cancelled","expired","active"].includes(r.state)&&
+        (db.prepare("SELECT material FROM clone_requests WHERE id=?").pluck().get(r.id)===key)))return undefined;
+      const gap=e.windows.reduce((best,w)=>w.gapMs>best.gapMs?w:best,{gapMs:0,gapUnits:null as number|null});
+      const id="clone-"+hash([scope.businessId,scope.role,key,team.managerId,team.generation,all.length]).slice(0,32);
+      const r:CloneRequest={id,businessId:scope.businessId,role:scope.role,requesterId:actor,
+        originalManagerId:team.managerId,managerId:team.managerId,managerGeneration:team.generation,
+        revision:e.revision,evidence:e,contributors:[actor],state:"requested",createdAt:now,updatedAt:now,
+        reviewAt:e.windows.find(w=>w.gapMs>0)?.deadline??now+86400000,
+        expectedGain:{milliseconds:gap.gapMs,units:gap.gapUnits},maximumCostNanos:null,
+        costUncertainty:"Incremental commitment requires funding review.",reason:e.reason};
+      save(db,r,key);return r;
+    }).immediate());
+  }
+  function read(actor:string,business:string,id:string){
+    const t=access(actor,business);
+    return operationStore(false,db=>{
+      const r=rows(db,business).find(r=>r.id===id);
+      if(!r || (actor!==t.managerId&&!r.contributors.includes(actor)))throw Error("Clone request access denied");
+      return r;
+    });
+  }
+  function listForManager(actor:string,business:string){
+    const t=access(actor,business);
+    if(actor!==t.managerId)throw Error("Manager required");
+    return operationStore(false,db=>rows(db,business));
+  }
+  function decline(actor:string,business:string,id:string,alternative:string,reconsiderWhen:string,now:number){
+    return decide(actor,business,id,now,"declined",()=>({
+      reason:"Manager declined additional capacity.",alternative,reconsiderWhen
+    }));
+  }
+  // The evaluator can inspect pending commitments under the same operation-store
+  // write lock. It cannot change the request identity or its recorded evidence.
+  function decide(actor:string,business:string,id:string,now:number,outcome:"approved"|"declined",
+    evaluate:(request:Readonly<CloneRequest>,assessment:WorkloadAssessment,db:Database.Database)=>(
+      {reason:string;expiresAt:number;maximumCostNanos:number} |
+      {reason:string;alternative:string;reconsiderWhen:string}
+    )){
+    const t=access(actor,business);
+    if(actor!==t.managerId||!validTime(now)||!mayRequest(t))throw Error("Current funded Manager required");
+    const prior=operationStore(false,db=>rows(db,business).find(r=>r.id===id));
+    if(!prior||prior.managerId!==actor||prior.managerGeneration!==t.generation)throw Error("Stale Manager");
+    if(prior.state===outcome)return prior;
+    if(prior.state!=="requested")throw Error("Request already decided");
+    const e=evidence.read(actor,{businessId:business,requesterId:prior.requesterId,role:prior.role},now);
+    const result=operationStore(true,db=>db.transaction(()=>{
+      schema(db);
+      const r=rows(db,business).find(r=>r.id===id);
+      const current=teamFor(business);
+      if(!r||current.managerId!==actor||current.generation!==t.generation||
+        r.managerId!==actor||r.managerGeneration!==t.generation)throw Error("Stale Manager");
+      if(r.state===outcome)return {request:r};
+      if(r.state!=="requested")throw Error("Request already decided");
+      const key=db.prepare("SELECT material FROM clone_requests WHERE id=?").pluck().get(id) as string;
+      if(r.revision!==prior.revision||e.revision!==r.revision||
+        (e.recommendation!=="clone"&&e.recommendation!=="review-growth")){
+        r.state="superseded";r.reason="Workload changed before the Manager decision. "+e.reason;r.updatedAt=now;
+        save(db,r,key);return {error:"Workload changed; request superseded"};
+      }
+      const decision=evaluate(structuredClone(r),structuredClone(e),db);
+      if(!decision.reason.trim())throw Error("Decision reason required");
+      if(outcome==="approved"){
+        if(!("expiresAt" in decision)||!Number.isSafeInteger(decision.expiresAt)||decision.expiresAt<=now||
+          !Number.isSafeInteger(decision.maximumCostNanos)||decision.maximumCostNanos<=0)throw Error("Invalid approval");
+        r.decision={approverId:actor,at:now,expiresAt:decision.expiresAt,maximumCostNanos:decision.maximumCostNanos};
+      }else{
+        if(!("alternative" in decision)||!decision.alternative.trim()||!decision.reconsiderWhen.trim())
+          throw Error("Decline requires an alternative and reconsideration condition");
+        r.alternative=decision.alternative;r.reconsiderWhen=decision.reconsiderWhen;
+        r.decision={approverId:actor,at:now,expiresAt:null,maximumCostNanos:null};
+      }
+      r.state=outcome;r.reason=decision.reason;r.updatedAt=now;
+      save(db,r,key);return {request:r};
+    }).immediate());
+    if(result.error)throw Error(result.error);
+    return result.request!;
+  }
+  function refreshAuthority(actor:string,business:string,id:string,now:number){
+    const t=access(actor,business);
+    if(actor!==t.managerId||!validTime(now)||!mayRequest(t))
+      throw Error("Current funded Manager required");
+    const prior=operationStore(false,db=>rows(db,business).find(r=>r.id===id));
+    if(!prior||prior.state!=="requested"||t.roles?.[prior.requesterId]!==prior.role)throw Error("Request unavailable for handover");
+    const e=evidence.read(actor,{businessId:business,requesterId:prior.requesterId,role:prior.role},now);
+    if(e.recommendation!=="clone"&&e.recommendation!=="review-growth")throw Error("Workload no longer supports a clone");
+    return operationStore(true,db=>db.transaction(()=>{
+      schema(db);
+      const r=rows(db,business).find(r=>r.id===id);
+      const current=teamFor(business);
+      if(!r||r.state!=="requested"||r.revision!==prior.revision||current.managerId!==actor||
+        current.generation!==t.generation||current.roles?.[r.requesterId]!==r.role)throw Error("Stale handover");
+      r.managerId=actor;r.managerGeneration=t.generation;r.revision=e.revision;r.evidence=e;
+      r.updatedAt=now;r.reason="Current Manager revalidated the request after handover. "+e.reason;
+      save(db,r,material(e));return r;
+    }).immediate());
+  }
+  function reconcile(now:number){
+    if(!validTime(now))return;
+    const teams=resolve();
+    for(const team of teams){
+      if(!mayRequest(team))continue;
+      const scopes=operationStore(false,db=>{
+        if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='workload_plans'").get())return [];
+        return db.prepare("SELECT requester,role FROM workload_plans WHERE business=?")
+          .all(team.businessId) as {requester:string;role:string}[];
+      });
+      for(const s of scopes){
+        if(team.roles?.[s.requester]!==s.role)continue;
+        const scope={businessId:team.businessId,requesterId:s.requester,role:s.role};
+        try{
+          const e=evidence.read(s.requester,scope,now);
+          if(e.recommendation==="clone"||e.recommendation==="review-growth")submit(s.requester,scope,now);
+          else operationStore(true,db=>db.transaction(()=>{
+            schema(db);
+            for(const r of rows(db,team.businessId,s.role)){
+              if(r.state!=="requested"||r.requesterId!==s.requester)continue;
+              r.state="withdrawn";r.reason="Current workload no longer supports a clone. "+e.reason;r.updatedAt=now;
+              const key=db.prepare("SELECT material FROM clone_requests WHERE id=?").pluck().get(r.id) as string;
+              save(db,r,key);
+            }
+          }).immediate());
+        }catch{/* Unavailable evidence cannot authorize a request. */}
+      }
+    }
+  }
+  return {submit,read,listForManager,decline,decide,refreshAuthority,reconcile};
+}
+export const cloneRequests=createCloneRequests();
+export function reconcileCloneRequests(now:number){
+  if(!baselineTeamEligibility().some(t=>t.eligible))return;
+  cloneRequests.reconcile(now);
+}
