@@ -154,6 +154,16 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     await propose(9,order.invoiceId,"audit-manager");
     await propose(5,products[0].reference,"product-manager");
     await sales({action:"configure-business",market:"Australia",allowance:"50.00",enabled:true,approved:true});
+    const confirmReadiness=async()=>{
+      let state=await (await actualFetch(origin+"/api/commercial-operation")).json();
+      for(const item of state.readiness.items){
+        if(item.status==="verified")continue;
+        state=await api("/api/commercial-operation",{action:"readiness-confirm",id:item.id,
+          source:"Isolated fixture review of "+item.id,confirmed:true,confirmation:item.confirmation});
+      }
+      expect(state.readiness.ready).toBe(true);
+    };
+    await confirmReadiness();
     const status=await (await actualFetch(origin+"/api/commercial-operation")).json();
     expect(status.blockers).toEqual([]);
     expect(status.channels,JSON.stringify(status.channels)).toEqual([]);
@@ -233,6 +243,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     expect(fixture.sends).toBe(beforeStop);
     await grow({action:"reconcile",evidence:"Fixture model and inbox usage reconciled",cashExpensesCents:0,laborCents:0,
       holdsCents:0,otherCommitmentsCents:0,usdRateCents:160,approved:true});
+    await confirmReadiness();
     const stopped=await (await actualFetch(origin+"/api/commercial-operation")).json();
     await api("/api/commercial-operation",{action:"start",revision:stopped.revision,confirmation:stopped.confirmation,confirmed:true});
     const budget=readFinanceOverview(null).budget;

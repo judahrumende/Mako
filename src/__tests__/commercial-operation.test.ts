@@ -47,10 +47,11 @@ it.each([chromium,webkit])("requires owner activation, preserves launch and stop
     privateWrite("openai-connection.json",JSON.stringify({key:"fixture",checkedAt:Date.now()}));
     const bank=(accountNumber:string)=>withFinance(f=>f.saveBank({name:"Fixture",bsb:"123456",accountNumber}));
     bank("123456789");
+    withFinance(f=>f.saveBusinessIdentity({name:"Fixture",abn:"51824753556",contact:"owner@example.invalid",gst:"not-registered",approved:true}));
     withFinance(f=>f.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200}));
     expect((await post(start)).status).toBe(409);
     const original=sales.salesSearchStatus();
-    vi.spyOn(sales,"salesSearchStatus").mockReturnValue({...original,configured:true,enabled:true,demandTest:{blocker:null} as NonNullable<typeof original.demandTest>});
+    vi.spyOn(sales,"salesSearchStatus").mockReturnValue({...original,configured:true,enabled:true,demandTest:{id:1,channel:"introductions",hypothesis:"Fixture",market:"Australia",serviceId:null,offerVersion:"standard",automatic:0,blocker:null} as NonNullable<typeof original.demandTest>});
     vi.spyOn(mail,"mailStatus").mockReturnValue({connected:true,email:"owner@example.invalid"});
     expect((await post({...start,confirmed:false})).status).toBe(409);
     const setup=await read();
@@ -60,6 +61,14 @@ it.each([chromium,webkit])("requires owner activation, preserves launch and stop
     bank("987654321");
     expect((await post({...start,confirmation:setup.confirmation})).status).toBe(409);
     bank("123456789");
+    let readiness=await read();
+    for(const item of readiness.readiness.items){
+      const response=await post({action:"readiness-confirm",id:item.id,source:"Fixture evidence "+item.id,
+        confirmation:item.confirmation,confirmed:true});
+      expect(response.status).toBe(200);
+      readiness=await response.json();
+    }
+    expect(readiness.readiness.ready).toBe(true);
     const page=await browser.newPage({viewport:{width:1440,height:850}});
     page.setDefaultTimeout(15000);
     const errors:string[]=[];
@@ -107,9 +116,11 @@ it.each([chromium,webkit])("requires owner activation, preserves launch and stop
     const degraded=await read();
     expect(degraded.enabled).toBe(true);
     expect(degraded.blockers.length).toBeGreaterThan(0);
-    vi.mocked(sales.salesSearchStatus).mockReturnValue({...original,configured:true,enabled:true,demandTest:{blocker:null} as NonNullable<typeof original.demandTest>});
+    vi.mocked(sales.salesSearchStatus).mockReturnValue({...original,configured:true,enabled:true,demandTest:{id:1,channel:"introductions",hypothesis:"Fixture",market:"Australia",serviceId:null,offerVersion:"standard",automatic:0,blocker:null} as NonNullable<typeof original.demandTest>});
     await panel.getByText("Stop commercial reviews").click();
-    await panel.getByText("Resume commercial reviews").waitFor();
+    await panel.getByText("Commercial readiness · Review required").waitFor();
+    expect((await read()).readiness.ready).toBe(false);
+    expect(await panel.getByText("Resume commercial reviews").count()).toBe(0);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
     expect((await read()).launch).toBe(initial.launch);
     expect(commercialEnabled()).toBe(false);

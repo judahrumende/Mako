@@ -7,6 +7,7 @@ import { privateWrite } from "../inference/chatgpt-session.js";
 import { withFinance } from "../manual-finance.js";
 import { decideOperation } from "../commerce/commercial-mandate.js";
 import { restartSalesDemandTest } from "../sales.js";
+import { commercialReadiness, confirmCommercialReadiness } from "../commerce/commercial-readiness.js";
 import { commercialLaunchClock } from "../commerce/commercial-launch-clock.js";
 import { commercialTick } from "../dashboard/commercial-operation.js";
 import { createDashboardServer } from "../dashboard/server.js";
@@ -40,6 +41,9 @@ it("starts only on authorised readiness and keeps all elapsed UTC deadlines thro
     withFinance(f=>f.saveBusinessIdentity({name:"Fixture",abn:"51824753556",contact:"seller@example.invalid",gst:"not-registered",approved:true}));
     selectServices(["csv-cleanup"],0,catalogueRevision,true);
     restartSalesDemandTest({hypothesis:"Fixture CSV cleanup",channel:"introductions",serviceOnly:true,approved:true});
+    // Only dated Owner evidence can establish the launch.
+    for(const item of commercialReadiness(start).items)
+      confirmCommercialReadiness(item.id,"Isolated fixture review of "+item.id,true,start);
     // Reads and isolated portfolio runtimes cannot start the clock.
     expect(commercialLaunchClock(start).launch).toBeNull();
     vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN","https://buyer.example.invalid");

@@ -67,6 +67,12 @@ try{
       if(current.revision!==request.body.revision || request.body.confirmed!==true)throw Error("Startup approval changed");
       request.body.confirmation=current.confirmation;
     }
+    if(request.kind==="owner" && request.path==="/api/commercial-operation" && request.body.action==="readiness-confirm"){
+      const current=await (await fetch(origin+request.path)).json() as {readiness:{items:{id:string;confirmation:string}[]}};
+      const item=current.readiness.items.find(i=>i.id===request.body.id);
+      if(!item || request.body.confirmed!==true)throw Error("Readiness approval changed");
+      request.body.confirmation=item.confirmation;
+    }
     const response=await fetch((request.kind==="owner"?origin:buyerOrigin)+request.path,{
       method:"POST",headers:{origin:request.kind==="owner"?origin:"https://buyer.example.invalid",
         "content-type":"application/json"},body:JSON.stringify(request.body)});
