@@ -2,7 +2,6 @@ import type Database from "better-sqlite3";
 import {agentDirectory} from "../fleet-paths.js";
 import {loadAgent} from "../local-config.js";
 import {approvedModelSpending} from "../inference/approved-model-spending.js";
-import {readFinanceProjection} from "../manual-finance.js";
 import {remainingMonthlyAllowance} from "../state/provider-usage.js";
 import {maxConcurrentWorkers} from "../dispatch-lock.js";
 import {businessStackCatalogue} from "../skills/business-stack.js";
@@ -11,7 +10,7 @@ import {recordedCloneNotices} from "./clone-notices.js";
 import {operationStore} from "./commercial-store.js";
 import {cloneRequests,cloneTeams,type CloneRequest,type CloneReview} from "./clone-requests.js";
 import {businessWorkMember,withCommercialJobs} from "./team-dispatch.js";
-import {managedBudgetHeadroom,managedOriginAllocated} from "./managed-budget.js";
+import {managedBudgetHeadroom,managedOriginAllocated,managedFundingAvailable} from "./managed-budget.js";
 
 type Requests=typeof cloneRequests;
 export type CloneAuthority={maximumCostNanos:number;availableCostNanos:number;slots:number;
@@ -61,12 +60,11 @@ function currentAuthority(request:CloneRequest,db:Database.Database,now:number):
     maximumCostNanos=model.budget.maxRequestNanos;
     if(maximumCostNanos<10_000_000 || maximumCostNanos%10_000_000!==0)
       missing.push("The approved allowance must cover a whole-cent peer commitment.");
-    const finance=readFinanceProjection((_,f)=>f.cashCapital(undefined,now).capital);
-    const rate=finance.reconciled?finance.review?.usdRateCents:null;
-    if(!rate)missing.push("Owner must reconcile the budget and USD exchange rate in Finance.");
+    if(!managedFundingAvailable(team!.managerId,model.budget.approvedPlanLimitNanos,now))
+      missing.push("Owner must reconcile the funded Manager allowance and protected reserve in Finance.");
     else{
       const headroom=managedBudgetHeadroom(db,team!.managerId,request.id);
-      availableCostNanos=Math.min(remaining,headroom??Infinity,Math.floor(finance.availableCents/rate*1_000_000_000));
+      availableCostNanos=Math.min(remaining,headroom??Infinity);
       // Published and pending managed allocations are already in the shared
       // budget. Count only approvals that have yet to receive an allocation.
       const held=outstanding.filter(r=>!managedOriginAllocated(db,r.id))

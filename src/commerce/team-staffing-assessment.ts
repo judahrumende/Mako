@@ -108,8 +108,10 @@ export function recordBusinessOperatingEvidence(business:string,manager:string,r
     const sourceRevision=operatingSource(db,b);
     if(old && old.sourceRevision===sourceRevision &&
       material(JSON.parse(old.body) as BusinessOperatingEvidence)===material(e))return old.revision;
-    db.prepare("INSERT INTO business_operating_evidence VALUES(?,?,?,?,?,?)").run(business,manager,revision+1,now,body,sourceRevision);
-    return revision+1;
+    const next=(db.prepare("SELECT MAX(revision) FROM business_operating_evidence WHERE business=?")
+      .pluck().get(business) as number|null??0)+1;
+    db.prepare("INSERT INTO business_operating_evidence VALUES(?,?,?,?,?,?)").run(business,manager,next,now,body,sourceRevision);
+    return next;
   }).immediate());
 }
 

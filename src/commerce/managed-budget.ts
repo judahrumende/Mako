@@ -3,6 +3,27 @@ import {join} from "node:path";
 import type Database from "better-sqlite3";
 import {fleetDirectory} from "../fleet-paths.js";
 import {operationStore} from "./commercial-store.js";
+import {readFinanceProjection,withFinanceDatabase} from "../manual-finance.js";
+
+function fundedManager(capital:ReturnType<Parameters<Parameters<typeof withFinanceDatabase>[0]>[1]["cashCapital"]>["capital"],
+  manager:string,ceiling:number){
+  const rate=capital.review?.usdRateCents;
+  const backing=capital.workers.find(w=>w.agentId===manager);
+  return capital.reconciled&&capital.reserveShortfallCents===0&&!!rate&&!!backing&&backing.closedAt===null&&
+    backing.amountCents>=Math.ceil(ceiling*rate/1_000_000_000);
+}
+
+export function managedFundingAvailable(manager:string,ceiling:number,now:number){
+  return readFinanceProjection((_,finance)=>fundedManager(finance.cashCapital(undefined,now).capital,manager,ceiling));
+}
+
+export function withManagedFunding<T>(manager:string,ceiling:number,now:number,action:()=>T){
+  return withFinanceDatabase((db,finance)=>db.transaction(()=>{
+    if(!fundedManager(finance.cashCapital(undefined,now).capital,manager,ceiling))
+      throw Error("Reconcile the Manager's funded allowance and protected reserve in Finance.");
+    return action();
+  }).immediate());
+}
 
 function schema(db:Database.Database){
   db.exec(`CREATE TABLE IF NOT EXISTS managed_budgets(
@@ -43,9 +64,22 @@ export function enrollManagedBudgetInTransaction(db:Database.Database,manager:st
     {ceiling:number;baseline:number}|undefined;
   if(existing && existing.ceiling!==ceiling)throw Error("Manager allowance changed. Review funding.");
   const initial=existing?.baseline??baseline;
-  if(initial+spent(db,manager)+allocated(db,manager)+amount>ceiling)throw Error("Insufficient approved Manager allowance.");
+  const available=Math.max(0,ceiling-initial-spent(db,manager)-allocated(db,manager));
+  if(amount>available)throw Error("Insufficient approved Manager allowance. Required "+amount+
+    " nanos; available "+available+" nanos; remaining need "+(amount-available)+" nanos.");
   db.prepare("INSERT OR IGNORE INTO managed_budgets VALUES(?,?,?)").run(manager,ceiling,initial);
   db.prepare("INSERT INTO managed_allocations VALUES(?,?,?)").run(agent,manager,amount);
+}
+
+// A pending publication has no execution authority. Move its unused allocation
+// only inside the same transaction that records the new reporting Manager.
+export function releaseUnusedManagedAllocationInTransaction(db:Database.Database,agent:string,manager:string){
+  if(!db.inTransaction)throw Error("Funding transaction required.");
+  schema(db);
+  const prior=db.prepare("SELECT manager FROM managed_allocations WHERE agent=?").pluck().get(agent);
+  if(prior===undefined)return;
+  if(prior!==manager||spent(db,agent)!==0)throw Error("Allocation requires reconciliation.");
+  db.prepare("DELETE FROM managed_allocations WHERE agent=?").run(agent);
 }
 
 // Retirement keeps confirmed cost charged to the original allowance. The
