@@ -1,0 +1,241 @@
+import {createHash} from "node:crypto";
+import {existsSync} from "node:fs";
+import {join} from "node:path";
+import type Database from "better-sqlite3";
+import {fleetDirectory} from "../fleet-paths.js";
+import {businessStackCatalogue} from "../skills/business-stack.js";
+import {baselineRoster} from "./baseline-roster.js";
+import {commercialMandate,operationStore} from "./commercial-mandate.js";
+import {teamRoster,withCommercialJobs} from "./team-dispatch.js";
+import {growthWorkerActive} from "./growth-service.js";
+import {agentDirectory,canRunUnattended,loadAgent} from "../local-config.js";
+import {fleetPaused} from "../state/fleet-state.js";
+import {readSales} from "../sales-store.js";
+
+const roles = {
+  "audience-plan":"marketing", "content-assets":"content-creator", "site-search":"seo",
+  "paid-acquisition":"advertising", "referral-channel":"partnership-finder",
+  "supplier-sourcing":"supplier-finder", "stock-tracking":"inventory-manager",
+  "purchase":"procurement", "technical-defect":"developer", "visual-design":"designer",
+  "human-vacancy":"recruitment",
+} as const;
+export type StaffingNeedKind=keyof typeof roles;
+type Role=typeof roles[StaffingNeedKind];
+type Source={reference:string;revision:string;observedAt:number};
+type Channel=Source & {kind:"site"|"paid"|"referral"|"other";authorized:boolean|null;measurable:boolean|null};
+type Need=Source & {kind:StaffingNeedKind;reason:string;result:string;dueAt:number|null;
+  approved?:boolean;eligible?:boolean;requiredAccess?:string[];blocker?:string;
+  independentUnits?:number;availableUnits?:number;cost?:{amountCents:number;currency:"AUD"|"USD";basis:string}};
+export type BusinessOperatingEvidence={
+  offer:{revision:string;description:string;fulfilment:"stock"|"digital"|"service"|"withdrawn"};
+  channels:Channel[];commitments:{reference:string;revision:string;dueAt:number|null;result:string}[];
+  access:{name:string;available:boolean|null;revision:string}[];needs:Need[];
+};
+type Snapshot={revision:number;at:number;body:string;sourceRevision:string};
+type Venture={id:string;managerId:string;key:string;brief:string;generation:number;state:string};
+type Decision="hire"|"reuse"|"capacity"|"blocked"|"none";
+type Assessment={businessId:string;managerId:string;revision:string;assessedAt:number;decision:Decision;
+  role:Role|null;reason:string;outcome:string|null;urgency:number|null;capabilityGap:string|null;
+  evidence:Source[];sourceRevisions:Record<string,string>;estimatedCost:Need["cost"]|null;
+  missingPermissions:string[];nextReview:string;grantsAuthority:false};
+
+const hash=(v:unknown)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
+const has=(db:Database.Database,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
+const exists=()=>existsSync(join(fleetDirectory(),"commercial-operation.db"));
+function schema(db:Database.Database){
+  db.exec(`CREATE TABLE IF NOT EXISTS business_operating_evidence(
+    business TEXT NOT NULL,manager TEXT NOT NULL,revision INTEGER NOT NULL,at INTEGER NOT NULL,body TEXT NOT NULL,sourceRevision TEXT NOT NULL,
+    PRIMARY KEY(business,revision));
+    CREATE TABLE IF NOT EXISTS business_staffing_assessments(
+    seq INTEGER PRIMARY KEY,business TEXT NOT NULL,manager TEXT NOT NULL,revision TEXT NOT NULL,body TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS staffing_assessment_scope ON business_staffing_assessments(business,seq);`);
+}
+function scope(db:Database.Database,business:string,manager:string):Venture{
+  const row=has(db,"ventures") && db.prepare<[string,string],Venture>(
+    "SELECT id,managerId,key,brief,generation,state FROM ventures WHERE id=? AND managerId=? AND state!='retired'").get(business,manager);
+  if(!row)throw Error("Manager scope denied.");
+  return row;
+}
+function latest(db:Database.Database,business:string,manager:string){
+  if(!has(db,"business_operating_evidence"))return;
+  return db.prepare<[string,string],Snapshot>(`SELECT revision,at,body,sourceRevision FROM business_operating_evidence
+    WHERE business=? AND manager=? ORDER BY revision DESC LIMIT 1`).get(business,manager);
+}
+const text=(v:unknown)=>typeof v==="string" && v.trim().length>0 && v.length<=500;
+const time=(v:unknown)=>typeof v==="number" && Number.isSafeInteger(v) && v>0;
+function validate(e:BusinessOperatingEvidence,now:number){
+  if(!time(now)||!e||!e.offer||!text(e.offer.revision)||!text(e.offer.description)||
+    !["stock","digital","service","withdrawn"].includes(e.offer.fulfilment)||
+    !Array.isArray(e.channels)||!Array.isArray(e.commitments)||!Array.isArray(e.access)||!Array.isArray(e.needs)||
+    e.channels.length>100||e.commitments.length>500||e.access.length>100||e.needs.length>100)
+    throw Error("Invalid operating evidence.");
+  const source=(s:Source)=>s && text(s.reference)&&text(s.revision)&&time(s.observedAt)&&s.observedAt<=now;
+  if(e.channels.some(c=>!source(c)||!["site","paid","referral","other"].includes(c.kind)||
+       ![true,false,null].includes(c.authorized)||![true,false,null].includes(c.measurable)) ||
+    e.commitments.some(c=>!text(c.reference)||!text(c.revision)||!text(c.result)||!(c.dueAt===null||time(c.dueAt))) ||
+    new Set(e.access.map(a=>a.name)).size!==e.access.length ||
+    new Set(e.needs.map(n=>n.reference)).size!==e.needs.length ||
+    e.access.some(a=>!text(a.name)||!text(a.revision)||![true,false,null].includes(a.available)) ||
+    e.needs.some(n=>!source(n)||!Object.hasOwn(roles,n.kind)||!text(n.reason)||!text(n.result)||
+      !(n.dueAt===null||time(n.dueAt))||
+      n.requiredAccess!==undefined && (!Array.isArray(n.requiredAccess)||n.requiredAccess.some(a=>!text(a)))||
+      n.blocker!==undefined && !text(n.blocker)||
+      n.independentUnits!==undefined && (!Number.isSafeInteger(n.independentUnits)||n.independentUnits<0)||
+      n.availableUnits!==undefined && (!Number.isSafeInteger(n.availableUnits)||n.availableUnits<0)||
+      n.cost!==undefined && (!Number.isSafeInteger(n.cost.amountCents)||n.cost.amountCents<0||
+        !["AUD","USD"].includes(n.cost.currency)||!text(n.cost.basis))))
+    throw Error("Invalid operating evidence.");
+}
+
+// Record observed operating facts only. These records cannot authorize a hire or external access.
+export function recordBusinessOperatingEvidence(business:string,manager:string,revision:number,e:BusinessOperatingEvidence,now=Date.now()){
+  validate(e,now);
+  return operationStore(true,db=>db.transaction(()=>{
+    schema(db);const b=scope(db,business,manager);
+    const old=latest(db,business,manager);
+    if((old?.revision??0)!==revision || old && old.at>now)throw Error("Operating evidence changed.");
+    const body=JSON.stringify(e);
+    const sourceRevision=operatingSource(db,b);
+    if(old?.body===body && old.sourceRevision===sourceRevision)return old.revision;
+    db.prepare("INSERT INTO business_operating_evidence VALUES(?,?,?,?,?,?)").run(business,manager,revision+1,now,body,sourceRevision);
+    return revision+1;
+  }).immediate());
+}
+
+// The digital offer and channel come from the actual linked trial. Free text is
+// retained as evidence only and never parsed into a capability or permission.
+function trialFacts(db:Database.Database,b:Venture){
+  if(!has(db,"discovery_trial_bindings"))return null;
+  const binding=db.prepare<[string],{trialId:number;serviceId:string;revision:number}>(
+    "SELECT trialId,serviceId,revision FROM discovery_trial_bindings WHERE businessId=? AND enabled=1").get(b.id);
+  if(!binding)return null;
+  return readSales(s=>{
+    if(!has(s,"demand_experiments"))return null;
+    const row=s.prepare<[number],{hypothesis:string;channel:string;closedAt:number|null;serviceId:string|null}>(
+      "SELECT hypothesis,channel,closedAt,serviceId FROM demand_experiments WHERE id=?").get(binding.trialId);
+    if(!row || row.closedAt!==null || row.serviceId!==binding.serviceId)return null;
+    return {offer:hash([binding,row.hypothesis]),channel:row.channel,revision:String(binding.revision)};
+  })??null;
+}
+
+function operatingSource(db:Database.Database,b:Venture){
+  return hash([b.key,b.brief,b.generation,b.state,trialFacts(db,b)]);
+}
+
+function inputs(db:Database.Database,b:Venture){
+  const snapshot=latest(db,b.id,b.managerId);
+  const trial=trialFacts(db,b);
+  const mandate=commercialMandate();
+  const facts=snapshot && snapshot.sourceRevision===operatingSource(db,b)?JSON.parse(snapshot.body) as BusinessOperatingEvidence:null;
+  const roster:{role:string;agent:string;status:string}[]=facts?baselineRoster(b.id).map(r=>({
+    role:r.role,agent:r.linkedAgentId??r.agentId,status:r.status
+  })):[];
+  if(facts && has(db,"business_stack_bindings")){
+    const members=teamRoster().find(t=>t.businessId===b.key && t.managerId===b.managerId);
+    const bindings=db.prepare<[string],{role:string;agent:string;revision:string;digest:string}>(
+      "SELECT role,agent,revision,digest FROM business_stack_bindings WHERE business=?").all(b.id);
+    const catalog=businessStackCatalogue().roles;
+    for(const row of bindings){
+      const item=catalog.find(r=>r.role===row.role && r.revision===row.revision && r.digest===row.digest);
+      const review=has(db,"business_stack_reviews") ? db.prepare<[string,string],{status:string;digest:string}>(
+        "SELECT status,digest FROM business_stack_reviews WHERE role=? AND revision=?").get(row.role,row.revision) : undefined;
+      if(members?.agentIds.includes(row.agent) && item?.status==="approved" && !item.retired &&
+        review?.status==="approved" && review.digest===row.digest)
+      {
+        let status="active";
+        try{
+          const config=loadAgent(agentDirectory(row.agent));
+          if(fleetPaused() || !growthWorkerActive(row.agent) || !canRunUnattended(config))status="unavailable";
+          else withCommercialJobs(row.agent,()=>true,true);
+        }catch{status="unavailable";}
+        roster.push({role:row.role,agent:row.agent,status});
+      }
+    }
+  }
+  roster.sort((a,c)=>a.role.localeCompare(c.role)||a.agent.localeCompare(c.agent));
+  const revisions={business:operatingSource(db,b),operating:snapshot ? String(snapshot.revision)+(facts?"":":stale") : "unknown",
+    trial:trial?hash(trial):"unknown",roster:hash(roster),mandate:String(mandate?.revision??"unknown")};
+  return {facts,roster,revisions,mandate};
+}
+
+function eligible(n:Need,f:BusinessOperatingEvidence){
+  const channel=(kind:Channel["kind"],measurable=false)=>f.channels.some(c=>c.kind===kind&&c.authorized===true&&(!measurable||c.measurable===true));
+  switch(n.kind){
+    case "site-search":return channel("site");
+    case "paid-acquisition":return channel("paid",true) && n.approved===true;
+    case "referral-channel":return channel("referral") && n.eligible===true;
+    case "stock-tracking":return f.offer.fulfilment==="stock";
+    case "purchase":return n.approved===true;
+    case "human-vacancy":return n.approved===true;
+    default:return true;
+  }
+}
+
+function evaluate(b:Venture,input:ReturnType<typeof inputs>,now:number):Assessment{
+  const {facts:f,roster,revisions,mandate}=input;
+  const base={businessId:b.id,managerId:b.managerId,sourceRevisions:revisions,grantsAuthority:false as const};
+  const none:Omit<Assessment,"revision"|"assessedAt">={...base,decision:"none",role:null,
+    reason:f?.offer.fulfilment==="withdrawn"?"Offer withdrawn.":f?"No confirmed missing expertise.":"Current operating evidence is unavailable.",
+    outcome:null,urgency:null,capabilityGap:null,evidence:[],estimatedCost:null,missingPermissions:[],
+    nextReview:"Review when the offer, channels, commitments, access or roster changes."};
+  let result=none;
+  if(f && f.offer.fulfilment!=="withdrawn"){
+    const needs=[...f.needs].filter(n=>n.observedAt<=now && eligible(n,f))
+      .sort((a,c)=>(a.dueAt??Infinity)-(c.dueAt??Infinity)||a.kind.localeCompare(c.kind)||a.reference.localeCompare(c.reference));
+    for(const n of needs){
+      const role=roles[n.kind];
+      const existing=roster.find(r=>r.role===role && ["active","waiting"].includes(r.status));
+      const unavailable=roster.some(r=>r.role===role && !["active","waiting"].includes(r.status));
+      const missing=(n.requiredAccess??[]).filter(name=>!f.access.some(a=>a.name===name&&a.available===true));
+      const blocked=n.blocker || missing.length>0 || unavailable || mandate?.enabled===0;
+      const capacity=existing && n.independentUnits!==undefined && n.availableUnits!==undefined &&
+        n.independentUnits>n.availableUnits;
+      const decision:Decision=blocked?"blocked":capacity?"capacity":existing?"reuse":"hire";
+      result={...base,decision,role,reason:blocked?(n.blocker??(missing.length?"Required access is unconfirmed.":"Assignment or mandate is unavailable.")):
+        capacity?"Existing role has excess independent work.":existing?"An eligible Agent already covers the capability.":n.reason,
+        outcome:n.result,urgency:n.dueAt,capabilityGap:n.kind,evidence:[{reference:n.reference,revision:n.revision,observedAt:n.observedAt}],
+        estimatedCost:n.cost??null,missingPermissions:missing,nextReview:decision==="blocked"?
+          "Review when the blocker, access or mandate changes.":decision==="capacity"?
+          "Review independent workload and compatible capacity.":"Review when the result, deadline, offer or roster changes."};
+      break;
+    }
+  }
+  return {...result,revision:hash(result),assessedAt:now};
+}
+
+export function assessBusinessStaffing(business:string,manager:string,now=Date.now()):Assessment{
+  if(!time(now))throw Error("Invalid assessment time.");
+  return operationStore(true,db=>db.transaction(()=>{
+    schema(db);
+    const b=scope(db,business,manager);
+    const result=evaluate(b,inputs(db,b),now);
+    const old=db.prepare<[string],{revision:string;body:string}>(
+      "SELECT revision,body FROM business_staffing_assessments WHERE business=? ORDER BY seq DESC LIMIT 1").get(business);
+    if(old?.revision===result.revision)return JSON.parse(old.body) as Assessment;
+    db.prepare("INSERT INTO business_staffing_assessments(business,manager,revision,body) VALUES(?,?,?,?)")
+      .run(business,manager,result.revision,JSON.stringify(result));
+    return result;
+  }).immediate());
+}
+
+// A stale recommendation is never returned as current after a source, roster,
+// mandate or Manager change. The next cycle records the replacement.
+export function readBusinessStaffingAssessment(business:string,manager:string,now=Date.now()):Assessment|undefined{
+  if(!time(now)||!exists())return;
+  return operationStore(false,db=>{
+    const b=scope(db,business,manager);
+    if(!has(db,"business_staffing_assessments"))return;
+    const row=db.prepare<[string,string],{revision:string;body:string}>(
+      "SELECT revision,body FROM business_staffing_assessments WHERE business=? AND manager=? ORDER BY seq DESC LIMIT 1").get(business,manager);
+    if(!row)return;
+    const current=evaluate(b,inputs(db,b),now);
+    return current.revision===row.revision?JSON.parse(row.body) as Assessment:undefined;
+  });
+}
+
+export function reconcileBusinessStaffing(now=Date.now()){
+  if(!exists())return [];
+  const businesses=operationStore(false,db=>has(db,"ventures")?db.prepare<[],{id:string;managerId:string}>(
+    "SELECT id,managerId FROM ventures WHERE state!='retired' ORDER BY id").all():[]);
+  return businesses.map(b=>assessBusinessStaffing(b.id,b.managerId,now));
+}
