@@ -43,9 +43,33 @@ export function enrollManagedBudgetInTransaction(db:Database.Database,manager:st
     {ceiling:number;baseline:number}|undefined;
   if(existing && existing.ceiling!==ceiling)throw Error("Manager allowance changed. Review funding.");
   const initial=existing?.baseline??baseline;
-  if(initial+spent(db,manager)+allocated(db,manager)+amount>ceiling)throw Error("Insufficient approved Manager allowance.");
+  const available=Math.max(0,ceiling-initial-spent(db,manager)-allocated(db,manager));
+  if(amount>available)throw Error("Insufficient approved Manager allowance. Required "+amount+
+    " nanos; available "+available+" nanos; remaining need "+(amount-available)+" nanos.");
   db.prepare("INSERT OR IGNORE INTO managed_budgets VALUES(?,?,?)").run(manager,ceiling,initial);
   db.prepare("INSERT INTO managed_allocations VALUES(?,?,?)").run(agent,manager,amount);
+}
+
+// A pending publication has no execution authority. Move its unused allocation
+// only inside the same transaction that records the new reporting Manager.
+export function releaseUnusedManagedAllocationInTransaction(db:Database.Database,agent:string,manager:string){
+  if(!db.inTransaction)throw Error("Funding transaction required.");
+  schema(db);
+  const prior=db.prepare("SELECT manager FROM managed_allocations WHERE agent=?").pluck().get(agent);
+  if(prior===undefined)return;
+  if(prior!==manager||spent(db,agent)!==0)throw Error("Allocation requires reconciliation.");
+  db.prepare("DELETE FROM managed_allocations WHERE agent=?").run(agent);
+}
+
+// Retirement keeps confirmed cost charged to the original allowance. The
+// caller must first reconcile the peer's provider ledger and stop execution.
+export function settleRetiredManagedAllocationInTransaction(db:Database.Database,agent:string,confirmedSpend:number){
+  if(!db.inTransaction||!Number.isSafeInteger(confirmedSpend)||confirmedSpend<0)throw Error("Invalid retirement funding.");
+  schema(db);
+  const prior=db.prepare("SELECT ceiling FROM managed_allocations WHERE agent=?").pluck().get(agent) as number|undefined;
+  if(prior===undefined||confirmedSpend>prior||spent(db,agent)>confirmedSpend)
+    throw Error("Allocation requires reconciliation.");
+  db.prepare("UPDATE managed_allocations SET ceiling=? WHERE agent=?").run(confirmedSpend,agent);
 }
 
 export function reserveManagedSpend(agent:string,attempt:string,amount:number){

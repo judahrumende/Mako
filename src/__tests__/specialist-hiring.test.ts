@@ -3,17 +3,27 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {it,expect,vi} from "vitest";
 import {createConfiguredAgent} from "../local-config.js";
+import {businessStackCatalogue} from "../skills/business-stack.js";
 import {withFinanceDatabase} from "../manual-finance.js";
 import {reconcileVentures,venturePage} from "../commerce/ventures.js";
 import {reconcileBaselineTeams} from "../commerce/baseline-roster.js";
 import {recordBusinessOperatingEvidence} from "../commerce/team-staffing-assessment.js";
 import {reconcileSpecialistHires} from "../commerce/specialist-hiring.js";
-import {managedAgents} from "../commerce/managed-agent.js";
+import {managedAgents,managedAgentId,provisionManagedAgent,managedHireReconciliation} from "../commerce/managed-agent.js";
 import {teamRoster,withCommercialJobs} from "../commerce/team-dispatch.js";
 import {dispatchAvailableBusinessWork,businessWorkAllowed} from "../commerce/work-claims.js";
 import {work} from "../agent/worker.js";
 
-const gate=vi.hoisted(()=>({enabled:true}));
+const gate=vi.hoisted(()=>({enabled:true,publicationFailure:"" as ""|"before"|"after"}));
+vi.mock("../local-config.js",async orig=>{
+  const real=await orig<typeof import("../local-config.js")>();
+  return {...real,createManagedConfiguredAgent:async(...args:Parameters<typeof real.createManagedConfiguredAgent>)=>{
+    if(gate.publicationFailure==="before")throw Error("Fixture interrupted before publication.");
+    const result=await real.createManagedConfiguredAgent(...args);
+    if(gate.publicationFailure==="after")throw Error("Fixture lost publication acknowledgement.");
+    return result;
+  }};
+});
 vi.mock("../commerce/commercial-mandate.js",async orig=>({...await orig<typeof import("../commerce/commercial-mandate.js")>(),commercialEnabled:()=>gate.enabled}));
 vi.mock("../commerce/growth-service.js",async orig=>({...await orig<typeof import("../commerce/growth-service.js")>(),growthWorkerActive:()=>true}));
 vi.mock("../inference/openai-session.js",async orig=>({...await orig<typeof import("../inference/openai-session.js")>(),openAiStatus:()=>({connected:true}),openAiKey:()=>"fixture"}));
@@ -130,7 +140,9 @@ it("blocks an unfunded hire without publishing an Agent",async()=>{
         reason:"Stock shortage",result:"Review shortage"}]
     },now);
     expect((await reconcileSpecialistHires(now))[0]).toMatchObject({state:"blocked"});
-    expect(managedAgents()).toMatchObject([{state:"blocked",reason:"Insufficient approved Manager allowance."}]);
+    expect(managedAgents()).toMatchObject([{state:"blocked",reason:expect.stringContaining("remaining need 10000000 nanos")}]);
+    expect(managedHireReconciliation(business,"retail")).toMatchObject({intents:1,confirmed:0,reservedNanos:0,
+      unresolved:[{requestedNanos:20000000,reservedNanos:0}]});
     expect(teamRoster()[0].agentIds).toEqual([]);
     expect(dispatchAvailableBusinessWork(now)).toEqual([]);
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
@@ -154,4 +166,105 @@ it("denies queued work as soon as the underlying need is withdrawn",async()=>{
     expect(await reconcileSpecialistHires(now+1)).toEqual([]);
     expect(managedAgents()).toHaveLength(1);
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("coalesces competing hire intents for the same Business capability",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"specialist-coalesce-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  const now=Date.now();
+  try{
+    const business=await setupFleet(now);
+    recordBusinessOperatingEvidence(business,"retail",0,{
+      offer:{revision:"1",description:"Stocked goods",fulfilment:"stock"},channels:[],commitments:[],access:[],
+      needs:[{kind:"stock-tracking",reference:"stock",revision:"1",observedAt:now,dueAt:now+1000,
+        reason:"Stock shortage",result:"Review shortage"}]
+    },now);
+    await reconcileSpecialistHires(now);
+    const [first]=managedAgents();
+    const origin={kind:"hire" as const,id:"different-review",revision:"different-evidence"};
+    const second=await provisionManagedAgent({...first,id:managedAgentId(origin.id),origin},now,()=>true);
+    expect(second.id).toBe(first.id);
+    expect(managedAgents()).toHaveLength(1);
+    expect(teamRoster()[0].agentIds).toEqual([first.id]);
+    expect(managedHireReconciliation(business,"retail")).toEqual({
+      intents:1,confirmed:1,reservedNanos:20000000,unresolved:[]});
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it.each(["before","after"] as const)("recovers the same funded hire after interruption %s publication",async failure=>{
+  const home=mkdtempSync(join(tmpdir(),"specialist-recovery-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  const now=Date.now();
+  try{
+    const business=await setupFleet(now);
+    recordBusinessOperatingEvidence(business,"retail",0,{
+      offer:{revision:"1",description:"Stocked goods",fulfilment:"stock"},channels:[],commitments:[],access:[],
+      needs:[{kind:"stock-tracking",reference:"stock",revision:"1",observedAt:now,dueAt:now+1000,
+        reason:"Stock shortage",result:"Review shortage"}]
+    },now);
+    gate.publicationFailure=failure;
+    expect((await reconcileSpecialistHires(now))[0].state).toBe("blocked");
+    const [pending]=managedAgents();
+    expect(managedHireReconciliation(business,"retail")).toMatchObject({
+      intents:1,confirmed:0,reservedNanos:20000000,unresolved:[{id:pending.id}]});
+    gate.publicationFailure="";
+    expect((await reconcileSpecialistHires(now+1))[0]).toMatchObject({state:"offered",agentId:pending.id});
+    expect(managedHireReconciliation(business,"retail")).toEqual({
+      intents:1,confirmed:1,reservedNanos:20000000,unresolved:[]});
+    expect(dispatchAvailableBusinessWork(now+1)).toHaveLength(1);
+    expect(dispatchAvailableBusinessWork(now+2)).toEqual([]);
+  }finally{gate.publicationFailure="";vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("keeps competing roles within the last approved allowance",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"specialist-last-slot-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  const now=Date.now();
+  try{
+    const business=await setupFleet(now);
+    const generation=(venturePage().items as {generation:number}[])[0].generation;
+    withCommercialJobs("retail",(_,db)=>db.prepare(`INSERT INTO provider_usage
+      (attempt_id,started_at,purpose,provider,model,status,cost_nanos) VALUES(?,?,?,'openai','fixture','actual',?)`)
+      .run("spent",new Date(now).toISOString(),"fixture",980000000));
+    const intents=["inventory-manager","developer"].map(role=>{
+      const revision=businessStackCatalogue().roles.find(r=>r.role===role)!.revision;
+      const origin={kind:"hire" as const,id:"review-"+role,revision:"1"};
+      return {id:managedAgentId(origin.id),businessId:business,managerId:"retail",managerGeneration:generation,
+        role,revision,maximumCostNanos:20000000,reviewCondition:"Review on change.",origin};
+    });
+    const raced=await Promise.allSettled(intents.map(i=>provisionManagedAgent(i,now,()=>true)));
+    expect(raced[0].status).toBe("fulfilled");
+    await provisionManagedAgent(intents[1],now+1,()=>true);
+    expect(managedHireReconciliation(business,"retail")).toMatchObject({
+      intents:2,confirmed:1,reservedNanos:20000000,
+      unresolved:[{role:"developer",reason:expect.stringContaining("remaining need 20000000 nanos"),reservedNanos:0}]});
+    expect(teamRoster()[0].agentIds).toEqual([intents[0].id]);
+    await expect(provisionManagedAgent(intents[1],now+2,()=>false)).rejects.toThrow("Current Manager authority");
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it.each(["before","after"] as const)("holds uncertain publication and releases only confirmed unused funding %s publication",async failure=>{
+  const home=mkdtempSync(join(tmpdir(),"specialist-withdrawal-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  const now=Date.now();
+  try{
+    const business=await setupFleet(now);
+    const facts={offer:{revision:"1",description:"Stocked goods",fulfilment:"stock" as const},
+      channels:[],commitments:[],access:[],needs:[{kind:"stock-tracking" as const,reference:"stock",
+        revision:"1",observedAt:now,dueAt:now+1000,reason:"Stock shortage",result:"Review shortage"}]};
+    recordBusinessOperatingEvidence(business,"retail",0,facts,now);
+    gate.publicationFailure=failure;
+    await reconcileSpecialistHires(now);
+    recordBusinessOperatingEvidence(business,"retail",1,{...facts,needs:[]},now+1);
+    await reconcileSpecialistHires(now+1);
+    await reconcileSpecialistHires(now+2);
+    expect(managedHireReconciliation(business,"retail")).toMatchObject(failure==="before"
+      ? {intents:1,confirmed:0,reservedNanos:0,unresolved:[]}
+      : {intents:1,confirmed:0,reservedNanos:20000000,unresolved:[{state:"blocked"}]});
+    gate.publicationFailure="";
+    recordBusinessOperatingEvidence(business,"retail",2,facts,now+3);
+    expect((await reconcileSpecialistHires(now+3))[0]).toMatchObject({state:"offered"});
+    expect(managedHireReconciliation(business,"retail")).toMatchObject({
+      confirmed:1,reservedNanos:20000000,unresolved:[]});
+  }finally{gate.publicationFailure="";vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
