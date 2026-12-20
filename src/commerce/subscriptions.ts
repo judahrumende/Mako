@@ -26,7 +26,9 @@ function schema(db:Database.Database){
       end INTEGER NOT NULL,amountCents INTEGER NOT NULL,refundedCents INTEGER NOT NULL,state TEXT NOT NULL,paidAt INTEGER,
       offerId TEXT NOT NULL REFERENCES customer_subscriptions(id),UNIQUE(offerId,start));
     CREATE TABLE IF NOT EXISTS subscription_observations(
-      id INTEGER PRIMARY KEY,offerId TEXT NOT NULL,invoiceId TEXT NOT NULL,at INTEGER NOT NULL,evidence TEXT NOT NULL);`);
+      id INTEGER PRIMARY KEY,offerId TEXT NOT NULL,invoiceId TEXT NOT NULL,at INTEGER NOT NULL,evidence TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS subscription_releases(
+      invoiceId TEXT PRIMARY KEY,offerId TEXT NOT NULL,at INTEGER NOT NULL,checksum TEXT NOT NULL); `);
 }
 function byToken(token:string){
   if(typeof token!=="string" || !/^[a-f0-9]{64}$/.test(token))throw Error("Unavailable.");
@@ -370,6 +372,82 @@ export function subscriptionOffers(){
       cancelledAt:row.cancelledAt,uncertain:!!row.uncertain,periods:periods(row.id)
     })):[])??[];
 }
+
+// Cohorts use the first paid period's UTC month. A buyer becomes eligible
+// when that period ends, including buyers who cancelled. Refunds and disputes
+// revise the observed totals. Test accounts never contribute to live cohorts.
+export function subscriptionRetention(now=Date.now()){
+  return readSales(db=>{
+    const empty={cohorts:[],arrangements:[]};
+    if(!exists(db,"customer_subscriptions"))return empty;
+    const rows=db.prepare<[],Row>("SELECT * FROM customer_subscriptions ORDER BY createdAt,id").all();
+    const releases=new Map((exists(db,"subscription_releases")?
+      db.prepare<[],{invoiceId:string;at:number}>("SELECT invoiceId,at FROM subscription_releases").all():[])
+      .filter(r=>r.at<=now).map(r=>[r.invoiceId,r.at]));
+    const byOffer=new Map<string,Period[]>();
+    if(exists(db,"subscription_periods")){
+      for(const p of db.prepare<[],Period & {offerId:string}>("SELECT * FROM subscription_periods ORDER BY start").all()){
+        const list=byOffer.get(p.offerId)??[];list.push(p);byOffer.set(p.offerId,list);
+      }
+    }
+    const arrangements=rows.map(row=>{
+      const t=terms(row);
+      const confirmed=!!row.authorisedAt && row.authorisedAt<=now && !!row.verifiedAt &&
+        row.verifiedAt<=now && !row.uncertain && !!row.sessionId;
+      const items=(byOffer.get(row.id)??[]).map(p=>{
+        const elapsed=p.start<=now && p.paidAt!==null && p.paidAt<=now;
+        const settled=confirmed && elapsed && ["settled","refunded"].includes(p.state);
+        const beforeCancellation=!row.cancelAt || p.start<row.cancelAt;
+        const releasedAt=releases.get(p.invoiceId)??null;
+        return {...p,releasedAt,renewalStopped:!!row.cancelAt && row.cancelAt<=now,
+          netCents:settled && beforeCancellation?p.amountCents-p.refundedCents:0,
+          observedPaid:confirmed && elapsed && beforeCancellation && ["settled","refunded","disputed"].includes(p.state),elapsed};
+      });
+      return {id:row.id,businessId:t.businessId,mode:row.mode,consentedAt:row.authorisedAt,
+        cancelAt:row.cancelAt,independent:!!t.independenceEvidence,buyer:t.buyer,periods:items};
+    });
+    type Arrangement=typeof arrangements[number];
+    const buyers=new Map<string,{first:Arrangement["periods"][number];periods:Arrangement["periods"];
+      cancelled:boolean;businessId:string;mode:"live"|"test"}>();
+    for(const a of arrangements){
+      if(!a.mode || (a.mode==="live" && !a.independent) || !a.consentedAt || a.consentedAt>now)continue;
+      const key=JSON.stringify([a.businessId,a.mode,a.buyer]);
+      const paid=a.periods.filter(p=>p.observedPaid);
+      if(!paid.length)continue;
+      const existing=buyers.get(key);
+      if(existing){
+        existing.periods.push(...paid);
+        if(paid[0].start<existing.first.start)existing.first=paid[0];
+        existing.cancelled ||= !!a.cancelAt && a.cancelAt<=now;
+      }else buyers.set(key,{first:paid[0],periods:[...paid],cancelled:!!a.cancelAt && a.cancelAt<=now,
+        businessId:a.businessId,mode:a.mode});
+    }
+    const groups=new Map<string,{businessId:string;currency:"AUD";mode:"live"|"test";month:string;
+      paidBuyers:number;eligibleBuyers:number;retainedBuyers:number;cancelledBuyers:number;
+      activeBuyers:number;settledPeriods:number;deliveredPeriods:number;netCents:number;largestBuyerCents:number}>();
+    for(const buyer of buyers.values()){
+      const month=new Date(buyer.first.start).toISOString().slice(0,7);
+      const key=JSON.stringify([buyer.businessId,buyer.mode,month]);
+      const g=groups.get(key)??{businessId:buyer.businessId,currency:"AUD" as const,mode:buyer.mode,month,
+        paidBuyers:0,eligibleBuyers:0,retainedBuyers:0,cancelledBuyers:0,activeBuyers:0,settledPeriods:0,
+        deliveredPeriods:0,netCents:0,largestBuyerCents:0};
+      const valid=buyer.periods.filter(p=>p.netCents>0);
+      const firstPaid=buyer.first.netCents>0;
+      const due=firstPaid && buyer.first.end<=now;
+      const net=valid.reduce((sum,p)=>sum+p.netCents,0);
+      if(firstPaid)g.paidBuyers++;
+      if(due)g.eligibleBuyers++;
+      if(due && valid.some(p=>p.invoiceId!==buyer.first.invoiceId && p.start>=buyer.first.end))g.retainedBuyers++;
+      if(firstPaid && buyer.cancelled)g.cancelledBuyers++;
+      if(firstPaid && valid.some(p=>!p.renewalStopped && p.start<=now && now<p.end))g.activeBuyers++;
+      g.settledPeriods+=valid.length;
+      g.deliveredPeriods+=valid.filter(p=>p.releasedAt!==null).length;
+      g.netCents+=net;g.largestBuyerCents=Math.max(g.largestBuyerCents,net);
+      groups.set(key,g);
+    }
+    return {cohorts:[...groups.values()],arrangements:arrangements.map(({buyer,independent,...a})=>({...a,independent}))};
+  })??{cohorts:[],arrangements:[]};
+}
 export async function downloadSubscription(token:string,invoiceId:string){
   let row=byToken(token);
   // Recheck settlement immediately before releasing the output.
@@ -380,6 +458,17 @@ export async function downloadSubscription(token:string,invoiceId:string){
     throw Error("This period is unavailable.");
   const t=terms(row),file=fulfilService(t.serviceId,t.input);
   if(!verifyService(t.serviceId,t.input,file))throw Error("Output verification failed.");
+  // Record the verified output made available to this buyer. This is release
+  // evidence and does not establish that the buyer received or accepted it.
+  withSales(db=>db.transaction(()=>{
+    const current=byId(row.id);
+    const period=periods(row.id).find(item=>item.invoiceId===invoiceId);
+    if(current.revision!==row.revision || !period || !eligible(current,period,Date.now()))
+      throw Error("This period is unavailable.");
+    schema(db);
+    db.prepare("INSERT OR IGNORE INTO subscription_releases VALUES(?,?,?,?)")
+      .run(invoiceId,row.id,Date.now(),hash(file.content));
+  }).immediate());
   return file;
 }
 
@@ -418,7 +507,7 @@ export function subscriptionPayments(now:number,reference?:string){
       for(const [invoiceId,history] of groups){
         if(reference && reference!==invoiceId)continue;
         const last=history.at(-1)!,p=last.p;
-        if(!p.paymentId || p.paidAt===null || p.paidAt>now)continue;
+        if(!p.paymentId || p.paidAt===null || p.paidAt>now || p.start>now)continue;
         const state=verified?(p.state==="failed"?"unverified":p.state):"unverified";
         const netCents=state==="settled" || state==="refunded"?p.amountCents-p.refundedCents:0;
         const mapped=history.map(({at,p})=>({observedAt:at,
