@@ -11,6 +11,7 @@ const countries:Record<string,string> = {
 };
 const obj=(v:unknown):Record<string,unknown>|undefined=>
   v!==null && typeof v==="object" && !Array.isArray(v)?v as Record<string,unknown>:undefined;
+const pageSize=250,maxPages=20;
 function clean(v:unknown,max:number){
   return typeof v==="string"?v.replace(/[\x00-\x1f\x7f]/g," ").trim().slice(0,max):"";
 }
@@ -40,7 +41,7 @@ export function parseEuropeNotices(payload:unknown,now:number):GlobalNotice[]{
   const data=obj(payload);
   if(!Array.isArray(data?.notices) || data.timedOut===true)throw Error("Invalid TED search response.");
   const seen=new Set<string>(),out:GlobalNotice[]=[];
-  for(const raw of data.notices.slice(0,100)){
+  for(const raw of data.notices.slice(0,pageSize)){
     const n=obj(raw);
     if(!n || n["notice-type"]!=="cn-standard")continue;
     const id=clean(n["publication-number"],30),buyerId=single(n["buyer-identifier"],150);
@@ -65,7 +66,7 @@ async function searchPage(query:string,page:number,signal:AbortSignal):Promise<u
     headers:{"content-type":"application/json",accept:"application/json"},
     body:JSON.stringify({query,fields:["publication-number","publication-date","notice-title",
       "buyer-name","buyer-identifier","buyer-country","deadline-receipt-tender-date-lot","notice-type"],
-      limit:100,page,scope:"ACTIVE",paginationMode:"PAGE_NUMBER"})
+      limit:pageSize,page,scope:"ACTIVE",paginationMode:"PAGE_NUMBER"})
   });
   if(!response.ok)throw Error("TED search failed: "+response.status);
   const limit=8*1024*1024;
@@ -87,22 +88,22 @@ async function searchPage(query:string,page:number,signal:AbortSignal):Promise<u
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
-// Page-number searches are capped at ten sequential requests. Search results
+// Page-number searches are capped at twenty sequential requests. Search results
 // can shift while paging, so deduplicate by publication number.
 export async function fetchEurope(signal:AbortSignal):Promise<GlobalNotice[]>{
   const now=Date.now();
   const stamp=(ms:number)=>new Date(ms).toISOString().slice(0,10).replaceAll("-","");
-  const query="notice-type=cn-standard AND publication-date>="+stamp(now-3*86400000)+
+  const query="notice-type=cn-standard AND publication-date>="+stamp(now-7*86400000)+
     " AND deadline-receipt-tender-date-lot>="+stamp(now+86400000);
   const rows=new Map<string,GlobalNotice>();
-  for(let page=1;page<=10;page++){
+  for(let page=1;page<=maxPages;page++){
     signal.throwIfAborted();
     const payload=await searchPage(query,page,signal);
     for(const row of parseEuropeNotices(payload,Date.now()))rows.set(row.id,row);
     const data=obj(payload)!;
-    if(!Array.isArray(data.notices) || data.notices.length<100 ||
-      (typeof data.totalNoticeCount==="number" && page*100>=data.totalNoticeCount))break;
-    if(page<10)await delay(500,undefined,{signal});
+    if(!Array.isArray(data.notices) || data.notices.length<pageSize ||
+      (typeof data.totalNoticeCount==="number" && page*pageSize>=data.totalNoticeCount))break;
+    if(page<maxPages)await delay(500,undefined,{signal});
   }
   return [...rows.values()];
 }

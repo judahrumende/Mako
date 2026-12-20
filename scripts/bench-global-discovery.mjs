@@ -5,6 +5,7 @@ import {tmpdir} from "node:os";
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
 import {globalFetchers} from "../src/commerce/global-refresh.ts";
+import {acquisitionSchema,recordAcquisition} from "../src/commerce/acquisition-ledger.ts";
 import {allServices} from "../src/commerce/service-catalog.ts";
 import {publishPublicFeeds,routeProfiles,publicPage,candidateCounts} from "../src/commerce/shared-discovery.ts";
 
@@ -20,9 +21,14 @@ try{
   const started=performance.now();
   const stats=await publishPublicFeeds(input,signal);
   const stored=performance.now(),now=Date.now();
+  const markets="* US CA MX BR CO AR CL PE GB FR ES PT DE IT NL AT CH BE PL CZ DK SE NO FI RO GR HU SK BG HR IE EE LT LV UA TR IN JP CN KR SG ID MY PH VN TH NZ AU ZA KE NG GH EG AE SA".split(" ");
   const profiles=new Map(Array.from({length:3000},(_,i)=>["business-"+i,{
-    offers:[allServices[i%allServices.length].id],countries:["*"]
+    offers:[allServices[i%allServices.length].id],countries:[markets[Math.floor(i/allServices.length)]]
   }]));
+  assert.equal(new Set([...profiles.values()].map(p=>JSON.stringify(p))).size,3000);
+  assert([...profiles.values()].every(p=>p.countries[0]));
+  const ledger=new Database(":memory:");
+  acquisitionSchema(ledger);
   const routes=routeProfiles(profiles,now);
   const byProfile=candidateCounts(profiles,now);
   const routed=performance.now();
@@ -35,7 +41,13 @@ try{
         const page=publicPage(p,cursor,now);
         for(const row of page.slice(0,500)){
           assert(p.offers.includes(row.offer));
+          assert(p.countries.includes("*") || p.countries.includes(row.country));
           buyers.add(row.buyerId);cursor=row.seq;
+          recordAcquisition(ledger,id,row.buyerId,{
+            identity:row.buyerId,source:row.url,observedAt:row.observed,intentKey:"global:"+row.id,
+            fit:row.buyer,need:row.title,deadline:row.deadline,offerId:row.offer,contact:"unknown",
+            sourceKind:"signal",fitEvidence:"unverified"
+          },"first",now,{sourceId:"global-procurement"});
         }
         if(page.length<=500)break;
       }
@@ -43,6 +55,8 @@ try{
     assert.equal(byProfile.get(id),buyers.size);
     counts.push(buyers.size);
   }
+  const firstRelevant=ledger.prepare("SELECT count(*) FROM acquisition_first").pluck().get();
+  ledger.close();
   const queried=performance.now();
   const replay=await publishPublicFeeds(input,signal);
   assert.equal(replay.changed,0);
@@ -57,6 +71,7 @@ try{
       readMs:Math.round(queried-routed),replayChanges:replay.changed,simulatedBusinesses:profiles.size,
       distinctOffers:allServices.length,businessesWithTitleCandidates:routes.size,
       minBuyerKeys:Math.min(...counts),maxBuyerKeys:Math.max(...counts),totalCandidatePairs:counts.reduce((a,b)=>a+b,0),
-      qualification:"Measured separately in the Finder ledger test",target:300000000},null,2));
+      firstRelevant,distinctTestProfiles:profiles.size,startedUTC:new Date(now).toISOString(),
+      measurement:"One public snapshot, simulated offer and country assignments, no operating fleet",target:300000000},null,2));
   }finally{db.close();}
 }finally{rmSync(home,{recursive:true,force:true});}

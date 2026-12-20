@@ -3,8 +3,8 @@
 The [TED Search API](https://docs.ted.europa.eu/api/latest/search.html) is a public
 search endpoint maintained by the Publications Office of the European Union.
 The adapter calls the anonymous [v3 search endpoint](https://api.ted.europa.eu/v3/notices/search)
-for standard competition notices published in the last three days with a
-future tender deadline. It requests up to ten pages of 100 notices with a 500 ms delay between
+for standard competition notices published in the last seven days with a
+future tender deadline. It requests up to twenty pages of 250 notices with a 500 ms delay between
 requests, a 30-second per-request timeout and an 8 MiB per-response limit.
 Publication numbers are deduplicated across pages. A timeout or invalid
 response fails the read. The caller controls the overall abort deadline.
@@ -23,7 +23,7 @@ included. A title alone cannot establish offer fit or eligibility. Amendments
 and cancellations may appear separately and should be checked on the notice
 before taking action.
 
-On 20 December 2026 the bounded live query returned 816 usable notices with
+On 20 December 2026 the earlier 1,000-notice query returned 816 usable notices with
 746 distinct buyer IDs across 31 country codes. These are candidate opportunities
 and do not imply permission to contact, a purchase, or verified fit. The sample
 is not a full census of active European notices.

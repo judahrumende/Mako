@@ -1,3 +1,4 @@
+import {parseSegment} from "./buyer-segment.js";
 import {readSales} from "../sales-store.js";
 import {operationStore} from "./commercial-mandate.js";
 import {createHash} from "node:crypto";
@@ -24,20 +25,29 @@ function assignedProfiles(ids:readonly string[],approved:string[]){
   if(!approved.length)return out;
   const trials=operationStore(false,db=>{
     if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='ventures'").get())return [];
-    return db.prepare<[string],{id:string;key:string}>(
-      "SELECT id,key FROM ventures WHERE state!='retired' AND (key LIKE 'demand:%' OR key LIKE 'method-%') AND id IN (SELECT value FROM json_each(?))"
+    const bound=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='discovery_trial_bindings'").get();
+    return db.prepare<[string],{id:string;key:string;trial:number|null;service:string|null}>(`
+      SELECT v.id,v.key,${bound?"b.trialId trial,b.serviceId service":"NULL trial,NULL service"}
+      FROM ventures v ${bound?"LEFT JOIN discovery_trial_bindings b ON b.businessId=v.id AND b.enabled=1":""}
+      WHERE v.state!='retired' AND (v.key LIKE 'demand:%' OR v.key LIKE 'method-%')
+      AND v.id IN (SELECT value FROM json_each(?))`
     ).all(JSON.stringify(ids));
   });
+  const scoped:typeof trials=[];
   for(const row of trials){
-    if(row.key.startsWith("method-"))out.set(row.id,{offers:approved,countries:["*"]});
+    if(row.trial!==null)scoped.push({...row,key:"demand:"+row.trial});
+    else if(row.key.startsWith("method-"))out.set(row.id,{offers:approved,countries:["*"]});
+    else scoped.push(row);
   }
-  if(!trials.some(row=>row.key.startsWith("demand:")))return out;
+  if(!scoped.length)return out;
   readSales(db=>{
     if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='demand_experiments'").get())return;
-    const offers=db.prepare<[string],{id:string;serviceId:string}>(`
+    const now=Date.now();
+    const offers=db.prepare<[string,number,number],{id:string;serviceId:string}>(`
       SELECT json_extract(v.value,'$.id') id,d.serviceId FROM json_each(?) v
       JOIN demand_experiments d ON 'demand:'||d.id=json_extract(v.value,'$.key')
-      WHERE d.closedAt IS NULL AND d.serviceId IS NOT NULL`).all(JSON.stringify(trials));
+      WHERE d.closedAt IS NULL AND d.serviceId IS NOT NULL AND d.automaticStop=0 AND d.startedAt<=? AND d.startedAt>?
+        AND (json_extract(v.value,'$.service') IS NULL OR d.serviceId=json_extract(v.value,'$.service'))`).all(JSON.stringify(scoped),now,now-14*86400000);
     for(const row of offers)if(approved.includes(row.serviceId))out.set(row.id,{offers:[row.serviceId],countries:["*"]});
   });
   return out;
@@ -54,8 +64,10 @@ export function resolveProfiles(ids:readonly string[]){
     if(!Array.isArray(offers)||!Array.isArray(countries)||!countries.length||countries.length>250||
       !countries.every(x=>typeof x==="string" && /^(?:[A-Z]{2}|\*)$/.test(x))||
       (countries.includes("*") && countries.length!==1))continue;
+    const segment=parseSegment(raw as Profile);
+    if(!segment)continue;
     const allowed=approved.filter(x=>offers.includes(x));
-    if(allowed.length)out.set(id,{offers:allowed,countries:[...new Set(countries)].sort()});
+    if(allowed.length)out.set(id,{...segment,offers:allowed,countries:[...new Set(countries)].sort()});
   }
   return out;
 }

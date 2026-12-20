@@ -1,3 +1,4 @@
+import {inSegment,type Segment} from "./buyer-segment.js";
 import {createHash} from "node:crypto";
 import type Database from "better-sqlite3";
 import {operationStore} from "./commercial-mandate.js";
@@ -112,11 +113,13 @@ export function channelResearchSummary(businessId:string,managerId:string,now=Da
   const offers=global?.offers??approvedServiceIds(),countries=global?.countries??["*"];
   return operationStore(false,db=>{
     if(!present(db))return [];
+    const topic={needTerms:global?.needTerms,excludeTerms:global?.excludeTerms};
+    db.function("channel_segment",(title:string,evidence:string)=>+inSegment(topic,"",title+" "+evidence));
     const rows=db.prepare<{id:string;public:number;fresh:number;now:number;offers:string;countries:string;world:number;sites:string},
       {channel:ChannelName;title:string;url:string;evidence:string;locale:string;published:number;n:number;pages:number}>(`
       WITH visible AS (
         SELECT channel,title,url,evidence,locale,published,seq,offer,lower(trim(title)) topic
-        FROM channel_evidence WHERE strength='aggregate' AND expires>@now AND published>=@now-2592000000
+        FROM channel_evidence WHERE strength='aggregate' AND channel_segment(title,evidence) AND expires>@now AND published>=@now-2592000000
           AND (scope=@id OR (scope='' AND @public=1 AND EXISTS(
             SELECT 1 FROM channel_refresh f WHERE f.channel=channel_evidence.channel AND f.at>@fresh)))
           AND (id NOT LIKE 'site-%' OR id IN (SELECT value FROM json_each(@sites)))
@@ -164,7 +167,7 @@ export function channelRows(businessId:string,now:number,offers:readonly string[
     .all(businessId,+allowPublic,now,after,now,now,now,JSON.stringify(offers),+countries.includes("*"),JSON.stringify(countries)) as Stored[]);
 }
 
-export function channelCurrent(businessId:string,now:number,offers:readonly string[],countries:readonly string[],allowPublic=false,siteIds?:ReadonlySet<string>){
+export function channelCurrent(businessId:string,now:number,offers:readonly string[],countries:readonly string[],allowPublic=false,siteIds?:ReadonlySet<string>,segment:Segment={}){
   return operationStore(false,db=>{
     if(!present(db))return new Map<string,number>();
     const rows=db.prepare<[string,number,number,number,number,string,number,string],Stored>(`
@@ -172,7 +175,7 @@ export function channelCurrent(businessId:string,now:number,offers:readonly stri
       AND strength!='aggregate' AND offer IN (SELECT value FROM json_each(?))
       AND (?=1 OR country IN (SELECT value FROM json_each(?)))`)
       .all(businessId,+allowPublic,now,now,now,JSON.stringify(offers),+countries.includes("*"),JSON.stringify(countries));
-    return new Map(rows.filter(r=>!r.scope || !r.id.startsWith("site-") || siteIds?.has(r.id))
+    return new Map(rows.filter(r=>(!r.scope || !r.id.startsWith("site-") || siteIds?.has(r.id)) && inSegment(segment,r.buyer,r.title+" "+r.evidence))
       .map(r=>[hash([r.scope,r.channel,r.id]),r.observed]));
   });
 }

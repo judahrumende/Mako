@@ -1,3 +1,4 @@
+import {inSegment} from "./buyer-segment.js";
 import {createHash} from "node:crypto";
 import type {DiscoverySource,SourceScope} from "./discovery-scheduler.js";
 import {channelCurrent,channelRows,channelStates} from "./channel-evidence.js";
@@ -34,7 +35,7 @@ export const channelSource:DiscoverySource={
     const rows=channelRows(businessId,Date.now(),p.offers,p.countries,Number(cursor??0),p.allowPublic),page=rows.slice(0,500);
     const sites=page.some(r=>r.scope && r.id.startsWith("site-"))?configuredSiteIds(businessId):new Set<string>();
     return {costCents:0,nextCursor:page.length?String(page[page.length-1].seq):cursor,exhausted:rows.length<=500,
-      prospects:page.filter(r=>!r.scope || !r.id.startsWith("site-") || sites.has(r.id)).map(r=>({
+      prospects:page.filter(r=>(!r.scope || !r.id.startsWith("site-") || sites.has(r.id)) && inSegment(p,r.buyer,r.title+" "+r.evidence)).map(r=>({
         identity:"channel-buyer:"+hash([r.channel,r.buyerId]),source:r.url,observedAt:r.observed,
         intentKey:"channel:"+hash([r.scope,r.channel,r.id]),deadline:r.expires,offerId:r.offer,
         fit:r.buyer+" ("+r.country+", "+r.locale+")",need:("Research evidence from "+r.channel+": "+r.title+" · "+r.evidence).slice(0,1000),
@@ -48,7 +49,7 @@ export function channelDisposition(id:string,now:number){
     if(!p.intentKey?.startsWith("channel:"))return;
     if(!active){
       const profile=profiles([id]).get(id)!;
-      active=channelCurrent(id,now,profile.offers,profile.countries,profile.allowPublic,configuredSiteIds(id));
+      active=channelCurrent(id,now,profile.offers,profile.countries,profile.allowPublic,configuredSiteIds(id),profile);
     }
     const at=active.get(p.intentKey.slice(8));
     if(at===undefined)return {disposition:"withdrawn"};

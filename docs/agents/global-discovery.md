@@ -1,17 +1,20 @@
 # International procurement discovery
 
-The four international feeds share one public SQLite index under
+The six international feeds share one public SQLite index under
 `ARCHIPELAGO_HOME/shared-discovery.db`. They use no paid search API.
 The [World Bank](world-bank-feed.md), [European TED](europe-feed.md),
-[Colombian SECOP II](americas-feed.md) and [CanadaBuys](canada-feed.md)
+[Colombian SECOP II](americas-feed.md), [CanadaBuys](canada-feed.md) and
+[Brazil PNCP and France BOAMP](brazil-france-feed.md)
 notes document the publishers, cutoffs and identity limitations. These
 are bounded samples. Published requests can be withdrawn or amended
 before the next refresh. Neither titles nor buyer names prove eligibility.
 
 ## Configure the fleet
 
-By default each active funded team researches the fleet's approved service
-catalogue worldwide. Method and plan numbers do not establish a narrower
+An active funded team with a bound service trial researches the assigned
+approved offer worldwide during the open 14-day trial window. Future,
+stopped and closed bindings provide no public scope. Teams without a
+binding default to the approved catalogue worldwide. Method and plan numbers do not establish a narrower
 service assignment. Use an explicit mapping to specialise a team's research.
 Open demand experiments resolve only their assigned approved service.
 A mapping alone never activates a Finder. To override automatic routing, create a private
@@ -21,7 +24,7 @@ the service and countries for one Business and excludes another.
 ```json
 {
   "*": {"offers":["feedback-analysis"],"countries":["*"]},
-  "replace-with-business-id": {"offers":["csv-cleanup"],"countries":["CA","CO"]},
+  "replace-with-business-id": {"offers":["csv-cleanup"],"countries":["CA","CO"],"buyerTerms":["hospital","clinique"],"needTerms":["csv"],"excludeTerms":["internship"]},
   "replace-with-excluded-id": null
 }
 ```
@@ -37,6 +40,14 @@ permissions are needed. Keep existing Sellbird and UK source bindings
 separate. Revoking access prevents new admissions. Historical evidence
 remains visible for audit.
 
+Optional `buyerTerms` match organisation names. `needTerms` match a title
+or channel evidence. One phrase in each supplied list must match, and any
+`excludeTerms` match removes the record. Each list holds 1 to 32 literal
+phrases, each at most 96 characters. These filters apply to the shared
+procurement and channel adapters. Anonymous topic research skips buyer-name
+matching because it cannot identify an organisation. Country and topic
+filters still apply. Unknown countries do not satisfy named country filters.
+
 ## How it runs
 
 The dashboard checks at startup and every five minutes under a dedicated
@@ -50,7 +61,7 @@ with a future deadline enter routing.
 Up to four Node workers classify changed public titles against the existing
 service catalogue. Only the titles go to workers. The matcher uses narrow
 English service phrases and a small set of additional Spanish, French,
-Portuguese and German phrases. It cannot interpret all languages. Survey
+Portuguese and German phrases. Selected services also have Chinese, Japanese, Korean, Arabic, Hindi and Russian phrases. It cannot interpret all languages. Survey
 commissions may suggest follow-up analysis work. That hypothesis requires
 independent review. The Manager must check the original scope, date,
 buyer identity and supplier eligibility. Verified evidence can use the
@@ -91,7 +102,29 @@ node --import tsx scripts/bench-global-discovery.mjs "$MAKO_GLOBAL_SAMPLE"
 pnpm exec vitest run src/__tests__/discovery-bulk.test.ts
 ```
 
-## Results on 20 December 2026
+## Fleet proof and latest sample
+
+Under Node 22 run `node --import tsx scripts/check-discovery-proof.mjs 7`
+against the operating fleet. It tests each currently active Business for
+100,000 first-relevant buyer IDs per completed UTC day over the last seven
+days. The current day is shown separately. A day with no admission counts
+as zero. A shortfall, fewer than 3,000 active Businesses or no operating
+ledger yields exit 2. Execution errors also fail the check. The ledger
+must be from the real running fleet. This check cannot independently audit
+source accuracy or confirm that a Business traded continuously.
+
+The latest [snapshot result](international-sample.json) uses 3,000 distinct
+simulated combinations of 56 offers and country filters, including worldwide
+profiles. It exercises public routing, the acquisition credit rules and replay.
+It does not provision any real teams. Six live samples produced 5,563 notices.
+The index retained 5,281 notices with 3,678 source-specific buyer keys across
+96 known countries. One title suggested a possible match. Neither of the
+two disposable Finder ledgers recorded any relevant buyers. The four live
+channel probes separately yielded 1 community question, 48 projects, 4 issues
+and 50 job ads, with no named catalogue matches. These are snapshots over
+different publication windows. They cannot be extrapolated to daily supply.
+
+## Earlier four-source results on 20 December 2026
 
 The adapters returned 1,717 notices. The common freshness and validation
 checks retained 1,435 notices from 95 known country codes, with 1,032

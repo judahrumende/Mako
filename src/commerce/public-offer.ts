@@ -1,3 +1,5 @@
+import {currentReferenceRates,displayCurrencies,estimatedPrice,referenceRateUrl,type ReferenceRates} from "./reference-currencies.js";
+import {deliveryCopy} from "./buyer-delivery-copy.js";
 import {copy,languages,locales,localPath,translated,type Language} from "./offer-translations.js";
 import { publishedEditions, type PublishedEdition } from "./edition-publication.js";
 import { products } from "./products/index.js";
@@ -32,7 +34,7 @@ export function publicOffer(email:string,digitalOnly=false,productId?:string){
 export const buyerDocumentPath=/^\/(?:(?:(es|fr|pt)\/)?services(?:\/([a-z0-9-]+)(?:\/editions\/([1-9][0-9]{0,3}))?)?|products\.rss|sitemap\.xml|robots\.txt)$/;
 
 // Keep exports portable. Only the isolated buyer site has a canonical origin.
-export function buyerDocument(email:string,origin:string,path:string){
+export function buyerDocument(email:string,origin:string,path:string,rates:ReferenceRates|undefined=currentReferenceRates()){
   const listing=buyerDocumentPath.exec(path);
   if(!listing)throw Error("Invalid buyer path.");
   const url=new URL(origin);
@@ -79,7 +81,7 @@ Sitemap: ${origin}/sitemap.xml
 ${paths.flatMap(p=>locales.map(l=>"<url><loc>"+escape(origin+localPath(l,p))+"</loc>"+alternates(origin,p,"xhtml:link")+"</url>")).join("\n")}
 </urlset>`};
   }
-  return {mime:"text/html",body:renderOffer(offer,origin+path,editions,editions.find(e=>e.path===basePath),lang,basePath)};
+  return {mime:"text/html",body:renderOffer(offer,origin+path,editions,editions.find(e=>e.path===basePath),lang,basePath,rates)};
 }
 
 function alternates(origin:string,path:string,tag="link"){
@@ -87,7 +89,7 @@ function alternates(origin:string,path:string,tag="link"){
     `<${tag} rel="alternate" hreflang="${l}" href="${origin}${localPath(l==="x-default"?"en":l,path)}"/>`).join("");
 }
 
-function renderOffer(offer:ReturnType<typeof resolveOffer>, canonical?:string,editions:PublishedEdition[]=[],edition?:PublishedEdition,lang:Language="en",path="/services"){
+function renderOffer(offer:ReturnType<typeof resolveOffer>, canonical?:string,editions:PublishedEdition[]=[],edition?:PublishedEdition,lang:Language="en",path="/services",rates?:ReferenceRates){
   const {address,test,selections,single,digitalOnly}=offer;
   const t=copy[lang],item=single&&translated(single,lang);
   const title=edition?edition.title+" · "+item!.name:item?.name;
@@ -99,6 +101,7 @@ function renderOffer(offer:ReturnType<typeof resolveOffer>, canonical?:string,ed
     description:edition?.summary??description,url:canonical,
     offers:{"@type":"Offer",priceCurrency:"AUD",price:(single.priceCents/100).toFixed(2),url:canonical}
   }).replaceAll("<","\\u003c") : "";
+  const delivery=deliveryCopy[lang];
   const cards=selections.map(r=>{
     const s=services.find(item=>item.id===r.serviceId)!;
     const local=translated(s,lang);
@@ -116,8 +119,14 @@ function renderOffer(offer:ReturnType<typeof resolveOffer>, canonical?:string,ed
     const name=canonical ? `<a href="${href}">${escape(local.name)}</a>` : escape(local.name);
     const price=lang==="en"?"AUD $"+(s.priceCents/100).toFixed(2):
       new Intl.NumberFormat(lang,{style:"currency",currency:"AUD",currencyDisplay:"code"}).format(s.priceCents/100);
+    const estimates=canonical && single && rates ? displayCurrencies.map(currency=>{
+      const price=estimatedPrice(s.priceCents,currency,rates,lang);
+      return price?`<li>${escape(price)}</li>`:"";
+    }).join(""):"";
+    const currencyDetails=estimates?`<details><summary>${delivery.estimates}</summary><ul>${estimates}</ul>
+      <p>${delivery.rate} · <a href="${referenceRateUrl}">${rates!.date}</a></p></details>`:"";
     return `<section id="${s.id}">${single?"":"<h2>"+name+"</h2>"}${edition?"":"<p>"+escape(local.scope)+"</p>"}${options}${details}
-      <aside><strong>${price}</strong><a href="mailto:${address}?subject=${subject}&amp;body=${body}">${t.quote}</a></aside></section>`;
+      <aside><strong>${price}</strong><a href="mailto:${address}?subject=${subject}&amp;body=${body}">${t.quote}</a></aside>${currencyDetails}${canonical && single && !estimates?`<p>${delivery.unavailable}</p>`:""}${single?`<p>${delivery.settlement}</p><p>${delivery.delivery}</p>`:""}</section>`;
   }).join("");
   const version = auditVersion(test?.offerVersion);
   const { amountAud } = auditOfferVersions[version];
@@ -155,7 +164,7 @@ h1{font-size:clamp(2.4rem,8vw,4.5rem);font-weight:550;line-height:1;letter-spaci
 section{margin-block:3rem}summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere}p,footer{color:var(--muted)}
 aside{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:1rem;border-top:1px solid var(--rule);margin-top:2rem;padding:1.5rem 0}
 strong{font-size:1.5rem;letter-spacing:-.04em}
-main{overflow-wrap:anywhere}li a,section>a{color:inherit;text-underline-offset:.2em}li{margin:.65rem 0}h2 a{color:inherit;text-underline-offset:.15em}
+main{overflow-wrap:anywhere}li a,section>a,details a{color:inherit;text-underline-offset:.2em}li{margin:.65rem 0}h2 a{color:inherit;text-underline-offset:.15em}
 aside a{background:var(--ink);color:var(--paper);padding:.8rem 1.25rem;border-radius:3rem;font-weight:550;text-decoration:none}
 a:focus-visible{outline:3px solid currentColor;outline-offset:3px}aside a:focus-visible{outline-offset:-6px}
 footer{font-size:.9rem;overflow-wrap:anywhere}

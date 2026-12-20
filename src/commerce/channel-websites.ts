@@ -9,7 +9,7 @@ import {commercialEnabled,operationStore} from "./commercial-mandate.js";
 import {finderAssignment} from "./customer-finder.js";
 import {importChannelEvidence,withdrawChannelEvidence,type ChannelEvidence} from "./channel-evidence.js";
 import {approvedServiceIds} from "./service-mandate.js";
-import {researchMatch} from "./research-match.js";
+import {hasBuyingSignal,researchMatch} from "./research-match.js";
 
 type Site={businessId:string;channel:"website"|"ecommerce"|"reviews";url:string;buyer:string;buyerId:string;
   country:string;locale:string;serviceId:string;permission:string};
@@ -17,9 +17,9 @@ const hash=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("h
 const siteId=(s:Site)=>"site-"+hash(s);
 function configured():Site[]{
   const path=join(fleetDirectory(),"channel-websites.json");
-  if(!existsSync(path) || statSync(path).size>1048576)return [];
+  if(!existsSync(path) || statSync(path).size>16*1024*1024)return [];
   const input:unknown=JSON.parse(readFileSync(path,"utf8"));
-  if(!Array.isArray(input) || input.length>2000)throw Error("Invalid website research configuration.");
+  if(!Array.isArray(input) || input.length>9000)throw Error("Invalid website research configuration.");
   return input.filter((s):s is Site=>{
     if(!s || typeof s!=="object" || !["website","ecommerce","reviews"].includes(s.channel) ||
        typeof s.businessId!=="string" || typeof s.serviceId!=="string" ||
@@ -60,9 +60,8 @@ function saveCheck(id:string,fingerprint:string|null,at:number){
   operationStore(true,db=>db.prepare("INSERT OR REPLACE INTO channel_site_checks VALUES(?,?,?)").run(id,at,fingerprint));
 }
 export function websiteEvidence(s:Site,excerpt:string,now:number):ChannelEvidence|undefined{
-  const sentences=excerpt.split(/(?<=[.!?])\s+|[\r\n]+/).map(x=>x.trim()).filter(x=>x.length>=12 && x.length<=400 && !/[@\x00-\x1f]/.test(x));
-  const signal=sentences.find(x=>/\b(need|looking for|seeking|request|problem|issues?|errors?|duplicates?|manual|struggling|complaints?|necesit(?:o|amos|a)|buscamos|problemas?|errores?|duplicados?|besoin|recherchons|problèmes?|erreurs?|doublons?|precisamos|procuro|erros?|duplicatas?)\b/i.test(x) &&
-    researchMatch(x,[s.serviceId])===s.serviceId);
+  const sentences=excerpt.split(/(?<=[.!?。！？])\s*|[\r\n]+/u).map(x=>x.trim()).filter(x=>x.length>=5 && x.length<=400 && !/[@\x00-\x1f]/.test(x));
+  const signal=sentences.find(x=>hasBuyingSignal(x) && researchMatch(x,[s.serviceId])===s.serviceId);
   if(!signal)return;
   const aggregate=s.channel!=="website";
   return {channel:s.channel,id:siteId(s),buyer:aggregate?"":s.buyer,buyerId:aggregate?"":s.buyerId,
@@ -79,7 +78,7 @@ export async function refreshChannelWebsites(signal:AbortSignal){
       .sort((a,b)=>(previous.get(siteId(a))?.at??0)-(previous.get(siteId(b))?.at??0));
     let checked=0;
     for(const site of due){
-      if(signal.aborted || checked===20)break;
+      if(signal.aborted || checked===36)break;
       if(!eligible(site))continue;
       checked++;
       const id=siteId(site);

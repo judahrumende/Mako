@@ -104,3 +104,36 @@ it("selects worldwide research for an open assigned offer only and respects expl
   writeFileSync(join(process.env.ARCHIPELAGO_HOME!,"global-discovery.json"),'{"b":null}');
   expect(resolveProfiles(["b"]).size).toBe(0);
 }));
+
+it("shows dated estimates and digital delivery details in each language",()=>setup(async()=>{
+  const {buyerDocument}=await import("../commerce/public-offer.js");
+  const rates={date:"2026-12-18",perEuro:{EUR:1,AUD:2,USD:1.2}};
+  for(const lang of ["","/es","/fr","/pt"]){
+    const page=buyerDocument("shop@example.invalid",origin,lang+"/services/csv-cleanup",rates).body;
+    expect(page).toContain("2026-12-18");
+    expect(page).toContain("USD");
+    expect(page).toContain("AUD");
+    expect(page).toContain("mailto:shop@example.invalid");
+  }
+}));
+
+it("specialises a funded method by its active trial and stops matching closed trials",()=>setup(async()=>{
+  const {operationStore}=await import("../commerce/commercial-mandate.js");
+  const {resolveProfiles}=await import("../commerce/global-source.js");
+  const {withSales}=await import("../sales-store.js");
+  const trial=withSales(db=>{
+    db.exec("UPDATE demand_experiments SET serviceId='csv-cleanup'");
+    return db.prepare("SELECT id FROM demand_experiments LIMIT 1").pluck().get();
+  });
+  operationStore(true,db=>{
+    db.exec("CREATE TABLE ventures(id TEXT,key TEXT,state TEXT); INSERT INTO ventures VALUES('biz','method-1-plan-2-v1','active'); CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,serviceId TEXT,enabled INTEGER)");
+    db.prepare("INSERT INTO discovery_trial_bindings VALUES('biz',?,'csv-cleanup',1)").run(trial);
+  });
+  expect(resolveProfiles(["biz"]).get("biz")?.offers).toEqual(["csv-cleanup"]);
+  for(const start of [Date.now()+86400000,Date.now()-15*86400000]){
+    withSales(db=>db.prepare("UPDATE demand_experiments SET startedAt=?").run(start));
+    expect(resolveProfiles(["biz"]).size).toBe(0);
+  }
+  withSales(db=>db.prepare("UPDATE demand_experiments SET startedAt=?,closedAt=?").run(Date.now()-1000,Date.now()));
+  expect(resolveProfiles(["biz"]).size).toBe(0);
+}));

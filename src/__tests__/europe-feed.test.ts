@@ -32,7 +32,7 @@ it("uses a bounded public search and handles failed HTTP responses",async()=>{
     const [url,options]=spy.mock.calls[0];
     expect(url).toBe("https://api.ted.europa.eu/v3/notices/search");
     expect(options?.method).toBe("POST");
-    expect(JSON.parse(String(options?.body))).toMatchObject({limit:100,page:1,scope:"ACTIVE",paginationMode:"PAGE_NUMBER"});
+    expect(JSON.parse(String(options?.body))).toMatchObject({limit:250,page:1,scope:"ACTIVE",paginationMode:"PAGE_NUMBER"});
     await expect(fetchEurope(AbortSignal.timeout(1000))).rejects.toThrow("503");
   }finally{spy.mockRestore();}
 });
@@ -40,13 +40,13 @@ it("uses a bounded public search and handles failed HTTP responses",async()=>{
 it("caps pagination and deduplicates publication numbers",async()=>{
   vi.useFakeTimers();
   const spy=vi.spyOn(globalThis,"fetch").mockImplementation(async()=>Response.json({
-    notices:Array.from({length:100},()=>notice),totalNoticeCount:10000
+    notices:Array.from({length:250},()=>notice),totalNoticeCount:10000
   }));
   try{
     const pending=fetchEurope(new AbortController().signal);
     await vi.runAllTimersAsync();
     expect(await pending).toHaveLength(1);
-    expect(spy).toHaveBeenCalledTimes(10);
-    expect(JSON.parse(String(spy.mock.calls[9][1]?.body)).page).toBe(10);
+    expect(spy).toHaveBeenCalledTimes(20);
+    expect(JSON.parse(String(spy.mock.calls[19][1]?.body)).page).toBe(20);
   }finally{spy.mockRestore();vi.useRealTimers();}
 });

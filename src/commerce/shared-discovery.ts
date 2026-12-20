@@ -1,3 +1,4 @@
+import {inSegment,type Segment} from "./buyer-segment.js";
 import Database from "better-sqlite3";
 import {createHash,randomUUID} from "node:crypto";
 import {existsSync,mkdirSync} from "node:fs";
@@ -9,13 +10,14 @@ import {allServices} from "./service-catalog.js";
 
 const day=86400000;
 const hash=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
-const version=hash(["international-v2",allServices.map(s=>[s.id,s.keywords])]);
+const version=hash(["international-v3",allServices.map(s=>[s.id,s.keywords])]);
 const hosts={
   world:["projects.worldbank.org"],europe:["ted.europa.eu"],americas:["community.secop.gov.co"],
-  canada:["www.merx.com","portal.us.bn.cloud.ariba.com","discovery.ariba.com"]
+  canada:["www.merx.com","portal.us.bn.cloud.ariba.com","discovery.ariba.com"],
+  brazil:["www.pncp.gov.br"],france:["www.boamp.fr"]
 };
 export type Feed=keyof typeof hosts;
-export type Profile={offers:string[];countries:string[]};
+export type Profile=Segment & {offers:string[];countries:string[]};
 type Row=GlobalNotice & {observed:number;seq:number;offer:string;feed:Feed};
 const path=()=>join(fleetDirectory(),"shared-discovery.db");
 function store<T>(write:boolean,fn:(db:Database.Database)=>T){
@@ -139,10 +141,15 @@ export function routeProfiles(profiles:Map<string,Profile>,now:number){
     return result;
   })());
 }
+function filterSegment(db:Database.Database,p:Profile){
+  if(!p.buyerTerms&&!p.needTerms&&!p.excludeTerms)return "";
+  db.function("matches_segment",(buyer:string,title:string)=>+inSegment(p,buyer,title));
+  return " AND matches_segment(n.buyer,n.title)";
+}
 export function publicPage(profile:Profile,after:number,now:number){
   return store(false,db=>db.prepare<[Record<string,string|number>],Row>(
     "SELECT n.* FROM notices n NOT INDEXED"+filterLive+` AND n.seq>@after AND n.offer IN (SELECT value FROM json_each(@offers))
-    AND (@world=1 OR country IN (SELECT value FROM json_each(@countries))) ORDER BY seq LIMIT 501`)
+    AND (@world=1 OR country IN (SELECT value FROM json_each(@countries)))`+filterSegment(db,profile)+" ORDER BY seq LIMIT 501")
     .all({...params(now),after,offers:JSON.stringify(profile.offers),countries:JSON.stringify(profile.countries),
       world:+profile.countries.includes("*")}));
 }
@@ -154,13 +161,15 @@ export function candidateCounts(profiles:Map<string,Profile>,now:number){
   if(!profiles.size || !existsSync(path()))return counts;
   return store(false,db=>db.transaction(()=>{
     const groups=new Map<string,number>();
-    const query=db.prepare<[Record<string,number|string>],{n:number}>(
-      "SELECT count(DISTINCT buyerId) n"+live+` AND n.offer IN (SELECT value FROM json_each(@offers))
-       AND (@world=1 OR country IN (SELECT value FROM json_each(@countries)))`);
+    const sql="SELECT count(DISTINCT buyerId) n"+live+` AND n.offer IN (SELECT value FROM json_each(@offers))
+       AND (@world=1 OR country IN (SELECT value FROM json_each(@countries)))`;
+    const base=db.prepare<[Record<string,number|string>],{n:number}>(sql);
     for(const [id,p] of profiles){
       const key=JSON.stringify(p);
       let count=groups.get(key);
       if(count===undefined){
+        const clause=filterSegment(db,p);
+        const query=clause?db.prepare<[Record<string,number|string>],{n:number}>(sql+clause):base;
         count=query.get({...params(now),offers:JSON.stringify(p.offers),countries:JSON.stringify(p.countries),
           world:+p.countries.includes("*")})!.n;
         groups.set(key,count);
@@ -177,7 +186,7 @@ export function currentNotices(profile:Profile,now:number){
   if(!existsSync(path()))return new Map<string,number>();
   return store(false,db=>new Map(db.prepare<[Record<string,string|number>],{id:string;observed:number}>(
     "SELECT id,observed"+live+` AND offer IN (SELECT value FROM json_each(@offers))
-      AND (@world=1 OR country IN (SELECT value FROM json_each(@countries)))`)
+      AND (@world=1 OR country IN (SELECT value FROM json_each(@countries)))`+filterSegment(db,profile))
     .all({...params(now),offers:JSON.stringify(profile.offers),countries:JSON.stringify(profile.countries),
       world:+profile.countries.includes("*")}).map(r=>[r.id,r.observed])));
 }

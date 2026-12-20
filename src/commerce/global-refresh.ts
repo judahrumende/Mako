@@ -1,3 +1,5 @@
+import {fetchBrazil} from "./brazil-feed.js";
+import {fetchFrance} from "./france-feed.js";
 import {fetchCanada} from "./canada-feed.js";
 import {withFleetLock} from "../dispatch-lock.js";
 import {fleetDirectory} from "../fleet-paths.js";
@@ -10,7 +12,7 @@ import {fetchEurope} from "./europe-feed.js";
 import {fetchAmericas} from "./americas-feed.js";
 import type {GlobalNotice} from "./global-notice.js";
 
-export const globalFetchers={world:fetchWorldBank,europe:fetchEurope,americas:fetchAmericas,canada:fetchCanada};
+export const globalFetchers={world:fetchWorldBank,europe:fetchEurope,americas:fetchAmericas,canada:fetchCanada,brazil:fetchBrazil,france:fetchFrance};
 function authorised(){
   if(!globalBindings() || !commercialEnabled())return false;
   const ids=operationStore(false,db=>db.prepare("SELECT 1 FROM sqlite_master WHERE name='customer_finders'").get()

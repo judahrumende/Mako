@@ -68,3 +68,20 @@ it.runIf(process.env.MAKO_SHARED_SCALE==="1")("indexes 100k synthetic titles for
     ingestMs:Math.round(indexed-start),routingAndCountsMs:Math.round(routed-indexed),
     oneCohortReadMs:Math.round(performance.now()-routed),databaseBytes:statSync(join(home,"shared-discovery.db")).size}));
 }),120000);
+
+it("applies buyer, need and exclusion terms equally to counts, reads and withdrawal checks",()=>disposable(async()=>{
+  const {currentNotices}=await import("../commerce/shared-discovery.js");
+  const {parseSegment}=await import("../commerce/buyer-segment.js");
+  const now=Date.now();
+  const rows=["Hôpital de Lyon","Hôpital privé","Other","Hôpital de Lille"].map((buyer,i)=>({
+    ...row(i,now),buyer,title:i===3?"CSV cleanup for sales":"CSV cleanup for records"}));
+  await publishPublicFeeds({world:rows},signal);
+  const t=Date.now();
+  const p={...profile,...parseSegment({buyerTerms:["HÔPITAL"],needTerms:["records"],excludeTerms:["privé"]})};
+  const other={...profile,buyerTerms:["other"]};
+  expect([...candidateCounts(new Map([["one",p],["two",other]]),t).values()]).toEqual([1,1]);
+  expect(publicPage(p,0,t).map(r=>r.buyer)).toEqual(["Hôpital de Lyon"]);
+  expect([...currentNotices(other,t).keys()]).toEqual([rows[2].id]);
+  expect(parseSegment({buyerTerms:[" "]})).toBeUndefined();
+  expect(parseSegment({excludeTerms:[]})).toBeUndefined();
+}),20000);

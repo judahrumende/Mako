@@ -168,7 +168,7 @@ it("refreshes public evidence once, then routes only to active authorised countr
       country:"CO",title:["Limpieza de archivos CSV","Survey analysis","Not looking for CSV cleanup","Office chairs"][i],
       url:"https://projects.worldbank.org/notice/"+i,published:now-500,deadline:now+600000}));
     const fetchWorld=vi.spyOn(globalFetchers,"world").mockResolvedValue(notices);
-    for(const k of ["canada","americas","europe"] as const)vi.spyOn(globalFetchers,k).mockResolvedValue([]);
+    for(const k of ["canada","americas","europe","brazil","france"] as const)vi.spyOn(globalFetchers,k).mockResolvedValue([]);
     const signal=new AbortController().signal;
     await refreshGlobalDiscovery(signal);
     expect(fetchWorld).toHaveBeenCalledTimes(1);
@@ -302,13 +302,17 @@ it("routes public channels only to enabled profiles and honours country and expi
     const {managerAcquisition}=await import("../commerce/acquisition-measures.js");
     selectServices(["csv-cleanup"],0,catalogueRevision,true);
     writeFileSync(join(home,"global-discovery.json"),JSON.stringify({
-      [a.businessId]:{offers:["csv-cleanup"],countries:["CA"]},[b.businessId]:null}));
-    publishChannelFeed("jobs",[{channel:"jobs",id:"job-1",buyerId:"org-1",buyer:"Buyer",country:"CA",
+      [a.businessId]:{offers:["csv-cleanup"],countries:["CA"],buyerTerms:["Buyer"],needTerms:["cleanup"]},[b.businessId]:null}));
+    const job={channel:"jobs" as const,id:"job-1",buyerId:"org-1",buyer:"Buyer",country:"CA",
       locale:"en",title:"CSV cleanup",url:"https://buyer.example.org/job",published:now-1000,
-      expires:now+86400000,evidence:"Hiring for CSV cleanup",strength:"signal"}]);
+      expires:now+86400000,evidence:"Hiring for CSV cleanup",strength:"signal" as const};
+    publishChannelFeed("jobs",[job,{...job,id:"job-2",buyerId:"org-2",buyer:"Unrelated"}]);
     await runDiscoverySchedules(Date.now(),[channelSource],"bulk");
     expect(managerAcquisition(a.businessId,a.managerId).raw).toBe(1);
     expect(managerAcquisition(b.businessId,b.managerId).raw).toBe(0);
+    writeFileSync(join(home,"global-discovery.json"),JSON.stringify({
+      [a.businessId]:{offers:["csv-cleanup"],countries:["CA"],excludeTerms:["buyer"]}}));
+    expect(managerProspects(a.businessId,a.managerId)[0].disposition).toBe("withdrawn");
     writeFileSync(join(home,"global-discovery.json"),JSON.stringify({
       [a.businessId]:{offers:["csv-cleanup"],countries:["US"]}}));
     expect(managerProspects(a.businessId,a.managerId)[0].disposition).toBe("withdrawn");
@@ -367,7 +371,10 @@ it("imports Search Console and multilingual commerce evidence without inferring 
     writeFileSync(input,'Top queries,Clicks,Impressions,CTR,Position\n"limpieza de CSV",4,90,4.44%,3.1\n');
     const run=(name:string,...args:string[])=>execFileSync(process.execPath,["--import","tsx","scripts/import-"+name+".mjs",...args],{env:{...process.env,ARCHIPELAGO_HOME:home}});
     run("search-console",a.businessId,"https://shop.example.org/",input,new Date(now).toISOString().slice(0,10),"--confirm-property");
+    const profileFile=join(home,"global-discovery.json");
+    writeFileSync(profileFile,JSON.stringify({[a.businessId]:{offers:["csv-cleanup"],countries:["*"],buyerTerms:["Hospital"],needTerms:["CSV"]}}));
     expect(channelResearchSummary(a.businessId,a.managerId)[0].examples[0].evidence).toContain("90 impressions and 4 clicks");
+    rmSync(profileFile);
     expect(channelResearchSummary(b.businessId,b.managerId)).toEqual([]);
     writeFileSync(enquiry,JSON.stringify({businessId:a.businessId,channel:"ecommerce",permission:"Fixture buyer enquiry",
       records:[{channel:"ecommerce",id:"shop-1",buyerId:"org:shop",buyer:"Test",country:"BR",locale:"pt-BR",

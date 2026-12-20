@@ -63,7 +63,8 @@ export function buyerStatus(token:string){
     availability:order.reversed || order.review || (order.paid && order.ready && !permitted)?"suspended":permitted?"available":"pending",
     correction:correction?.state??"none",
     acceptance:accepted || order.accepted?"accepted":"pending",
-    support:correction?.state==="requested"?"open":"no open request",version
+    support:correction?.state==="requested"?"open":"no open request",version,
+    ...(order.milestones ? {hasMilestones:true} : {})
   };
 }
 export function requestBuyerCorrection(token:string,key:unknown,message:unknown){

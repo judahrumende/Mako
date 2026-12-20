@@ -22,6 +22,13 @@ has an automatically assigned or explicitly mapped approved offer. Failed feeds 
 sample for up to 24 hours. The feeds cover bounded samples. Source terms,
 geography and supported offers can limit results.
 
+## Private analytics
+
+[Google Search Console and eBay](authorized-analytics.md) support approved
+API reads and daily scheduling. The CSV option remains available offline.
+See [international pricing and delivery](international-currency.md) for
+the buyer experience after an enquiry.
+
 ## Configure public website research
 
 Create `channel-websites.json` in the fleet home. Each entry grants research
@@ -45,11 +52,10 @@ record why the page is permitted for research.
 ```
 
 The example URL is illustrative. Use a real public HTTPS page. The scanner
-checks at most 20 configured pages per five-minute cycle, with one hour
+accepts up to 9,000 entries in 16 MiB and checks at most 36 configured pages per five-minute cycle, with one hour
 between checks. Requests use the existing public page address validation.
-Redirects outside the exact authorised URL fail closed. Website and ecommerce
-signals require the named buyer domain and matching evidence. Review pages
-produce aggregate research only. Removing or changing an entry invalidates
+Redirects outside the exact authorised URL fail closed. Named website signals require the buyer domain and matching evidence.
+Ecommerce and review pages produce aggregate research only. Removing or changing an entry invalidates
 its Finder evidence immediately. Failed reads leave prior evidence until its
 expiry. A successful read without a matching problem withdraws the signal.
 

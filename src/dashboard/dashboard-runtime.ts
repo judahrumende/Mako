@@ -1,3 +1,4 @@
+import {refreshAuthorizedAnalytics} from "../commerce/authorized-analytics-scheduler.js";
 import {refreshChannelWebsites} from "../commerce/channel-websites.js";
 import {refreshChannelFeeds} from "../commerce/channel-refresh.js";
 import {refreshGlobalDiscovery} from "../commerce/global-refresh.js";
@@ -87,7 +88,7 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[],
     finally { reviewing=false; }
   }
   const publicReads=new AbortController();
-  const refresh=()=>{if(server.listening)void Promise.all([refreshGlobalDiscovery(publicReads.signal),refreshChannelFeeds(publicReads.signal),refreshChannelWebsites(publicReads.signal)])
+  const refresh=()=>{if(server.listening)void Promise.all([refreshGlobalDiscovery(publicReads.signal),refreshChannelFeeds(publicReads.signal),refreshChannelWebsites(publicReads.signal),refreshAuthorizedAnalytics(publicReads.signal)])
     .catch(()=>console.warn("Global discovery refresh unavailable."));};
   const publicTimer=setInterval(refresh,300000);
   publicTimer.unref();
