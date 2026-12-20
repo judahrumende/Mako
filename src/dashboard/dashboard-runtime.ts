@@ -2,6 +2,7 @@ import { etsyTick } from "../commerce/etsy-publisher.js";
 import { syncMarketplace } from "../commerce/marketplace-store.js";
 import { startDeliveryServer } from "./service-delivery.js";
 import { commercialTick } from "./commercial-operation.js";
+import { discoveryTick } from "../commerce/commercial-cycle.js";
 import type { Server } from "node:http";
 import { dashboardRunsEnabled } from "./dashboard-http.js";
 import { maxConcurrentWorkers, withWorkerLock } from "../dispatch-lock.js";
@@ -77,11 +78,22 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[],
   async function review(onError?:(error:unknown)=>void){
     if(reviewing || !server.listening) return;
     reviewing=true;
-    try { await commercialTick(); } catch (error) { onError?.(error);console.warn("Commercial review unavailable."); }
+    try { await commercialTick(Date.now(),true); } catch (error) { onError?.(error);console.warn("Commercial review unavailable."); }
     try { await etsyTick(fetch,()=>server.listening); } catch (error) { onError?.(error);console.warn("Etsy review unavailable."); }
     try { await syncMarketplace(fetch,false,()=>server.listening && !fleetPaused() && commercialEnabled()); } catch (error) { onError?.(error);console.warn("Marketplace reconciliation unavailable."); }
     finally { reviewing=false; }
   }
+  let discovering=false;
+  async function discover(onError?:(error:unknown)=>void){
+    if(discovering || !server.listening)return;
+    discovering=true;
+    try{await discoveryTick();}catch(error){onError?.(error);console.warn("Customer Finder intake unavailable.");}
+    finally{discovering=false;}
+  }
+  const discoveryTimer=setInterval(()=>void discover(),30_000);
+  discoveryTimer.unref();
+  server.once("listening",()=>void discover());
+  server.once("close",()=>clearInterval(discoveryTimer));
   const commercialTimer=setInterval(()=>void review(),30_000);
   commercialTimer.unref();
   server.once("listening",()=>{

@@ -42,7 +42,7 @@ At each review report per Business and portfolio union, with UTC window, source 
 
 ## 6. Check feasibility before scaling
 
-Run the [offline calculator](scripts/capacity.py) with the actual operating Business count. Supply measured first-relevant yield and committed page capacity when known. Defaults describe an ideal upper bound from Mako's documented scheduler. A full page carries at most 500 observations. Even perfect yield requires 200 pages per Business daily. Rotate fairly across active Businesses, reserve capacity for time-sensitive requests and stop chasing exhausted sources. Report the limiting factor and the cheapest permitted next test. Never lower the target silently or fill missing rows.
+Run the [offline calculator](scripts/capacity.py) with the actual operating Business count. Supply measured first-relevant yield and committed page capacity when known. Defaults cover the standard lane. For local intake pass --bulk-pages-per-second with measured end-to-end throughput and --daily-pages with the inventory limit. Use the [public source setup](../../../docs/agents/open-discovery.md) for ASIC and UK procurement. A full page carries at most 500 observations. Even perfect yield requires 200 pages per Business daily. Rotate fairly across active Businesses, reserve capacity for time-sensitive requests and stop chasing exhausted sources. Report the limiting factor and the cheapest permitted next test. Never lower the target silently or fill missing rows.
 
 Example for ten Businesses at an illustrative 25% new relevant yield
 

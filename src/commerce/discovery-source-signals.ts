@@ -121,7 +121,7 @@ export function signalDisposition(businessId:string,source:string,now=Date.now()
     permission:r.permission+" · "+r.attribution};
 }
 export const signalsSource:DiscoverySource={
-  id:"owner-public-signals",kind:"signals",
+  localBulk:true,id:"owner-public-signals",kind:"signals",
   // A new append invalidates in-flight pages, but only a change to the
   // approved catalogue requires re-evaluating previously processed rows.
   retainCursor:(oldKey,newKey)=>oldKey.includes(":") && oldKey.split(":")[0]===newKey.split(":")[0],

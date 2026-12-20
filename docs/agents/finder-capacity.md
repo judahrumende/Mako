@@ -8,7 +8,51 @@ ARCHIPELAGO_CAPACITY_BENCH=1 pnpm exec vitest run src/__tests__/finder-capacity.
 pnpm exec vitest run src/__tests__/discovery-{scheduler,signals,inbound,requests,directory,tenders,marketplace,referrals}.test.ts src/__tests__/customer-finder.test.ts src/__tests__/acquisition-measures.test.ts --minWorkers=1 --maxWorkers=1
 ```
 
-## 100,000 target verification
+## Current scheduler and real-data checks, 20 December 2026
+
+The 3,000-Business target is unmet. It requires 300 million first-relevant
+Business matches a day. Even with perfect yield and full pages that means
+600,000 pages and an average of 3,472.23 matches per second, rounded up.
+Portfolio-wide unique buyers are a separate count.
+
+Standard discovery still takes at most four pages per 30-second review.
+This limits that path to at most 5.76 million observations per day before
+provider or source limits. Local, zero-cost feeds now use a separate fleet
+lock and timer. Every 30 seconds the worker rotates through eligible
+Business/source pairs in waves of four, stopping after 4,096 turns or when
+12 seconds have elapsed between waves. It rechecks scopes, Finder status,
+allowances and cursors. A wave in progress can overrun. Dashboard work,
+SQLite locks and other source leases all affect available time. Reaching
+the target entirely in these windows requires about 8,681 relevant records
+per active second. The turn limit is a safety bound, not measured capacity.
+
+[Reproduction and source setup](open-discovery.md). Tests used the 16 December
+ASIC snapshot. The first 100,000 distinct eligible ACNs had extract digest
+`ab361343368e6876160c65e7653a8593ec8e60f44f73458c109710ffe3abf6a9`.
+
+* One test Business processed 200 real pages through the scheduler, identity
+  index and acquisition ledger in 85.847 seconds over seven invocations
+  on the final run (95.735 seconds over eight in the earlier run).
+  It recorded 100,000 first-seen companies, zero relevant, zero qualified,
+  zero contactable and a 100,000 shortfall. A replay added no pages.
+* The separate scheduler stress assigned one full page to each of 3,000
+  simulated positions. Two invocations took 23.606 seconds in total and
+  recorded 1.5 million receipts with peak concurrency four. Each ACN was
+  used 15 times. Authority and downstream admission were simulated. This
+  tests fair dispatch and durable scheduling only.
+* Two UK feeds returned 43 active notices before deduplication across
+  services. No title matched the six services checked. This is one bounded
+  sample. See the [procurement limits](open-procurement.md).
+
+Both performance tests invoke the scheduler directly without timer sleeps.
+No 24-hour load test or 300-million-row run took place. The earlier 685 MiB
+per 200,000 synthetic admissions would extrapolate to roughly 1 TiB for one
+day at target if storage scaled linearly. This is a planning estimate.
+Avoid duplicating whole directories across the fleet. Production needs
+sufficient new demand evidence, shared evidence storage, partitioned
+admission and a measured retention budget before a sustained trial.
+
+## Earlier synthetic 100,000 target verification
 
 The two-Business run used two isolated funded Manager fixtures and synthetic
 request pages. Each Business admitted 100,000 distinct relevant buyers. The
@@ -52,14 +96,6 @@ synthetic Finder authority and empty source pages. It does not provision
 system date and checks that only a new relevant organisation earns credit.
 The scarcity test exercises an exhausted allowance and an interrupted paid
 request that remains under review without redispatch.
-
-The dashboard calls commercial review every 30 seconds. The scheduler admits
-at most four source pages per invocation and 500 observations per page.
-Even with full pages, no overlap, no latency or other review work, this is at
-most 5.76 million observations per day. At the current target, 3,000 operating Businesses require 300 million daily
-matches. This exceeds the ideal ceiling by 294.24 million. The position test covers one page per position only. Real inventory,
-provider limits, processing and source intervals can reduce throughput further.
-No live sustainable throughput or conversion rate is established.
 
 ## Historical 10,000 target run, 2026-12-19
 

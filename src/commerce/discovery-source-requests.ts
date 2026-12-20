@@ -10,7 +10,7 @@ function requestScope(businessId:string,version=serviceMandate().version){
 }
 
 export const requestsSource:DiscoverySource={
-  id:"public-buying-requests",kind:"requests",
+  localBulk:true,id:"public-buying-requests",kind:"requests",
   inventoryBatch(businessIds){
     return operationStore(false,db=>{
       const result=new Map<string,NonNullable<ReturnType<DiscoverySource["inventory"]>>>();

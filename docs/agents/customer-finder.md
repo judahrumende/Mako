@@ -102,3 +102,10 @@ observation and status `withdrawn`. The active scheduler reads new pages
 automatically. It keeps the last processed sequence across days and appends,
 and rechecks older evidence when the service mandate changes. Public signals
 remain on watch with unknown contact authority.
+
+### Public research sources
+
+[Open discovery](open-discovery.md) describes the Australian register and
+UK procurement bindings. They supply unverified candidates to the same
+Finder. See [capacity evidence](finder-capacity.md) for the difference
+between scheduler receipts and first-relevant buyers.

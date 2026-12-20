@@ -190,7 +190,7 @@ function referralInventoryBatch(businessIds:readonly string[]){
   });
 }
 export const referralsSource:DiscoverySource={
-  id:"partner-referrals",kind:"referrals",
+  localBulk:true,id:"partner-referrals",kind:"referrals",
   candidates:()=>operationStore(false,db=>!exists(db,"referral_grants")?[]:
     db.prepare<[],{businessId:string}>("SELECT DISTINCT businessId FROM referral_grants WHERE enabled=1").all().map(r=>r.businessId)),
   configuredCandidates:()=>operationStore(false,db=>!exists(db,"referral_grants")?[]:

@@ -292,6 +292,7 @@ describe.runIf(process.env.ARCHIPELAGO_CAPACITY_BENCH==="1")("isolated Finder ca
         businessId,id:"finder-"+businessId,managerId:"manager-"+businessId,generation:1,status:"active",locallyPaused:false,
         manifest:{business:businessId,role:"customer-finder",agent:"finder-"+businessId,skills:[]}
       }));
+      vi.spyOn(finder,"finderAssignmentsBatch").mockImplementation(ids=>new Map(ids.map(id=>[id,finder.finderAssignment(id)!])));
       let active=0,peak=0,calls=0;
       const seen=new Set<string>();
       const source:DiscoverySource={id:"position-stress",kind:"requests",
@@ -335,5 +336,31 @@ it.runIf(process.env.ARCHIPELAGO_CAPACITY_BENCH==="1")("processes 100k through t
     const dbMiB=operationStore(false,db=>Number(db.pragma("page_count",{simple:true}))*Number(db.pragma("page_size",{simple:true}))/1048576);
     report("public-signals",{importMs:Math.round(imported-start),admitMs:Math.round(admitted-imported),
       measureMs:Math.round(performance.now()-admitted),dbMiB:Math.round(dbMiB),raw:actual.raw,distinct:actual.distinctRelevant});
+  }finally{env.close();}
+},900000);
+
+it.runIf(process.env.ARCHIPELAGO_ASIC_BENCH==="1")("processes 100k public Australian register identities without inventing demand",async()=>{
+  const env=disposable();
+  try{
+    const {copyFileSync}=await import("node:fs");
+    copyFileSync(process.env.ARCHIPELAGO_ASIC_SAMPLE!,join(env.home,"asic-research.db"));
+    const [f]=await setup(1);
+    vi.stubEnv("ARCHIPELAGO_OPEN_DISCOVERY",JSON.stringify({[f.businessId]:{asic:"*"}}));
+    const start=performance.now();
+    let ticks=0;
+    const status=()=>discoveryScheduleStatus(f.businessId,f.managerId).sources.find(s=>s.id==="asic-companies")!;
+    while(ticks<210 && status().completedPages<200){
+      await runDiscoverySchedules(Date.now(),discoverySources(),"bulk");
+      ticks++;
+    }
+    const elapsed=performance.now()-start;
+    const m=managerAcquisition(f.businessId,f.managerId);
+    const counts=buyerCounts(f.businessId);
+    report("asic-real",{ms:Math.round(elapsed),ticks,pages:status().completedPages,firstSeen:counts.firstSeen,raw:m.raw,
+      relevant:m.distinctRelevant,qualified:m.qualified,contactable:m.contactable,shortfall:m.shortfall});
+    expect(counts.firstSeen).toBe(100000);
+    expect(m).toMatchObject({raw:100000,distinctRelevant:0,qualified:0,contactable:0,shortfall:100000});
+    await runDiscoverySchedules(Date.now(),discoverySources(),"bulk");
+    expect(status().completedPages).toBe(200);
   }finally{env.close();}
 },900000);

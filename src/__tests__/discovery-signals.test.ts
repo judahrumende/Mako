@@ -109,7 +109,8 @@ it("pages verified multi-site signals automatically across pause without contact
       expect(importSignalSnapshot({...base,records:part}).duplicates).toBe(part.length);
     }
     const {managerAcquisition}=await import("../commerce/acquisition-measures.js");
-    await runDiscoverySchedules(now);
+    // Stop at a single page to exercise a pause before the bulk scheduler resumes.
+    await runDiscoverySchedules(now,[{...signalsSource,localBulk:false}]);
     expect(managerAcquisition(a.businessId,a.managerId)).toMatchObject({distinctRelevant:500,qualified:0,contactable:0});
     pauseCustomerFinder(a.businessId,true);
     await runDiscoverySchedules(now+2000);
