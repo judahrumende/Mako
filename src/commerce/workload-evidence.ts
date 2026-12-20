@@ -4,7 +4,7 @@ import {agentDirectory,stateFile} from "../local-config.js";
 import {operationStore} from "./commercial-store.js";
 import {fleetPaused} from "../state/fleet-state.js";
 import {teamRoster} from "./team-dispatch.js";
-import {assessWorkload,type WorkUnit,type WorkCapacity,type Observation} from "./workload-assessment.js";
+import {assessWorkload,noWorkDeadline,type WorkUnit,type WorkCapacity,type Observation} from "./workload-assessment.js";
 
 export type WorkloadTeam={businessId:string;managerId:string;agentIds:string[];roles?:Record<string,string>;approvedCapacity?:WorkCapacity[]};
 type Team=WorkloadTeam;
@@ -73,7 +73,15 @@ function queueAssessment(db:Database.Database,team:Team,scope:WorkloadScope,now:
       observations.push({kind:row.action,durationMs:job.workMs,finishedAt:job.finished});
   }
   const day=Math.floor(now/86400000)*86400000;
-  const end=Math.max(day,...rows.map(r=>r.dueAt));
+  const end=Math.max(day+86400000,...rows.filter(r=>r.dueAt!==noWorkDeadline).map(r=>r.dueAt));
+  const scoped=rows.filter(r=>(JSON.parse(r.eligible) as string[]).some(id=>roleMembers.includes(id)) &&
+    !r.ownerId && !["order","thread"].includes(r.kind));
+  const undated=new Set(scoped.filter(r=>r.dueAt===noWorkDeadline).map(r=>r.key));
+  const transitions=db.prepare<[],{workKey:string;at:number;event:string}>(
+    "SELECT workKey,at,event FROM business_work_events WHERE event IN ('arrived','completed') ORDER BY sequence").all()
+    .filter(e=>undated.has(e.workKey));
+  const arrivals=new Map(transitions.filter(e=>e.event==="arrived").map(e=>[e.workKey,e.at]));
+  const events=transitions.map(e=>({at:e.at,kind:e.event==="arrived"?"arrival" as const:"completion" as const}));
   const capacity=roleMembers.map(id=>{
     const store=stores.get(id)!;
     const physical=storeFor(team,id);
@@ -99,10 +107,10 @@ function queueAssessment(db:Database.Database,team:Team,scope:WorkloadScope,now:
     seen.add(physical);return true;
   });
   const units=rows.filter(r=>r.state==="ready" && (JSON.parse(r.eligible) as string[]).includes(scope.requesterId))
-    .map(r=>({id:r.key,kind:r.action,dueAt:r.dueAt,estimateMs:null,arrivedAt:day,
+    .map(r=>({id:r.key,kind:r.action,dueAt:r.dueAt===noWorkDeadline?null:r.dueAt,estimateMs:null,arrivedAt:day,
       independent:!r.ownerId && !["order","thread"].includes(r.kind),
       blocker:r.ownerId || ["order","thread"].includes(r.kind)?"serial review" as const:null}));
-  return {...assessWorkload({...scope,now,units,capacity:unique,observations}),evidenceChange:"Current scoped dispatch queue."};
+  return {...assessWorkload({...scope,now,units,capacity:unique,observations,events}),evidenceChange:"Current scoped dispatch queue."};
 }
 export function createWorkloadEvidence(resolveTeams:()=>Team[]=teamRoster, storeFor:(team:Team,id:string)=>string=(_,id)=>id){
   function teamFor(scope:WorkloadScope,actorId:string){

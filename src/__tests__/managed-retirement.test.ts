@@ -206,3 +206,39 @@ it("keeps an ambiguous effect and its owner until reconciliation",async()=>{
     expect(managedAgent(peer)?.state).toBe("active");
   }finally{close();}
 },30000);
+
+it("measures three days of actual undated queue growth without a recorded plan",async()=>{
+  const now=Date.now();
+  const {business,peer,close}=await fleet(now);
+  const day=86400000;
+  const clock=vi.spyOn(Date,"now");
+  try{
+    for(let d=3;d>=1;d--){
+      const at=now-d*day+1000;
+      clock.mockReturnValue(at);
+      for(let i=0;i<2;i++)offerBusinessWork("retail",{businessId:business,
+        subject:{kind:"stock-review",id:`${d}-${i}`},action:"stock-review",revision:"r1",
+        eligible:[peer],prompt:"Review stock",dueAt:null});
+      const claim=dispatchBusinessWork(business,peer,at)!;
+      startBusinessWork(peer,claim.jobId,at);
+      const job=withCommercialJobs(peer,j=>j.claim(at,at+10000,false,claim.jobId))!;
+      clock.mockReturnValue(at+100);
+      withCommercialJobs(peer,j=>j.complete(job,"Verified"));
+      const {completeBusinessWork}=await import("../commerce/work-claims.js");
+      completeBusinessWork(claim,"Verified",at+100);
+      const next=dispatchBusinessWork(business,peer,at+101)!;
+      startBusinessWork(peer,next.jobId,at+101);
+      const second=withCommercialJobs(peer,j=>j.claim(at+101,at+10000,false,next.jobId))!;
+      withCommercialJobs(peer,j=>j.complete(second,"Verified"));
+      completeBusinessWork(next,"Verified",at+102);
+      clock.mockReturnValue(at+103);
+      offerBusinessWork("retail",{businessId:business,subject:{kind:"stock-review",id:`extra-${d}`},
+        action:"stock-review",revision:"r1",eligible:[peer],prompt:"Review stock",dueAt:null});
+    }
+    clock.mockReturnValue(now);
+    const result=cloneWorkload.read(peer,{businessId:business,requesterId:peer,role:"inventory-manager"},now);
+    expect(result.growth.map(w=>[w.arrivals,w.completions])).toEqual([[3,2],[3,2],[3,2]]);
+    expect(result.sustained).toBe(true);
+    expect(result.recommendation).toBe("review-growth");
+  }finally{vi.restoreAllMocks();close();}
+},30000);

@@ -1,3 +1,4 @@
+import {noWorkDeadline} from "./workload-assessment.js";
 import {managedCapacityAllowsAdmission} from "./managed-retirement.js";
 import {readBusinessStaffingNeed} from "./team-staffing-assessment.js";
 import {businessStackAssignment} from "../skills/business-stack.js";
@@ -21,7 +22,7 @@ type Row = {
 };
 export type WorkOffer = {
   businessId:string; subject:Subject; action:string; revision:string; eligible:string[];
-  prompt:string; dueAt:number; aliases?:string[]; ownerId?:string;
+  prompt:string; dueAt:number|null; aliases?:string[]; ownerId?:string;
 };
 export type WorkClaim = BusinessWork & { jobId:string };
 const leaseMs=15*60_000;
@@ -134,7 +135,8 @@ export function offerBusinessWork(managerId:string,offer:WorkOffer) {
   const businessId=businessWorkScope(offer.businessId).id;
   [businessId,subject.kind,subject.id,action,revision,...offer.eligible].forEach(valid);
   if (!prompt.trim() || prompt.length>4000) throw Error("Invalid work prompt.");
-  time(dueAt);
+  if(dueAt!==null)time(dueAt);
+  const deadline=dueAt??noWorkDeadline;
   manager(businessId,managerId);
   if (!offer.eligible.length || new Set(offer.eligible).size!==offer.eligible.length) throw Error("Eligible Agents required.");
   if (["thread","order"].includes(subject.kind) && !offer.ownerId) throw Error("Recorded subject owner required.");
@@ -165,12 +167,13 @@ export function offerBusinessWork(managerId:string,offer:WorkOffer) {
       if (prior.state==="completed") throw Error("Completed action cannot be repeated.");
       db.prepare(`UPDATE business_work SET revision=?,eligible=?,prompt=?,dueAt=?,generation=generation+1,
         state='blocked',progress='Source changed; reconcile prior work.',expiresAt=NULL WHERE key=?`)
-        .run(revision,JSON.stringify(offer.eligible),prompt,dueAt,key);
+        .run(revision,JSON.stringify(offer.eligible),prompt,deadline,key);
       const changed=row(db,key);event(db,changed,dueAt,"sourceChanged",revision);return decode(changed);
     }
     db.prepare(`INSERT INTO business_work(key,businessId,kind,subjectId,action,revision,eligible,prompt,dueAt,
       state,effectId,progress) VALUES(?,?,?,?,?,?,?,?,?,'ready',?,'Awaiting claim')`)
-      .run(key,businessId,subject.kind,subjectId,action,revision,JSON.stringify(offer.eligible),prompt,dueAt,effectId);
+      .run(key,businessId,subject.kind,subjectId,action,revision,JSON.stringify(offer.eligible),prompt,deadline,effectId);
+    event(db,row(db,key),Date.now(),"arrived","Work offered");
     return decode(row(db,key));
   });
 }
@@ -224,6 +227,7 @@ export function recoverExpiredBusinessWork(businessId:string,now:number):Busines
       if (job?.state==="succeeded" && job.output?.trim() && !jobResolvedByOwner(job) && (!effect || effect.state==="confirmed")) {
         db.prepare(`UPDATE business_work SET generation=generation+1,state='completed',expiresAt=NULL,
           progress='Recovered verified Job result',output=? WHERE key=?`).run(job.output,r.key);
+        event(db,row(db,r.key),now,"completed","Recovered verified Job result");
       } else if (r.state==="assigned" && (!job || job.state==="queued" && job.attempts===0) && !effect) {
         db.prepare(`UPDATE business_work SET generation=generation+1,state='ready',claimant=NULL,jobId=NULL,
           expiresAt=NULL,progress='Recovered before execution' WHERE key=?`).run(r.key);
@@ -400,6 +404,7 @@ export function reconcileBusinessWork(managerId:string,claim:BusinessWork,decisi
         progress='External outcome requires reconciliation' WHERE key=?`).run(r.key);
     }
     const changed=row(db,r.key);event(db,changed,now,"reconciled",decision.kind+": "+decision.evidence);
+    if(decision.kind==="completed")event(db,changed,now,"completed","Reconciled result");
     return decode(changed);
   });
 }

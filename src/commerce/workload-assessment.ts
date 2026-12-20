@@ -10,6 +10,7 @@ export type Observation = {kind:string;durationMs:number;finishedAt:number};
 export type WorkloadInput = {businessId:string;requesterId:string;role:string;now:number;units:WorkUnit[];
   capacity:WorkCapacity[];observations:Observation[];events?:{at:number;kind:"arrival"|"completion"}[]};
 export const workloadEvidenceAgeMs=14*86400000;
+export const noWorkDeadline=Number.MAX_SAFE_INTEGER;
 const growthWindowMs=86400000;
 function hash(value:unknown){
   return createHash("sha256").update(JSON.stringify(value,(_,v)=>v && typeof v==="object" && !Array.isArray(v)
