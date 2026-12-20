@@ -1,3 +1,5 @@
+import {readSales} from "../sales-store.js";
+import {operationStore} from "./commercial-mandate.js";
 import {createHash} from "node:crypto";
 import {existsSync,readFileSync,statSync} from "node:fs";
 import {join} from "node:path";
@@ -10,17 +12,41 @@ import {currentNotices,publicPage,routeProfiles,type Profile} from "./shared-dis
 // An explicit per-Business entry (including null) overrides the fleet default.
 export function globalBindings(){
   const path=join(fleetDirectory(),"global-discovery.json");
-  if(!existsSync(path))return;
+  if(!existsSync(path))return "automatic";
   try{
     if(statSync(path).size>4*1024*1024)return;
     const settings:unknown=JSON.parse(readFileSync(path,"utf8"));
     if(settings && typeof settings==="object" && !Array.isArray(settings))return settings as Record<string,unknown>;
   }catch{}
 }
+function assignedProfiles(ids:readonly string[],approved:string[]){
+  const out=new Map<string,Profile>();
+  if(!approved.length)return out;
+  const trials=operationStore(false,db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='ventures'").get())return [];
+    return db.prepare<[string],{id:string;key:string}>(
+      "SELECT id,key FROM ventures WHERE state!='retired' AND (key LIKE 'demand:%' OR key LIKE 'method-%') AND id IN (SELECT value FROM json_each(?))"
+    ).all(JSON.stringify(ids));
+  });
+  for(const row of trials){
+    if(row.key.startsWith("method-"))out.set(row.id,{offers:approved,countries:["*"]});
+  }
+  if(!trials.some(row=>row.key.startsWith("demand:")))return out;
+  readSales(db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='demand_experiments'").get())return;
+    const offers=db.prepare<[string],{id:string;serviceId:string}>(`
+      SELECT json_extract(v.value,'$.id') id,d.serviceId FROM json_each(?) v
+      JOIN demand_experiments d ON 'demand:'||d.id=json_extract(v.value,'$.key')
+      WHERE d.closedAt IS NULL AND d.serviceId IS NOT NULL`).all(JSON.stringify(trials));
+    for(const row of offers)if(approved.includes(row.serviceId))out.set(row.id,{offers:[row.serviceId],countries:["*"]});
+  });
+  return out;
+}
 export function resolveProfiles(ids:readonly string[]){
   const out=new Map<string,Profile>(),bindings=globalBindings();
   if(!bindings || !ids.length)return out;
   const approved=approvedServiceIds();
+  if(bindings==="automatic")return assignedProfiles(ids,approved);
   for(const id of ids){
     const raw=Object.hasOwn(bindings,id)?bindings[id]:bindings["*"];
     if(!raw || typeof raw!=="object")continue;

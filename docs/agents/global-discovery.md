@@ -10,8 +10,12 @@ before the next refresh. Neither titles nor buyer names prove eligibility.
 
 ## Configure the fleet
 
-Create a private `global-discovery.json` in the same fleet home as the
-dashboard. This example enables one approved service worldwide, overrides
+By default each active funded team researches the fleet's approved service
+catalogue worldwide. Method and plan numbers do not establish a narrower
+service assignment. Use an explicit mapping to specialise a team's research.
+Open demand experiments resolve only their assigned approved service.
+A mapping alone never activates a Finder. To override automatic routing, create a private
+`global-discovery.json` in the same fleet home as the dashboard. This example enables one approved service worldwide, overrides
 the service and countries for one Business and excludes another.
 
 ```json
@@ -25,9 +29,10 @@ the service and countries for one Business and excludes another.
 Replace the examples with actual IDs. Use the wildcard only when the
 listed offers apply to all remaining Businesses. Country filters use
 two-letter codes for the buyer or project, depending on the feed. ZZ is
-unknown. Without a file, matching binding, approved service and active
-Finder the adapter supplies no new work. Global bindings allow the four
-public feeds together. No credentials, personal accounts or mailbox
+unknown. With a file present, only matching entries apply. Missing entries,
+invalid settings and explicit null exclusions disable shared public routing.
+An approved service and an active Finder are required. The same mapping
+controls procurement and the [other public channels](discovery-channels.md). No credentials, personal accounts or mailbox
 permissions are needed. Keep existing Sellbird and UK source bindings
 separate. Revoking access prevents new admissions. Historical evidence
 remains visible for audit.

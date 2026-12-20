@@ -15,7 +15,7 @@ export function renderBusinessPlan(settings:PlanSettings,version:AuditVersion="s
   const t=library.find(t=>t.id===settings.template);
   if(!t)throw Error("Unknown template.");
   const brand=label(settings.brand), audience=label(settings.audience||t.buyer);
-  const market=label(settings.market||"Australia"), voice=label(settings.voice||"clear and concise");
+  const market=label(settings.market||"Worldwide"), voice=label(settings.voice||"clear and concise");
   const service=services.find(s=>s.id===t.id);
   const product=products.get(t.id);
   const audit=t.id==="supplier-audit"?auditOfferVersions[version]:undefined;
@@ -31,7 +31,7 @@ export function renderBusinessPlan(settings:PlanSettings,version:AuditVersion="s
       "Use Settings → Approved services to confirm this download and its price. Check seller details, the approved inbox and the buyer delivery address.",
       "Run business_plan sample for "+t.id+" and inspect the file against the offer before inviting orders.",
       "Readiness · check business_plan readiness before publishing. Confirm the public page from another device and test its enquiry link.",
-      "Use the approved catalogue at /services/"+t.id+". For a named copy, route an actual enquiry using the brand in brackets followed by a request for "+service.keywords[0]+".",
+      "Use /services/"+t.id+" in English or prefix the path with /es, /fr or /pt for Spanish, French or Portuguese. Keep AUD pricing and confirm the delivery language. For a named copy, route an actual enquiry using the brand in brackets followed by a request for "+service.keywords[0]+".",
       "Acquisition · use one permitted channel where the target buyer has requested help. Record the dated request, source and permission. Stop on opt-out. No buyer list sharing.",
       "Draft listing · "+service.name+" · "+price+". "+service.scope+" Request a quote before sending any material.",
       "Collect only authorised input. "+service.inputGuide,

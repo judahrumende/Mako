@@ -1,3 +1,5 @@
+import {channelResearchSummary} from "./channel-evidence.js";
+import {channelDisposition} from "./channel-discovery.js";
 import {globalDisposition} from "./global-source.js";
 import { referralDisposition } from "./discovery-source-referrals.js";
 import { publicSignalState, signalDisposition } from "./discovery-source-signals.js";
@@ -257,9 +259,9 @@ export function handoffProspect(businessId:string,finderId:string,p:ProspectHand
 
 // This is the Manager's scoped read. The Finder has no cross-Business read,
 // sending, quoting, purchasing or publication interface.
-function describeEvidence(businessId:string,evidence:string,globalState:ReturnType<typeof globalDisposition>):ProspectHandoff {
+function describeEvidence(businessId:string,evidence:string,globalState:ReturnType<typeof globalDisposition>,channelState:ReturnType<typeof channelDisposition>):ProspectHandoff {
   const p=JSON.parse(evidence) as ProspectHandoff;
-  return {...p,...globalState(p),...signalDisposition(businessId,p.source,Date.now(),p.observedAt),...inboundDisposition(businessId,p.source),...requestDisposition(businessId,p.source),...directoryDisposition(businessId,p.source),...tenderDisposition(businessId,p.source,Date.now(),p.observedAt),...marketplaceDisposition(businessId,p.source),...referralDisposition(businessId,p.source)};
+  return {...p,...globalState(p),...channelState(p),...signalDisposition(businessId,p.source,Date.now(),p.observedAt),...inboundDisposition(businessId,p.source),...requestDisposition(businessId,p.source),...directoryDisposition(businessId,p.source),...tenderDisposition(businessId,p.source,Date.now(),p.observedAt),...marketplaceDisposition(businessId,p.source),...referralDisposition(businessId,p.source)};
 }
 export type ManagerQualification = {
   buyerId:string; firstSeenAt:number; evidence:ProspectHandoff;
@@ -299,6 +301,7 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
       WHERE n.businessId=o.businessId AND n.source=o.source AND n.seq>o.seq)`
     : "SELECT NULL source,NULL status WHERE 0";
   const globalState=globalDisposition(businessId,now);
+  const channelState=channelDisposition(businessId,now);
   const ids=approvedServiceIds();
   const approved=new Set(ids);
   // Read the latest signal through the same connection and snapshot as the
@@ -323,11 +326,11 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
   db.function("finderPublicState",state);
   db.function("finderQualificationScore",(raw:string,status:string|null,signal:string|null)=>{
     const evidence=JSON.parse(raw) as ProspectHandoff;
-    return qualifyProspect({...evidence,...globalState(evidence),...signalState(signal,evidence.observedAt),...inboundDisposition(businessId,evidence.source,now),...directoryDisposition(businessId,evidence.source,now),...marketplaceDisposition(businessId,evidence.source,now),...tenderDisposition(businessId,evidence.source,now,evidence.observedAt),...referralDisposition(businessId,evidence.source,now),...(status?{disposition:status}:{})},now,offerId).score;
+    return qualifyProspect({...evidence,...globalState(evidence),...channelState(evidence),...signalState(signal,evidence.observedAt),...inboundDisposition(businessId,evidence.source,now),...directoryDisposition(businessId,evidence.source,now),...marketplaceDisposition(businessId,evidence.source,now),...tenderDisposition(businessId,evidence.source,now,evidence.observedAt),...referralDisposition(businessId,evidence.source,now),...(status?{disposition:status}:{})},now,offerId).score;
   });
   db.function("finderResearchScore",(raw:string,status:string|null,suppressed:number,signal:string|null)=>{
     const p=JSON.parse(raw) as ProspectHandoff;
-    const evidence={...p,...globalState(p),...signalState(signal,p.observedAt),
+    const evidence={...p,...globalState(p),...channelState(p),...signalState(signal,p.observedAt),
       ...(status?{disposition:status}:{}),...(suppressed?{contact:"denied" as const}:{})};
     return leadResearchRank(evidence,now).score;
   });
@@ -356,7 +359,7 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
     .all({business:businessId,limit,offset,buyer:buyerId??null,...(exists("referral_observations")?{now}:{})}) as {buyer:string;evidence:string;firstAt:number|null;suppressed:number;status:string|null;signal:string|null}[];
   return rows.map(row=>{
     const raw=JSON.parse(row.evidence) as ProspectHandoff;
-    const evidence={...raw,...globalState(raw),...signalState(row.signal,raw.observedAt),...inboundDisposition(businessId,raw.source,now),...directoryDisposition(businessId,raw.source,now),...tenderDisposition(businessId,raw.source,now,raw.observedAt),...marketplaceDisposition(businessId,raw.source,now),...referralDisposition(businessId,raw.source,now),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
+    const evidence={...raw,...globalState(raw),...channelState(raw),...signalState(row.signal,raw.observedAt),...inboundDisposition(businessId,raw.source,now),...directoryDisposition(businessId,raw.source,now),...tenderDisposition(businessId,raw.source,now,raw.observedAt),...marketplaceDisposition(businessId,raw.source,now),...referralDisposition(businessId,raw.source,now),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
     return {buyerId:row.buyer,firstSeenAt:row.firstAt??raw.observedAt,evidence,
       buyerDisposition:raw.disposition??"repeat",qualification:qualifyProspect(evidence,now,offerId)};
   });
@@ -391,9 +394,10 @@ export function managerProspectHistory(businessId:string,managerId:string,offset
     if(!operatingTeams(db).some(t=>t.businessId===businessId && t.managerId===managerId))
       throw Error("Manager scope denied.");
     const globalState=globalDisposition(businessId,Date.now());
+    const channelState=channelDisposition(businessId,Date.now());
     return db.prepare<[string,number],{evidence:string}>(
       "SELECT evidence FROM finder_handoff_events WHERE businessId=? ORDER BY rowid DESC LIMIT 100 OFFSET ?")
-      .all(businessId,offset).map(r=>describeEvidence(businessId,r.evidence,globalState));
+      .all(businessId,offset).map(r=>describeEvidence(businessId,r.evidence,globalState,channelState));
   });
 }
 
@@ -402,17 +406,21 @@ export function managerProspectHistory(businessId:string,managerId:string,offset
 export function managerFinderContext(managerId:string):string {
   try {
     return operationStore(false,db=>{
-      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='finder_handoffs'").get()) return "";
       const team=operatingTeams(db).find(t=>t.managerId===managerId);
       if (!team) return "";
       const now=Date.now();
       const rows=qualificationsInStore(db,team.businessId,now,undefined,0,100,undefined,true);
-      if(!rows.length)return "";
+      let research:ReturnType<typeof channelResearchSummary>=[];
+      try{research=channelResearchSummary(team.businessId,managerId,now);}catch{}
+      if(!rows.length && !research.length)return "";
       const brief=leadResearchBrief(rows,now);
       let paid:ReturnType<typeof leadPaidFeedback>|{available:false}={available:false};
       try{paid=leadPaidFeedback(db,team.businessId,now);}catch{/* Missing ledger evidence stays unavailable. */}
       // Compact, complete JSON. Bound source text before serializing.
-      const context={profile:{...brief.profile,offers:brief.profile.offers.slice(0,3),paid},
+      const aggregateResearch=research.map(r=>({channel:r.channel,count:r.research,
+        example:r.examples[0] && {repeatedOnPages:r.examples[0].repeatedOnPages,title:r.examples[0].title.slice(0,100),url:r.examples[0].url.slice(0,100),
+          evidence:r.examples[0].evidence.slice(0,120)}}));
+      const context={aggregateResearch,profile:{...brief.profile,offers:brief.profile.offers.slice(0,3),paid},
         shortlist:[...brief.shortlist,...brief.watch.map(row=>({row,research:{score:0,fit:0,signal:0,reach:0}}))].slice(0,4).map(({row,research})=>({
           buyerId:row.buyerId,identity:row.evidence.identity.slice(0,80),offerId:row.evidence.offerId,source:row.evidence.source.slice(0,120),
           need:row.evidence.need.slice(0,100),fit:row.evidence.fit.slice(0,80),
@@ -424,7 +432,12 @@ export function managerFinderContext(managerId:string):string {
         context.shortlist.pop();json=JSON.stringify(context);
       }
       if(json.length>1700){
-        return JSON.stringify({profile:{basis:brief.profile.basis,sample:brief.profile.sample,
+        json=JSON.stringify({aggregateResearch,profile:{basis:brief.profile.basis,sample:brief.profile.sample,
+          qualified:brief.profile.qualified},shortlist:context.shortlist});
+      }
+      while(json.length>1700 && aggregateResearch.length){
+        aggregateResearch.pop();
+        json=JSON.stringify({aggregateResearch,profile:{basis:brief.profile.basis,sample:brief.profile.sample,
           qualified:brief.profile.qualified},shortlist:context.shortlist});
       }
       return json;

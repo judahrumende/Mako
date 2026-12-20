@@ -9,7 +9,7 @@ import {allServices} from "./service-catalog.js";
 
 const day=86400000;
 const hash=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
-const version=hash(["international-v1",allServices.map(s=>[s.id,s.keywords])]);
+const version=hash(["international-v2",allServices.map(s=>[s.id,s.keywords])]);
 const hosts={
   world:["projects.worldbank.org"],europe:["ted.europa.eu"],americas:["community.secop.gov.co"],
   canada:["www.merx.com","portal.us.bn.cloud.ariba.com","discovery.ariba.com"]

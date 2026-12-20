@@ -171,7 +171,9 @@ it("refreshes public evidence once, then routes only to active authorised countr
     for(const k of ["canada","americas","europe"] as const)vi.spyOn(globalFetchers,k).mockResolvedValue([]);
     const signal=new AbortController().signal;
     await refreshGlobalDiscovery(signal);
-    expect(fetchWorld).not.toHaveBeenCalled();
+    expect(fetchWorld).toHaveBeenCalledTimes(1);
+    expect(globalSource.inventory(a.businessId,Date.now())).toBeDefined();
+    expect(globalSource.inventory(b.businessId,Date.now())).toBeDefined();
     const file=join(home,"global-discovery.json");
     writeFileSync(file,JSON.stringify({"*":{offers:["csv-cleanup","feedback-analysis"],countries:["CO"]},
       [b.businessId]:{offers:["csv-cleanup"],countries:["CA"]}}));
@@ -229,3 +231,151 @@ it.runIf(process.env.MAKO_GLOBAL_SAMPLE)("runs captured official feeds through t
     for(const r of results)expect(r).toMatchObject({distinctRelevant:0,qualified:0,contactable:0,shortfall:100000});
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 },30000);
+
+it("routes scoped channel evidence and keeps anonymous research out of Finder leads",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"finder-channels-"));
+  writeFileSync(join(home,"global-discovery.json"),JSON.stringify({"*":null}));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a,b]}=await fixture();
+    const {selectServices,catalogueRevision}=await import("../commerce/service-mandate.js");
+    const {importChannelEvidence,publishChannelFeed,withdrawChannelEvidence,channelResearchSummary}=await import("../commerce/channel-evidence.js");
+    const {channelSource}=await import("../commerce/channel-discovery.js");
+    const {managerAcquisition}=await import("../commerce/acquisition-measures.js");
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    const record={channel:"website",id:"web-1",buyerId:"domain:buyer.example.org",buyer:"Buyer",
+      country:"CA",locale:"en-CA",title:"CSV cleanup needed",url:"https://buyer.example.org/report",
+      published:now-1000,expires:now+86400000,evidence:"Buyer reports CSV cleanup problems.",strength:"signal"};
+    const input={businessId:a.businessId,channel:"website",permission:"Owner approved research",confirmed:true,records:[record]};
+    expect(importChannelEvidence(input)).toMatchObject({changed:1});
+    expect(importChannelEvidence(input)).toMatchObject({changed:0});
+    expect(()=>importChannelEvidence({...input,channel:"search",records:[{...record,channel:"search"}]})).toThrow();
+    const anonymous={...record,channel:"search",id:"query-1",buyer:"",buyerId:"",strength:"aggregate"};
+    importChannelEvidence({...input,channel:"search",records:[anonymous]});
+    expect(channelResearchSummary(a.businessId,a.managerId)).toMatchObject([{channel:"search",research:1,
+      examples:[{title:"CSV cleanup needed",evidence:"Buyer reports CSV cleanup problems."}]}]);
+    expect(()=>channelResearchSummary(a.businessId,b.managerId)).toThrow();
+    publishChannelFeed("github",[{...record,channel:"github",strength:"signal",id:"public-1"}]);
+    await runDiscoverySchedules(Date.now(),[channelSource],"bulk");
+    expect(managerAcquisition(a.businessId,a.managerId)).toMatchObject({raw:1,distinctRelevant:0,qualified:0,contactable:0});
+    expect(managerAcquisition(b.businessId,b.managerId).raw).toBe(0);
+    const first=channelSource.inventory(a.businessId,Date.now())!;
+    importChannelEvidence({...input,businessId:b.businessId});
+    expect(channelSource.inventory(a.businessId,Date.now())?.key).toBe(first.key);
+    importChannelEvidence({...input,records:[{...record,id:"web-2",buyerId:"second"}]});
+    const next=channelSource.inventory(a.businessId,Date.now())!;
+    expect(channelSource.retainCursor!(first.key,next.key)).toBe(true);
+    withdrawChannelEvidence({confirmed:true,businessId:a.businessId,channel:"website",ids:["web-1"]});
+    expect(managerProspects(a.businessId,a.managerId)[0].disposition).toBe("withdrawn");
+  }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},20000);
+
+it("schedules international buyer signals for both funded teams without a mapping file",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"finder-automatic-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture();
+    const {selectServices,catalogueRevision}=await import("../commerce/service-mandate.js");
+    const {channelFetchers,refreshChannelFeeds}=await import("../commerce/channel-refresh.js");
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    for(const name of ["community","github","freelance"] as const)vi.spyOn(channelFetchers,name).mockResolvedValue([]);
+    const jobs=vi.spyOn(channelFetchers,"jobs").mockResolvedValue([{channel:"jobs",id:"job-br",buyerId:"org-br",
+      buyer:"Buyer",country:"BR",locale:"pt",title:"Limpeza de arquivos CSV",url:"https://buyer.example.org/job",
+      published:now-1000,expires:now+86400000,evidence:"Limpeza de arquivos CSV",strength:"signal"}]);
+    await refreshChannelFeeds(new AbortController().signal);
+    await runDiscoverySchedules(Date.now(),undefined,"bulk");
+    expect(jobs).toHaveBeenCalledTimes(1);
+    expect(finders).toHaveLength(2);
+    for(const f of finders)expect(managerProspectHistory(f.businessId,f.managerId)[0]).toMatchObject({
+      offerId:"csv-cleanup",fitEvidence:"unverified",contact:"unknown"});
+  }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},20000);
+
+it("routes public channels only to enabled profiles and honours country and expiry",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"finder-public-channels-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a,b]}=await fixture();
+    const {selectServices,catalogueRevision}=await import("../commerce/service-mandate.js");
+    const {publishChannelFeed}=await import("../commerce/channel-evidence.js");
+    const {channelSource}=await import("../commerce/channel-discovery.js");
+    const {managerAcquisition}=await import("../commerce/acquisition-measures.js");
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    writeFileSync(join(home,"global-discovery.json"),JSON.stringify({
+      [a.businessId]:{offers:["csv-cleanup"],countries:["CA"]},[b.businessId]:null}));
+    publishChannelFeed("jobs",[{channel:"jobs",id:"job-1",buyerId:"org-1",buyer:"Buyer",country:"CA",
+      locale:"en",title:"CSV cleanup",url:"https://buyer.example.org/job",published:now-1000,
+      expires:now+86400000,evidence:"Hiring for CSV cleanup",strength:"signal"}]);
+    await runDiscoverySchedules(Date.now(),[channelSource],"bulk");
+    expect(managerAcquisition(a.businessId,a.managerId).raw).toBe(1);
+    expect(managerAcquisition(b.businessId,b.managerId).raw).toBe(0);
+    writeFileSync(join(home,"global-discovery.json"),JSON.stringify({
+      [a.businessId]:{offers:["csv-cleanup"],countries:["US"]}}));
+    expect(managerProspects(a.businessId,a.managerId)[0].disposition).toBe("withdrawn");
+  }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},20000);
+
+it("checks configured public sites, withdraws removed permissions and keeps reviews aggregate",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"finder-site-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {finders:[a]}=await fixture();
+    const {selectServices,catalogueRevision}=await import("../commerce/service-mandate.js");
+    const {refreshChannelWebsites}=await import("../commerce/channel-websites.js");
+    const pages=await import("../integrations/public-page.js");
+    const {channelSource}=await import("../commerce/channel-discovery.js");
+    const {channelResearchSummary}=await import("../commerce/channel-evidence.js");
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    const site={businessId:a.businessId,channel:"website",url:"https://buyer.example.org/report",
+      buyer:"Buyer",buyerId:"domain:buyer.example.org",country:"CA",locale:"en-CA",
+      serviceId:"csv-cleanup",permission:"Owner approved public page"};
+    const file=join(home,"channel-websites.json");
+    writeFileSync(file,JSON.stringify([site,{...site,channel:"reviews",url:"https://reviews.example.org/entry"},
+      {...site,channel:"reviews",url:"https://reviews.example.org/second"}]));
+    vi.spyOn(pages,"readPublicPage").mockResolvedValue({excerpt:"Buyer reports a CSV cleanup problem.",accessedUrl:site.url});
+    const signal=new AbortController().signal;
+    await refreshChannelWebsites(signal);
+    await runDiscoverySchedules(Date.now(),[channelSource],"bulk");
+    expect(managerProspects(a.businessId,a.managerId)[0].need).toContain("CSV cleanup problem");
+    expect(channelResearchSummary(a.businessId,a.managerId)).toMatchObject([{channel:"reviews",research:2,examples:[{repeatedOnPages:2},{repeatedOnPages:2}]}]);
+    const pageScope=channelSource.inventory(a.businessId,Date.now())!;
+    const first=managerProspectHistory(a.businessId,a.managerId)[0].observedAt;
+    const clock=vi.spyOn(Date,"now").mockReturnValue(Date.now()+2*86400000);
+    await refreshChannelWebsites(signal);
+    expect(channelSource.inventory(a.businessId,Date.now())?.key).toBe(pageScope.key);
+    expect(managerProspectHistory(a.businessId,a.managerId)[0].observedAt).toBe(first);
+    clock.mockRestore();
+    writeFileSync(file,"[]");
+    expect(channelSource.inventory(a.businessId,Date.now())?.key).not.toBe(pageScope.key);
+    await expect(channelSource.read({businessId:a.businessId,scope:pageScope,cursor:null,requestId:"retry",signal})).rejects.toThrow("scope");
+    expect(managerProspects(a.businessId,a.managerId)[0].disposition).toBe("withdrawn");
+    expect(channelResearchSummary(a.businessId,a.managerId)).toEqual([]);
+  }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},20000);
+
+it("imports Search Console and multilingual commerce evidence without inferring permission",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"finder-commerce-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a,b]}=await fixture();
+    const {selectServices,catalogueRevision}=await import("../commerce/service-mandate.js");
+    const {channelResearchSummary}=await import("../commerce/channel-evidence.js");
+    const {managerAcquisition}=await import("../commerce/acquisition-measures.js");
+    const {execFileSync}=await import("node:child_process");
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    const input=join(home,"search.csv"),enquiry=join(home,"ecommerce.json");
+    writeFileSync(input,'Top queries,Clicks,Impressions,CTR,Position\n"limpieza de CSV",4,90,4.44%,3.1\n');
+    const run=(name:string,...args:string[])=>execFileSync(process.execPath,["--import","tsx","scripts/import-"+name+".mjs",...args],{env:{...process.env,ARCHIPELAGO_HOME:home}});
+    run("search-console",a.businessId,"https://shop.example.org/",input,new Date(now).toISOString().slice(0,10),"--confirm-property");
+    expect(channelResearchSummary(a.businessId,a.managerId)[0].examples[0].evidence).toContain("90 impressions and 4 clicks");
+    expect(channelResearchSummary(b.businessId,b.managerId)).toEqual([]);
+    writeFileSync(enquiry,JSON.stringify({businessId:a.businessId,channel:"ecommerce",permission:"Fixture buyer enquiry",
+      records:[{channel:"ecommerce",id:"shop-1",buyerId:"org:shop",buyer:"Test",country:"BR",locale:"pt-BR",
+        title:"Limpeza de CSV",url:"https://shop.example.org/request",published:now-5000,expires:now+86400000,
+        evidence:"Precisamos de limpeza de CSV.",strength:"request"}]}));
+    run("channel-evidence",enquiry,"--confirm-research");
+    await runDiscoverySchedules(Date.now(),undefined,"bulk");
+    expect(managerAcquisition(a.businessId,a.managerId)).toMatchObject({raw:1,distinctRelevant:0,contactable:0});
+    expect(managerAcquisition(b.businessId,b.managerId).raw).toBe(0);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},20000);

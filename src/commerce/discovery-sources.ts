@@ -1,3 +1,4 @@
+import {channelSource} from "./channel-discovery.js";
 import {globalSource} from "./global-source.js";
 import {asicSource, procurementSource} from "./open-discovery.js";
 import { sellbirdSource } from "./discovery-sellbird.js";
@@ -13,5 +14,5 @@ import { recordedRequestsSource } from "./discovery-recorded-requests.js";
 
 // Evaluated adapters are registered here. Unbound sources have no inventory.
 export function discoverySources(): readonly DiscoverySource[] {
-  return [signalsSource, inboundSource, recordedRequestsSource, requestsSource, directorySource, tendersSource, marketplaceSource, referralsSource, sellbirdSource, asicSource, procurementSource("fts"), procurementSource("contracts"), globalSource];
+  return [signalsSource, inboundSource, recordedRequestsSource, requestsSource, directorySource, tendersSource, marketplaceSource, referralsSource, sellbirdSource, asicSource, procurementSource("fts"), procurementSource("contracts"), globalSource, channelSource];
 }

@@ -365,7 +365,7 @@ export function restartSalesDemandTest(input: Record<string, unknown>) {
   const { hypothesis, approved } = input;
   if (approved !== true) throw new Error("Confirm the changed demand-test hypothesis.");
   const next = salesText(hypothesis, "changed market, offer or channel hypothesis", 500);
-  const market = salesText(input.market ?? "Australia", "market", 80);
+  const market = salesText(input.market ?? "Worldwide", "market", 80);
   const channel = demandChannel(input.channel ?? "introductions");
   const timeLimitMinutes = Number(input.timeLimitMinutes ?? 360);
   if (!Number.isSafeInteger(timeLimitMinutes) || timeLimitMinutes < 15 || timeLimitMinutes > 360) {
