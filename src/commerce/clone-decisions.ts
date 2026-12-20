@@ -9,7 +9,7 @@ import {businessStackCatalogue} from "../skills/business-stack.js";
 import {commercialMandate} from "./commercial-mandate.js";
 import {recordedCloneNotices} from "./clone-notices.js";
 import {operationStore} from "./commercial-store.js";
-import {cloneRequests,cloneTeams,type CloneRequest,type CloneReview} from "./clone-requests.js";
+import {cloneRequests,cloneTeams,discoverCloneRequests,type CloneRequest,type CloneReview} from "./clone-requests.js";
 import {businessWorkMember,withCommercialJobs} from "./team-dispatch.js";
 import {managedBudgetHeadroom,managedOriginAllocated} from "./managed-budget.js";
 
@@ -124,6 +124,7 @@ export function createCloneDecisions(requests:Requests=cloneRequests,authority:A
     }
   }
   function reconcile(now:number){
+    if(requests===cloneRequests && teams===cloneTeams)discoverCloneRequests(now);
     requests.reconcile(now);
     for(const team of teams()){
       for(const request of requests.listForManager(team.managerId,team.businessId)){

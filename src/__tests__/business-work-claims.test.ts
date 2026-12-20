@@ -240,3 +240,38 @@ it("reclaims an expired unstarted claim and fences its old claimant",async()=>{
     completeBusinessWork(next,"verified",901004);
   } finally { close(); }
 });
+
+it("divides forty independent results as peers become available without moving active work",async()=>{
+  const close=await fleet();
+  try{
+    const ids=Array.from({length:40},(_,i)=>"item-"+i);
+    for(const id of ids)offerBusinessWork("mira",unit(id));
+    const first=dispatchBusinessWork(business,"mira",1000)!;
+    expect(startBusinessWork("mira",first.jobId,1001).kind).toBe("started");
+    const peer=dispatchBusinessWork(business,"lee",1001)!;
+    expect(peer.subject.id).not.toBe(first.subject.id);
+    startBusinessWork("lee",peer.jobId,1002);
+    withCommercialJobs("lee",j=>j.complete(j.claim(1002,2000,false,peer.jobId)!,peer.subject.id));
+    completeBusinessWork(peer,peer.subject.id,1003);
+    withCommercialJobs("mira",j=>j.complete(j.claim(1002,2000,false,first.jobId)!,first.subject.id));
+    completeBusinessWork(first,first.subject.id,1004);
+    let now=1005;
+    for(let i=0;i<19;i++){
+      const a=dispatchBusinessWork(business,"mira",now)!;
+      const b=dispatchBusinessWork(business,"lee",now)!;
+      expect(a.subject.id).not.toBe(b.subject.id);
+      startBusinessWork("mira",a.jobId,now);
+      startBusinessWork("lee",b.jobId,now);
+      withCommercialJobs("mira",j=>j.complete(j.claim(now,now+1000,false,a.jobId)!,a.subject.id));
+      withCommercialJobs("lee",j=>j.complete(j.claim(now,now+1000,false,b.jobId)!,b.subject.id));
+      completeBusinessWork(a,a.subject.id,now+1);
+      completeBusinessWork(b,b.subject.id,now+1);
+      now+=2;
+    }
+    const results=businessWorkClaims(business);
+    expect(results.filter(r=>r.state==="completed")).toHaveLength(40);
+    expect(results.map(r=>r.output).sort()).toEqual([...ids].sort());
+    expect(results.filter(r=>r.claimant==="mira")).toHaveLength(20);
+    expect(results.filter(r=>r.claimant==="lee")).toHaveLength(20);
+  }finally{close();}
+},30000);

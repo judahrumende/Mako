@@ -88,9 +88,21 @@ function subjectOwner(db:Database.Database,r:Row) {
   return db.prepare<[string,string,string],{ownerId:string|null}>(`SELECT ownerId FROM business_work_subjects
     WHERE businessId=? AND kind=? AND subjectId=?`).get(r.businessId,r.kind,r.subjectId)?.ownerId;
 }
+function routedEligibility(db:Database.Database,r:Row,id:string) {
+  const candidates=JSON.parse(r.eligible) as string[];
+  if(candidates.includes(id))return true;
+  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='baseline_assignments'").get())return false;
+  const scope=businessWorkScope(r.businessId);
+  const assignments=db.prepare<[string],{agentId:string;managerId:string;linkedAgentId:string|null;role:string}>(
+    "SELECT agentId,managerId,linkedAgentId,role FROM baseline_assignments WHERE businessId=? AND paused=0 AND resolution IS NULL").all(scope.id);
+  const binding=businessStackAssignment(id);
+  return assignments.some(a=>candidates.includes(a.agentId) &&
+    (id===a.managerId && !a.linkedAgentId || id===a.linkedAgentId ||
+     !!binding && (binding.business===scope.id || binding.business===scope.key) && binding.role===a.role));
+}
 function eligible(db:Database.Database,r:Row,id:string) {
   const owner=subjectOwner(db,r);
-  if(!JSON.parse(r.eligible).includes(id) || owner && owner!==id || !businessWorkMember(r.businessId,id))return false;
+  if(!routedEligibility(db,r,id) || owner && owner!==id || !businessWorkMember(r.businessId,id))return false;
   if(r.kind==="staffing-review"){
     const scope=businessWorkScope(r.businessId);
     if(!scope.managerId)return false;
