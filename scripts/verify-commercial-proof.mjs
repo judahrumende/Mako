@@ -20,7 +20,7 @@ try{
     assumptions:[],evidence:{priceUsdCents:null,conversion:null,reachableBuyers:{value:4,source:"register",observedAt:at},deliverySlots:null,settlementDelayMs:null}};
   const cohorts=scopes.map(planningScope=>({...planningScope,planningScope,scenario}));
   let reject=true,posts=0,detailReads=0,last,paged=false,failNext=false,failDetails=0,detailFailures=0,listFailures=0,
-    holdPost=null,holdDetail=null;
+    holdPost=null,holdDetail=null,holdList=null;
   const delayPost=()=>{let release;const promise=new Promise(resolve=>{release=resolve;});holdPost=promise;return ()=>{holdPost=null;release();};};
   await page.route("**/api/commercial-proof/**",async route=>{
     const req=route.request(),url=new URL(req.url());
@@ -42,6 +42,11 @@ try{
       if(holdDetail)await holdDetail;
       if(failDetails>0){failDetails--;await route.fulfill({status:503,json:{error:"Detail failure "+(++detailFailures)}});return;}
       body={availability:"available",cohort:cohorts.find(c=>c.businessId===url.searchParams.get("businessId"))};
+    }else if(holdList && url.pathname.endsWith("/feasibility")){
+      // Capture an older snapshot before allowing the response to complete.
+      body={availability:"available",deadline:at,targetCents:999,total:2,
+        cohorts:cohorts.map(({businessId,trialId,source,planningScope})=>({businessId,trialId,source,planningScope}))};
+      await holdList;
     }else if(failNext && url.pathname.endsWith("/feasibility")){
       failNext=false;
       await route.fulfill({status:503,json:{error:"List failure "+(++listFailures)}});return;
@@ -203,6 +208,57 @@ try{
   await detailRetry.focus();await page.keyboard.press("Enter");
   await alpha.getByText(/Evidence recorded. This cohort has been refreshed/).waitFor();
   assert.match(await alpha.locator("summary").first().textContent(),/Scenario US\$123\.45/);
+  assert.equal(await alpha.locator("summary").first().evaluate(e=>e===document.activeElement),true);
+  // A delayed list response must preserve edits and an in-flight rejected save.
+  let releaseList;
+  holdList=new Promise(resolve=>{releaseList=resolve;});
+  const listRefresh=feasibility.getByRole("button",{name:"Refresh"});
+  await Promise.all([page.waitForRequest(r=>r.url().includes("/feasibility?offset=0")),listRefresh.click()]);
+  const planningRace=alpha.locator("details").filter({has:page.locator("summary",{hasText:"Record planning evidence"})});
+  await planningRace.locator("summary").click();
+  const raceForm=planningRace.locator("form"),raceRef=raceForm.getByLabel("Evidence reference").first();
+  await raceRef.fill("Keep this edited reference");
+  await raceForm.getByRole("checkbox").check();
+  reject=true;
+  const releaseRacePost=delayPost();
+  await Promise.all([page.waitForRequest(r=>r.method()==="POST" && r.url().endsWith("/feasibility")),
+    raceForm.getByRole("button",{name:"Record planning evidence"}).click()]);
+  holdList=null;releaseList();
+  await feasibility.getByText(/The current view was kept/).waitFor();
+  assert.equal(await raceForm.getByRole("checkbox").isDisabled(),true);
+  releaseRacePost();
+  await raceForm.getByText("Rejected fixture").waitFor();
+  assert.equal(await raceRef.inputValue(),"Keep this edited reference");
+  assert.equal(await raceForm.getByRole("checkbox").isChecked(),false);
+  assert.equal(await feasibility.getByText(/Target · US\$100\.00/).count(),1);
+  assert.equal(await feasibility.getByText(/Target · US\$9\.99/).count(),0);
+  // Closing the form permits an intentional refresh.
+  await planningRace.locator("summary").click();
+  await Promise.all([page.waitForResponse(r=>r.url().includes("/feasibility?offset=0")),listRefresh.click()]);
+  await feasibility.getByText("1–2 of 2").waitFor();
+  // A scoped save completed after a list request must survive its stale response.
+  holdList=new Promise(resolve=>{releaseList=resolve;});
+  await Promise.all([page.waitForRequest(r=>r.url().includes("/feasibility?offset=0")),listRefresh.click()]);
+  await alpha.locator("summary").first().click();
+  await alpha.getByText("Record planning evidence",{exact:true}).waitFor();
+  await planningRace.locator("summary").click();
+  await raceForm.getByRole("checkbox").check();
+  cohorts[0]={...cohorts[0],scenario:{...scenario,ceilingCents:67890}};
+  reject=false;
+  await raceForm.getByRole("button",{name:"Record planning evidence"}).click();
+  await alpha.getByText(/Evidence recorded. This cohort has been refreshed/).waitFor();
+  await alpha.locator("summary").first().focus();
+  holdList=null;releaseList();
+  await feasibility.getByText(/The current view was kept/).waitFor();
+  assert.match(await alpha.locator("summary").first().textContent(),/Scenario US\$678\.90/);
+  assert.equal(await alpha.locator("summary").first().evaluate(e=>e===document.activeElement),true);
+  assert.equal(await feasibility.getByText(/Target · US\$100\.00/).count(),1);
+  // Moving focus into the content alone also protects it from a delayed refresh.
+  holdList=new Promise(resolve=>{releaseList=resolve;});
+  await Promise.all([page.waitForRequest(r=>r.url().includes("/feasibility?offset=0")),listRefresh.click()]);
+  await alpha.locator("summary").first().focus();
+  holdList=null;releaseList();
+  await feasibility.getByText(/The current view was kept/).waitFor();
   assert.equal(await alpha.locator("summary").first().evaluate(e=>e===document.activeElement),true);
   // A retry must leave focus alone if the user moves elsewhere while the read is pending.
   const beta=page.locator("summary").filter({hasText:/^beta ·/}).locator("..");
