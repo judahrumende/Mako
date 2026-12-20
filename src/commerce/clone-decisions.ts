@@ -60,7 +60,7 @@ function currentAuthority(request:CloneRequest,db:Database.Database,now:number):
   const sameRole=outstanding.filter(r=>r.businessId===request.businessId&&r.role===request.role).length;
   // An outstanding peer is a promise against this role's capacity. Use its
   // full possible availability when deciding whether another is necessary.
-  const pendingCovers=sameRole>0 && request.evidence.windows.every(w=>
+  const pendingCovers=sameRole>0 && (request.evidence.provenWindows??request.evidence.windows).every(w=>
     w.gapMs<=sameRole*Math.max(0,w.deadline-now));
   if(role?.capabilities.some(c=>!["read_file","preview_service_quote"].includes(c)))
     privateAccess.push("Owner authorization for the role's private account is required.");

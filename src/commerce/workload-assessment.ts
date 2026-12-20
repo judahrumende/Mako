@@ -8,7 +8,8 @@ export type WorkCapacity = {businessId:string;agentId:string;role:string;start:n
   unavailable:Interval[];commitments:Interval[];observedAt:number;source:string;kind:"active"|"approved"};
 export type Observation = {kind:string;durationMs:number;finishedAt:number};
 export type WorkloadInput = {businessId:string;requesterId:string;role:string;now:number;units:WorkUnit[];
-  capacity:WorkCapacity[];observations:Observation[];events?:{at:number;kind:"arrival"|"completion"}[]};
+  capacity:WorkCapacity[];observations:Observation[];events?:{at:number;kind:"arrival"|"completion"}[];
+  uncertainty?:string[]};
 export const workloadEvidenceAgeMs=14*86400000;
 export const noWorkDeadline=Number.MAX_SAFE_INTEGER;
 const growthWindowMs=86400000;
@@ -32,7 +33,7 @@ export function assessWorkload(input:WorkloadInput){
   if(new Set(capacity.map(c=>c.agentId)).size!==capacity.length) throw Error("Duplicate capacity");
   const current=(at:number)=>at<=now && now-at<=workloadEvidenceAgeMs;
   const observations=input.observations.filter(o=>current(o.finishedAt)&&o.durationMs>0);
-  const missing=new Set<string>();
+  const missing=new Set<string>(input.uncertainty??[]);
   const demand=units.filter(u=>u.independent&&!u.blocker);
   const blockers=units.filter(u=>!u.independent||u.blocker).map(u=>({id:u.id,reason:u.blocker??"serial review"}));
   const measured=demand.map(u=>{
@@ -91,4 +92,8 @@ export function assessWorkload(input:WorkloadInput){
       recommendation==="review-growth"?"Arrivals exceeded completions for three consecutive days.":
       "No confirmed independent capacity shortage."};
 }
-export type WorkloadAssessment=ReturnType<typeof assessWorkload>;
+export type WorkloadAssessment=ReturnType<typeof assessWorkload> & {
+  // When private work has unknown duration, size a request using only the
+  // shortage that remains even if that capacity becomes available now.
+  provenWindows?:ReturnType<typeof assessWorkload>["windows"];
+};

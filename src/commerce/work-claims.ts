@@ -1,5 +1,6 @@
 import {noWorkDeadline} from "./workload-assessment.js";
 import {managedCapacityAllowsAdmission,acceptPendingManagedHandovers} from "./managed-retirement.js";
+import {managedAgent} from "./managed-agent.js";
 import {readBusinessStaffingNeed} from "./team-staffing-assessment.js";
 import {businessStackAssignment} from "../skills/business-stack.js";
 import { createHash } from "node:crypto";
@@ -92,6 +93,11 @@ function subjectOwner(db:Database.Database,r:Row) {
 }
 function routedEligibility(db:Database.Database,r:Row,id:string) {
   const candidates=JSON.parse(r.eligible) as string[];
+  if(r.kind==="clone-rehearsal"){
+    const peer=managedAgent(id);
+    return candidates.length===1 && candidates[0]===id && peer?.state==="active" &&
+      peer.businessId===r.businessId && peer.origin.kind==="clone" && peer.origin.id===r.subjectId;
+  }
   if(candidates.includes(id))return true;
   const target=businessStackAssignment(id);
   const scope=businessWorkScope(r.businessId);
@@ -139,6 +145,12 @@ export function offerBusinessWork(managerId:string,offer:WorkOffer) {
   const deadline=dueAt??noWorkDeadline;
   manager(businessId,managerId);
   if (!offer.eligible.length || new Set(offer.eligible).size!==offer.eligible.length) throw Error("Eligible Agents required.");
+  if(subject.kind==="clone-rehearsal"){
+    const peer=managedAgent(offer.eligible[0]);
+    if(offer.ownerId!==undefined || offer.eligible.length!==1 || !peer || peer.state!=="active" || peer.businessId!==businessId ||
+      peer.managerId!==managerId || peer.origin.kind!=="clone" || peer.origin.id!==subject.id)
+      throw Error("The confirmed clone must own its private rehearsal.");
+  }
   if (["thread","order"].includes(subject.kind) && !offer.ownerId) throw Error("Recorded subject owner required.");
   if (offer.ownerId && !businessWorkMember(businessId,offer.ownerId)) throw Error("Invalid subject owner.");
   return write(db=>{
@@ -412,6 +424,7 @@ export function reconcileBusinessWork(managerId:string,claim:BusinessWork,decisi
 
 export function handoverBusinessSubject(businessId:string,managerId:string,subject:Subject,
   from:string,to:string,evidence:string,now:number) {
+  if(subject.kind==="clone-rehearsal")throw Error("Private rehearsal cannot be transferred.");
   businessId=businessWorkScope(businessId).id;
   time(now); valid(evidence); manager(businessId,managerId);
   if (from===to || !businessWorkMember(businessId,to)) throw Error("Invalid successor.");

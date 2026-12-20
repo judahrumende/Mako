@@ -146,7 +146,8 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
         const current=evidence.read(actor,scope,now,db);
         if(current.revision!==e.revision || !reconsider(structuredClone(terminal),db,current))return undefined;
       }
-      const gap=e.windows.reduce((best,w)=>w.gapMs>best.gapMs?w:best,{gapMs:0,gapUnits:null as number|null});
+      const decisionWindows=e.provenWindows??e.windows;
+      const gap=decisionWindows.reduce((best,w)=>w.gapMs>best.gapMs?w:best,{gapMs:0,gapUnits:null as number|null});
       const id="clone-"+hash([scope.businessId,scope.role,key,team.managerId,team.generation,all.length]).slice(0,32);
       const r:CloneRequest={id,businessId:scope.businessId,role:scope.role,requesterId:actor,
         originalManagerId:team.managerId,managerId:team.managerId,managerGeneration:team.generation,
@@ -154,7 +155,7 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
         roleFingerprint:(()=>{const role=businessStackCatalogue().roles.find(r=>r.role===scope.role&&r.status==="approved"&&!r.retired);
           return role?role.revision+":"+role.digest:undefined;})(),
         revision:e.revision,evidence:e,contributors:[actor],state:"requested",createdAt:now,updatedAt:now,
-        reviewAt:e.windows.find(w=>w.gapMs>0)?.deadline??now+86400000,
+        reviewAt:decisionWindows.find(w=>w.gapMs>0)?.deadline??now+86400000,
         expectedGain:{milliseconds:gap.gapMs,units:gap.gapUnits},maximumCostNanos:null,
         costUncertainty:"Incremental commitment requires funding review.",reason:e.reason};
       if(terminal)r.reconsideredFrom=terminal.id;

@@ -4,7 +4,7 @@ import {agentDirectory,stateFile} from "../local-config.js";
 import {operationStore} from "./commercial-store.js";
 import {fleetPaused} from "../state/fleet-state.js";
 import {teamRoster} from "./team-dispatch.js";
-import {assessWorkload,noWorkDeadline,type WorkUnit,type WorkCapacity,type Observation} from "./workload-assessment.js";
+import {assessWorkload,noWorkDeadline,type WorkUnit,type WorkCapacity,type Observation,type WorkloadAssessment} from "./workload-assessment.js";
 
 export type WorkloadTeam={businessId:string;managerId:string;agentIds:string[];roles?:Record<string,string>;approvedCapacity?:WorkCapacity[]};
 type Team=WorkloadTeam;
@@ -67,6 +67,9 @@ function queueAssessment(db:Database.Database,team:Team,scope:WorkloadScope,now:
   const roleMembers=team.agentIds.filter(id=>team.roles?.[id]===scope.role);
   const observations:Observation[]=[];
   for(const row of rows){
+    // A peer's onboarding exercise measures that peer alone. It cannot
+    // establish the service time of transferable Business work.
+    if(row.kind==="clone-rehearsal")continue;
     if(row.state!=="completed"||!row.claimant||!row.jobId||!roleMembers.some(id=>id===row.claimant || storeFor(team,id)===row.claimant && (JSON.parse(row.eligible) as string[]).includes(id)))continue;
     const job=[...stores.values()].flatMap(s=>s.items).find(j=>j.id===row.jobId);
     if(job?.state==="succeeded" && job.finished!==null && job.workMs>0)
@@ -74,7 +77,7 @@ function queueAssessment(db:Database.Database,team:Team,scope:WorkloadScope,now:
   }
   const day=Math.floor(now/86400000)*86400000;
   const end=Math.max(day+86400000,...rows.filter(r=>r.dueAt!==noWorkDeadline).map(r=>r.dueAt));
-  const scoped=rows.filter(r=>(JSON.parse(r.eligible) as string[]).some(id=>roleMembers.includes(id)) &&
+  const scoped=rows.filter(r=>r.kind!=="clone-rehearsal" && (JSON.parse(r.eligible) as string[]).some(id=>roleMembers.includes(id)) &&
     !r.ownerId && !["order","thread"].includes(r.kind));
   const undated=new Set(scoped.filter(r=>r.dueAt===noWorkDeadline).map(r=>r.key));
   const transitions=db.prepare<[],{workKey:string;at:number;event:string}>(
@@ -82,6 +85,7 @@ function queueAssessment(db:Database.Database,team:Team,scope:WorkloadScope,now:
     .filter(e=>undated.has(e.workKey));
   const arrivals=new Map(transitions.filter(e=>e.event==="arrived").map(e=>[e.workKey,e.at]));
   const events=transitions.map(e=>({at:e.at,kind:e.event==="arrived"?"arrival" as const:"completion" as const}));
+  const privateReservations=new Set<{start:number;end:number}>();
   const capacity=roleMembers.map(id=>{
     const store=stores.get(id)!;
     const physical=storeFor(team,id);
@@ -89,10 +93,14 @@ function queueAssessment(db:Database.Database,team:Team,scope:WorkloadScope,now:
       !rows.some(r=>r.claimant===physical && r.jobId===j.id));
     const commitments=rows.filter(r=>r.claimant && storeFor(team,r.claimant)===physical &&
       ["assigned","started","blocked"].includes(r.state)).map(r=>{
-      const samples=observations.filter(o=>o.kind===r.action).map(o=>o.durationMs).sort((a,b)=>a-b);
+      // Private work still occupies its claimant's capacity. Without a
+      // transferable estimate, reserve the remaining window conservatively.
+      const samples=observations.filter(o=>r.kind!=="clone-rehearsal" && o.kind===r.action).map(o=>o.durationMs).sort((a,b)=>a-b);
       const job=store.items.find(j=>j.id===r.jobId);
       const start=job?.started??day;
-      return {start,end:start+(samples[Math.floor(samples.length/2)]??Math.max(0,end-start))};
+      const interval={start,end:start+(samples[Math.floor(samples.length/2)]??Math.max(0,end-start))};
+      if(r.kind==="clone-rehearsal")privateReservations.add(interval);
+      return interval;
     });
     return {businessId:scope.businessId,agentId:id,role:scope.role,start:day,end,
       observedAt:store.paused||unknownRunning||fleetPaused()?-1:day,
@@ -106,11 +114,26 @@ function queueAssessment(db:Database.Database,team:Team,scope:WorkloadScope,now:
     if(seen.has(physical))return false;
     seen.add(physical);return true;
   });
-  const units=rows.filter(r=>r.state==="ready" && (JSON.parse(r.eligible) as string[]).includes(scope.requesterId))
+  const units=rows.filter(r=>r.kind!=="clone-rehearsal" && r.state==="ready" && (JSON.parse(r.eligible) as string[]).includes(scope.requesterId))
     .map(r=>({id:r.key,kind:r.action,dueAt:r.dueAt===noWorkDeadline?null:r.dueAt,estimateMs:null,arrivedAt:day,
       independent:!r.ownerId && !["order","thread"].includes(r.kind),
       blocker:r.ownerId || ["order","thread"].includes(r.kind)?"serial review" as const:null}));
-  return {...assessWorkload({...scope,now,units,capacity:unique,observations,events}),evidenceChange:"Current scoped dispatch queue."};
+  // The exercise has no transferable duration estimate. Keep its claimant
+  // occupied, and require a shortage even if that capacity becomes free now.
+  const privateInFlight=rows.some(r=>r.kind==="clone-rehearsal" && r.claimant &&
+    roleMembers.includes(r.claimant) && ["assigned","started","blocked"].includes(r.state));
+  const input={...scope,now,units,capacity:unique,observations,events};
+  if(privateInFlight){
+    const optimistic=assessWorkload({...input,capacity:unique.map(c=>({...c,
+      commitments:c.commitments.filter(i=>!privateReservations.has(i))}))});
+    if(optimistic.recommendation==="clone"){
+      // Preserve actual reservations in the evidence, while sizing only the
+      // independent shortage that remains even with the peer immediately free.
+      return {...assessWorkload(input),provenWindows:optimistic.windows,evidenceChange:"Current scoped dispatch queue."};
+    }
+  }
+  const uncertainty=privateInFlight?["Duration of in-flight private rehearsal"]:[];
+  return {...assessWorkload({...input,uncertainty}),evidenceChange:"Current scoped dispatch queue."};
 }
 export function createWorkloadEvidence(resolveTeams:()=>Team[]=teamRoster, storeFor:(team:Team,id:string)=>string=(_,id)=>id){
   function teamFor(scope:WorkloadScope,actorId:string){
@@ -131,7 +154,7 @@ export function createWorkloadEvidence(resolveTeams:()=>Team[]=teamRoster, store
         ON CONFLICT(business,requester,role) DO UPDATE SET body=excluded.body`)
         .run(scope.businessId,scope.requesterId,scope.role,JSON.stringify(plan));});
     },
-    read(actorId:string,scope:WorkloadScope,now:number,transaction?:Database.Database){
+    read(actorId:string,scope:WorkloadScope,now:number,transaction?:Database.Database):WorkloadAssessment & {evidenceChange:string}{
       const team=teamFor(scope,actorId);
       if(!Number.isSafeInteger(now)||now<0)throw Error("Invalid assessment time");
       const readPlan=(db:Database.Database)=>{

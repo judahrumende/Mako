@@ -184,7 +184,7 @@ function demand(db:Database.Database,business:string,id:string,now:number){
   const owned=has(db,"business_work_subjects")?db.prepare<[string],{kind:string;subjectId:string;ownerId:string|null}>(
     "SELECT kind,subjectId,ownerId FROM business_work_subjects WHERE businessId=?").all(business):[];
   const owners=new Map(owned.map(o=>[JSON.stringify([o.kind,o.subjectId]),o.ownerId]));
-  const ready=workRows(db,business).filter(r=>r.state==="ready" &&
+  const ready=workRows(db,business).filter(r=>r.kind!=="clone-rehearsal" && r.state==="ready" &&
     !owners.get(JSON.stringify([r.kind,r.subjectId])) &&
     (JSON.parse(r.eligible) as string[]).some(candidate=>scope.team.roles?.[candidate]===scope.role));
   const other=otherCapacity(business,id).length;
@@ -347,6 +347,7 @@ type Subject={kind:string;id:string};
 type Transfer={id:string;businessId:string;fromId:string;toId:string;subject:Subject;
   work:{key:string;generation:number;revision:string;effectId:string}[];at:number;acknowledgedAt:number|null};
 function transferable(db:Database.Database,business:string,from:string,subject:Subject){
+  if(subject.kind==="clone-rehearsal")throw Error("Private rehearsal cannot be transferred.");
   if(!has(db,"business_work_subjects") || !has(db,"business_work"))throw Error("No scoped subject.");
   const owner=db.prepare<[string,string,string],{ownerId:string|null}>(`SELECT ownerId FROM business_work_subjects
     WHERE businessId=? AND kind=? AND subjectId=?`).get(business,subject.kind,subject.id);

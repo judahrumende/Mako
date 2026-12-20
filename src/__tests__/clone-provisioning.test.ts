@@ -14,16 +14,17 @@ import {cloneDecisions} from "../commerce/clone-decisions.js";
 import {provisionApprovedClone,reconcileCloneProvisioning} from "../commerce/clone-provisioning.js";
 import * as managed from "../commerce/managed-agent.js";
 import {businessWorkMember,withCommercialJobs} from "../commerce/team-dispatch.js";
-import {dispatchAvailableBusinessWork,dispatchBusinessWork,offerBusinessWork,startBusinessWork,completeBusinessWork,businessWorkClaims} from "../commerce/work-claims.js";
+import {dispatchAvailableBusinessWork,dispatchBusinessWork,offerBusinessWork,startBusinessWork,completeBusinessWork,businessWorkClaims,businessWorkAllowed,withdrawBusinessWork} from "../commerce/work-claims.js";
 import {pauseFleet} from "../state/fleet-state.js";
 import {work} from "../agent/worker.js";
+import {operationStore} from "../commerce/commercial-store.js";
 
 vi.mock("../commerce/commercial-mandate.js",async orig=>({...await orig<typeof import("../commerce/commercial-mandate.js")>(),commercialEnabled:()=>true}));
 vi.mock("../commerce/growth-service.js",async orig=>({...await orig<typeof import("../commerce/growth-service.js")>(),growthWorkerActive:()=>true}));
 vi.mock("../inference/openai-session.js",async orig=>({...await orig<typeof import("../inference/openai-session.js")>(),openAiStatus:()=>({connected:true}),openAiKey:()=>"fixture"}));
 vi.mock("../inference/chatgpt-session.js",async orig=>({...await orig<typeof import("../inference/chatgpt-session.js")>(),chatGptStatus:()=>({connected:true})}));
 
-async function fleet(now:number,cap=100){
+async function fleet(now:number,cap=100,role="delivery-coordinator"){
   const assignment={method:9,plan:1,revision:"v1",procedure:"Manage",lessons:[],workerCapUsdCents:cap};
   for(const id of ["chief-of-staff","retail"]){
     const proposal="approved-"+id;
@@ -50,7 +51,7 @@ async function fleet(now:number,cap=100){
       otherCommitmentsCents:0,reconciledAt:now,sourceFingerprint:growthCostFingerprint()!,usdRateCents:160});
   });
   const source=await managed.provisionManagedAgent({id:managed.managedAgentId("source-hire"),
-    businessId:business,managerId:"retail",managerGeneration:1,role:"delivery-coordinator",revision:"business-stack-1",
+    businessId:business,managerId:"retail",managerGeneration:1,role,revision:"business-stack-1",
     maximumCostNanos:10000000,reviewCondition:"Review source",origin:{kind:"hire",id:"source-hire",revision:"r1"}},now,()=>true);
   expect(source.state).toBe("active");
   return {business,source:source.id};
@@ -242,3 +243,88 @@ it("automatically provisions a peer from measured queue demand and divides forty
     expect(new Set(results.map(w=>w.claimant))).toEqual(new Set([source,peer]));
   }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 },60000);
+
+it("keeps a private clone rehearsal out of transferable demand and service samples",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"clone-private-work-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  vi.stubEnv("ARCHIPELAGO_ALLOW_PAID","1");
+  // Keep the 250-second deadline within the same UTC day.
+  const now=Math.ceil(Date.now()/86400000)*86400000+3600000;
+  const clock=vi.spyOn(Date,"now").mockReturnValue(now);
+  try{
+    const {business,source}=await fleet(now,100,"inventory-manager");
+    const scope={businessId:business,requesterId:source,role:"inventory-manager"};
+    const offer=(id:string)=>offerBusinessWork("retail",{businessId:business,
+      subject:{kind:"review",id},action:"review",revision:"v1",eligible:[source],
+      prompt:"Review "+id,dueAt:now+250000});
+    clock.mockReturnValue(now-10000);
+    offer("sample");
+    const sample=dispatchBusinessWork(business,source,now-10000)!;
+    startBusinessWork(source,sample.jobId,now-10000);
+    const job=withCommercialJobs(source,j=>j.claim(now-10000,now+60000,false,sample.jobId))!;
+    clock.mockReturnValue(now);
+    withCommercialJobs(source,j=>j.complete(job,"Measured review"));
+    completeBusinessWork(sample,"Measured review",now);
+    const ids=Array.from({length:40},(_,i)=>"unit-"+i);
+    ids.forEach(offer);
+    const before=cloneWorkload.read(source,scope,now);
+    expect(before.windows[0],JSON.stringify(before)).toMatchObject({units:40,gapUnits:15});
+    const request=cloneRequests.submit(source,scope,now)!;
+    expect(cloneDecisions.decide("retail",business,request.id,now).state).toBe("approved");
+    const [active]=await reconcileCloneProvisioning(now);
+    expect(active.state).toBe("active");
+    const peer=active.peerId!;
+    const allocation=()=>operationStore(false,db=>db.prepare(
+      "SELECT agent,ceiling FROM managed_allocations WHERE manager=? ORDER BY agent").all("retail"));
+    const funded=allocation();
+    expect(funded).toHaveLength(2);
+    for(let i=1;i<=3;i++){
+      cloneDecisions.reconcile(now+i);
+      await reconcileCloneProvisioning(now+i);
+    }
+    expect(cloneRequests.listForManager("retail",business)).toHaveLength(1);
+    expect(managed.managedAgents().filter(a=>a.origin.kind==="clone")).toHaveLength(1);
+    expect(allocation()).toEqual(funded);
+    const after=cloneWorkload.read(source,scope,now);
+    expect(after.windows[0]).toMatchObject({units:40,gapUnits:0});
+    expect(after.independent).toEqual(before.independent);
+    const ordinary=dispatchBusinessWork(business,source,now)!;
+    expect(ordinary.subject.kind).toBe("review");
+    startBusinessWork(source,ordinary.jobId,now);
+    expect(withCommercialJobs(source,j=>j.claim(now,now+60000,false,ordinary.jobId))).toBeTruthy();
+    const rehearsal=dispatchBusinessWork(business,peer,now)!;
+    expect(rehearsal.subject).toEqual({kind:"clone-rehearsal",id:request.id});
+    expect(businessWorkAllowed(source,rehearsal.jobId,now)).toBe(false);
+    expect(businessWorkAllowed(peer,rehearsal.jobId,now)).toBe(true);
+    const occupied=cloneWorkload.read(source,scope,now);
+    expect(occupied.windows[0].totalMs).toBeLessThan(after.windows[0].totalMs);
+    startBusinessWork(peer,rehearsal.jobId,now);
+    const rehearsalJob=withCommercialJobs(peer,j=>j.claim(now,now+60000,false,rehearsal.jobId))!;
+    expect(cloneWorkload.read(source,scope,now).recommendation).toBe("observe");
+    cloneDecisions.reconcile(now);
+    await reconcileCloneProvisioning(now);
+    expect(cloneRequests.listForManager("retail",business)).toHaveLength(1);
+    expect(allocation()).toEqual(funded);
+    const extra=Array.from({length:21},(_,i)=>offer("additional-"+i));
+    const realShortage=cloneWorkload.read(source,scope,now);
+    expect(realShortage.recommendation).toBe("clone");
+    expect(realShortage.provenWindows?.[0]).toMatchObject({units:60,gapUnits:11});
+    for(const item of extra)withdrawBusinessWork("retail",item,"Remove test demand",now);
+    clock.mockReturnValue(now+1);
+    withCommercialJobs(peer,j=>j.complete(rehearsalJob,"Private exercise"));
+    completeBusinessWork(rehearsal,"Private exercise",now+1);
+    const finished=cloneWorkload.read(source,scope,now+1);
+    expect(finished.windows[0].requiredMs).toBe(before.windows[0].requiredMs-10000);
+    expect(finished.independent).toHaveLength(39);
+    const shared=dispatchBusinessWork(business,peer,now+1)!;
+    expect(shared.subject.kind).toBe("review");
+    expect(shared.subject.id).not.toBe(ordinary.subject.id);
+    expect(()=>offerBusinessWork("retail",{businessId:business,subject:{kind:"clone-rehearsal",id:request.id},
+      action:"review",revision:"invalid",eligible:[source],prompt:"Invalid transfer",dueAt:now})).toThrow();
+    for(const ownerId of [peer,source]){
+      expect(()=>offerBusinessWork("retail",{businessId:business,subject:{kind:"clone-rehearsal",id:request.id},
+        action:"review",revision:"invalid",eligible:[peer],ownerId,prompt:"Invalid owner",dueAt:now}))
+        .toThrow("confirmed clone");
+    }
+  }finally{vi.restoreAllMocks();vi.unstubAllGlobals();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},30000);
