@@ -122,6 +122,7 @@ export function reconcileUniversalIntake(now:number){
     db.exec("CREATE TABLE IF NOT EXISTS universal_intake(caseId TEXT PRIMARY KEY,active INTEGER NOT NULL)");
     db.transaction(()=>{
       db.prepare("UPDATE universal_intake SET active=0").run();
+      if(!ids.length)return;
       const put=db.prepare("INSERT INTO universal_intake VALUES(?,1) ON CONFLICT(caseId) DO UPDATE SET active=1");
       const current=db.prepare("SELECT 1 FROM universal_cases WHERE id=? AND revision=?");
       for(const {id,revision} of ids)if(current.get(id,revision))put.run(id);
