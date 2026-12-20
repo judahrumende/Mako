@@ -225,7 +225,30 @@ try {
   await page.getByRole("button", { name: "Edit investment", exact: true }).click();
   assert.equal(await page.evaluate(() => document.activeElement.id), "chief-investment");
   await page.getByLabel("Starting investment (AUD)").fill("125");
+  const budgetConfirmation = "Change the saved spending limits for the entire workspace?";
+  let confirmation;
+  page.once("dialog", async dialog => {
+    confirmation = { type: dialog.type(), message: dialog.message() };
+    await dialog.dismiss();
+  });
   await page.getByRole("button", { name: "Save and return to review" }).click();
+  assert.deepEqual(confirmation, { type: "confirm", message: budgetConfirmation });
+  assert.deepEqual((await (await fetch(origin + "/api/payments")).json()).budget, savedMoney.budget);
+  assert.equal(await page.getByLabel("Starting investment (AUD)").inputValue(), "125");
+  confirmation = undefined;
+  page.once("dialog", async dialog => {
+    confirmation = { type: dialog.type(), message: dialog.message() };
+    if (confirmation.type === "confirm" && confirmation.message === budgetConfirmation) await dialog.accept();
+    else await dialog.dismiss();
+  });
+  const budgetRequest = page.waitForRequest(request => request.url() === origin + "/api/payments" && request.method() === "POST");
+  await page.getByRole("button", { name: "Save and return to review" }).click();
+  assert.deepEqual(confirmation, { type: "confirm", message: budgetConfirmation });
+  assert.deepEqual((await budgetRequest).postDataJSON(), {
+    action: "budget", seedCents: 12500, reserveCents: savedMoney.budget.reserveCents,
+    reinvestPercent: savedMoney.budget.reinvestPercent,
+    minimumReturnPercent: savedMoney.budget.minimumReturnPercent, confirmed: true,
+  });
   await page.getByRole("button", { name: "Create Chief of Staff" }).click();
   await page.getByRole("heading", { level: 1, name: "What can I help with?", exact: true }).waitFor();
   assert.match(page.url(), /\/chief/);
