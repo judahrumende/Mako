@@ -149,6 +149,11 @@ function subscriptionPanel(){
       submit.disabled=true;
       const form=stack(note("The buyer must authorise the exact monthly terms on the private buyer page."),
         business,terms,buyer,input,proof,toggle("I approve this Business’s fixed service and monthly price for this buyer.",false,on=>{submit.disabled=!on||!business.value;}),submit);
+      const cohorts=disclosure("Retention by first paid month",...(data.retention?.cohorts||[]).map(c=>
+        stack(el("strong","",c.month+" · "+c.businessId+" · "+(c.mode==="test"?"Test":"Live")),
+          note(c.retainedBuyers+" of "+c.eligibleBuyers+" due buyers returned · "+c.cancelledBuyers+" cancelled"),
+          note(c.settledPeriods+" settled periods · "+c.deliveredPeriods+" output releases · "+amount(c.netCents)))));
+      if(!data.retention?.cohorts?.length)cohorts.lastElementChild.append(note("No verified paid cohorts yet."));
       const receipts=disclosure("Recurring period receipts",...data.offers.map(o=>{
         const stop=button("Stop future renewals",()=>load({action:"cancel",id:o.id,approved:true}));
         stop.disabled=true;
@@ -158,7 +163,7 @@ function subscriptionPanel(){
         ...(o.cancelledAt?[]:[toggle("Confirm stopping future renewals.",false,on=>{stop.disabled=!on;}),stop]),
         ...o.periods.map(p=>note(p.invoiceId+" · "+new Date(p.start).toLocaleDateString()+" · "+amount(p.amountCents)+" · "+p.state+
           (p.refundedCents?" · Refunded "+amount(p.refundedCents):""))));}));
-      content.replaceChildren(form,receipts,button("Refresh subscriptions",()=>load()));
+      content.replaceChildren(form,cohorts,receipts,button("Refresh subscriptions",()=>load()));
       if(data.created)content.prepend(note("Private buyer link. Share only with the intended buyer."),
         link("Open buyer terms",data.created.url));
       message.textContent=command?"Offer prepared.":"";
@@ -265,8 +270,11 @@ function servicePanel(fleetLaunch){
         el("strong","",c.offer+" · "+c.reference),note(c.scope),note(c.rationale),
         note(c.followUpOn?"Requested follow-up · "+c.followUpOn:"Follow-up permission not recorded."))),
       ...(data.retention?.links||[]).map(r=>note(r.reference+" · Original order "+r.originalReference+
-        " · Verified repeat revenue "+(r.currency||"")+" "+(r.repeatCents/100).toFixed(2))));
-    if(!data.retention?.candidates?.length && !data.retention?.links?.length)
+        " · Verified repeat revenue "+(r.currency||"")+" "+(r.repeatCents/100).toFixed(2))),
+      ...(data.retention?.orderCohorts||[]).map(c=>note(c.month+" · "+c.businessId+" · "+c.currency+
+        " · "+c.repeatBuyers+" repeat buyers · "+c.deliveredOrders+" accepted deliveries · "+
+        (c.repeatCents/100).toFixed(2)+" repeat revenue")));
+    if(!data.retention?.candidates?.length && !data.retention?.links?.length && !data.retention?.orderCohorts?.length)
       retention.lastElementChild.append(note("No eligible repeat offers or verified repeat orders."));
     const body=stack(choices,ranks,retention);
     const proposals=disclosure("Proposal capacity and revisions");
