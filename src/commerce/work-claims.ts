@@ -1,5 +1,5 @@
 import {noWorkDeadline} from "./workload-assessment.js";
-import {managedCapacityAllowsAdmission} from "./managed-retirement.js";
+import {managedCapacityAllowsAdmission,acceptPendingManagedHandovers} from "./managed-retirement.js";
 import {readBusinessStaffingNeed} from "./team-staffing-assessment.js";
 import {businessStackAssignment} from "../skills/business-stack.js";
 import { createHash } from "node:crypto";
@@ -168,7 +168,7 @@ export function offerBusinessWork(managerId:string,offer:WorkOffer) {
       db.prepare(`UPDATE business_work SET revision=?,eligible=?,prompt=?,dueAt=?,generation=generation+1,
         state='blocked',progress='Source changed; reconcile prior work.',expiresAt=NULL WHERE key=?`)
         .run(revision,JSON.stringify(offer.eligible),prompt,deadline,key);
-      const changed=row(db,key);event(db,changed,dueAt,"sourceChanged",revision);return decode(changed);
+      const changed=row(db,key);event(db,changed,Date.now(),"sourceChanged",revision);return decode(changed);
     }
     db.prepare(`INSERT INTO business_work(key,businessId,kind,subjectId,action,revision,eligible,prompt,dueAt,
       state,effectId,progress) VALUES(?,?,?,?,?,?,?,?,?,'ready',?,'Awaiting claim')`)
@@ -186,6 +186,7 @@ export function dispatchBusinessWork(businessId:string,agentId:string,now:number
   if (!businessWorkMember(businessId,agentId)) return;
   return withCommercialJobs(agentId,jobs=>{
     if (jobs.running() || jobs.next(false)) return;
+    acceptPendingManagedHandovers(businessId,agentId,now);
     const claim=write(db=>{
       const rows=db.prepare<[string],Row>(`SELECT * FROM business_work WHERE businessId=?
         AND state IN ('ready','assigned') ORDER BY dueAt,rowid`).all(businessId);

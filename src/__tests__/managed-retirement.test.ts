@@ -120,7 +120,7 @@ it("transfers a ready customer case only after successor acknowledgement",async(
       eligible:[peer,successor.id],ownerId:peer,prompt:"Review order",dueAt:now});
     beginManagedDrain("retail",business,peer,now);
     const transfer=proposeManagedHandover("retail",business,peer,successor.id,subject,now);
-    expect(dispatchBusinessWork(business,successor.id,now)).toBeUndefined();
+    expect(dispatchBusinessWork(business,peer,now)).toBeUndefined();
     expect(()=>acknowledgeManagedHandover(peer,business,transfer,now)).toThrow();
     acknowledgeManagedHandover(successor.id,business,transfer,now);
     acknowledgeManagedHandover(successor.id,business,transfer,now);
@@ -241,4 +241,37 @@ it("measures three days of actual undated queue growth without a recorded plan",
     expect(result.sustained).toBe(true);
     expect(result.recommendation).toBe("review-growth");
   }finally{vi.restoreAllMocks();close();}
+},30000);
+
+it("restores a draining clone from scoped demand and hands over a safe case on successor dispatch after restart",async()=>{
+  const now=Date.now();
+  const {business,peer,close}=await fleet(now);
+  try{
+    const clone=await provisionManagedAgent({id:managedAgentId("clone-lifecycle"),businessId:business,managerId:"retail",
+      managerGeneration:1,role:"inventory-manager",revision:"business-stack-1",maximumCostNanos:10000000,
+      reviewCondition:"Review demand",origin:{kind:"clone",id:"clone-lifecycle",revision:"r1"}},now,()=>true);
+    expect(clone.state).toBe("active");
+    beginManagedDrain("retail",business,clone.id,now);
+    const {reconcileManagedCapacity}=await import("../commerce/managed-retirement.js");
+    for(let i=0;i<2;i++)offerBusinessWork("retail",{businessId:business,
+      subject:{kind:"stock-review",id:"demand-"+i},action:"review",revision:"r1",
+      eligible:[peer],prompt:"Review stock",dueAt:now+10000});
+    await reconcileManagedCapacity(now+1);
+    expect(readManagedDrain("retail",business,clone.id)?.state).toBe("retained");
+    expect(managedCapacityAllowsAdmission(business,clone.id)).toBe(true);
+    for(const w of businessWorkClaims(business).filter(w=>w.subject.kind==="stock-review"))
+      withdrawBusinessWork("retail",w,"Demand resolved",now+2);
+    const subject={kind:"order",id:"owned-order"};
+    const work=offerBusinessWork("retail",{businessId:business,subject,action:"review",revision:"r1",
+      eligible:[clone.id],ownerId:clone.id,prompt:"Review order",dueAt:now+10000});
+    beginManagedDrain("retail",business,clone.id,now+3);
+    expect(()=>proposeManagedHandover("retail",business,clone.id,"retail",subject,now+3)).toThrow();
+    await reconcileManagedCapacity(now+4);
+    expect(dispatchBusinessWork(business,clone.id,now+5)).toBeUndefined();
+    expect(businessWorkClaims(business).find(w=>w.key===work.key)?.eligible).toEqual([clone.id]);
+    await reconcileManagedCapacity(now+6);
+    const claim=dispatchBusinessWork(business,peer,now+7);
+    expect(claim).toMatchObject({key:work.key,effectId:work.effectId,claimant:peer});
+    expect(dispatchBusinessWork(business,clone.id,now+8)).toBeUndefined();
+  }finally{close();}
 },30000);

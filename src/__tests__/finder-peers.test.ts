@@ -293,6 +293,11 @@ it("stops fresh Finder grants while draining and retains a paid source obligatio
         await blocked;
         throw Error("Unknown paid outcome");
       }}));
+    const registry=await import("../commerce/discovery-sources.js");
+    vi.spyOn(registry,"discoverySources").mockReturnValue(sources);
+    const {reconcileManagedCapacity}=await import("../commerce/managed-retirement.js");
+    await reconcileManagedCapacity(now+8*86400000);
+    expect(readManagedDrain("retail",business,peer)).toBeUndefined();
     const running=runDiscoverySchedules(now,sources);
     await ready;
     expect(grants.map(g=>g.agent).sort()).toEqual([finder.id,peer].sort());
@@ -310,5 +315,5 @@ it("stops fresh Finder grants while draining and retains a paid source obligatio
     await runDiscoverySchedules(now+2000,[next]);
     expect(fresh).toEqual([finder.id]);
     expect(readManagedDrain("retail",business,peer)?.state).toBe("draining");
-  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+  }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 },30000);
