@@ -1,0 +1,248 @@
+import Database from "better-sqlite3";
+import {existsSync,readdirSync} from "node:fs";
+import {join} from "node:path";
+import {createHash} from "node:crypto";
+import {agentDirectory,fleetDirectory} from "../fleet-paths.js";
+import {stateFile} from "../local-config.js";
+import {fleetPaused} from "../state/fleet-state.js";
+import {readUsage} from "../state/provider-usage.js";
+import {JobStore,jobResolvedByOwner} from "../state/jobs.js";
+import {withFleetLock} from "../dispatch-lock.js";
+import {businessStackAssignment} from "../skills/business-stack.js";
+import {operationStore,commercialEnabled} from "./commercial-mandate.js";
+import {managedAgent,managedAgents,managedIdentityConfirmed,managedReportingCurrent} from "./managed-agent.js";
+import {businessWorkMember,businessWorkScope} from "./team-dispatch.js";
+import {settleRetiredManagedAllocationInTransaction} from "./managed-budget.js";
+import {readBusinessStaffingAssessment} from "./team-staffing-assessment.js";
+
+const windowMs=7*86400000;
+const chief="chief-of-staff";
+type State="draining"|"proposed"|"retained"|"authorized"|"retired";
+type Snapshot={at:number;from:number;available:number;upcoming:number;completed:number;qualityIssues:number;
+  costNanos:number;unconfirmedCost:boolean;obligations:string[];nextCheck:string;owner:string;paused:boolean};
+type Drain={businessId:string;agentId:string;managerId:string;state:State;startedAt:number;
+  snapshot:Snapshot;decision:string|null;decidedAt:number|null};
+type Work={key:string;kind:string;subjectId:string;eligible:string;claimant:string|null;generation:number;
+  jobId:string|null;state:string;dueAt:number;effectId:string};
+const has=(db:Database.Database,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(name);
+function schema(db:Database.Database){
+  db.exec(`CREATE TABLE IF NOT EXISTS managed_drains(
+    agentId TEXT PRIMARY KEY,businessId TEXT NOT NULL,body TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS managed_drain_events(
+    seq INTEGER PRIMARY KEY,agentId TEXT NOT NULL,at INTEGER NOT NULL,event TEXT NOT NULL,body TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS managed_handover(
+    id TEXT PRIMARY KEY,businessId TEXT NOT NULL,fromId TEXT NOT NULL,toId TEXT NOT NULL,
+    kind TEXT NOT NULL,subjectId TEXT NOT NULL,body TEXT NOT NULL,state TEXT NOT NULL);`);
+}
+function validTime(now:number){
+  if(!Number.isSafeInteger(now)||now<=0)throw Error("Invalid review time.");
+}
+function read(db:Database.Database,id:string):Drain|undefined{
+  if(!has(db,"managed_drains"))return;
+  const value=db.prepare("SELECT body FROM managed_drains WHERE agentId=?").pluck().get(id) as string|undefined;
+  return value?JSON.parse(value) as Drain:undefined;
+}
+function save(db:Database.Database,d:Drain,now:number,event:string){
+  schema(db);
+  const body=JSON.stringify(d);
+  db.prepare(`INSERT INTO managed_drains VALUES(?,?,?) ON CONFLICT(agentId) DO UPDATE SET body=excluded.body`)
+    .run(d.agentId,d.businessId,body);
+  db.prepare("INSERT INTO managed_drain_events(agentId,at,event,body) VALUES(?,?,?,?)").run(d.agentId,now,event,body);
+}
+function peerFor(businessId:string,id:string){
+  const p=managedAgent(id);
+  if(!p || p.businessId!==businessId || p.state!=="active" || !managedReportingCurrent(p) ||
+     !managedIdentityConfirmed(p) || !businessStackAssignment(id) || id===p.managerId || id===chief)
+    throw Error("An active managed specialist is required.");
+  const linked=operationStore(false,db=>has(db,"baseline_assignments") &&
+    !!db.prepare("SELECT 1 FROM baseline_assignments WHERE businessId=? AND (agentId=? OR linkedAgentId=?)")
+      .get(businessId,id,id));
+  if(linked)throw Error("Baseline coverage must be preserved.");
+  return p;
+}
+function managerFor(manager:string,business:string,id:string){
+  const p=peerFor(business,id);
+  if(p.managerId!==manager || !businessWorkMember(business,manager,true))throw Error("Current Manager required.");
+  return p;
+}
+function source(id:string){
+  const db=new Database(stateFile(agentDirectory(id)),{fileMustExist:true,timeout:100});
+  if(db.prepare("SELECT value FROM identity WHERE key='archipelago_id'").pluck().get()!==id){
+    db.close();throw Error("Agent identity changed.");
+  }
+  return db;
+}
+function workRows(db:Database.Database,business:string):Work[]{
+  return has(db,"business_work")?db.prepare<[string],Work>("SELECT * FROM business_work WHERE businessId=?").all(business):[];
+}
+function observe(db:Database.Database,business:string,id:string,now:number,owner:string):Snapshot{
+  const from=now-windowMs;
+  const rows=workRows(db,business);
+  const upcoming=rows.filter(r=>["ready","assigned","started","blocked"].includes(r.state) &&
+    ((JSON.parse(r.eligible) as string[]).includes(id)||r.claimant===id));
+  const obligations:string[]=[];
+  for(const r of rows){
+    if(r.claimant===id && ["assigned","started","blocked"].includes(r.state))obligations.push("Work "+r.key+" requires completion or transfer.");
+    if(r.claimant===id && has(db,"business_work_effects") &&
+      db.prepare("SELECT 1 FROM business_work_effects WHERE effectId=? AND state='unknown'").get(r.effectId))
+      obligations.push("Effect "+r.effectId+" requires reconciliation.");
+  }
+  if(has(db,"business_work_subjects")){
+    const subjects=db.prepare<[string,string],{kind:string;subjectId:string}>(
+      "SELECT kind,subjectId FROM business_work_subjects WHERE businessId=? AND ownerId=?").all(business,id);
+    for(const s of subjects)obligations.push("Responsibility "+s.kind+":"+s.subjectId+" requires acknowledged transfer.");
+  }
+  if(has(db,"business_partitions") && has(db,"business_partition_attempts")){
+    const plans=db.prepare<[],{body:string;reference:string;version:number}>(
+      "SELECT reference,version,body FROM business_partitions WHERE state IN ('working','assembled')").all();
+    for(const p of plans){
+      const body=JSON.parse(p.body) as {businessId:string;assemblerId:string;releaseOwnerId:string};
+      if(body.businessId!==business)continue;
+      if(body.assemblerId===id || body.releaseOwnerId===id ||
+        db.prepare("SELECT 1 FROM business_partition_attempts WHERE reference=? AND version=? AND agentId=?")
+          .get(p.reference,p.version,id))obligations.push("Partition "+p.reference+" requires a reviewed handover.");
+    }
+  }
+  const agent=source(id);
+  try{
+    const jobs=new JobStore(agent,false);
+    const relevant=rows.filter(r=>r.claimant===id && r.jobId);
+    const completed=relevant.filter(r=>r.state==="completed" && jobs.get(r.jobId!)?.state==="succeeded" &&
+      !jobResolvedByOwner(jobs.get(r.jobId!)!));
+    const recent=completed.filter(r=>(jobs.get(r.jobId!)?.finishedAt??0)>=from);
+    const qualityIssues=relevant.filter(r=>{
+      const j=jobs.get(r.jobId!);
+      return !!j && (j.state==="needs_review" || j.state==="failed" || jobResolvedByOwner(j)) && (j.finishedAt??0)>=from;
+    }).length;
+    const usage=readUsage(agent);
+    const pending=agent.prepare("SELECT 1 FROM agent_jobs WHERE state IN ('queued','running','needs_review') LIMIT 1").get();
+    if(pending)obligations.push("Agent Jobs remain open.");
+    if(usage.unresolved || agent.prepare("SELECT 1 FROM provider_usage WHERE status='actual' AND cost_nanos IS NULL LIMIT 1").get())
+      obligations.push("Provider charges require reconciliation.");
+    const credentials=join(agentDirectory(id),"credentials");
+    if(existsSync(credentials) && readdirSync(credentials).length)obligations.push("Private account responsibility requires Owner review.");
+    const costNanos=agent.prepare("SELECT COALESCE(SUM(cost_nanos),0) FROM provider_usage WHERE status='actual' AND started_at>=?")
+      .pluck().get(new Date(from).toISOString()) as number;
+    const paused=fleetPaused() || !!jobs.pauseReason() || !commercialEnabled() || !businessWorkMember(business,owner,true);
+    return {at:now,from,available:paused?0:1,upcoming:upcoming.length,completed:recent.length,qualityIssues,
+      costNanos,unconfirmedCost:!!usage.unresolved,obligations:[...new Set(obligations)],
+      nextCheck:obligations.length?"Manager checks the listed obligations and provider receipts before retirement.":"Review demand and authority at the next daily check.",
+      owner,paused};
+  }finally{agent.close();}
+}
+function demand(db:Database.Database,business:string,id:string){
+  return workRows(db,business).some(r=>r.state==="ready" && (JSON.parse(r.eligible) as string[]).includes(id) &&
+    !(JSON.parse(r.eligible) as string[]).some(other=>other!==id && managedCapacityAllowsAdmission(business,other) &&
+      businessWorkMember(business,other)));
+}
+export function managedCapacityAllowsAdmission(business:string,id:string){
+  if(!existsSync(join(fleetDirectory(),"commercial-operation.db")))return true;
+  return operationStore(false,db=>{
+    const d=read(db,id);
+    return !d || d.businessId!==business || d.state==="retained";
+  });
+}
+export function readManagedDrain(manager:string,business:string,id:string){
+  const p=managedAgent(id);
+  if(!p || p.businessId!==business || p.managerId!==manager && manager!==chief)throw Error("Drain scope denied.");
+  return operationStore(false,db=>read(db,id));
+}
+export function beginManagedDrain(manager:string,business:string,id:string,now:number){
+  validTime(now);managerFor(manager,business,id);
+  return operationStore(true,db=>db.transaction(()=>{
+    schema(db);
+    const prior=read(db,id);
+    if(prior && prior.state!=="retained")return prior;
+    const d:Drain={businessId:business,agentId:id,managerId:manager,state:"draining",startedAt:now,
+      snapshot:observe(db,business,id,now,manager),decision:null,decidedAt:null};
+    save(db,d,now,"draining");return d;
+  }).immediate());
+}
+function review(db:Database.Database,d:Drain,now:number){
+  const snapshot=observe(db,d.businessId,d.agentId,now,d.managerId);
+  if(snapshot.paused || now-d.startedAt<windowMs || demand(db,d.businessId,d.agentId) ||
+    snapshot.obligations.length || snapshot.qualityIssues)
+    throw Error("A sustained, settled review without returning demand is required.");
+  return snapshot;
+}
+export function proposeManagedRetirement(manager:string,business:string,id:string,now:number){
+  validTime(now);managerFor(manager,business,id);
+  return operationStore(true,db=>db.transaction(()=>{
+    const d=read(db,id);
+    if(!d || d.managerId!==manager || d.businessId!==business || d.state!=="draining")throw Error("Drain required.");
+    d.snapshot=review(db,d,now);d.state="proposed";save(db,d,now,"manager-handover");return d;
+  }).immediate());
+}
+export function decideManagedRetirement(actor:string,business:string,id:string,decision:"retain"|"retire",now:number){
+  validTime(now);
+  if(actor!==chief || !["retain","retire"].includes(decision) || !commercialEnabled() || fleetPaused())
+    throw Error("Current Chief decision required.");
+  const d=readManagedDrain(actor,business,id);
+  if(!d || d.state!=="proposed")throw Error("Manager handover required.");
+  managerFor(d.managerId,business,id);
+  const chiefDb=source(chief);
+  try{
+    const jobs=new JobStore(chiefDb,false);
+    if(jobs.pauseReason() || jobs.reviews().length || readUsage(chiefDb).unresolved)throw Error("Chief requires review.");
+  }finally{chiefDb.close();}
+  return operationStore(true,db=>db.transaction(()=>{
+    const live=read(db,id);
+    if(!live || live.state!=="proposed" || live.managerId!==d.managerId)throw Error("Handover changed.");
+    live.snapshot=decision==="retire"?review(db,live,now):observe(db,business,id,now,live.managerId);
+    live.state=decision==="retire"?"authorized":"retained";
+    live.decision=decision;live.decidedAt=now;save(db,live,now,"chief-"+decision);return live;
+  }).immediate());
+}
+export async function executeManagedRetirement(manager:string,business:string,id:string,now:number){
+  validTime(now);
+  const result=await withFleetLock(fleetDirectory(),"worker-approval",async()=>{
+    const prior=readManagedDrain(manager,business,id);
+    if(prior?.state==="retired")return prior;
+    managerFor(manager,business,id);
+    if(!prior || prior.state!=="authorized" || prior.decision!=="retire")throw Error("Chief authorization required.");
+    const agent=source(id);
+    try{
+      return agent.transaction(()=>{
+        const jobs=new JobStore(agent,false);
+        if(jobs.pauseReason() || jobs.reviews().length || readUsage(agent).unresolved ||
+          agent.prepare("SELECT 1 FROM agent_jobs WHERE state IN ('queued','running','needs_review') LIMIT 1").get())
+          throw Error("Agent obligations remain.");
+        return operationStore(true,db=>db.transaction(()=>{
+          const d=read(db,id);
+          if(!d || d.state!=="authorized" || d.decision!=="retire")throw Error("Decision changed.");
+          d.snapshot=review(db,d,now);
+          settleRetiredManagedAllocationInTransaction(db,id,d.snapshot.costNanos);
+          db.prepare("UPDATE managed_agents SET state='retired',reason='Chief authorized retirement.' WHERE id=? AND state='active'").run(id);
+          jobs.pause("Retired by Chief decision.");
+          d.state="retired";save(db,d,now,"retired");return d;
+        }).immediate());
+      }).immediate();
+    }finally{agent.close();}
+  });
+  if(!result)throw Error("Retirement is busy.");
+  return result;
+}
+export function reconcileManagedDrains(now:number){
+  validTime(now);
+  if(!existsSync(join(fleetDirectory(),"commercial-operation.db")))return [];
+  const drains=operationStore(false,db=>has(db,"managed_drains")?
+    (db.prepare("SELECT body FROM managed_drains").pluck().all() as string[]).map(s=>JSON.parse(s) as Drain):[]);
+  for(const d of drains){
+    if(d.state!=="draining" && d.state!=="proposed" && d.state!=="authorized")continue;
+    try{
+      managerFor(d.managerId,d.businessId,d.agentId);
+      operationStore(true,db=>db.transaction(()=>{
+        const live=read(db,d.agentId);
+        if(!live || live.state!==d.state)return;
+        const snapshot=observe(db,d.businessId,d.agentId,now,d.managerId);
+        if(!snapshot.paused && demand(db,d.businessId,d.agentId)){
+          live.state="retained";live.decision="demand-returned";live.decidedAt=now;
+          live.snapshot=snapshot;save(db,live,now,"demand-returned");
+        }else{
+          live.snapshot=snapshot;save(db,live,now,"review");
+        }
+      }).immediate());
+    }catch{/* Preserve the last confirmed review while authority is unavailable. */}
+  }
+  return drains.length;
+}

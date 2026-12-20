@@ -15,7 +15,7 @@ export type ManagedIntent={
   id:string;businessId:string;managerId:string;managerGeneration:number;role:string;revision:string;
   maximumCostNanos:number;reviewCondition:string;origin:{kind:"hire"|"clone";id:string;revision:string}
 };
-export type ManagedAgent=ManagedIntent & {state:"provisioning"|"blocked"|"active";reason:string|null;createdAt:number};
+export type ManagedAgent=ManagedIntent & {state:"provisioning"|"blocked"|"active"|"retired";reason:string|null;createdAt:number};
 const hash=(v:unknown)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 export function managedAgentId(originId:string){return "peer-"+hash(originId).slice(0,24);}
 function schema(db:Database.Database){
@@ -68,7 +68,7 @@ export async function provisionManagedAgent(intent:ManagedIntent,now:number,auth
     const old=managedAgent(intent.id);
     if(old && hash({...intent})!==hash(Object.fromEntries(Object.keys(intent).map(k=>[k,old[k as keyof ManagedIntent]]))))
       throw Error("Managed intent changed.");
-    if(old?.state==="active")return old;
+    if(old?.state==="active" || old?.state==="retired")return old;
     if(!authorize()||!businessWorkMember(intent.businessId,intent.managerId,true))throw Error("Current Manager authority required.");
     try{
       const config=loadAgent(agentDirectory(intent.managerId));
