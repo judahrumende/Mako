@@ -247,6 +247,29 @@ export function runCommercialDecisions(now=Date.now()){
         .map(r=>JSON.parse(r.body) as Experiment);
       const priorByBusiness=new Map<string,Experiment>();
       for(const e of prior)if(!priorByBusiness.has(e.businessId))priorByBusiness.set(e.businessId,e);
+      // A channel trial can select a source other than the original cohort.
+      // Check both scopes even if the funnel no longer returns that cohort.
+      // Unknown or failed reads do not establish a withdrawal of authority.
+      const selected=new Map(db.prepare<[string],{businessId:string;sourceId:string}>(
+        "SELECT businessId,sourceId FROM commercial_channel_trials WHERE day=?").all(day)
+        .map(r=>[r.businessId,r.sourceId]));
+      const revocations=new Map<string,Set<string>>();
+      for(const a of input.access??[]){
+        // A changed inventory key can reflect ordinary source updates.
+        // Only confirmed withdrawal without a current permission establishes
+        // the authority stop.
+        if(a.state!=="revoked" || a.observedAt!==null)continue;
+        const sources=revocations.get(a.businessId)??new Set<string>();
+        sources.add(a.sourceId);revocations.set(a.businessId,sources);
+      }
+      const stop=db.prepare("INSERT OR IGNORE INTO commercial_experiment_stops VALUES(?,?,?,?)");
+      for(const previous of priorByBusiness.values()){
+        if(previous.day!==day)continue;
+        const alternative=selected.get(previous.businessId);
+        const sources=revocations.get(previous.businessId);
+        const revoked=[previous.source,alternative].some(sourceId=>!!sourceId && !!sources?.has(sourceId));
+        if(revoked)stop.run(previous.businessId,day,"Source permission was withdrawn or revised.",now);
+      }
       const pivotByBusiness=new Map(report.pivots.map(p=>[p.businessId,p]));
       const experiments:Experiment[]=[];
       for(const c of input.cohorts){
@@ -255,8 +278,7 @@ export function runCommercialDecisions(now=Date.now()){
         if(previous?.day===day){
           const counts=metrics(c);
           if((counts.refunds??0)>(previous.baseline.refunds??0) || c.bottleneck.stage==="delivery" || pivot.action.variable==="pause offer"){
-            db.prepare("INSERT OR IGNORE INTO commercial_experiment_stops VALUES(?,?,?,?)")
-              .run(c.businessId,day,"Refund or delivery issue requires investigation.",now);
+            stop.run(c.businessId,day,"Refund or delivery issue requires investigation.",now);
           }
           experiments.push(previous);continue;
         }
@@ -268,6 +290,8 @@ export function runCommercialDecisions(now=Date.now()){
         const experiment:Experiment={businessId:c.businessId,day,at:now,variable:pivot.action.variable,
           source:c.source,baseline,costCents:c.costs.attributableCents,costCurrency:"AUD",test:pivot.action.test,
           stop:pivot.action.stop,outcome};
+        if(c.source && revocations.get(c.businessId)?.has(c.source))
+          stop.run(c.businessId,day,"Source permission was withdrawn or revised.",now);
         db.prepare("INSERT OR IGNORE INTO commercial_experiments VALUES(?,?,?)")
           .run(c.businessId,day,JSON.stringify(experiment));
         experiments.push(experiment);

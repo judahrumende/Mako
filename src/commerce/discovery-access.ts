@@ -21,6 +21,12 @@ export function readDiscoveryAccessBatch(scopes:readonly Scope[],now=Date.now(),
   const unknown=(s:Scope):DiscoveryAccess=>({...s,state:"unknown",observedAt:null});
   const project=()=>{
     const current=permissions??resolveDiscoveryPermissions(sources,groupScopes(),now);
+    const withdrawn=new Map<string,ReadonlySet<string>>();
+    for(const source of sources){
+      if(!source.withdrawnCandidates)continue;
+      const ids=scopes.filter(s=>s.sourceId===source.id && !current.get(source.id)?.has(s.businessId)).map(s=>s.businessId);
+      if(ids.length)try{withdrawn.set(source.id,source.withdrawnCandidates(ids,now));}catch{}
+    }
     const requested=scopes.map(s=>({scope:s,permission:current.get(s.sourceId)?.get(s.businessId)}));
     let last=new Map<string,{scopeKey:string;state:string;createdAt:number}>();
     if(existsSync(join(fleetDirectory(),"commercial-operation.db"))){
@@ -41,7 +47,7 @@ export function readDiscoveryAccessBatch(scopes:readonly Scope[],now=Date.now(),
       });
     }
     return requested.map(({scope,permission}):DiscoveryAccess=>{
-      if(!permission)return {...scope,state:"unavailable",observedAt:null};
+      if(!permission)return {...scope,state:withdrawn.get(scope.sourceId)?.has(scope.businessId)?"revoked":"unavailable",observedAt:null};
       const row=last.get(JSON.stringify([scope.businessId,scope.sourceId]));
       const state=!row?"unknown":row.scopeKey!==permission.key?"revoked":
         row.state!=="complete"?"unavailable":now-row.createdAt>=12*3600000?"unknown":"available";
