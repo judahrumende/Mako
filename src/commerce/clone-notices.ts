@@ -10,7 +10,8 @@ export function recordedCloneNotices(actor:string,manager:string,business:string
     if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='clone_request_events'").get())return [];
     const events=db.prepare<[string],{body:string}>(`SELECT e.body FROM clone_request_events e
       JOIN clone_requests r ON r.id=e.request WHERE r.business=?
-      AND e.state IN ('approved','declined','superseded','withdrawn') ORDER BY e.seq`).all(business);
+      AND e.seq=(SELECT MAX(latest.seq) FROM clone_request_events latest WHERE latest.request=e.request)
+      ORDER BY e.seq`).all(business);
     const seen=new Set<string>();
     return events.map(e=>JSON.parse(e.body) as CloneRequest).filter(r=>{
       if((actor!==manager&&!r.contributors.includes(actor))||seen.has(r.id))return false;

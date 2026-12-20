@@ -1,8 +1,8 @@
 import {createHash} from "node:crypto";
 import type Database from "better-sqlite3";
-import {existsSync} from "node:fs";
+import {existsSync,lstatSync} from "node:fs";
 import {join} from "node:path";
-import {fleetDirectory} from "../fleet-paths.js";
+import {agentDirectory,fleetDirectory} from "../fleet-paths.js";
 import {fleetPaused} from "../state/fleet-state.js";
 import {operationStore} from "./commercial-store.js";
 import {commercialEnabled,commercialMandate} from "./commercial-mandate.js";
@@ -11,6 +11,7 @@ import {businessStackCatalogue} from "../skills/business-stack.js";
 import {baselineTeamEligibility} from "./baseline-roster.js";
 import {createWorkloadEvidence,type WorkloadTeam,type WorkloadScope} from "./workload-evidence.js";
 import type {WorkloadAssessment} from "./workload-assessment.js";
+import {releaseUnusedManagedAllocation} from "./managed-budget.js";
 
 export type CloneReview={reassignment:string;rescheduling:string;hiring:string;blocker:string;
   requirement?:{owner:"Owner"|"Manager";reason:string};improvement:string;roleFingerprint?:string};
@@ -22,6 +23,7 @@ export type CloneRequest={
   state:CloneState;createdAt:number;updatedAt:number;reviewAt:number;
   expectedGain:{milliseconds:number;units:number|null};maximumCostNanos:number|null;
   costUncertainty:string|null;reason:string;alternative?:string;reconsiderWhen?:string;
+  peerId?:string;
   decision?:{approverId:string;at:number;expiresAt:number|null;maximumCostNanos:number|null;
     revision:string;sourceRole:string;review?:CloneReview};
 };
@@ -298,8 +300,56 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
       save(db,r,key);return r;
     }).immediate());
   }
+  // A publication may be acknowledged after the authority that started it
+  // changed. Record the outcome against its original identity in either case.
+  function provisioningState(actor:string,business:string,id:string,peerId:string,now:number,
+    state:"provisioning"|"blocked"|"active",reason:string,invalidateConfirmed=false){
+    const team=access(actor,business);
+    if(actor!==team.managerId||!validTime(now)||!peerId||!reason.trim())throw Error("Current Manager required");
+    return operationStore(true,db=>db.transaction(()=>{
+      schema(db);
+      const r=rows(db,business).find(r=>r.id===id);
+      if(!r || !r.decision?.maximumCostNanos || r.peerId && r.peerId!==peerId ||
+        !["approved","provisioning","blocked","active"].includes(r.state))throw Error("Invalid clone transition");
+      if(r.state==="active" && !(state==="blocked" && invalidateConfirmed))return r;
+      if(state==="provisioning" && (r.managerId!==actor||r.managerGeneration!==team.generation))
+        throw Error("Stale Manager");
+      if(r.state===state && r.reason===reason)return r;
+      r.peerId=peerId;r.state=state;r.reason=reason;r.updatedAt=now;
+      const key=db.prepare("SELECT material FROM clone_requests WHERE id=?").pluck().get(id) as string;
+      save(db,r,key);return r;
+    }).immediate());
+  }
+  // Called while holding the shared publication lock. The absent workspace,
+  // non-active intent and absence of spending are all required to release.
+  function expireUnpublished(actor:string,business:string,id:string,peerId:string,now:number){
+    const team=access(actor,business);
+    if(actor!==team.managerId||!validTime(now))throw Error("Current Manager required");
+    return operationStore(true,db=>db.transaction(()=>{
+      const r=rows(db,business).find(r=>r.id===id);
+      if(!r || r.managerId!==actor || r.managerGeneration!==team.generation ||
+        !["provisioning","blocked"].includes(r.state) || r.peerId!==peerId ||
+        !r.decision?.expiresAt || r.decision.expiresAt>now)throw Error("Clone is not releasable.");
+      if(lstatSync(agentDirectory(peerId),{throwIfNoEntry:false}))throw Error("Publication requires review.");
+      if(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='managed_agents'").get()){
+        const peer=db.prepare("SELECT origin,state FROM managed_agents WHERE id=?").get(peerId) as
+          {origin:string;state:string}|undefined;
+        if(peer && (peer.origin!==id || peer.state==="active"))throw Error("Publication requires review.");
+        if(peer){
+          releaseUnusedManagedAllocation(db,peerId);
+          db.prepare("UPDATE managed_agents SET state='blocked',reason=? WHERE id=?")
+            .run("Unused approval expired before publication.",peerId);
+        }
+      }
+      r.state="expired";r.updatedAt=now;r.reason="Unused approval expired before publication.";
+      r.alternative="Continue existing assignments.";
+      r.reconsiderWhen="Review current workload and funding before a new request.";
+      const key=db.prepare("SELECT material FROM clone_requests WHERE id=?").pluck().get(id) as string;
+      save(db,r,key);return r;
+    }).immediate());
+  }
   return {submit,read,listForManager,decline,decide,refreshAuthority,reconcile,releaseApproval,
-    teamFor,access};
+    provisioningState,expireUnpublished,teamFor,access};
 }
 export const cloneRequests=createCloneRequests();
 export function reconcileCloneRequests(now:number){

@@ -10,7 +10,8 @@ import {commercialMandate} from "./commercial-mandate.js";
 import {recordedCloneNotices} from "./clone-notices.js";
 import {operationStore} from "./commercial-store.js";
 import {cloneRequests,cloneTeams,type CloneRequest,type CloneReview} from "./clone-requests.js";
-import {withCommercialJobs} from "./team-dispatch.js";
+import {businessWorkMember,withCommercialJobs} from "./team-dispatch.js";
+import {managedBudgetHeadroom,managedOriginAllocated} from "./managed-budget.js";
 
 type Requests=typeof cloneRequests;
 export type CloneAuthority={maximumCostNanos:number;availableCostNanos:number;slots:number;
@@ -29,14 +30,18 @@ function currentAuthority(request:CloneRequest,db:Database.Database,now:number):
   if(review && (review.status!=="approved" || review.digest!==role?.digest))
     missing.push("A current reviewed role revision is required from the Manager.");
   if(!role)missing.push("A reviewed role revision is required from the Manager.");
+  if(["business-manager","chief-of-staff"].includes(request.role))
+    missing.push("Only specialist roles may be cloned.");
+  if(!businessWorkMember(request.businessId,request.requesterId))
+    missing.push("The source must be an independently eligible Agent of this Business.");
   if(role && request.roleFingerprint!==role.revision+":"+role.digest)
     missing.push("The Manager must review the current source role revision.");
   if(role && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='business_stack_bindings'").get()){
     const binding=db.prepare("SELECT role,revision,digest FROM business_stack_bindings WHERE agent=?")
       .get(request.requesterId) as {role:string;revision:string;digest:string}|undefined;
-    if(binding && (binding.role!==role.role || binding.revision!==role.revision || binding.digest!==role.digest))
+    if(!binding || binding.role!==role.role || binding.revision!==role.revision || binding.digest!==role.digest)
       missing.push("The Manager must reconcile the Agent's reviewed role binding.");
-  }
+  }else if(role)missing.push("The Manager must bind the reviewed source role.");
   const outstanding=(db.prepare("SELECT body FROM clone_requests WHERE id<>? AND state IN ('approved','provisioning','blocked')")
     .all(request.id) as {body:string}[]).map(p=>JSON.parse(p.body) as CloneRequest);
   const sameRole=outstanding.filter(r=>r.businessId===request.businessId&&r.role===request.role).length;
@@ -50,17 +55,22 @@ function currentAuthority(request:CloneRequest,db:Database.Database,now:number):
   try{
     const config=loadAgent(agentDirectory(team!.managerId));
     const model=approvedModelSpending(config).monetary;
-    if(model?.provider!=="openai"||!model.automatic)throw Error("No approved API allowance");
+    if(model?.provider!=="openai"||!model.automatic||!model.budget.approvedPlanLimitNanos)
+      throw Error("No approved API allowance");
     const remaining=withCommercialJobs(team!.managerId,(_,agentDb)=>remainingMonthlyAllowance(agentDb,model.budget),true);
     maximumCostNanos=model.budget.maxRequestNanos;
+    if(maximumCostNanos<10_000_000 || maximumCostNanos%10_000_000!==0)
+      missing.push("The approved allowance must cover a whole-cent peer commitment.");
     const finance=readFinanceProjection((_,f)=>f.cashCapital(undefined,now).capital);
     const rate=finance.reconciled?finance.review?.usdRateCents:null;
     if(!rate)missing.push("Owner must reconcile the budget and USD exchange rate in Finance.");
     else{
-      availableCostNanos=Math.min(remaining,Math.floor(finance.availableCents/rate*1_000_000_000));
-      // Count approved, unprovisioned commitments fleet-wide under the same
-      // operation-store lock. Provisioning makes its own finance reservation.
-      const held=outstanding.reduce((n,r)=>n+(r.maximumCostNanos??0),0);
+      const headroom=managedBudgetHeadroom(db,team!.managerId,request.id);
+      availableCostNanos=Math.min(remaining,headroom??Infinity,Math.floor(finance.availableCents/rate*1_000_000_000));
+      // Published and pending managed allocations are already in the shared
+      // budget. Count only approvals that have yet to receive an allocation.
+      const held=outstanding.filter(r=>!managedOriginAllocated(db,r.id))
+        .reduce((n,r)=>n+(r.maximumCostNanos??0),0);
       availableCostNanos=Math.max(0,availableCostNanos-held);
     }
   }catch{missing.push("Owner must restore the approved funded API allowance.");}
