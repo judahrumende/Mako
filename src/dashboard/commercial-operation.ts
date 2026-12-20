@@ -1,3 +1,4 @@
+import {discoveryPerformance} from "../commerce/discovery-monitor.js";
 import {organisationPage} from "../commerce/organisation-discovery.js";
 import {channels,mailbox} from "../commerce/commercial-channels.js";
 export {commercialTick} from "../commerce/commercial-cycle.js";
@@ -115,6 +116,10 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
         const finder=finderAssignment(businessId);
         if(!finder) throw Error("Unknown Finder");
         const offset=Number(searchParams.get("offset")??0);
+        if(searchParams.get("view")==="performance"){
+          if(finder.status!=="active")return sendJson(response,403,{error:"An active Finder is required."});
+          return sendJson(response,200,discoveryPerformance(businessId));
+        }
         const changes=searchParams.get("view")==="organisation-changes";
         if(changes||searchParams.get("view")==="organisations"){
           if(finder.status!=="active")return sendJson(response,403,{error:"An active Finder is required."});

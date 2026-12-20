@@ -33,3 +33,18 @@ previously assigned to multiple Businesses cannot use this automatic route.
 Edited requests may require ordinary inbox review. Source markers never
 determine which Business receives a request. Existing suppression, contact
 approval, order and settlement checks still apply.
+
+## Industry pages
+
+The authorised buyer site generates industry pages at
+`/industries/SECTOR` and the Spanish, French and Portuguese equivalents.
+The catalogue and related service pages link to these pages. The sitemap,
+language alternates and robots rules include eligible pages. Each page lists
+only offers currently approved and eligible for public display. Withdrawing
+an offer removes its links and sitemap entry on the next request. A sector
+with no remaining offers is unavailable. The existing buyer-site publication
+and inbox checks still apply to every request. No deployment is created by
+this change.
+
+Run `pnpm exec vitest run src/__tests__/industry-pages.test.ts` using Node 22
+to check the generated pages, translations and withdrawal behaviour.

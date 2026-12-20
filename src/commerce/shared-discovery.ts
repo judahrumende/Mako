@@ -7,14 +7,15 @@ import {fleetDirectory} from "../fleet-paths.js";
 import type {GlobalNotice} from "./global-notice.js";
 import {parallelOffers} from "./global-match.js";
 import {allServices} from "./service-catalog.js";
+import {researchMatchRevision} from "./research-match.js";
 
 const day=86400000;
 const hash=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
-const version=hash(["international-v3",allServices.map(s=>[s.id,s.keywords])]);
+const version=hash(["international-v3",researchMatchRevision,allServices.map(s=>[s.id,s.keywords])]);
 const hosts={
   world:["projects.worldbank.org"],europe:["ted.europa.eu"],americas:["community.secop.gov.co"],
   canada:["www.merx.com","portal.us.bn.cloud.ariba.com","discovery.ariba.com"],
-  brazil:["www.pncp.gov.br"],france:["www.boamp.fr"]
+  brazil:["www.pncp.gov.br"],france:["www.boamp.fr"],poland:["ezamowienia.gov.pl"],ukraine:["prozorro.gov.ua"]
 };
 export type Feed=keyof typeof hosts;
 export type Profile=Segment & {offers:string[];countries:string[]};

@@ -38,6 +38,60 @@ describe("multilingual research",()=>{
     expect(researchMatch("需要字幕转换",allowed)).toBeUndefined();
     expect(hasBuyingSignal("Our CSV cleanup service is available")).toBe(false);
   });
+  it.each([
+    ["Eliminación de filas duplicadas en CSV","csv-cleanup"],
+    ["Suppression des lignes doublons des fichiers CSV","csv-cleanup"],
+    ["Remoção de linhas duplicadas em CSV","csv-cleanup"],
+    ["Duplikate aus CSV entfernen","csv-cleanup"],
+    ["Analyse des résultats des enquêtes de satisfaction","feedback-analysis"],
+    ["Generación de mapas del sitio XML","sitemap"],
+    ["Extracción de encabezados en Markdown","markdown-outline"],
+    ["Conciliación de líneas de pedidos de compra","po-extract"]
+  ])("matches a specific operation and object in %s",(text,id)=>{
+    expect(researchMatch(text,[...allowed,"markdown-outline"])).toBe(id);
+    expect(researchMatch(text,[])).toBeUndefined();
+  });
+  it.each([
+    "No se requiere eliminación de filas duplicadas en CSV",
+    "Traducción de informes de feedback analysis",
+    "Conseil juridique et XML sitemap",
+    "Eliminación de filas duplicadas en CSV y generación de mapas del sitio XML",
+    "Eliminación de filas duplicadas de bases de datos"
+  ])("rejects excluded or ambiguous work in %s",text=>{
+    expect(researchMatch(text,["csv-cleanup","feedback-analysis","sitemap"])).toBeUndefined();
+  });
+  it.each([
+    ["Potrzebujemy czyszczenia plików CSV","csv-cleanup"],
+    ["Potrzebujemy czyszczenie plików CSV","csv-cleanup"],
+    ["Poszukujemy analizy wyników ankiet klientów","feedback-analysis"],
+    ["Potrzebujemy konwersja SRT do WebVTT","webvtt"],
+    ["Потрібно очищення файлів CSV","csv-cleanup"],
+    ["Шукаємо аналіз результатів опитувань клієнтів","feedback-analysis"],
+    ["Потрібна конвертація SRT у WebVTT","webvtt"],
+    ["Потрібно створення XML карти сайту","sitemap"]
+  ])("recognises Polish and Ukrainian request wording in %s",(text,id)=>{
+    // Inflected nouns are accepted only when their specific operation is known.
+    expect(hasBuyingSignal(text)).toBe(true);
+    expect(researchMatch(text,["csv-cleanup","feedback-analysis","webvtt","sitemap"])).toBe(id);
+  });
+  it.each([
+    "Nie potrzebujemy czyszczenie plików CSV",
+    "Не потрібно очищення файлів CSV",
+    "Не потребуємо конвертація SRT у WebVTT",
+    "Consultancy Services for Conducting Customer Satisfaction Surveys for KW&SC"
+  ])("rejects negated or out of scope requests in %s",text=>{
+    expect(researchMatch(text,allowed)).toBeUndefined();
+  });
+  it.each([
+    ["Opis alternatywny produktu","alt-text"],
+    ["Реєстр запасів","inventory-app"],
+    ["Примітки до випуску програмного забезпечення","release-notes"],
+    ["Індекс номерів деталей","manual-search"],
+    ["Monitorowanie cen sprzętu","price-watch"],
+    ["Огляд галузевих тендерів","tender-watch"]
+  ])("recognises specific Polish and Ukrainian deliverables in %s",(text,id)=>{
+    expect(researchMatch(text,[id])).toBe(id);
+  });
   it("extracts bounded website evidence using non-Latin punctuation",()=>{
     const site={businessId:"b",channel:"website" as const,url:"https://buyer.example.org/page",
       buyer:"Buyer",buyerId:"domain:buyer.example.org",country:"CN",locale:"zh-CN",

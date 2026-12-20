@@ -30,11 +30,11 @@ function configured():Site[]{
   try{fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW);}catch{return [];}
   try{
     const st=fstatSync(fd);
-    if(!st.isFile() || st.size>16*1024*1024 || (st.mode&0o077)!==0)return [];
+    if(!st.isFile() || st.size>64*1024*1024 || (st.mode&0o077)!==0)return [];
     const stamp=[st.dev,st.ino,st.size,st.mtimeMs,st.ctimeMs].join(":");
     if(cached?.path===path && cached.stamp===stamp)return cached.sites;
     const data:unknown=JSON.parse(readFileSync(fd,"utf8"));
-    if(!Array.isArray(data)||data.length>9000)return [];
+    if(!Array.isArray(data)||data.length>50000)return [];
     const seen=new Set<string>(),sites:Site[]=[];
     for(const raw of data){
       const r=record(raw),id=token(r.id),name=label(r.name,180),country=label(r.country,2);

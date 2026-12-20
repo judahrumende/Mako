@@ -1,6 +1,9 @@
 import {allServices} from "./service-catalog.js";
 import {locales,translated} from "./offer-translations.js";
 import {matchService} from "./service-match.js";
+import {excludedResearch,researchEquivalents,surveyCollection,surveyCollectionEastern,negatedPolishUkrainian,intentPolishUkrainian} from "./research-equivalents.js";
+
+export const researchMatchRevision="multilingual-operations-v2";
 
 // Fold Latin accents while retaining marks that distinguish non-Latin words.
 const normal=(s:string)=>s.normalize("NFKC").toLowerCase()
@@ -43,22 +46,24 @@ function contains(value:string,term:string){
 }
 const negative=/(?:^| )(?:no|not|never|sin|nao|sem|pas|sans|kein|keine|ohne|nicht|не|нет|不要|不需要|无需|不想|無需|必要ない|必要ありません|不要です|필요 없|필요하지|لا نحتاج|لا اريد|ليس|नहीं)(?: |$)/u;
 const embeddedNegative=/(?:don t|doesn t|isn t|no longer|not needed|not required|不需要|不需要|无需|無需|不想|不要|不必要|必要ない|必要ありません|不要です|필요\s*없|필요하지|لا نحتاج|لا أحتاج|لا اريد|لا أريد|не нужен|не нужна|не нужны|не нужно|не требуется|नहीं चाहिए)/u;
-const intent=/(?:^| )(?:need|needs|needed|looking for|seeking|request|requests|problem|issues?|errors?|duplicates?|manual|struggling|complaints?|necesit(?:o|amos|a)|buscamos|problemas?|errores?|duplicados?|besoin|recherchons|problemes?|erreurs?|doubles?|precisamos|preciso|problemas?|erros?|duplicatas?|brauchen|suchen|probleme|fehler|нужен|нужна|нужны|нужно|требуется|ищем|ошибки|نحتاج|أحتاج|مطلوب|مشكلة|चाहिए|ज़रूरत|जरूरत)(?: |$)/u;
+const intent=/(?:^| )(?:need|needs|needed|looking for|seeking|request|requests|problem|issues?|errors?|duplicates?|manual|struggling|complaints?|necesit(?:o|amos|a)|buscamos|se solicita|se requieren?|problemas?|errores?|duplicados?|besoin|recherchons|recherche de|appel d offres|problemes?|erreurs?|doubles?|precisamos|preciso|busca se|procuramos|problemas?|erros?|duplicatas?|brauchen|suchen|ausschreibung|probleme|fehler|нужен|нужна|нужны|нужно|требуется|ищем|ошибки|نحتاج|أحتاج|مطلوب|مشكلة|चाहिए|ज़रूरत|जरूरत)(?: |$)/u;
 const embeddedIntent=/(?:需要|正在寻找|正在尋找|寻找|尋找|问题|問題|重复|重複|必要です|必要な|探しています|困っています|エラー|必要と|求めて|필요|찾고 있|문제|중복)/u;
 
 export function hasBuyingSignal(text:string){
   if(!text || text.length>12000)return false;
   const value=normal(text);
-  if(negative.test(value)||embeddedNegative.test(value))return false;
-  return intent.test(value)||embeddedIntent.test(value);
+  if(negative.test(value)||embeddedNegative.test(value)||negatedPolishUkrainian.test(value))return false;
+  return intent.test(value)||embeddedIntent.test(value)||intentPolishUkrainian.test(value);
 }
 
 export function researchMatch(text:string,allowed:readonly string[]){
   if(!text || text.length>12000 || !allowed.length)return;
   const value=normal(text);
-  if(negative.test(value)||embeddedNegative.test(value))return;
+  if(negative.test(value)||embeddedNegative.test(value)||negatedPolishUkrainian.test(value)||
+    excludedResearch.test(value)||surveyCollection.test(value)||surveyCollectionEastern.test(value))return;
   const matches=names.filter(({service,terms})=>terms.some(t=>contains(value,t))||
-    extra.get(service.id)?.some(t=>contains(value,t))||variants[service.id]?.test(" "+value+" "));
+    extra.get(service.id)?.some(t=>contains(value,t))||variants[service.id]?.test(" "+value+" ")||
+    researchEquivalents[service.id]?.some(pattern=>pattern.test(value)));
   if(!matches.length)return matchService(text,allowed);
   if(matches.length!==1)return;
   // Validate the original text against the existing safety and scope checks.

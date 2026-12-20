@@ -29,6 +29,13 @@ const groups=[
     es:["Equipos y planificación","Convierte detalles de eventos en un archivo de calendario. Ordena compromisos y señala responsables o fechas ausentes. Los flujos de estudio describen entregas manuales en JSON."],
     fr:["Équipes et planification","Convertissez les détails d’événements en fichier calendrier. Classez les engagements et repérez les responsables ou dates manquants. Les procédures décrivent les passations manuelles en JSON."],
     pt:["Equipes e planejamento","Converta detalhes de eventos em arquivo de calendário. Ordene compromissos e identifique responsáveis ou datas ausentes. Os fluxos descrevem entregas manuais em JSON."]}
+ ,
+  {"id": "education", "offers": ["maths-packs", "study-cards", "phrase-decks", "mini-course", "word-search"], "en": ["Education and tutoring", "Compare the available offers and their inputs and outputs."], "es": ["Educación y tutoría", "Compara las ofertas disponibles y sus datos de entrada y resultados."], "fr": ["Éducation et soutien scolaire", "Comparez les offres disponibles, leurs données et leurs résultats."], "pt": ["Educação e tutoria", "Compare as ofertas disponíveis e seus dados de entrada e resultados."]},
+  {"id": "hospitality", "offers": ["hotel-english", "recipe-box", "wedding-site", "party-invites"], "en": ["Hospitality and events", "Compare the available offers and their inputs and outputs."], "es": ["Hostelería y eventos", "Compara las ofertas disponibles y sus datos de entrada y resultados."], "fr": ["Hôtellerie et événements", "Comparez les offres disponibles, leurs données et leurs résultats."], "pt": ["Hospitalidade e eventos", "Compare as ofertas disponíveis e seus dados de entrada e resultados."]},
+  {"id": "media", "offers": ["podcast-pack", "release-notes", "soundtracks", "pet-shorts", "ai-newsletter", "ebook-localisation", "novellas", "bedtime"], "en": ["Media and publishing studios", "Compare the available offers and their inputs and outputs."], "es": ["Estudios de medios y publicación", "Compara las ofertas disponibles y sus datos de entrada y resultados."], "fr": ["Studios de médias et édition", "Comparez les offres disponibles, leurs données et leurs résultats."], "pt": ["Estúdios de mídia e publicação", "Compare as ofertas disponíveis e seus dados de entrada e resultados."]},
+  {"id": "design", "offers": ["pet-portraits", "photo-portal", "botanical-art", "digital-paper", "wallpapers", "stock-art", "wall-art", "stickers", "hobby-shirts", "colouring"], "en": ["Design and illustration", "Compare the available offers and their inputs and outputs."], "es": ["Diseño e ilustración", "Compara las ofertas disponibles y sus datos de entrada y resultados."], "fr": ["Design et illustration", "Comparez les offres disponibles, leurs données et leurs résultats."], "pt": ["Design e ilustração", "Compare as ofertas disponíveis e seus dados de entrada e resultados."]},
+  {"id": "career", "offers": ["trade-cv", "interview-practice", "ai-jobs", "grant-watch", "tender-watch", "deal-directory"], "en": ["Recruitment and business research", "Compare the available offers and their inputs and outputs."], "es": ["Selección e investigación empresarial", "Compara las ofertas disponibles y sus datos de entrada y resultados."], "fr": ["Recrutement et recherche commerciale", "Comparez les offres disponibles, leurs données et leurs résultats."], "pt": ["Recrutamento e pesquisa empresarial", "Compare as ofertas disponíveis e seus dados de entrada e resultados."]},
+  {"id": "recreation", "offers": ["hobby-guide", "nature-hunt", "solo-rpg", "mystery-night", "reunion-trivia", "affiliate-guide", "tone-editor", "manual-search"], "en": ["Learning and entertainment content", "Compare the available offers and their inputs and outputs."], "es": ["Contenido educativo y de entretenimiento", "Compara las ofertas disponibles y sus datos de entrada y resultados."], "fr": ["Contenu éducatif et divertissement", "Comparez les offres disponibles, leurs données et leurs résultats."], "pt": ["Conteúdo educativo e de entretenimento", "Compare as ofertas disponíveis e seus dados de entrada e resultados."]}
 ] as const;
 const labels={
   en:["Find an offer by task","Browse the buyer guide","Compare the inputs and outputs before requesting a quote. Each link opens the approved scope and price."],
@@ -38,6 +45,29 @@ const labels={
 } as const;
 const esc=(s:string)=>s.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
 
+// Pages are generated only for groups containing currently approved offers.
+// Partial groups use the individual scopes rather than describing withdrawn offers.
+export function industryPages(lang:Language,approved:readonly string[]){
+  const allowed=new Set(approved);
+  return groups.map(group=>{
+    const offers=group.offers.filter(id=>allowed.has(id));
+    return {id:group.id,title:group[lang][0],description:offers.length===group.offers.length?group[lang][1]:labels[lang][2],offers};
+  }).filter(group=>group.offers.length);
+}
+
+export function industryLinks(lang:Language,approved:readonly string[],offer?:string){
+  const pages=industryPages(lang,approved).filter(g=>!offer||g.offers.some(id=>id===offer));
+  return pages.length?`<nav aria-label="${labels[lang][0]}"><ul>${pages.map(g=>
+    `<li><a href="${localPath(lang,"/industries/"+g.id)}">${esc(g.title)}</a></li>`).join("")}</ul></nav>`:"";
+}
+
+export function industryContent(lang:Language,page:ReturnType<typeof industryPages>[number]){
+  return `<h1>${esc(page.title)}</h1><p>${esc(page.description)}</p><ul>${page.offers.map(id=>{
+    const service=translated(allServices.find(s=>s.id===id)!,lang);
+    return `<li><h2><a href="${localPath(lang,"/services/"+id)}">${esc(service.name)}</a></h2><p>${esc(service.scope)}</p></li>`;
+  }).join("")}</ul>`;
+}
+
 export function buyerGuide(lang:Language,approved:readonly string[]){
   const allowed=new Set(approved);
   const visible=groups.map(group=>({group,offers:group.offers.filter(id=>allowed.has(id))})).filter(g=>g.offers.length);
@@ -45,7 +75,7 @@ export function buyerGuide(lang:Language,approved:readonly string[]){
   const [title,link,intro]=labels[lang];
   return `<p><a href="#buyer-guide">${link}</a></p>
     <section id="buyer-guide"><h2>${title}</h2><p>${intro}</p>
-    <ul>${visible.map(({group})=>`<li><a href="#guide-${group.id}">${esc(group[lang][0])}</a></li>`).join("")}</ul>
+    <ul>${visible.map(({group})=>`<li><a href="#guide-${group.id}">${esc(group[lang][0])}</a> · <a href="${localPath(lang,"/industries/"+group.id)}">${link}</a></li>`).join("")}</ul>
     ${visible.map(({group,offers})=>`<section id="guide-${group.id}"><h3>${esc(group[lang][0])}</h3>
       ${offers.length===group.offers.length?`<p>${esc(group[lang][1])}</p>`:""}<ul>${offers.map(id=>{
         const service=allServices.find(s=>s.id===id)!;

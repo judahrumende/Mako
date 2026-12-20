@@ -1,3 +1,12 @@
+## Expanded discovery and inbound measurement, 20 December 2026
+
+[Operating measurements and expanded sample](../docs/agents/organisation-monitor.md)
+cover resumable directory imports, monitored sites, multilingual matching,
+industry landing pages, analytics, five-minute measurements and conversion
+priorities. Eight live public feeds yielded 5,517 accepted notices and zero
+supported matches across 3,000 simulated profiles. No operating fleet was
+available. The 300-million daily target remains unproven.
+
 # Customer Finder daily capacity
 
 The local codex/finder-100k branch targets 100,000 first-relevant organisations

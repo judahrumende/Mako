@@ -26,12 +26,16 @@ export async function refreshOrganisations(signal:AbortSignal){
     const now=Date.now(),sites=siteFeeds();
     const previous=organisationStore(true,db=>new Map(db.prepare<[],Status>("SELECT * FROM org_refresh").all().map(r=>[r.feed,r])));
     const due=(feed:string)=>(previous.get(feed)?.nextAt??0)<=now;
-    const queue=Object.keys(sites).filter(due).sort((a,b)=>(previous.get(a)?.nextAt??0)-(previous.get(b)?.nextAt??0)).slice(0,36);
+    // Each provider gets its own share so a large board cannot starve
+    // websites or crawl lookups. Oldest due work is always selected first.
+    const dueSites=Object.keys(sites).filter(due).sort((a,b)=>(previous.get(a)?.nextAt??0)-(previous.get(b)?.nextAt??0));
+    const lanes=["site-greenhouse-","site-lever-","site-website-","site-crawl-"];
+    const queue=lanes.flatMap(prefix=>dueSites.filter(feed=>feed.startsWith(prefix)).slice(0,90));
     const inputs:Record<string,(s:AbortSignal)=>Promise<OrganisationRow[]>>={...registryFeeds,...sites};
     const registries=Object.keys(registryFeeds).filter(f=>due(f)&&(f!=="osmExtract"||process.env.MAKO_OSM_EXTRACT));
     if(!queue.length&&!registries.length)return;
     const groups=[registries,queue.filter(k=>k.startsWith("site-greenhouse-")),queue.filter(k=>k.startsWith("site-lever-")),
-      queue.filter(k=>k.startsWith("site-website-")||k.startsWith("site-crawl-"))];
+      queue.filter(k=>k.startsWith("site-website-")),queue.filter(k=>k.startsWith("site-crawl-"))];
     await Promise.all(groups.map(async feeds=>{
       for(const feed of feeds){
         if(signal.aborted||!publicResearchActive())break;

@@ -30,8 +30,8 @@ and permission record. The four source fields are optional.
 Replace the placeholders with verified public board identifiers and URLs
 belonging to the organisation. A grant applies to the whole fleet. Remove
 or change the entry to invalidate its feed IDs. Credentials, personal contact
-details and private pages are unsupported. The file supports up to 9,000
-entries and 16 MiB. The scheduler controls cadence and source pacing.
+details and private pages are unsupported. The file supports up to 50,000
+entries and 64 MiB. The scheduler controls cadence and source pacing.
 Common Crawl index requests are serialized with at least two seconds
 between starts. Exact HTTPS URL matching excludes captures from HTTP or
 another destination. Public pages are read using the existing public address
@@ -43,3 +43,16 @@ The adapters use the public [Greenhouse Job Board API](https://docs.greenhouse.i
 published listings and may be incomplete because Lever reads are limited to
 100 postings per board. Common Crawl applies shared service rate limits.
 Failed reads retain the previous observation until the index expires it.
+
+
+## Scheduling at larger scale
+
+Each five-minute scheduler pass selects up to 90 due sources per lane
+(Greenhouse, Lever, direct website and Common Crawl). Each lane runs
+sequentially with a minimum one-second pause between requests. The crawl
+adapter additionally serializes requests with a two-second start interval.
+The oldest due sources are selected first. This permits at most 360 starts
+per pass under ideal conditions. Actual throughput depends on network
+latency, the fleet lock, service limits and available permissions. A large
+backlog can delay a nominal hourly or daily refresh. Site configuration is
+loaded and cached locally, and changed permissions invalidate old feed IDs.

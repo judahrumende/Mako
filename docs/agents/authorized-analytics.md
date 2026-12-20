@@ -82,10 +82,33 @@ the file before expiry. No refresh token is accepted by this scheduler.
 Disable an entry or remove the file to stop future requests. Existing
 aggregate evidence remains until its retention deadline or explicit withdrawal.
 
-The scheduler processes up to 24 due connections every five minutes with three concurrent reads
+The scheduler processes up to 60 due connections every five minutes with three concurrent reads
 under a fleet lock. Successful connections are due again after 24 hours.
 Failures retry after one hour while consent and credentials remain valid.
-The query covers seven completed days ending three days before the current
-UTC day. A changed scope is eligible on the next pass. Rotating a token alone keeps the schedule. The file accepts up to 6,000 entries and 32 MiB. Requests time out
+The date-range query covers seven completed days ending three days before the current
+UTC day. A changed scope is eligible on the next pass. Rotating a token alone keeps the schedule. The file accepts up to 12,000 entries and 64 MiB. Requests time out
 after 30 seconds and stop on dashboard shutdown. No paid APIs, outreach,
 personal browser sessions or token renewal are initiated.
+
+## Organic landing reports and Etsy listings
+
+Two additional scheduler connections use the same Business, permission,
+enablement, ID and expiry fields. Give each connection a unique ID.
+
+- For `ga4-organic`, supply an authorised Google Analytics read-only token,
+  `propertyId` as a numeric string, `property` as the HTTPS site origin,
+  and `paths` as an array of up to 100 approved service or industry paths.
+  For example, use `["/services/calendar","/fr/industries/planning"]`.
+  The [GA4 Data API](https://developers.google.com/analytics/devguides/reporting/data/v1/basics)
+  report filters by hostname, exact path and organic search. It retains
+  aggregate session counts. The site must already collect analytics.
+- For `etsy-listings`, omit the token. Supply numeric `shopId`, `userId`
+  and up to ten numeric `listingIds`. The scheduler reuses the matching
+  [authorised Etsy session](https://developers.etsy.com/documentation/essentials/authentication/)
+  and reads the specified active listings. It checks returned ownership.
+  Views and favourites are cumulative totals at the time of observation.
+  Do not add them across successive observations.
+
+Neither adapter establishes buyer identity or authorises a reply. Both
+were tested using controlled provider responses. The local operating fleet
+had no configured analytics connections for a live account test.

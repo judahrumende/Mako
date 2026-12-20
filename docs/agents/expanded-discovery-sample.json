@@ -1,0 +1,75 @@
+{
+  "at": "2026-12-20T13:45:54.780Z",
+  "mode": "Public observations with simulated offer and country profiles",
+  "operatingBusinessesTested": 0,
+  "profilesEvaluated": 3000,
+  "profilesWithDirectoryRows": 2184,
+  "offers": 56,
+  "procurementNotices": 5517,
+  "sourceScopedRecords": 4750,
+  "knownCountries": 100,
+  "byFeed": [
+    {
+      "feed": "companies-house:free",
+      "records": 451
+    },
+    {
+      "feed": "franceRegistry",
+      "records": 13
+    },
+    {
+      "feed": "gleif",
+      "records": 184
+    },
+    {
+      "feed": "osmExtract",
+      "records": 201
+    },
+    {
+      "feed": "procurement:americas",
+      "records": 142
+    },
+    {
+      "feed": "procurement:brazil",
+      "records": 132
+    },
+    {
+      "feed": "procurement:canada",
+      "records": 12
+    },
+    {
+      "feed": "procurement:europe",
+      "records": 2827
+    },
+    {
+      "feed": "procurement:france",
+      "records": 434
+    },
+    {
+      "feed": "procurement:poland",
+      "records": 199
+    },
+    {
+      "feed": "procurement:ukraine",
+      "records": 22
+    },
+    {
+      "feed": "procurement:world",
+      "records": 131
+    },
+    {
+      "feed": "site-greenhouse",
+      "records": 1
+    },
+    {
+      "feed": "site-lever",
+      "records": 1
+    }
+  ],
+  "replayChanges": 0,
+  "profilesWithSignals": 0,
+  "researchSignals": 0,
+  "firstRelevant": 0,
+  "dailyTargetProven": false,
+  "elapsedMs": 13538
+}

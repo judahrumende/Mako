@@ -94,3 +94,43 @@ Previously handed-off evidence remains in the audit trail. Pause imports
 or remove the source configuration before running the command to prevent
 future reimports. Full snapshots do not automatically remove missing rows,
 so withdraw the source and import the replacement when appropriate.
+
+
+## Resume a large import
+
+Use the checkpoint importer for large unchanged CSV files. Choose a new private
+checkpoint path in an existing directory. The command refuses an existing file
+unless it is a matching private checkpoint. Repeat the same command after an
+interruption. The byte offset advances only after a database batch commits.
+Replaying a committed batch after a crash is safe for unchanged records.
+
+```sh
+node --import tsx scripts/import-organisations-checkpoint.mjs mapping.json export.csv import-checkpoint.json --confirm-permitted-import
+```
+
+An optional final number limits rows processed in one invocation, up to
+10,000,000. Repeat until the result reports `complete: true`. The checkpoint
+binds the source path, device, inode, size, modification time and mapping.
+Keep the source unchanged. A new export needs a new checkpoint. LF and CRLF
+record separators are supported, including quoted multiline fields. Records
+are limited to 64 KiB. The checkpoint is local state and does not establish
+source permission. Keep it private and do not run concurrent importers against
+the same checkpoint.
+
+For a disposable synthetic scale test, run
+
+```sh
+MAKO_ORG_MULTISHARD=1 pnpm exec vitest run src/__tests__/organisation-import-checkpoint.test.ts --maxWorkers=1 --minWorkers=1
+```
+
+This imports two million unique synthetic rows in twenty successive
+100,000-row databases and deletes each shard before opening the next. It
+exercises checkpoint resumes and ingestion, with mocked funding authority.
+It does not measure a single multi-million-row database, real buyer yield or
+the operating fleet. Allow sufficient temporary disk space for one shard.
+
+On the local Node 22 run, the sharded test imported 2,000,000 synthetic rows
+in 36.193 seconds across 20 disposable 100,000-row databases. Each shard
+was imported in four resumable 25,000-row invocations. This timing includes
+input generation and cleanup. It does not establish throughput for a single
+multi-million-row database or for live public sources.

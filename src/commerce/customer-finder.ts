@@ -25,6 +25,7 @@ import { commercialEnabled, operationStore } from "./commercial-mandate.js";
 import { teamRoster, withCommercialJobs } from "./team-dispatch.js";
 import { growthWorkerActive } from "./growth-service.js";
 import { leadResearchBrief, leadResearchRank } from "./lead-finder.js";
+import {conversionPriority} from "./conversion-priority.js";
 import { leadPaidFeedback } from "./lead-finder-feedback.js";
 
 type Store = Database.Database;
@@ -413,14 +414,19 @@ export function managerFinderContext(managerId:string):string {
       let research:ReturnType<typeof channelResearchSummary>=[];
       try{research=channelResearchSummary(team.businessId,managerId,now);}catch{}
       if(!rows.length && !research.length)return "";
-      const brief=leadResearchBrief(rows,now);
+      let conversion:ReturnType<typeof conversionPriority>|undefined;
+      try{conversion=conversionPriority(db,team.businessId,now);}catch{/* Unavailable evidence grants no priority. */}
+      const priorities=new Map([...conversion?.offers??[]].map(([id,value])=>[id,value.priority]));
+      const brief=leadResearchBrief(rows,now,priorities);
       let paid:ReturnType<typeof leadPaidFeedback>|{available:false}={available:false};
       try{paid=leadPaidFeedback(db,team.businessId,now);}catch{/* Missing ledger evidence stays unavailable. */}
       // Compact, complete JSON. Bound source text before serializing.
       const aggregateResearch=research.map(r=>({channel:r.channel,count:r.research,
         example:r.examples[0] && {repeatedOnPages:r.examples[0].repeatedOnPages,title:r.examples[0].title.slice(0,100),url:r.examples[0].url.slice(0,100),
           evidence:r.examples[0].evidence.slice(0,120)}}));
-      const context={aggregateResearch,profile:{...brief.profile,offers:brief.profile.offers.slice(0,3),paid},
+      const conversionSummary=conversion?.available?[...conversion.offers].sort((a,b)=>b[1].priority-a[1].priority)
+        .slice(0,3).map(([offerId,value])=>({offerId,...value})):undefined;
+      const context={aggregateResearch,conversionSummary,profile:{...brief.profile,offers:brief.profile.offers.slice(0,3),paid},
         shortlist:[...brief.shortlist,...brief.watch.map(row=>({row,research:{score:0,fit:0,signal:0,reach:0}}))].slice(0,4).map(({row,research})=>({
           buyerId:row.buyerId,identity:row.evidence.identity.slice(0,80),offerId:row.evidence.offerId,source:row.evidence.source.slice(0,120),
           need:row.evidence.need.slice(0,100),fit:row.evidence.fit.slice(0,80),

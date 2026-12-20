@@ -1,4 +1,4 @@
-import {buyerGuide} from "./buyer-guide.js";
+import {buyerGuide,industryContent,industryLinks,industryPages} from "./buyer-guide.js";
 import {calculatorHash,inboundDemo,inboundMarker,inboundTools} from "./inbound-tools.js";
 import {currentReferenceRates,displayCurrencies,estimatedPrice,referenceRateUrl,type ReferenceRates} from "./reference-currencies.js";
 import {deliveryCopy} from "./buyer-delivery-copy.js";
@@ -21,19 +21,20 @@ function resolveOffer(email: string, digitalOnly:boolean,productId?:string) {
   const test = withSales(db => demandStore(db).current());
   if (test?.blocker) throw Error("Review the current demand test before exporting.");
   const ids=approvedServiceIds();
-  const selections=rankServices(ids,serviceSignals(ids)).filter(r=>r.score>=0 && (!productId || productId===r.serviceId));
+  const ranked=rankServices(ids,serviceSignals(ids)).filter(r=>r.score>=0);
+  const selections=ranked.filter(r=>!productId || productId===r.serviceId);
   const single=productId?services.find(s=>s.id===productId):undefined;
   if(productId && (!digitalOnly || !single || !selections.length))throw Error("Unavailable product.");
   if(digitalOnly && !test)throw Error("No active test.");
   if((test?.serviceId || digitalOnly) && !selections.length)throw Error("No eligible services.");
-  return {address,test,selections,single,digitalOnly};
+  return {address,test,selections,single,digitalOnly,industryIds:ranked.map(r=>r.serviceId)};
 }
 
 export function publicOffer(email:string,digitalOnly=false,productId?:string){
   return renderOffer(resolveOffer(email,digitalOnly,productId));
 }
 
-export const buyerDocumentPath=/^\/(?:(?:(es|fr|pt)\/)?services(?:\/([a-z0-9-]+)(?:\/editions\/([1-9][0-9]{0,3}))?)?|products\.rss|sitemap\.xml|robots\.txt)$/;
+export const buyerDocumentPath=/^\/(?:(?:(es|fr|pt)\/)?services(?:\/([a-z0-9-]+)(?:\/editions\/([1-9][0-9]{0,3}))?)?|(?:(es|fr|pt)\/)?industries\/([a-z0-9-]+)|products\.rss|sitemap\.xml|robots\.txt)$/;
 
 // Keep exports portable. Only the isolated buyer site has a canonical origin.
 export function buyerDocument(email:string,origin:string,path:string,rates:ReferenceRates|undefined=currentReferenceRates()){
@@ -43,7 +44,7 @@ export function buyerDocument(email:string,origin:string,path:string,rates:Refer
   if(url.protocol!=="https:" || url.origin!==origin ||
     !/^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/.test(url.hostname) ||
     /\.(localhost|local|internal)$/.test(url.hostname))throw Error("Invalid buyer origin.");
-  const lang=(listing[1]??"en") as Language;
+  const lang=(listing[1]??listing[4]??"en") as Language;
   const basePath=lang==="en"?path:path.slice(3);
   const offer=resolveOffer(email,true,listing[2]);
   if(path==="/robots.txt"){
@@ -51,7 +52,8 @@ export function buyerDocument(email:string,origin:string,path:string,rates:Refer
 Disallow: /
 Allow: /services$
 Allow: /services/
-${locales.slice(1).map(l=>"Allow: /"+l+"/services$\nAllow: /"+l+"/services/").join("\n")}
+Allow: /industries/
+${locales.slice(1).map(l=>"Allow: /"+l+"/services$\nAllow: /"+l+"/services/\nAllow: /"+l+"/industries/").join("\n")}
 Allow: /sitemap.xml$
 Allow: /products.rss$
 Sitemap: ${origin}/sitemap.xml
@@ -77,11 +79,26 @@ Sitemap: ${origin}/sitemap.xml
 <description>New digital editions</description>${entries.join("\n")}</channel></rss>`};
   }
   if(path==="/sitemap.xml"){
-    const paths=["/services",...offer.selections.map(s=>"/services/"+s.serviceId),...editions.map(e=>e.path)];
+    const paths=["/services",...offer.selections.map(s=>"/services/"+s.serviceId),...industryPages("en",offer.selections.map(s=>s.serviceId)).map(g=>"/industries/"+g.id),...editions.map(e=>e.path)];
     return {mime:"application/xml",body:`<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
 ${paths.flatMap(p=>locales.map(l=>"<url><loc>"+escape(origin+localPath(l,p))+"</loc>"+alternates(origin,p,"xhtml:link")+"</url>")).join("\n")}
 </urlset>`};
+  }
+  if(listing[5]){
+    const page=industryPages(lang,offer.selections.map(s=>s.serviceId)).find(g=>g.id===listing[5]);
+    if(!page)throw Error("Industry page unavailable.");
+    return {mime:"text/html",body:`<!doctype html>
+<html lang="${lang}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>${escape(page.title)} · Mako</title>
+<meta name="description" content="${escape(page.description)}">
+<link rel="canonical" href="${origin+path}">${alternates(origin,basePath)}
+<style>:root{color-scheme:light dark;font:17px/1.55 system-ui}body{max-width:38rem;margin:4rem auto;padding:0 1.25rem}a{color:inherit;text-underline-offset:.2em}nav{display:flex;gap:1rem;flex-wrap:wrap}li{margin:2rem 0}h1{line-height:1.1;letter-spacing:-.04em}a:focus-visible{outline:3px solid;outline-offset:3px}</style>
+</head><body><header><a href="${localPath(lang,"/services")}">Mako</a>
+<nav>${locales.map(l=>`<a lang="${l}" href="${localPath(l,basePath)}"${l===lang?' aria-current="page"':""}>${languages[l]}</a>`).join("")}</nav></header>
+<main>${industryContent(lang,page)}${industryLinks(lang,offer.selections.map(s=>s.serviceId))}</main></body></html>`};
   }
   return {mime:"text/html",body:renderOffer(offer,origin+path,editions,editions.find(e=>e.path===basePath),lang,basePath,rates)};
 }
@@ -92,7 +109,7 @@ function alternates(origin:string,path:string,tag="link"){
 }
 
 function renderOffer(offer:ReturnType<typeof resolveOffer>, canonical?:string,editions:PublishedEdition[]=[],edition?:PublishedEdition,lang:Language="en",path="/services",rates?:ReferenceRates){
-  const {address,test,selections,single,digitalOnly}=offer;
+  const {address,test,selections,single,digitalOnly,industryIds}=offer;
   const t=copy[lang],item=single&&translated(single,lang);
   const title=edition?edition.title+" · "+item!.name:item?.name;
   const description=item?.scope??t.intro;
@@ -181,6 +198,7 @@ footer{font-size:.9rem;overflow-wrap:anywhere}
 <main>
 ${cards?"<h1>"+(title?escape(title):t.catalog)+"</h1>"+(canonical&&!single?"<p>"+t.intro+"</p>"+buyerGuide(lang,selections.map(s=>s.serviceId)):"")+cards:""}
 ${canonical && single && !edition?inboundTools(lang,canonical,escape):""}
+${canonical && single && !edition?industryLinks(lang,industryIds,single.id):""}
 ${test?.serviceId || digitalOnly?"":`<h1>Supplier price audit</h1>
 <p>See which prices changed between two supplier lists, with a line-by-line report you can check against your records.</p>
 <p>${scope}</p>

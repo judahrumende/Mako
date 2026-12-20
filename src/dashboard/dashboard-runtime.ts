@@ -1,3 +1,4 @@
+import {monitorDiscovery} from "../commerce/discovery-monitor.js";
 import {refreshOrganisations} from "../commerce/organisation-refresh.js";
 import {refreshAuthorizedAnalytics} from "../commerce/authorized-analytics-scheduler.js";
 import {refreshChannelWebsites} from "../commerce/channel-websites.js";
@@ -89,7 +90,10 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[],
     finally { reviewing=false; }
   }
   const publicReads=new AbortController();
-  const refresh=()=>{if(server.listening)void Promise.all([refreshOrganisations(publicReads.signal),refreshGlobalDiscovery(publicReads.signal),refreshChannelFeeds(publicReads.signal),refreshChannelWebsites(publicReads.signal),refreshAuthorizedAnalytics(publicReads.signal)])
+  const refresh=()=>{
+    if(!server.listening)return;
+    try{monitorDiscovery();}catch{console.warn("Finder performance sampling unavailable.");}
+    void Promise.all([refreshOrganisations(publicReads.signal),refreshGlobalDiscovery(publicReads.signal),refreshChannelFeeds(publicReads.signal),refreshChannelWebsites(publicReads.signal),refreshAuthorizedAnalytics(publicReads.signal)])
     .catch(()=>console.warn("Global discovery refresh unavailable."));};
   const publicTimer=setInterval(refresh,300000);
   publicTimer.unref();

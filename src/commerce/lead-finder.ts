@@ -22,7 +22,7 @@ export type ResearchRow = {
 
 // A bounded sample of observed evidence supports a provisional profile.
 // Qualification is an intermediate outcome and cannot establish customer value.
-export function leadResearchBrief(rows:ResearchRow[], now:number) {
+export function leadResearchBrief(rows:ResearchRow[], now:number, priorities:ReadonlyMap<string,number>=new Map()) {
   const counts={sample:rows.length,qualified:0,watch:0,rejected:0,expired:0};
   const offers=new Map<string,{observed:number;qualified:number}>();
   for(const row of rows){
@@ -37,7 +37,7 @@ export function leadResearchBrief(rows:ResearchRow[], now:number) {
   }
   const shortlist=rows.map(row=>({row,research:leadResearchRank(row.evidence,now)}))
     .filter(({research})=>research.score>0)
-    .sort((a,b)=>b.research.score-a.research.score ||
+    .sort((a,b)=>(b.research.score+(priorities.get(b.row.evidence.offerId??"")??0))-(a.research.score+(priorities.get(a.row.evidence.offerId??"")??0)) ||
       b.row.qualification.score-a.row.qualification.score ||
       b.row.evidence.observedAt-a.row.evidence.observedAt ||
       a.row.buyerId.localeCompare(b.row.buyerId))

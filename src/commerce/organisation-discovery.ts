@@ -18,7 +18,7 @@ const current=` FROM org_events e JOIN organisations o USING(scope,feed,external
 function inventoryBatch(ids:readonly string[],now:number){
   const result=new Map<string,SourceScope>();
   if(!ids.length||!hasOrganisations())return result;
-  const resolved=profiles(ids),allowed=new Set(Object.keys(siteFeeds()));
+  const resolved=profiles(ids),allowed=siteFeeds();
   return organisationStore(false,db=>{
     const epoch=db.prepare("SELECT token FROM org_epoch").pluck().get();
     const groups=new Map<string,Map<string,{seq:number;total:number}>>();
@@ -26,7 +26,7 @@ function inventoryBatch(ids:readonly string[],now:number){
       SELECT scope,feed,e.offer,country,max(e.seq) seq,count(*) n ${current}
       AND (scope='' OR scope IN (SELECT value FROM json_each(@ids))) GROUP BY scope,feed,e.offer,country`);
     for(const r of rows.iterate({now,ids:JSON.stringify(ids)})){
-      if(!r.scope&&!allowed.has(r.feed))continue;
+      if(!r.scope&&!Object.hasOwn(allowed,r.feed))continue;
       const key=JSON.stringify([r.scope,r.offer]),group=groups.get(key)??new Map<string,{seq:number;total:number}>();
       for(const market of [r.country,"*"]){
         const prev=group.get(market);
@@ -50,9 +50,9 @@ function inventoryBatch(ids:readonly string[],now:number){
   });
 }
 function events(id:string,p:Scope,now:number,after:number,all=false){
-  const live=p.public?new Set(Object.keys(siteFeeds())):new Set<string>();
+  const live=p.public?siteFeeds():{};
   return organisationStore(false,db=>{
-    db.function("permitted_site",(feed:string)=>+live.has(feed));
+    db.function("permitted_site",(feed:string)=>+Object.hasOwn(live,feed));
     db.function("organisation_fit",(name:string,sector:string|null,detail:string)=>+inSegment(p,name+" "+(sector??""),detail));
     return db.prepare<Record<string,string|number>,Event>(`SELECT e.*,o.name,o.country,o.sector,o.detail,o.url,o.permission
       ${current} AND e.seq>@after AND (scope=@id OR (scope='' AND permitted_site(feed)))

@@ -168,7 +168,7 @@ it("refreshes public evidence once, then routes only to active authorised countr
       country:"CO",title:["Limpieza de archivos CSV","Survey analysis","Not looking for CSV cleanup","Office chairs"][i],
       url:"https://projects.worldbank.org/notice/"+i,published:now-500,deadline:now+600000}));
     const fetchWorld=vi.spyOn(globalFetchers,"world").mockResolvedValue(notices);
-    for(const k of ["canada","americas","europe","brazil","france"] as const)vi.spyOn(globalFetchers,k).mockResolvedValue([]);
+    for(const k of ["canada","americas","europe","brazil","france","poland","ukraine"] as const)vi.spyOn(globalFetchers,k).mockResolvedValue([]);
     const signal=new AbortController().signal;
     await refreshGlobalDiscovery(signal);
     expect(fetchWorld).toHaveBeenCalledTimes(1);

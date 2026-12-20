@@ -1,6 +1,6 @@
 # International procurement discovery
 
-The six international feeds share one public SQLite index under
+The eight international feeds share one public SQLite index under
 `ARCHIPELAGO_HOME/shared-discovery.db`. They use no paid search API.
 The [World Bank](world-bank-feed.md), [European TED](europe-feed.md),
 [Colombian SECOP II](americas-feed.md), [CanadaBuys](canada-feed.md) and
@@ -8,6 +8,14 @@ The [World Bank](world-bank-feed.md), [European TED](europe-feed.md),
 notes document the publishers, cutoffs and identity limitations. These
 are bounded samples. Published requests can be withdrawn or amended
 before the next refresh. Neither titles nor buyer names prove eligibility.
+
+The [Polish BZP API](https://ezamowienia.gov.pl/pl/integracja/) supplies up to
+100 contract notices from each of four adjacent date windows. The
+[Ukrainian Prozorro feed](https://api.prozorro.gov.ua/api/2.5/tenders)
+supplies the latest 1,000 updates. The adapter checks up to 24 active tender
+details, two at a time. It requires an eight-digit organisation identifier,
+open tender period and matching notice ID. The start of bidding is the
+observation date used for freshness. Neither feed is an exhaustive census.
 
 ## Configure the fleet
 
@@ -89,15 +97,8 @@ the routing and ledger checks on the same data, capture only the projected
 public metadata. The snapshot is time-sensitive.
 
 ```sh
-export MAKO_GLOBAL_SAMPLE="$(mktemp -d)"
-node --import tsx --input-type=module <<'JS'
-import {writeFileSync} from "node:fs";
-import {globalFetchers} from "./src/commerce/global-refresh.ts";
-for(const [feed,read] of Object.entries(globalFetchers)){
-  const notices=await read(AbortSignal.timeout(90000));
-  writeFileSync(process.env.MAKO_GLOBAL_SAMPLE+"/mako-"+feed+".json",JSON.stringify(notices),{mode:0o600});
-}
-JS
+export MAKO_GLOBAL_SAMPLE="$(mktemp -d)/public"
+node --import tsx scripts/capture-global-sample.mjs "$MAKO_GLOBAL_SAMPLE"
 node --import tsx scripts/bench-global-discovery.mjs "$MAKO_GLOBAL_SAMPLE"
 pnpm exec vitest run src/__tests__/discovery-bulk.test.ts
 ```
@@ -113,7 +114,7 @@ ledger yields exit 2. Execution errors also fail the check. The ledger
 must be from the real running fleet. This check cannot independently audit
 source accuracy or confirm that a Business traded continuously.
 
-The latest [snapshot result](international-sample.json) uses 3,000 distinct
+The earlier six-feed [snapshot result](international-sample.json) uses 3,000 distinct
 simulated combinations of 56 offers and country filters, including worldwide
 profiles. It exercises public routing, the acquisition credit rules and replay.
 It does not provision any real teams. Six live samples produced 5,563 notices.
