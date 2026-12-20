@@ -54,11 +54,22 @@ export function setEditionPublishing(binding:string|null){
   if(editionReview().binding!==binding)throw Error("Review the current edition catalogue.");
   privateWrite(grant,binding);
 }
-function current(){
+// Every publication entry point resolves the same current seller approval.
+function approvedReview(){
   const token=privateRead(grant);
   if(!token||token==="paused")return;
-  const review=editionReview();
-  if(token!==review.binding)return;
+  try{
+    const review=editionReview();
+    if(token===review.binding)return review;
+  }catch{ /* Changed or unavailable prerequisites invalidate the grant. */ }
+}
+export function isEditionGrantCurrent(binding:string){
+  return approvedReview()?.binding===binding;
+}
+function current(){
+  const review=approvedReview();
+  if(!review)return;
+  const token=review.binding;
   for(const draft of draftRows(token,true)){
     const product=review.products.find(p=>p.id===draft.serviceId);
     if(!product||product.editions.length!==draft.position)throw Error("Review edition order.");
@@ -82,6 +93,16 @@ export function editionInput(serviceId:string,index:number){
   const draft=draftRows(review.binding,true).find(d=>d.serviceId===serviceId&&d.position===index);
   if(draft)return {title:draft.title,summary:draft.summary,input:draft.input};
 }
+function validateHistory(review:ReturnType<typeof editionReview>,history:Release[]){
+  const counts=new Map<string,number>();
+  for(const row of [...history].sort((a,b)=>a.serviceId.localeCompare(b.serviceId)||a.idx-b.idx)){
+    const product=review.products.find(p=>p.id===row.serviceId);
+    const index=counts.get(row.serviceId)??0;
+    if(!product || row.idx!==index || product.editions[index]?.checksum!==row.checksum)
+      throw Error("Review edition release history.");
+    counts.set(row.serviceId,index+1);
+  }
+}
 function records(binding:string):Release[]{
   return operationStore(false,db=>{
     if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='product_releases'").get())return [];
@@ -91,7 +112,9 @@ function records(binding:string):Release[]{
 export function publishedEditions():PublishedEdition[]{
   const review=current();
   if(!review)return [];
-  return records(review.binding).flatMap(row=>{
+  const history=records(review.binding);
+  validateHistory(review,history);
+  return history.flatMap(row=>{
     const item=review.products.find(p=>p.id===row.serviceId)?.editions[row.idx];
     return item && item.checksum===row.checksum?[{...item,...row}]:[];
   });
@@ -105,7 +128,8 @@ export function isEditionPublished(serviceId:string,index:number){
 // unlocks a second after 48h. Positive settled contribution accelerates
 // subsequent releases. Missing costs, reversals or losses stop expansion.
 export function releaseBasis(e:ServiceEvidence,count:number,last:number,now:number){
-  if(e.pending || (e.offers>=10 && !e.completed))return;
+  if([e.requests,e.qualified,e.offers,e.completed,count,last,now].some(n=>!Number.isSafeInteger(n)||n<0) ||
+    e.pending || (e.offers>=10 && !e.completed))return;
   if(e.completed>0){
     if(!Number.isSafeInteger(e.netCents)||e.netCents!<=0)return;
     if(count===0||now-last>=day)return "positive contribution";
@@ -120,6 +144,10 @@ export function publishEditions(signals:readonly ServiceEvidence[],now=Date.now(
       binding TEXT NOT NULL, serviceId TEXT NOT NULL, idx INTEGER NOT NULL, checksum TEXT NOT NULL,
       releasedAt INTEGER NOT NULL, basis TEXT NOT NULL,
       PRIMARY KEY(binding,serviceId,idx), UNIQUE(binding,checksum))`);
+    // A damaged or non-contiguous history must never advance the index.
+    const history=db.prepare<[string],Release>(
+      "SELECT serviceId,idx,checksum,releasedAt,basis FROM product_releases WHERE binding=? ORDER BY serviceId,idx").all(review.binding);
+    validateHistory(review,history);
     const prior=db.prepare<[string,string],{n:number;last:number}>(
       "SELECT count(*) n,COALESCE(max(releasedAt),0) last FROM product_releases WHERE binding=? AND serviceId=?");
     const add=db.prepare("INSERT INTO product_releases VALUES(?,?,?,?,?,?)");
