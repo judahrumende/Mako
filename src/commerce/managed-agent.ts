@@ -15,7 +15,7 @@ export type ManagedIntent={
   id:string;businessId:string;managerId:string;managerGeneration:number;role:string;revision:string;
   maximumCostNanos:number;reviewCondition:string;origin:{kind:"hire"|"clone";id:string;revision:string}
 };
-export type ManagedAgent=ManagedIntent & {state:"provisioning"|"blocked"|"active"|"cancelled";reason:string|null;createdAt:number};
+export type ManagedAgent=ManagedIntent & {state:"provisioning"|"blocked"|"active"|"cancelled"|"retired";reason:string|null;createdAt:number};
 const hash=(v:unknown)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 export function managedAgentId(originId:string){return "peer-"+hash(originId).slice(0,24);}
 function schema(db:Database.Database){
@@ -65,11 +65,12 @@ export async function provisionManagedAgent(intent:ManagedIntent,now:number,auth
   const item=businessStackCatalogue().roles.find(r=>r.role===intent.role&&r.revision===intent.revision&&r.status==="approved"&&!r.retired);
   if(!item)throw Error("Approved role revision required.");
   const result=await withFleetLock(fleetDirectory(),"worker-approval",async()=>{
+
     if(!authorize()||!businessWorkMember(intent.businessId,intent.managerId,true))throw Error("Current Manager authority required.");
     // A capability hire is shared by all reviews of that Business. Clones have
     // independent approved request identities and never participate in this match.
     const matching=intent.origin.kind==="hire" ? managedAgents().find(a=>
-      a.origin.kind==="hire"&&a.state!=="cancelled"&&a.businessId===intent.businessId&&a.role===intent.role) : undefined;
+      a.origin.kind==="hire"&&a.state!=="cancelled"&&a.state!=="retired"&&a.businessId===intent.businessId&&a.role===intent.role) : undefined;
     let previousManager: string|undefined;
     if(matching){
       const changed=matching.managerId!==intent.managerId||matching.managerGeneration!==intent.managerGeneration;
@@ -90,7 +91,7 @@ export async function provisionManagedAgent(intent:ManagedIntent,now:number,auth
     if(old && !previousManager && hash({...intent})!==hash(Object.fromEntries(Object.keys(intent).map(k=>[k,old[k as keyof ManagedIntent]]))))
       throw Error("Managed intent changed.");
     if(old?.state==="cancelled")throw Error("This hire was cancelled.");
-    if(old?.state==="active")return old;
+    if(old?.state==="active" || old?.state==="retired")return old;
     try{
       const config=loadAgent(agentDirectory(intent.managerId));
       const policy=approvedModelSpending(config).monetary;
@@ -144,7 +145,7 @@ export async function cancelUnusedManagedHire(id:string,businessId:string,manage
   const result=await withFleetLock(fleetDirectory(),"worker-approval",async()=>{
     if(!authorize()||!businessWorkMember(businessId,managerId,true))throw Error("Current Manager authority required.");
     const hire=managedAgent(id);
-    if(!hire||hire.businessId!==businessId||hire.origin.kind!=="hire"||hire.state==="active")
+    if(!hire||hire.businessId!==businessId||hire.origin.kind!=="hire"||(hire.state==="active"||hire.state==="retired"))
       throw Error("Pending hire required.");
     if(hire.state==="cancelled")return true;
     if(lstatSync(agentDirectory(id),{throwIfNoEntry:false}))throw Error("Publication needs owner resolution.");

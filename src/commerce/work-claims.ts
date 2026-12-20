@@ -1,3 +1,4 @@
+import {managedCapacityAllowsAdmission} from "./managed-retirement.js";
 import {readBusinessStaffingNeed} from "./team-staffing-assessment.js";
 import {businessStackAssignment} from "../skills/business-stack.js";
 import { createHash } from "node:crypto";
@@ -192,7 +193,7 @@ export function dispatchBusinessWork(businessId:string,agentId:string,now:number
             event(db,r,now,"claimDenied",agentId);
           continue;
         }
-        if (!eligible(db,r,agentId)) continue;
+        if (!managedCapacityAllowsAdmission(businessId,agentId) || !eligible(db,r,agentId)) continue;
         const generation=r.generation+1, jobId="commercial-work-"+r.key+"-"+generation;
         db.prepare(`UPDATE business_work SET claimant=?,generation=?,expiresAt=?,state='assigned',jobId=?,progress='Queued'
           WHERE key=?`).run(agentId,generation,now+leaseMs,jobId,r.key);

@@ -127,3 +127,14 @@ it("routes a disputed delivery through one accountable Care lead and scoped help
     reviewBusinessStackRevision("sales-assistant","business-stack-1","approved");
   }finally{gate.funded=true;vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
+
+it("reconciles an empty intake before any case has been recorded",()=>{
+  const home=mkdtempSync(join(tmpdir(),"universal-empty-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const now=Date.now();
+    reconcileVentures([],now);
+    expect(reconcileUniversalIntake(now)).toBe(0);
+    expect(reconcileUniversalIntake(now+1)).toBe(0);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});

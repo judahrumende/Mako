@@ -3,8 +3,9 @@ import {withFleetLock} from "../dispatch-lock.js";
 import {fleetDirectory} from "../fleet-paths.js";
 import {refreshSubscriptions} from "./subscriptions.js";
 import {reconcileCustomerRepeats} from "./customer-retention.js";
+import {reconcileManagedCapacity} from "./managed-retirement.js";
 import {reconcileBaselineTeams} from "./baseline-roster.js";
-import {reconcileBusinessStaffing,latestStaffingLifecycle} from "./team-staffing-assessment.js";
+import {reconcileBusinessStaffing,latestStaffingLifecycles} from "./team-staffing-assessment.js";
 import {reconcileCustomerFinders} from "./customer-finder.js";
 import {runCommercialDecisions} from "./commercial-decisions.js";
 import {runDiscoverySchedules} from "./discovery-scheduler.js";
@@ -138,10 +139,10 @@ async function executeCommercialCycle(now:number){
       profitDue:progress.profitDeadline!==null && now>=progress.profitDeadline});
     if(!hasAuthority(revision)) return;
     try { refreshCommercialDeliveryLessons(now); } catch { /* Learning must not block commercial work. */ }
-    let specialistWork:ReturnType<typeof dispatchBusinessCases>|undefined;
+    let intakeReady=false;
     try{
       reconcileUniversalIntake(now);
-      specialistWork=dispatchBusinessCases(now);
+      intakeReady=true;
     }catch{
       invalidateUniversalIntake();
       console.warn("Specialist case evidence unavailable.");
@@ -149,13 +150,24 @@ async function executeCommercialCycle(now:number){
     cloneDecisions.reconcile(now);
     await reconcileCloneProvisioning(now);
     if(!hasAuthority(revision)) return;
+    const capacityReview=await reconcileManagedCapacity(now);
+    if(!hasAuthority(revision))return;
     const specialistHires=await reconcileSpecialistHires(now);
     const staffingAssessments=reconcileBusinessStaffing(now);
     const staffingScopes=new Map(staffingAssessments.map(a=>[a.businessId,a.managerId]));
-    const staffing=[...staffingScopes].map(([business,manager])=>latestStaffingLifecycle(business,manager));
+    const staffing=latestStaffingLifecycles([...staffingScopes].map(([businessId,managerId])=>({businessId,managerId})));
     if(!hasAuthority(revision))return;
-    dispatchAvailableBusinessWork(now);
     const teams=await dispatchTeams(now);
+    if(!hasAuthority(revision)) return;
+    let specialistWork:ReturnType<typeof dispatchBusinessCases>|undefined;
+    if(intakeReady){
+      try{specialistWork=dispatchBusinessCases(now);}
+      catch{
+        invalidateUniversalIntake();
+        console.warn("Specialist case evidence unavailable.");
+      }
+    }
+    dispatchAvailableBusinessWork(now);
     if(!hasAuthority(revision)) return;
     financialProgress(launch,now);
     const dispatchEvidence=readReviewed();

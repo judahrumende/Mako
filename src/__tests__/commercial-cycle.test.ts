@@ -12,6 +12,10 @@ import {commercialTick} from "../dashboard/commercial-operation.js";
 import * as reviews from "../commerce/parallel-reviews.js";
 import * as progress from "../commerce/owner-progress.js";
 import * as ventures from "../commerce/ventures.js";
+import * as teams from "../commerce/team-dispatch.js";
+import * as cases from "../commerce/universal-dispatch.js";
+import * as intake from "../commerce/universal-intake.js";
+import * as claims from "../commerce/work-claims.js";
 import {withSales} from "../sales-store.js";
 import {demandStore} from "../sales-demand.js";
 import {createDashboardServer} from "../dashboard/server.js";
@@ -186,4 +190,15 @@ it("skips a cycle while another process holds the fleet lock",async()=>{
   }finally{
     if(child.exitCode===null) child.kill();
   }
+});
+
+it("reviews funded Teams before admitting competing specialist work",async()=>{
+  const now=await setup();
+  const order:string[]=[];
+  vi.spyOn(intake,"reconcileUniversalIntake").mockReturnValue(0);
+  vi.spyOn(teams,"dispatchTeams").mockImplementation(()=>{order.push("teams");return {teams:[],queued:[],blocked:[]};});
+  vi.spyOn(cases,"dispatchBusinessCases").mockImplementation(()=>{order.push("cases");return {queued:[],blocked:[]};});
+  vi.spyOn(claims,"dispatchAvailableBusinessWork").mockImplementation(()=>{order.push("claims");return [];});
+  await commercialTick(now);
+  expect(order).toEqual(["teams","cases","claims"]);
 });
