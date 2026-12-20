@@ -458,6 +458,8 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     reconcileCustomerRepeats();
     expect(retentionSnapshot().links).toContainEqual(expect.objectContaining({
       reference:repeat.reference,originalReference:reference,repeatCents:250000,currency:"USD"}));
+    expect(retentionSnapshot().orderCohorts).toContainEqual(expect.objectContaining({
+      currency:"USD",paidBuyers:1,repeatBuyers:1,deliveredOrders:2,netCents:500000,repeatCents:250000}));
     board=await (await fetch(owner+"/api/portfolio-scoreboard")).json();
     expect(board.customer.netCents).toBe(500000);
     expect((await live()).orders).toHaveLength(2);
@@ -470,6 +472,8 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     expect(correctedLive.orders).toContainEqual(expect.objectContaining({key:firstLive.orders[0].key,cents:250000,refunds:0}));
     expect(correctedLive.orders).toContainEqual(expect.objectContaining({cents:250000,refunds:50000}));
     expect(retentionSnapshot().links[0].repeatCents).toBe(200000);
+    expect(retentionSnapshot().orderCohorts).toContainEqual(expect.objectContaining({
+      currency:"USD",paidBuyers:1,repeatBuyers:1,deliveredOrders:2,netCents:450000,repeatCents:200000}));
     expect(intro.enabled).toBe(1);
   }finally{await close(ownerServer);await close(buyerServer);vi.unstubAllGlobals();}
 },120000);

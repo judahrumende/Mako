@@ -1,4 +1,4 @@
-import {cancelSubscriptionOffer,createSubscriptionOffer,subscriptionBusinesses,subscriptionOffers} from "../commerce/subscriptions.js";
+import {cancelSubscriptionOffer,createSubscriptionOffer,subscriptionBusinesses,subscriptionOffers,subscriptionRetention} from "../commerce/subscriptions.js";
 import {localReadOrMutation,readJsonBody,sendJson,type RouteHandler} from "./dashboard-http.js";
 
 export const subscriptionRoute:RouteHandler=async({request,response,pathname})=>{
@@ -14,6 +14,6 @@ export const subscriptionRoute:RouteHandler=async({request,response,pathname})=>
         await cancelSubscriptionOffer(c.id,c.approved);
       }else created=createSubscriptionOffer(b);
     }
-    sendJson(response,200,{businesses:subscriptionBusinesses(),offers:subscriptionOffers(),created});
+    sendJson(response,200,{businesses:subscriptionBusinesses(),offers:subscriptionOffers(),retention:subscriptionRetention(),created});
   }catch{sendJson(response,409,{error:"Check the Business, approved service, seller, provider and input."});}
 };

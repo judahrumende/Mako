@@ -75,7 +75,37 @@ export function retentionSnapshot(){
   });
   const links=readSales(db=>has(db,"customer_repeat_links")?
     db.prepare<[],{reference:string;originalReference:string;cohort:string}>(`SELECT reference,originalReference,cohort FROM customer_repeat_links ORDER BY reference`).all():[])??[];
-  return {candidates,links:links.map(link=>{
+  // One-off orders have no scheduled renewal date. Report observed repeat
+  // deliveries against their original order cohort without inventing one.
+  const first=new Map<string,typeof rows[number]>();
+  const orderGroups=new Map<string,{businessId:string;cohort:string;month:string;currency:"AUD"|"USD";
+    paidBuyers:number;repeatBuyers:number;deliveredOrders:number;netCents:number;repeatCents:number}>();
+  const repeated=new Set<string>();
+  for(const row of [...rows].sort((a,b)=>a.order.issuedAt-b.order.issuedAt || a.order.reference.localeCompare(b.order.reference))){
+    const {order,binding,identity,payment}=row;
+    if(!binding || !identity || !payment || payment.independentAt===null || !order.transmittedAt ||
+      !(order.recordedAcceptance || order.buyerAcceptance || order.accepted) || order.review ||
+      !payment.history.some(h=>h.state==="settled" || h.state==="refunded"))continue;
+    const key=JSON.stringify([binding.seller.abn,identity,binding.buyer.toLowerCase()]);
+    let original=first.get(key);
+    if(!original){first.set(key,row);original=row;}
+    const thread=threadFor(original.order.reference);
+    if(!thread)continue;
+    const cohort=String(original.order.experimentId),month=new Date(original.payment?.paidAt??original.order.issuedAt).toISOString().slice(0,7);
+    const groupKey=JSON.stringify([thread.businessId,cohort,month,order.currency]);
+    const group=orderGroups.get(groupKey)??{businessId:thread.businessId,cohort,month,currency:order.currency,
+      paidBuyers:0,repeatBuyers:0,deliveredOrders:0,netCents:0,repeatCents:0};
+    if(row.settled){
+      group.deliveredOrders++;group.netCents+=payment.netCents;
+      if(original===row)group.paidBuyers++;
+      else{
+        group.repeatCents+=payment.netCents;
+        if(!repeated.has(key)){group.repeatBuyers++;repeated.add(key);}
+      }
+    }
+    orderGroups.set(groupKey,group);
+  }
+  return {candidates,orderCohorts:[...orderGroups.values()],links:links.map(link=>{
     const row=rows.find(r=>r.order.reference===link.reference);
     const payment=row?.payment;
     const repeatCents=row?.settled && payment && payment.independentAt!==null ? payment.netCents : 0;
