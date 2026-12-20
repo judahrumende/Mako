@@ -223,9 +223,10 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
     }).immediate());
   }
   function reconcile(now:number){
-    if(!validTime(now)||fleetPaused()||!commercialEnabled())return;
+    if(!validTime(now))return;
     const teams=resolve();
     for(const team of teams){
+      if(!mayRequest(team))continue;
       const scopes=operationStore(false,db=>{
         if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='workload_plans'").get())return [];
         return db.prepare("SELECT requester,role FROM workload_plans WHERE business=?")
