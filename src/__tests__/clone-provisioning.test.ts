@@ -44,15 +44,15 @@ async function fleet(now:number,cap=100){
     startedAt:now-1000,exposure:0,netCents:null,pending:false,completed:false,priority:1,evidence:"Verified"}],now);
   const business=(venturePage().items as {id:string}[])[0].id;
   reconcileBaselineTeams(now);
-  const source=await managed.provisionManagedAgent({id:managed.managedAgentId("source-hire"),
-    businessId:business,managerId:"retail",managerGeneration:1,role:"delivery-coordinator",revision:"business-stack-1",
-    maximumCostNanos:10000000,reviewCondition:"Review source",origin:{kind:"hire",id:"source-hire",revision:"r1"}},now,()=>true);
-  expect(source.state).toBe("active");
   withFinanceDatabase((db,f)=>{
     f.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200});
     growthAccounting(db).reconcile({evidence:"Fixture bank review",cashExpensesCents:0,laborCents:0,holdsCents:0,
       otherCommitmentsCents:0,reconciledAt:now,sourceFingerprint:growthCostFingerprint()!,usdRateCents:160});
   });
+  const source=await managed.provisionManagedAgent({id:managed.managedAgentId("source-hire"),
+    businessId:business,managerId:"retail",managerGeneration:1,role:"delivery-coordinator",revision:"business-stack-1",
+    maximumCostNanos:10000000,reviewCondition:"Review source",origin:{kind:"hire",id:"source-hire",revision:"r1"}},now,()=>true);
+  expect(source.state).toBe("active");
   return {business,source:source.id};
 }
 

@@ -7,7 +7,7 @@ import {createManagedConfiguredAgent,loadAgent,stateFile} from "../local-config.
 import {approvedModelSpending} from "../inference/approved-model-spending.js";
 import {businessStackCatalogue,bindBusinessStackRole} from "../skills/business-stack.js";
 import {operationStore} from "./commercial-store.js";
-import {enrollManagedBudgetInTransaction} from "./managed-budget.js";
+import {enrollManagedBudgetInTransaction,releaseUnusedManagedAllocationInTransaction,withManagedFunding} from "./managed-budget.js";
 import {businessWorkMember} from "./team-dispatch.js";
 import {withFleetLock} from "../dispatch-lock.js";
 
@@ -15,7 +15,7 @@ export type ManagedIntent={
   id:string;businessId:string;managerId:string;managerGeneration:number;role:string;revision:string;
   maximumCostNanos:number;reviewCondition:string;origin:{kind:"hire"|"clone";id:string;revision:string}
 };
-export type ManagedAgent=ManagedIntent & {state:"provisioning"|"blocked"|"active";reason:string|null;createdAt:number};
+export type ManagedAgent=ManagedIntent & {state:"provisioning"|"blocked"|"active"|"cancelled";reason:string|null;createdAt:number};
 const hash=(v:unknown)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 export function managedAgentId(originId:string){return "peer-"+hash(originId).slice(0,24);}
 function schema(db:Database.Database){
@@ -65,27 +65,52 @@ export async function provisionManagedAgent(intent:ManagedIntent,now:number,auth
   const item=businessStackCatalogue().roles.find(r=>r.role===intent.role&&r.revision===intent.revision&&r.status==="approved"&&!r.retired);
   if(!item)throw Error("Approved role revision required.");
   const result=await withFleetLock(fleetDirectory(),"worker-approval",async()=>{
-    const old=managedAgent(intent.id);
-    if(old && hash({...intent})!==hash(Object.fromEntries(Object.keys(intent).map(k=>[k,old[k as keyof ManagedIntent]]))))
-      throw Error("Managed intent changed.");
-    if(old?.state==="active")return old;
     if(!authorize()||!businessWorkMember(intent.businessId,intent.managerId,true))throw Error("Current Manager authority required.");
+    // A capability hire is shared by all reviews of that Business. Clones have
+    // independent approved request identities and never participate in this match.
+    const matching=intent.origin.kind==="hire" ? managedAgents().find(a=>
+      a.origin.kind==="hire"&&a.state!=="cancelled"&&a.businessId===intent.businessId&&a.role===intent.role) : undefined;
+    let previousManager: string|undefined;
+    if(matching){
+      const changed=matching.managerId!==intent.managerId||matching.managerGeneration!==intent.managerGeneration;
+      if(changed && matching.state==="active")throw Error("The current Manager must resolve the original hire.");
+      if(changed){
+        if(lstatSync(agentDirectory(matching.id),{throwIfNoEntry:false})&&!managedIdentityConfirmed(matching))
+          throw Error("Publication needs owner resolution.");
+        previousManager=matching.managerId;
+        intent={...matching,managerId:intent.managerId,managerGeneration:intent.managerGeneration};
+        const {state:_state,reason:_reason,createdAt:_createdAt,...body}=intent as ManagedAgent;
+        intent=body;
+      }else {
+        const {state:_state,reason:_reason,createdAt:_createdAt,...body}=matching;
+        intent=body;
+      }
+    }
+    const old=managedAgent(intent.id);
+    if(old && !previousManager && hash({...intent})!==hash(Object.fromEntries(Object.keys(intent).map(k=>[k,old[k as keyof ManagedIntent]]))))
+      throw Error("Managed intent changed.");
+    if(old?.state==="cancelled")throw Error("This hire was cancelled.");
+    if(old?.state==="active")return old;
     try{
       const config=loadAgent(agentDirectory(intent.managerId));
       const policy=approvedModelSpending(config).monetary;
       if(policy?.provider!=="openai"||!policy.automatic||policy.budget.approvedPlanLimitNanos===undefined)
         throw Error("Manager has no approved business allowance.");
       const source=new Database(stateFile(agentDirectory(intent.managerId)),{fileMustExist:true,timeout:100});
-      try{source.transaction(()=>operationStore(true,db=>{
+      try{withManagedFunding(intent.managerId,policy.budget.approvedPlanLimitNanos!,now,()=>source.transaction(()=>operationStore(true,db=>{
         schema(db);
         db.transaction(()=>{
           db.prepare("INSERT OR IGNORE INTO managed_agents VALUES(?,?,?,'provisioning',NULL,?)")
             .run(intent.id,intent.origin.id,JSON.stringify(intent),now);
+          if(previousManager){
+            releaseUnusedManagedAllocationInTransaction(db,intent.id,previousManager);
+            db.prepare("UPDATE managed_agents SET body=? WHERE id=?").run(JSON.stringify(intent),intent.id);
+          }
           db.prepare("UPDATE managed_agents SET state='provisioning',reason=NULL WHERE id=?").run(intent.id);
           enrollManagedBudgetInTransaction(db,intent.managerId,intent.id,policy.budget.approvedPlanLimitNanos!,
             intent.maximumCostNanos,source);
         }).immediate();
-      })).immediate();}
+      })).immediate());}
       finally{source.close();}
       if(!authorize()||!businessWorkMember(intent.businessId,intent.managerId,true))throw Error("Manager authority changed.");
       const dir=agentDirectory(intent.id);
@@ -113,8 +138,46 @@ export async function provisionManagedAgent(intent:ManagedIntent,now:number,auth
   return result;
 }
 
+// A missing publication under the fleet lock confirms the allocation was
+// unused. An existing directory needs reconciliation, even when incomplete.
+export async function cancelUnusedManagedHire(id:string,businessId:string,managerId:string,authorize:()=>boolean){
+  const result=await withFleetLock(fleetDirectory(),"worker-approval",async()=>{
+    if(!authorize()||!businessWorkMember(businessId,managerId,true))throw Error("Current Manager authority required.");
+    const hire=managedAgent(id);
+    if(!hire||hire.businessId!==businessId||hire.origin.kind!=="hire"||hire.state==="active")
+      throw Error("Pending hire required.");
+    if(hire.state==="cancelled")return true;
+    if(lstatSync(agentDirectory(id),{throwIfNoEntry:false}))throw Error("Publication needs owner resolution.");
+    operationStore(true,db=>db.transaction(()=>{
+      releaseUnusedManagedAllocationInTransaction(db,id,hire.managerId);
+      db.prepare("UPDATE managed_agents SET state='cancelled',reason=? WHERE id=?")
+        .run("Need withdrawn before publication. Unused allocation released.",id);
+    }).immediate());
+    return true;
+  });
+  return result??false;
+}
+
 export function managedReportingCurrent(intent:ManagedIntent){
   return operationStore(false,db=>!!db.prepare(
     "SELECT 1 FROM ventures WHERE id=? AND managerId=? AND generation=? AND state!='retired'")
     .get(intent.businessId,intent.managerId,intent.managerGeneration));
+}
+
+// Reconcile only the current Manager's Business. Allocations remain held for
+// blocked publications until their outcome is confirmed.
+export function managedHireReconciliation(businessId:string,managerId:string){
+  if(!operationStore(false,db=>!!db.prepare(
+    "SELECT 1 FROM ventures WHERE id=? AND managerId=? AND state!='retired'").get(businessId,managerId)))
+    throw Error("Current Manager scope required.");
+  const hires=managedAgents().filter(a=>a.businessId===businessId&&a.origin.kind==="hire");
+  const allocations=operationStore(false,db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='managed_allocations'").get())return new Map<string,number>();
+    return new Map((db.prepare("SELECT agent,ceiling FROM managed_allocations").all() as
+      {agent:string;ceiling:number}[]).map(a=>[a.agent,a.ceiling]));
+  });
+  return {intents:hires.length,confirmed:hires.filter(a=>a.state==="active").length,
+    reservedNanos:hires.reduce((sum,a)=>sum+(allocations.get(a.id)??0),0),
+    unresolved:hires.filter(a=>a.state==="blocked"||a.state==="provisioning").map(a=>({id:a.id,role:a.role,state:a.state,
+      reason:a.reason,requestedNanos:a.maximumCostNanos,reservedNanos:allocations.get(a.id)??0}))};
 }
