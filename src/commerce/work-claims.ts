@@ -1,5 +1,5 @@
 import {managedCapacityAllowsAdmission} from "./managed-retirement.js";
-import {readBusinessStaffingAssessment} from "./team-staffing-assessment.js";
+import {readBusinessStaffingNeed} from "./team-staffing-assessment.js";
 import {businessStackAssignment} from "../skills/business-stack.js";
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -95,7 +95,7 @@ function eligible(db:Database.Database,r:Row,id:string) {
   if(r.kind==="staffing-review"){
     const scope=businessWorkScope(r.businessId);
     if(!scope.managerId)return false;
-    const assessment=readBusinessStaffingAssessment(r.businessId,scope.managerId);
+    const assessment=readBusinessStaffingNeed(r.businessId,scope.managerId,r.subjectId);
     return assessment?.decision==="reuse" && assessment.role===businessStackAssignment(id)?.role &&
       assessment.evidence[0]?.reference===r.subjectId && assessment.evidence[0]?.revision===r.revision;
   }
