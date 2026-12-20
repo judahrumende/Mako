@@ -21,6 +21,7 @@ import { activeSharedLearning, recordSharedOutcome, sharedLearningCommand } from
 import { resolveJobSkillRole, roleForAgent, markJobSkillViewed } from "../skills/role-skills.js";
 import { assertBusinessStackPins, businessStackAssignment } from "../skills/business-stack.js";
 import {caseJobRole} from "../commerce/universal-dispatch.js";
+import {hasCaseJob,currentCaseBinding} from "../commerce/universal-case-authority.js";
 import { activeRoleLearning, recordCatalogLearning, roleLearningList, roleLearningReview, roleLearningTargets, unsafeLearnedDraft } from "../skills/role-learning.js";
 import { catalogInputs, catalogReport, catalogReportFile } from "../skills/catalog-report.js";
 import { reportJobPaymentActive } from "../order-operations.js";
@@ -122,6 +123,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       const { job } = claim;
       const venture = job.id.startsWith("commercial-venture-");
       const businessWork = job.id.startsWith("commercial-work-");
+      const scopedCase=hasCaseJob(job.id);
       let workClaim:WorkClaim|undefined;
       let renewedAt=0;
       const commercial = venture || /^commercial-(team|chief)-/.test(job.id);
@@ -140,6 +142,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       let delegatedTask: string | undefined;
       let stackAssignment: ReturnType<typeof businessStackAssignment>;
       const active = () => {
+        if(scopedCase && !currentCaseBinding(job.id))
+          throw new InferenceStop("limit","The Business case or approved role changed.");
         if (businessWork) {
           const now=Date.now();
           if (!businessWorkAllowed(id,job.id,now)) throw new InferenceStop("limit","Business work ownership or authority changed.");
@@ -194,7 +198,6 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         } catch {
           throw new InferenceStop("auth", "The Business Stack assignment requires review.");
         }
-        const scopedCase=job.id.startsWith("commercial-team-case-");
         const learned = scopedCase ? undefined : activeSharedLearning(baseAssignment) ?? activeRoleLearning(db.raw, baseAssignment);
         const assignment = learned && baseAssignment
           ? { ...baseAssignment, skills: [...baseAssignment.skills, learned.item] } : baseAssignment;

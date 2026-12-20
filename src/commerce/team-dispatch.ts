@@ -4,7 +4,6 @@ import {managerCommercialFunnelContext} from "./commercial-funnel.js";
 import { managerAcquisitionContext } from "./acquisition-measures.js";
 import { managerDiscoveryContext } from "./discovery-scheduler.js";
 import { managerFinderContext } from "./customer-finder.js";
-import {reconcileCloneRequests} from "./clone-requests.js";
 // A Manager is a coordination duty, never a new credential or a second allowance.
 // Every member works exclusively on its own approved and funded assignment.
 import { createHash } from "node:crypto";
@@ -24,8 +23,6 @@ import { openAiStatus } from "../inference/openai-session.js";
 import { ventureJobActive, ventureTeamAllowed } from "./ventures.js";
 import { commercialEnabled, operationStore } from "./commercial-mandate.js";
 import { growthWorkerActive } from "./growth-service.js";
-import {currentCaseBinding} from "./universal-case-authority.js";
-import {businessStackAssignment} from "../skills/business-stack.js";
 
 const chief = "chief-of-staff";
 type Member = { id:string; since:number; proposal:string };
@@ -165,15 +162,6 @@ export function commercialJobAllowed(id:string,jobId:string) {
   try {
     if (!commercialEnabled() || fleetPaused() || !openAiStatus().connected) return false;
     checkAgent(chief);
-    if (jobId.startsWith("commercial-team-case-") && !jobId.endsWith("-case-report")) {
-      const b=currentCaseBinding(jobId);
-      if(!b || b.managerId!==id || businessStackAssignment(b.agentId)?.role!==b.role)return false;
-      const manager=roster().find(t=>t.managerId===id);
-      if(!manager || !ventureTeamAllowed(manager.businessId))return false;
-      checkAgent(id,manager.members[0]);
-      withCommercialJobs(chief,()=>true,true);
-      return withCommercialJobs(id,()=>true,true);
-    }
     if (jobId.startsWith("commercial-venture-")) return id===chief && ventureJobActive(jobId);
     if (jobId.startsWith("commercial-chief-")) return id===chief;
     const team=roster().find(t=>t.members.some(m=>m.id===id && cycle(m,t.members[0]).jobId===jobId));
@@ -220,7 +208,6 @@ export function dispatchTeams(now:number): DispatchResult {
     checkAgent(chief);
     withCommercialJobs(chief,()=>true,true);
   } catch { result.blocked.push("Review Chief, connection or funding"); return result; }
-  reconcileCloneRequests(now);
   for (const {members,...team} of groups) {
     if (!ventureTeamAllowed(team.businessId)) continue;
     const summary={...team,stage:"ready"};

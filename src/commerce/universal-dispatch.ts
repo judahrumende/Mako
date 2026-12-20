@@ -8,12 +8,12 @@ import {jobResolvedByOwner} from "../state/jobs.js";
 import {bindBusinessStackRole,businessStackAssignment} from "../skills/business-stack.js";
 import {approvedModelSpending} from "../inference/approved-model-spending.js";
 import {openAiStatus} from "../inference/openai-session.js";
-import {remainingMonthlyAllowance} from "../state/provider-usage.js";
 import {agentDirectory,loadAgent,canRunUnattended} from "../local-config.js";
 import {baselineRoster,type UniversalRole} from "./baseline-roster.js";
 import {commercialEnabled,operationStore} from "./commercial-mandate.js";
 import {commercialJobAllowed,withCommercialJobs} from "./team-dispatch.js";
-import {currentCaseBinding,currentIntake} from "./universal-case-authority.js";
+import {currentCaseBinding,currentIntake,hasCaseJob} from "./universal-case-authority.js";
+import {offerBusinessWork,dispatchBusinessWork,businessWorkClaims,withdrawBusinessWork} from "./work-claims.js";
 
 type Kind="discovery"|"enquiry"|"order"|"receipt"|"complaint"|"offer-contradiction"|"damaged-dispute";
 export type BusinessCaseInput={businessId:string;managerId:string;subject:string;kind:Kind;revision:string;
@@ -58,7 +58,12 @@ export function recordBusinessCase(input:BusinessCaseInput){
     schema(db);
     return db.transaction(()=>{
       const prior=db.prepare<[string],Case>("SELECT * FROM universal_cases WHERE id=?").get(id);
-      if(prior && (prior.observedAt>input.observedAt || prior.revision===input.revision))return id;
+      if(prior?.revision===input.revision){
+        if(prior.source!==input.source || prior.evidence!==input.evidence || prior.observedAt!==input.observedAt)
+          throw Error("Case revision already describes different evidence.");
+        return id;
+      }
+      if(prior && prior.observedAt>input.observedAt)return id;
       db.prepare(`INSERT INTO universal_cases VALUES(@id,@businessId,@managerId,@subject,@kind,@revision,@observedAt,@source,@evidence)
         ON CONFLICT(id) DO UPDATE SET managerId=excluded.managerId,revision=excluded.revision,
         observedAt=excluded.observedAt,source=excluded.source,evidence=excluded.evidence`).run({...input,id});
@@ -77,9 +82,11 @@ function supportFor(db:Database.Database,c:Case,role:UniversalRole){
 }
 export function caseJobRole(managerId:string,jobId:string){
   const b=currentCaseBinding(jobId);
-  if(!b)return;
-  if(!commercialJobAllowed(managerId,jobId))throw Error("Case assignment unavailable.");
-  return businessStackAssignment(b.agentId);
+  if(!b){if(hasCaseJob(jobId))throw Error("Case assignment unavailable.");return;}
+  if(b.managerId!==managerId || !commercialJobAllowed(managerId,jobId))throw Error("Case assignment unavailable.");
+  const role=businessStackAssignment(b.agentId);
+  if(role?.business!==b.businessId || role.role!==b.role)throw Error("Case procedure unavailable.");
+  return role;
 }
 function resultFor(output:string|undefined|null,source:string){
   try{
@@ -98,25 +105,51 @@ export function dispatchBusinessCases(now:number){
   const queued:string[]=[], blocked:string[]=[];
   if(!Number.isSafeInteger(now) || !commercialEnabled() || fleetPaused() || !openAiStatus().connected ||
     !existsSync(join(fleetDirectory(),"commercial-operation.db")))return {queued,blocked};
-  const cases=operationStore(false,db=>has(db,"universal_cases")?
-    db.prepare<[],Case>("SELECT * FROM universal_cases ORDER BY observedAt,id").all().filter(c=>currentIntake(db,c.id)):[]);
+  const allCases=operationStore(false,db=>has(db,"universal_cases")?
+    db.prepare<[],Case>("SELECT * FROM universal_cases ORDER BY observedAt,id").all():[]);
+  const cases=operationStore(false,db=>allCases.filter(c=>currentIntake(db,c.id)));
+  for(const businessId of new Set(allCases.map(c=>c.businessId))){
+    for(const work of businessWorkClaims(businessId)){
+      if(["completed","withdrawn"].includes(work.state))continue;
+      const stale=operationStore(false,db=>{
+        const b=db.prepare<[string],{caseId:string;revision:string}>(`SELECT caseId,revision FROM universal_case_jobs
+          WHERE jobId GLOB ? LIMIT 1`).get("commercial-work-"+work.key+"-*");
+        if(!b)return false;
+        return !currentIntake(db,b.caseId) ||
+          !db.prepare("SELECT 1 FROM universal_cases WHERE id=? AND revision=?").get(b.caseId,b.revision);
+      });
+      if(stale){
+        try{withdrawBusinessWork(allCases.find(c=>c.businessId===businessId)!.managerId,work,"Source revision superseded",now);}
+        catch{/* Preserve work for the current Manager to review. */}
+      }
+    }
+  }
   for(const c of cases){
     try{
       const rows=team(c.businessId,c.managerId);
-      const roles=routes[c.kind];
-      const reports:unknown[]=[];
+      const roles=c.kind==="damaged-dispute"?[...routes[c.kind],"customer-care" as const]:routes[c.kind];
+      const reports:({role:UniversalRole;jobId:string;sourceRevision:string}&NonNullable<ReturnType<typeof resultFor>>)[]=[];
       for(const [index,role] of roles.entries()){
         const row=rows.find(r=>r.role===role);
         if(!row || !["waiting","active"].includes(row.status))throw Error("Role unavailable.");
-        const jobId="commercial-team-case-"+hash([c.id,c.revision,role]);
         const support=operationStore(false,db=>supportFor(db,c,role));
         const source=support?.source??c.source;
         bindBusinessStackRole(c.businessId,role,row.agentId);
+        const synthesis=c.kind==="damaged-dispute" && index===3;
         const prompt=[
-          "Use the approved "+role+" procedure for this bounded Business case. Return only JSON with evidence (source IDs), blocker, next and proposal. Do not send, purchase, publish, release or charge.",
+          "Use the approved "+role+" procedure for this bounded Business case. Return only JSON with evidence (source IDs), blocker, next and proposal. Do not send, purchase, publish, release or charge. Cite only the supplied source ID. State missing evidence explicitly.",
+          synthesis?"As the Care lead, combine the helper findings into one response draft for Manager review. Do not claim settlement or delivery without proof.":
+            c.kind==="damaged-dispute"?"Triage the question and return findings only. Do not draft a customer reply.":
+              role==="offer-analyst"?"Propose one specific correction for review without publishing.":"Return a bounded recommendation and the next check.",
           JSON.stringify({businessId:c.businessId,subject:c.subject,source,revision:c.revision,role,
-            question:index ? questions[role] : c.kind,evidence:support?.evidence??(index ? "No matched supporting record is available. Do not infer delivery or settlement." : c.evidence)})
+            question:synthesis?"Coordinate the Care response":index ? questions[role] : c.kind,
+            evidence:support?.evidence??(index && !synthesis ? "No matched supporting record is available. Do not infer delivery or settlement." : c.evidence),
+            findings:synthesis?reports.filter(r=>r.role!=="customer-care").map(({role,blocker,next,proposal})=>({role,blocker,next,proposal})):undefined})
         ].join("\n");
+        const work=offerBusinessWork(c.managerId,{businessId:c.businessId,
+          subject:{kind:"universal-case-review",id:c.id+"-"+hash(c.revision)},action:synthesis?"care-synthesis":role,
+          revision:hash(c.revision),eligible:[c.managerId],prompt,dueAt:c.observedAt});
+        const jobId=work.jobId??"commercial-work-"+work.key+"-"+(work.generation+1);
         operationStore(true,db=>{
           schema(db);
           db.prepare("INSERT OR IGNORE INTO universal_case_jobs VALUES(@jobId,@caseId,@revision,@role,@agentId,@managerId,@businessId)")
@@ -124,24 +157,24 @@ export function dispatchBusinessCases(now:number){
         });
         const config=loadAgent(agentDirectory(c.managerId)), model=approvedModelSpending(config).monetary;
         if(!canRunUnattended(config) || model?.provider!=="openai" || !model.automatic)throw Error("Funding unavailable.");
-        const job=withCommercialJobs(c.managerId,(jobs,db)=>{
-          const existing=jobs.get(jobId);
-          if(existing)return existing;
-          if(queued.length || jobs.running() || jobs.next(false) || !commercialEnabled() || fleetPaused())return;
-          if(remainingMonthlyAllowance(db,model.budget)<model.budget.maxRequestNanos)throw Error("Allowance exhausted.");
-          jobs.enqueueOnce(jobId,prompt);
-          queued.push(jobId);
-          return jobs.get(jobId);
-        });
+        if(work.state==="ready" || work.state==="assigned"){
+          if(queued.length)break;
+          const claimed=dispatchBusinessWork(c.businessId,c.managerId,now);
+          if(claimed?.key===work.key){queued.push(claimed.jobId);break;}
+        }
+        const job=withCommercialJobs(c.managerId,jobs=>jobs.get(jobId),true);
         if(!job || job.state==="queued" || job.state==="running")break;
+        if(work.state!=="completed")break;
         if(job.state!=="succeeded" || jobResolvedByOwner(job))throw Error("Review Job outcome.");
+        if(work.output!==job.output)throw Error("Job and claim evidence differ.");
         const verified=resultFor(job.output,source);
         if(!verified)throw Error("Job evidence requires review.");
-        reports.push({role,jobId,...verified});
+        reports.push({role,jobId,sourceRevision:c.revision,...verified});
         if(index===roles.length-1){
           const report=JSON.stringify({caseId:c.id,revision:c.revision,results:reports,
             next:"Manager reviews the coordinated proposal. Existing services retain effect authority."});
-          withCommercialJobs(c.managerId,jobs=>jobs.enqueueOnce(jobId+"-case-report","Review coordinated case "+c.id,report));
+          withCommercialJobs(c.managerId,jobs=>jobs.enqueueOnce("commercial-team-case-"+hash([c.id,c.revision])+"-case-report",
+            "Review coordinated case "+c.id,report));
         }
       }
     }catch{blocked.push(c.id);}

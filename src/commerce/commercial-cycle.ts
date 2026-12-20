@@ -21,6 +21,7 @@ import {ownerProgress} from "./owner-progress.js";
 import {startCommercialClockIfReady} from "./commercial-launch-clock.js";
 import {dispatchTeams} from "./team-dispatch.js";
 import {dispatchAvailableBusinessWork} from "./work-claims.js";
+import {reconcileCloneRequests} from "./clone-requests.js";
 import {runChiefCycle} from "./chief-cycle.js";
 import {prepareParallelDrafts} from "../sales.js";
 import {linkVentureTrial,markVentureAdmitted,proposeSuccessor,nextVenture,reconcileVentures} from "./ventures.js";
@@ -31,7 +32,7 @@ import {expandTrials} from "./parallel-trials.js";
 import {parallelReviews} from "./parallel-reviews.js";
 import {refreshCommercialDeliveryLessons} from "./commercial-delivery-learning.js";
 import {channels} from "./commercial-channels.js";
-import {reconcileUniversalIntake} from "./universal-intake.js";
+import {reconcileUniversalIntake,invalidateUniversalIntake} from "./universal-intake.js";
 import {dispatchBusinessCases} from "./universal-dispatch.js";
 
 // The lock is shared by processes using this fleet directory. A busy tick
@@ -137,7 +138,11 @@ async function executeCommercialCycle(now:number){
     try{
       reconcileUniversalIntake(now);
       specialistWork=dispatchBusinessCases(now);
-    }catch{console.warn("Specialist case evidence unavailable.");}
+    }catch{
+      invalidateUniversalIntake();
+      console.warn("Specialist case evidence unavailable.");
+    }
+    reconcileCloneRequests(now);
     dispatchAvailableBusinessWork(now);
     const teams=await dispatchTeams(now);
     if(!hasAuthority(revision)) return;

@@ -12,7 +12,7 @@ import {recordBusinessCase,dispatchBusinessCases,caseJobRole} from "../commerce/
 import {reviewBusinessStackRevision} from "../skills/business-stack.js";
 import {pauseFleet} from "../state/fleet-state.js";
 import {reconcileUniversalIntake} from "../commerce/universal-intake.js";
-import {commercialJobAllowed} from "../commerce/team-dispatch.js";
+import {businessWorkAllowed,startBusinessWork,completeBusinessWork} from "../commerce/work-claims.js";
 import {JobStore} from "../state/jobs.js";
 const gate=vi.hoisted(()=>({enabled:true,funded:true}));
 vi.mock("../commerce/commercial-mandate.js",async orig=>({...await orig<typeof import("../commerce/commercial-mandate.js")>(),commercialEnabled:()=>gate.enabled}));
@@ -27,6 +27,13 @@ it("routes a disputed delivery through one accountable Care lead and scoped help
   function use<T>(fn:(jobs:JobStore,db:Database.Database)=>T){
     const db=new Database(stateFile(agentDirectory("mira")));
     try{return fn(new JobStore(db,false),db);}finally{db.close();}
+  }
+  function finish(id:string,source:string){
+    const started=startBusinessWork("mira",id,Date.now());
+    if(started.kind!=="started")throw Error("Unexpected replay");
+    const output=JSON.stringify({evidence:[source],blocker:"",next:"Manager review",proposal:"Review the recorded evidence."});
+    completeBusinessWork(started.claim,output,Date.now());
+    use((_,db)=>db.prepare("UPDATE agent_jobs SET state='succeeded',output=? WHERE id=?").run(output,id));
   }
   try{
     for(const id of ["chief-of-staff","mira"]){
@@ -48,14 +55,26 @@ it("routes a disputed delivery through one accountable Care lead and scoped help
     const finder=finderAssignment(baseline.businessId)!;
     handoffProspect(baseline.businessId,finder.id,{identity:"Buyer",source:"https://example.org/request",
       observedAt:now-1000,fit:"Supported service",need:"Clean a CSV",contact:"unknown",
-      sourceKind:"request",fitEvidence:"supported",offerId:"csv-cleanup",deadline:now+60000});
+      sourceKind:"inbound",fitEvidence:"supported",offerId:"csv-cleanup",deadline:now+60000});
     expect(reconcileUniversalIntake(now)).toBe(1);
     const [sales]=dispatchBusinessCases(now).queued;
     expect(caseJobRole("mira",sales)?.role).toBe("sales-assistant");
     expect(use(j=>j.get(sales)?.prompt)).toContain("Research handoff grants no contact permission.");
-    use((_,db)=>db.prepare("UPDATE agent_jobs SET state='succeeded',output=? WHERE id=?")
-      .run(JSON.stringify({evidence:["https://example.org/request"],blocker:"",next:"Review permission",proposal:"Check contact permission."}),sales));
+    finish(sales,"https://example.org/request");
     dispatchBusinessCases(now);
+    handoffProspect(baseline.businessId,finder.id,{identity:"Second buyer",source:"https://example.org/dated",
+      observedAt:now-900,fit:"Supported service",need:"Clean another CSV",contact:"unknown",
+      sourceKind:"request",fitEvidence:"supported",offerId:"csv-cleanup",deadline:now+60000});
+    expect(reconcileUniversalIntake(now)).toBe(3);
+    const projected:string[]=[];
+    let next=dispatchBusinessCases(now);
+    for(let n=0;n<2;n++){
+      const [id]=next.queued;
+      projected.push(caseJobRole("mira",id)!.role);
+      finish(id,"https://example.org/dated");
+      next=dispatchBusinessCases(now);
+    }
+    expect(projected.sort()).toEqual(["customer-finder","sales-assistant"]);
     const input={businessId:baseline.businessId,managerId:"mira",subject:"order-1",kind:"damaged-dispute" as const,
       revision:"r1",observedAt:now,source:"complaint-1",evidence:"Damaged delivery; amount disputed."};
     recordBusinessCase(input);
@@ -63,28 +82,28 @@ it("routes a disputed delivery through one accountable Care lead and scoped help
     const result=dispatchBusinessCases(now);
     expect(result.queued).toHaveLength(1);
     const lead=result.queued[0];
-    expect(commercialJobAllowed("mira",lead)).toBe(true);
-    expect(commercialJobAllowed("other",lead)).toBe(false);
+    expect(businessWorkAllowed("mira",lead)).toBe(true);
+    expect(businessWorkAllowed("other",lead)).toBe(false);
     expect(dispatchBusinessCases(now+1).queued).toEqual([]);
     gate.funded=false;
-    expect(commercialJobAllowed("mira",lead)).toBe(false);
+    expect(businessWorkAllowed("mira",lead)).toBe(false);
     gate.funded=true;
-    use((_,db)=>db.prepare("UPDATE agent_jobs SET state='succeeded',output=? WHERE id=?")
-      .run(JSON.stringify({evidence:["complaint-1"],blocker:"",next:"Review reply",proposal:"Acknowledge damage and disputed amount."}),lead));
+    finish(lead,input.source);
     const helper=dispatchBusinessCases(now+2).queued[0];
     expect(helper).toBeTruthy();
     expect(use(j=>j.get(helper)?.prompt)).not.toContain("Damaged delivery; amount disputed.");
     expect(caseJobRole("mira",helper)?.role).toBe("delivery-coordinator");
     expect(dispatchBusinessCases(now+3).queued).toEqual([]);
-    const finish=(id:string,source:string)=>use((_,db)=>db.prepare(
-      "UPDATE agent_jobs SET state='succeeded',output=? WHERE id=?")
-      .run(JSON.stringify({evidence:[source],blocker:"",next:"Manager review",proposal:"Review the recorded evidence."}),id));
     finish(helper,input.source);
     const money=dispatchBusinessCases(now+4).queued[0];
     expect(caseJobRole("mira",money)?.role).toBe("money-monitor");
     finish(money,input.source);
+    const synthesis=dispatchBusinessCases(now+5).queued[0];
+    expect(caseJobRole("mira",synthesis)?.role).toBe("customer-care");
+    expect(use(j=>j.get(synthesis)?.prompt)).toContain("helper findings");
+    finish(synthesis,input.source);
     expect(dispatchBusinessCases(now+5).queued).toEqual([]);
-    expect(use(j=>j.get(money+"-case-report")?.state)).toBe("succeeded");
+    expect(use(j=>j.recent().filter(job=>job.prompt.startsWith("Review coordinated case")).length)).toBeGreaterThan(0);
     const routes=[["discovery","customer-finder"],["enquiry","sales-assistant"],["order","delivery-coordinator"],
       ["receipt","money-monitor"],["complaint","customer-care"],["offer-contradiction","offer-analyst"]] as const;
     for(const [kind,role] of routes){
@@ -92,9 +111,9 @@ it("routes a disputed delivery through one accountable Care lead and scoped help
       recordBusinessCase({...input,kind,subject:kind,source,revision:"r1"});
       const [id]=dispatchBusinessCases(now+6).queued;
       expect(caseJobRole("mira",id)?.role).toBe(role);
-      expect(commercialJobAllowed("other",id)).toBe(false);
+      expect(businessWorkAllowed("other",id)).toBe(false);
       pauseFleet(true);
-      expect(commercialJobAllowed("mira",id)).toBe(false);
+      expect(businessWorkAllowed("mira",id)).toBe(false);
       pauseFleet(false);
       finish(id,source);
       dispatchBusinessCases(now+7);
@@ -102,7 +121,7 @@ it("routes a disputed delivery through one accountable Care lead and scoped help
     recordBusinessCase({...input,kind:"enquiry",subject:"new",source:"new-source"});
     const [stale]=dispatchBusinessCases(now+8).queued;
     recordBusinessCase({...input,kind:"enquiry",subject:"new",source:"new-source",revision:"r2",observedAt:now+1});
-    expect(commercialJobAllowed("mira",stale)).toBe(false);
+    expect(caseJobRole.bind(null,"mira",stale)).toThrow();
     reviewBusinessStackRevision("sales-assistant","business-stack-1","retired");
     expect(dispatchBusinessCases(now+9).queued).toEqual([]);
     reviewBusinessStackRevision("sales-assistant","business-stack-1","approved");

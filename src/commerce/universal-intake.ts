@@ -11,6 +11,11 @@ import {recordBusinessCase,type BusinessCaseInput} from "./universal-dispatch.js
 
 const hash=(value:unknown)=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const table=(db:import("better-sqlite3").Database,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
+export function invalidateUniversalIntake(){
+  operationStore(true,db=>{
+    if(table(db,"universal_intake"))db.prepare("UPDATE universal_intake SET active=0").run();
+  });
+}
 
 // Project existing records into review cases. The originating services retain
 // all contact, payment and delivery authority.
@@ -38,13 +43,17 @@ export function reconcileUniversalIntake(now:number){
       observedAt,revision:hash([source,observedAt,text,support]),evidence:text,support});
   }
   for(const link of links.values()){
-    for(const q of managerQualifications(link.businessId,link.managerId,0,now)){
-      const p=q.evidence;
-      if(q.qualification.state==="qualified")
-        add(link,"enquiry",q.buyerId,p.source,p.observedAt,JSON.stringify({fit:p.fit,need:p.need,
-          permission:"Research handoff grants no contact permission.",qualification:q.qualification.state}));
-      else if(p.sourceKind==="request" && p.deadline && p.deadline>now && q.qualification.state==="watch")
-        add(link,"discovery",q.buyerId,p.source,p.observedAt,JSON.stringify({need:p.need,deadline:p.deadline}));
+    for(let offset=0;;offset+=100){
+      const page=managerQualifications(link.businessId,link.managerId,offset,now);
+      for(const q of page){
+        const p=q.evidence;
+        if(q.qualification.state==="qualified")
+          add(link,"enquiry",q.buyerId,p.source,p.observedAt,JSON.stringify({fit:p.fit,need:p.need,
+            permission:"Research handoff grants no contact permission.",qualification:q.qualification.state}));
+        if(p.sourceKind==="request" && p.deadline && p.deadline>now && ["qualified","watch"].includes(q.qualification.state))
+          add(link,"discovery",q.buyerId,p.source,p.observedAt,JSON.stringify({need:p.need,deadline:p.deadline}));
+      }
+      if(page.length<100)break;
     }
   }
   const inquiries=routedBusinessInquiries(now);
@@ -108,13 +117,14 @@ export function reconcileUniversalIntake(now:number){
         JSON.stringify(contradictions.map(r=>({id:r.id,problem:r.buyerProblem}))));
     }
   }
-  const ids=inputs.map(i=>recordBusinessCase(i));
+  const ids=inputs.map(i=>({id:recordBusinessCase(i),revision:i.revision}));
   operationStore(true,db=>{
     db.exec("CREATE TABLE IF NOT EXISTS universal_intake(caseId TEXT PRIMARY KEY,active INTEGER NOT NULL)");
     db.transaction(()=>{
       db.prepare("UPDATE universal_intake SET active=0").run();
       const put=db.prepare("INSERT INTO universal_intake VALUES(?,1) ON CONFLICT(caseId) DO UPDATE SET active=1");
-      for(const id of ids)put.run(id);
+      const current=db.prepare("SELECT 1 FROM universal_cases WHERE id=? AND revision=?");
+      for(const {id,revision} of ids)if(current.get(id,revision))put.run(id);
     }).immediate();
   });
   return ids.length;

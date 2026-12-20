@@ -7,11 +7,16 @@ import type {UniversalRole} from "./baseline-roster.js";
 
 export type CaseBinding={jobId:string;caseId:string;revision:string;role:UniversalRole;agentId:string;managerId:string;businessId:string};
 const has=(db:Database.Database,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
+export function hasCaseJob(jobId:string){
+  if(!/^(commercial-work-|commercial-team-case-)/.test(jobId) || !existsSync(join(fleetDirectory(),"commercial-operation.db")))return false;
+  return operationStore(false,db=>has(db,"universal_case_jobs") &&
+    !!db.prepare("SELECT 1 FROM universal_case_jobs WHERE jobId=?").get(jobId));
+}
 export function currentIntake(db:Database.Database,id:string){
   return !has(db,"universal_intake") || !db.prepare("SELECT 1 FROM universal_intake WHERE caseId=? AND active=0").get(id);
 }
 export function currentCaseBinding(jobId:string):CaseBinding|undefined{
-  if(!jobId.startsWith("commercial-team-case-") || !existsSync(join(fleetDirectory(),"commercial-operation.db")))return;
+  if(!/^(commercial-work-|commercial-team-case-)/.test(jobId) || !existsSync(join(fleetDirectory(),"commercial-operation.db")))return;
   return operationStore(false,db=>{
     if(!has(db,"universal_case_jobs") || !has(db,"baseline_assignments"))return;
     const b=db.prepare<[string],CaseBinding>("SELECT * FROM universal_case_jobs WHERE jobId=?").get(jobId);
