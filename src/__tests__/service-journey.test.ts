@@ -1,5 +1,5 @@
 import { it,expect,vi } from "vitest";
-import { createServer, type Server } from "node:http";
+import { type Server } from "node:http";
 import { mkdtempSync,rmSync,readFileSync,writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -44,19 +44,18 @@ it("runs an authorised service through the dashboard and isolated buyer download
   vi.stubEnv("ARCHIPELAGO_HOME",home);
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL",undefined);
   vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN",undefined);
-  const probe=createServer();
-  const port=await listen(probe);
-  await stop(probe);
-  vi.stubEnv("ARCHIPELAGO_DELIVERY_PORT",String(port));
   vi.stubEnv("ARCHIPELAGO_DELIVERY_ORIGIN",buyer);
   const server=createDashboardServer();
   try{
-    startDeliveryServer(server);
+    const gateway=startDeliveryServer(server,0);
+    if(!gateway)throw Error("No delivery listener");
     const owner="http://127.0.0.1:"+await listen(server);
     const url=owner+"/api/commercial-operation";
     const services=url+"/services";
-    const isolated="http://127.0.0.1:"+port;
     await expect.poll(()=>runningDeliveryOrigin()).toBe(buyer);
+    const address=gateway.address();
+    if(!address || typeof address==="string")throw Error("No delivery address");
+    const isolated="http://127.0.0.1:"+address.port;
     const post=(endpoint:string,body:object,origin=owner)=>fetch(endpoint,{
       method:"POST",headers:{"content-type":"application/json",origin},body:JSON.stringify(body)
     });
@@ -235,6 +234,8 @@ it("runs an authorised service through the dashboard and isolated buyer download
       expect(ledger.accepted()).toMatchObject([{reference,deliveryCostCents:1000,gstCents:0,amountCents:4900}]);
       ledger.reconcile({evidence:"Fixture direct cost, included once",cashExpensesCents:1000,laborCents:0,
         holdsCents:0,otherCommitmentsCents:0,reconciledAt:Date.now(),sourceFingerprint:growthCostFingerprint()!,usdRateCents:160});
+      ledger.allocateCost({sourceId:"fixture-delivery",target:reference,category:"cash",purpose:"delivery",
+        amountCents:1000,evidence:"Fixture direct cost, included once"});
     });
     expect(ownerProgress(launch)).toMatchObject({revenueCents:4900,profitCents:3900,paidCents:0});
     // An authenticated dated request authorises one follow-up on the original

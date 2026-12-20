@@ -42,7 +42,7 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
     const server=createDashboardServer(options.commercial?{onStartupReviewComplete:complete}:undefined);
     return {server,startup};
   }
-  let instance=dashboard(),server=instance.server;
+  const instance=dashboard(),server=instance.server;
   const actualFetch = globalThis.fetch;
   const key = "fixture-project-secret";
   const replacementKey = "fixture-replacement-secret";
@@ -263,15 +263,6 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
         if(![...checkoutSessions.values()].some(s=>(s.metadata as {reference:string}).reference===reference))
           throw Error("Unknown checkout reference");
         checkoutStates.set(reference,{settled,refundCents});
-      },
-      async suspend(){
-        await new Promise<void>(resolve=>{server.close(()=>resolve());server.closeAllConnections();});
-      },
-      async resume(){
-        if(server.listening)throw Error("Dashboard already listening");
-        instance=dashboard();server=instance.server;
-        await new Promise<void>(resolve=>server.listen(address.port,"127.0.0.1",resolve));
-        if(options.commercial)await instance.startup;
       },
       receive(message:import("../../integrations/business-sales.js").BusinessInbound){
         externalInbound.push({message_id:message.id,thread_id:message.threadId,labels:["received"],from:message.from,

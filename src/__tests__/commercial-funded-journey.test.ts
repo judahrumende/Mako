@@ -21,19 +21,16 @@ it("funds eligible commercial roles from actual accepted orders and paid product
   vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_ACCOUNT","acct_fixture");
   vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_ABN","51824753556");
   const fixture=await createBusinessSalesFixture({commercial:true});
-  let buyerServer=createDeliveryServer("https://buyer.example.invalid");
+  const buyerServer=createDeliveryServer("https://buyer.example.invalid");
   await new Promise<void>(r=>buyerServer.listen(0,"127.0.0.1",r));
   const address=buyerServer.address();
   if(!address || typeof address==="string")throw Error("No buyer listener.");
   const buyerOrigin="http://127.0.0.1:"+address.port;
   const {origin,actualFetch,post,payment,growth}=fixture;
   let restartMode=false;
-  // Every owner and buyer mutation in the delivery journey starts a fresh
-  // application process. The previous listeners release the home first.
+  // Each mutation starts a fresh application process with its own ephemeral
+  // listeners. The observation listeners remain bound throughout the journey.
   const restartRequest=async(kind:"owner"|"buyer"|"tick"|"plan"|"inbox",path:string,body:unknown)=>{
-    await fixture.suspend();
-    await new Promise<void>(r=>{buyerServer.close(()=>r());buyerServer.closeAllConnections();});
-    try{
       const {stdout}=await promisify(execFile)(process.execPath,["--import","tsx",
         "src/__tests__/fixtures/commercial-process-mutation.ts",JSON.stringify({kind,path,body})],{
         env:{...process.env,FIXTURE_BRIDGE:fixture.bridgeOrigin,ARCHIPELAGO_OPENAI_KEY:undefined,
@@ -42,11 +39,6 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       if(!line)throw Error("No process mutation response.");
       const result=JSON.parse(line.slice(9)) as {status:number;headers:Record<string,string>;body:string};
       return new Response(result.body,{status:result.status,headers:result.headers});
-    }finally{
-      await fixture.resume();
-      buyerServer=createDeliveryServer("https://buyer.example.invalid");
-      await new Promise<void>(r=>buyerServer.listen(address.port,"127.0.0.1",r));
-    }
   };
   const commercialTick=async()=>restartMode
     ? (await restartRequest("tick","/tick",{name:"commercial"})).json() : realCommercialTick();
