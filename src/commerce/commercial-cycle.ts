@@ -4,7 +4,7 @@ import {fleetDirectory} from "../fleet-paths.js";
 import {refreshSubscriptions} from "./subscriptions.js";
 import {reconcileCustomerRepeats} from "./customer-retention.js";
 import {reconcileBaselineTeams} from "./baseline-roster.js";
-import {reconcileBusinessStaffing,latestStaffingLifecycle} from "./team-staffing-assessment.js";
+import {reconcileBusinessStaffing,latestStaffingLifecycles} from "./team-staffing-assessment.js";
 import {reconcileCustomerFinders} from "./customer-finder.js";
 import {runCommercialDecisions} from "./commercial-decisions.js";
 import {runDiscoverySchedules} from "./discovery-scheduler.js";
@@ -152,7 +152,7 @@ async function executeCommercialCycle(now:number){
     const specialistHires=await reconcileSpecialistHires(now);
     const staffingAssessments=reconcileBusinessStaffing(now);
     const staffingScopes=new Map(staffingAssessments.map(a=>[a.businessId,a.managerId]));
-    const staffing=[...staffingScopes].map(([business,manager])=>latestStaffingLifecycle(business,manager));
+    const staffing=latestStaffingLifecycles([...staffingScopes].map(([businessId,managerId])=>({businessId,managerId})));
     if(!hasAuthority(revision))return;
     dispatchAvailableBusinessWork(now);
     const teams=await dispatchTeams(now);

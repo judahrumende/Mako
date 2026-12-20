@@ -24,7 +24,11 @@ export async function reconcileSpecialistHires(now:number){
   const businesses=operationStore(false,db=>db.prepare<[],{id:string;managerId:string}>(
     "SELECT id,managerId FROM ventures WHERE state!='retired' ORDER BY id").all());
   const results:{businessId:string;state:string;agentId?:string;reason?:string}[]=[];
+  // Only a confirmed funded Manager can pass businessWorkMember. Avoid
+  // opening the fleet and authority stores for every private trial.
+  const managers=new Set(teamRoster().map(team=>team.managerId));
   for(const b of businesses){
+    if(!managers.has(b.managerId))continue;
     try{
       if(!businessWorkMember(b.id,b.managerId,true))continue;
       const a=assessBusinessStaffing(b.id,b.managerId,now);

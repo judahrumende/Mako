@@ -3,7 +3,7 @@ import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {reconcileVentures,venturePage} from "../commerce/ventures.js";
-import {assessBusinessStaffingNeeds,readBusinessStaffingNeed,recordBusinessOperatingEvidence,staffingLifecycle} from "../commerce/team-staffing-assessment.js";
+import {assessBusinessStaffingNeeds,latestStaffingLifecycle,latestStaffingLifecycles,readBusinessStaffingNeed,recordBusinessOperatingEvidence,staffingLifecycle} from "../commerce/team-staffing-assessment.js";
 
 const now=Date.parse("2026-12-20T10:00:00Z");
 let home:string;
@@ -51,4 +51,13 @@ it("keeps repeated observations stable and rejects unapproved Manager writes",as
     needs:facts.needs.map(n=>({...n,observedAt:now+1}))},now+1)).toBe(1);
   expect(assessBusinessStaffingNeeds(id,"retail",now+1)).toEqual(first);
   expect(staffingLifecycle(id,"retail")).toHaveLength(1);
+});
+
+it("returns the same scoped lifecycle in a fleet read and rejects mismatched Managers",()=>{
+  const id=business();
+  const scopes=[{businessId:id,managerId:"retail"}];
+  expect(latestStaffingLifecycles(scopes)).toEqual([latestStaffingLifecycle(id,"retail")]);
+  assessBusinessStaffingNeeds(id,"retail",now);
+  expect(latestStaffingLifecycles(scopes)).toEqual([latestStaffingLifecycle(id,"retail")]);
+  expect(()=>latestStaffingLifecycles([{businessId:id,managerId:"other"}])).toThrow("Manager scope denied");
 });

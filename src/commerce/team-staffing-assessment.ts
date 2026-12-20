@@ -5,7 +5,7 @@ import type Database from "better-sqlite3";
 import {fleetDirectory} from "../fleet-paths.js";
 import {businessStackCatalogue} from "../skills/business-stack.js";
 import {baselineRoster} from "./baseline-roster.js";
-import {commercialMandate,operationStore} from "./commercial-mandate.js";
+import {operationStore} from "./commercial-mandate.js";
 import {teamRoster,withCommercialJobs} from "./team-dispatch.js";
 import {growthWorkerActive} from "./growth-service.js";
 import {agentDirectory,canRunUnattended,loadAgent} from "../local-config.js";
@@ -144,7 +144,7 @@ function operatingSource(db:Database.Database,b:Venture){
 function inputs(db:Database.Database,b:Venture){
   const snapshot=latest(db,b.id,b.managerId);
   const trial=trialFacts(db,b);
-  const mandate=commercialMandate();
+  const mandate=db.prepare<[],{revision:number;enabled:number}>("SELECT revision,enabled FROM operation WHERE id=1").get();
   const recorded=snapshot && snapshot.sourceRevision===operatingSource(db,b)?JSON.parse(snapshot.body) as BusinessOperatingEvidence:null;
   const facts:BusinessOperatingEvidence|null=recorded ?? (trial?{
     offer:trial.offer,commitments:trial.commitments,needs:[],access:[],
@@ -256,10 +256,7 @@ function commitments(db:Database.Database,business:string):Map<string,number>{
   return amounts;
 }
 
-export function assessBusinessStaffingNeeds(business:string,manager:string,now=Date.now()):Assessment[]{
-  if(!time(now))throw Error("Invalid assessment time.");
-  return operationStore(true,db=>db.transaction(()=>{
-    schema(db);
+function assessNeeds(db:Database.Database,business:string,manager:string,now:number):Assessment[]{
     const b=scope(db,business,manager);
     const input=inputs(db,b);
     const current=evaluate(b,input,now);
@@ -294,7 +291,14 @@ export function assessBusinessStaffingNeeds(business:string,manager:string,now=D
     db.prepare("INSERT INTO business_staffing_assessments(business,manager,revision,body) VALUES(?,?,?,?)")
       .run(business,manager,sig,JSON.stringify(cycle));
     return current;
-  }).immediate());
+}
+
+export function assessBusinessStaffingNeeds(business:string,manager:string,now=Date.now()):Assessment[]{
+  if(!time(now))throw Error("Invalid assessment time.");
+  return operationStore(true,db=>{
+    schema(db);
+    return db.transaction(()=>assessNeeds(db,business,manager,now)).immediate();
+  });
 }
 
 export function assessBusinessStaffing(business:string,manager:string,now=Date.now()):Assessment{
@@ -331,6 +335,32 @@ export function latestStaffingLifecycle(business:string,manager:string):Lifecycl
   });
 }
 
+// Read the same scoped lifecycle projections in one connection for a fleet review.
+export function latestStaffingLifecycles(scopes:{businessId:string;managerId:string}[]):(Lifecycle|undefined)[]{
+  if(!scopes.length)return [];
+  if(!exists())return scopes.map(()=>undefined);
+  return operationStore(false,db=>{
+    if(!has(db,"business_staffing_assessments")){
+      for(const item of scopes)scope(db,item.businessId,item.managerId);
+      return scopes.map(()=>undefined);
+    }
+    const rows=db.prepare<[string],{position:number;body:string|null}>(`
+      SELECT CAST(s.key AS INTEGER) position,a.body FROM json_each(?) s
+      JOIN ventures v ON v.id=json_extract(s.value,'$.businessId')
+        AND v.managerId=json_extract(s.value,'$.managerId') AND v.state!='retired'
+      LEFT JOIN business_staffing_assessments a ON a.seq=(
+        SELECT max(x.seq) FROM business_staffing_assessments x
+        WHERE x.business=v.id AND x.manager=v.managerId)
+      ORDER BY position`).all(JSON.stringify(scopes));
+    if(rows.length!==scopes.length)throw Error("Manager scope denied.");
+    return rows.map(({body})=>{
+      if(!body)return undefined;
+      const {previous,current,at,actions,previousEvidence,currentEvidence}=decodeCycle(body);
+      return {previous,current,at,actions,previousEvidence,currentEvidence};
+    });
+  });
+}
+
 export function staffingLifecycle(business:string,manager:string):Lifecycle[]{
   if(!exists())return [];
   return operationStore(false,db=>{
@@ -347,7 +377,12 @@ export function staffingLifecycle(business:string,manager:string):Lifecycle[]{
 
 export function reconcileBusinessStaffing(now=Date.now()){
   if(!exists())return [];
-  const businesses=operationStore(false,db=>has(db,"ventures")?db.prepare<[],{id:string;managerId:string}>(
-    "SELECT id,managerId FROM ventures WHERE state!='retired' ORDER BY id").all():[]);
-  return businesses.flatMap(b=>assessBusinessStaffingNeeds(b.id,b.managerId,now));
+  if(!time(now))throw Error("Invalid assessment time.");
+  return operationStore(true,db=>{
+    if(!has(db,"ventures"))return [];
+    schema(db);
+    const businesses=db.prepare<[],{id:string;managerId:string}>(
+      "SELECT id,managerId FROM ventures WHERE state!='retired' ORDER BY id").all();
+    return db.transaction(()=>businesses.flatMap(b=>assessNeeds(db,b.id,b.managerId,now))).immediate();
+  });
 }
