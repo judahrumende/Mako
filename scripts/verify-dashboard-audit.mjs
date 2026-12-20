@@ -284,7 +284,11 @@ try {
       } else {
         await page.keyboard.press(tabToLink);
       }
-      await page.waitForFunction(() => document.activeElement === document.querySelector(".skip-link"));
+      await page.waitForFunction(() => document.activeElement === document.querySelector(".skip-link"))
+        .catch(async error => {
+          const active = await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 300));
+          throw new Error(`${route} @ ${size} skip link; active element: ${active}`, { cause: error });
+        });
       assert.equal(await skip.evaluate(el => el === document.activeElement), true, `${route} @ ${size} skip link`);
       await page.keyboard.press("Enter");
       await page.waitForFunction(() => document.activeElement === document.querySelector("main"));

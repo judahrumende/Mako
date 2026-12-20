@@ -405,8 +405,6 @@ function mountTabs(initial) {
   const preparing = new Map();
   const styles = new Map();
   let revision = 0;
-  let pageLifetime = new AbortController();
-  let pageHidden = false;
   const toolbar = menu.closest(".ws-toolbar");
   const mode = toolbar.querySelector(".ws-mode-label") ?? document.querySelector(".chief-mode .ws-mode-label");
   const locationLink = toolbar.querySelector(".ws-location") ?? el("a", "ws-location");
@@ -434,7 +432,7 @@ function mountTabs(initial) {
     const finance = key === "/finance";
     let main;
     if (isChief || finance) {
-      const response = await fetch(key, { mode:"same-origin", redirect:"error", cache:"no-store", signal:pageLifetime.signal });
+      const response = await fetch(key, { mode:"same-origin", redirect:"error", cache:"no-store" });
       if (!response.ok) throw new Error("Screen unavailable");
       const parsed = new DOMParser().parseFromString(await response.text(), "text/html");
       main = parsed.querySelector("main#main-content");
@@ -576,32 +574,15 @@ function mountTabs(initial) {
     const next = screens.get(event.state?.workspaceTab ?? tabKey(location));
     if (next && next !== active) show(next, false, false);
   });
-  // Stop speculative fetches before navigation begins. A canceled navigation
-  // leaves this document alive, so allow subsequent requests again.
-  window.addEventListener("beforeunload", () => {
-    pageLifetime.abort();
-    setTimeout(() => {
-      if (!pageHidden && pageLifetime.signal.aborted) pageLifetime = new AbortController();
-    }, 0);
-  });
-  window.addEventListener("pagehide", () => {
-    revision++;
-    pageHidden = true;
-    pageLifetime.abort();
-  });
-  window.addEventListener("pageshow", event => {
-    if (event.persisted) {
-      pageHidden = false;
-      pageLifetime = new AbortController();
-    }
-  });
+  window.addEventListener("pagehide", () => { revision++; });
 
   if (navigator.connection?.saveData) return;
-  const queue = [...tabs.keys()].filter(key => key !== initial);
+  // These screens fetch full HTML. Load them on intent, since WebKit can
+  // report an access-control error when an idle fetch overlaps navigation.
+  const queue = [...tabs.keys()].filter(key => key !== initial && key !== "/chief" && key !== "/finance");
   const idle = window.requestIdleCallback ?? (fn => setTimeout(fn, 16));
-  window.addEventListener("pageshow", event => { if (event.persisted) idle(warm); });
   async function warm() {
-    if (pageLifetime.signal.aborted || document.hidden || !queue.length) return;
+    if (document.hidden || !queue.length) return;
     if (document.body.classList.contains("ws-agents-workspace")) return;
     await preload(queue.shift());
     if (queue.length) idle(warm);
