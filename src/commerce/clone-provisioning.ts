@@ -1,4 +1,6 @@
 import {businessStackCatalogue} from "../skills/business-stack.js";
+import {withFleetLock} from "../dispatch-lock.js";
+import {fleetDirectory} from "../fleet-paths.js";
 import {cloneDecisionAuthority} from "./clone-decisions.js";
 import {cloneRequests,cloneTeams,cloneWorkload,type CloneRequest} from "./clone-requests.js";
 import {operationStore} from "./commercial-store.js";
@@ -53,16 +55,30 @@ export async function provisionApprovedClone(manager:string,business:string,id:s
   let r=cloneRequests.read(manager,business,id);
   if(r.managerId!==manager || !["approved","provisioning","blocked","active"].includes(r.state))
     throw Error("A current Manager approval is required.");
-  const intent=intentFor(r);
-  const saved=managedAgent(intent.id);
+  const peerId=managedAgentId(r.id);
+  const saved=managedAgent(peerId);
   // A confirmed publication is acknowledged even when authority has since
   // changed. New work remains subject to current membership and pause checks.
-  if(saved?.state==="active" && managedIdentityConfirmed(intent) && managedReportingCurrent(intent)){
-    r=cloneRequests.provisioningState(manager,business,id,intent.id,now,"active","Independent peer confirmed.");
-    offerRehearsal(r,intent.id);
+  if(saved?.state==="active" && managedIdentityConfirmed(saved) && managedReportingCurrent(saved)){
+    r=cloneRequests.provisioningState(manager,business,id,peerId,now,"active","Independent peer confirmed.");
+    offerRehearsal(r,peerId);
     return r;
   }
-  if(r.state==="active")return r;
+  if(r.state==="active" || saved?.state==="active")
+    return cloneRequests.provisioningState(manager,business,id,peerId,now,"blocked",
+      "The published peer or reporting relationship requires review.",true);
+  if((r.decision?.expiresAt??0)<=now){
+    if(r.state==="approved")return cloneRequests.releaseApproval(manager,business,id,now);
+    try{
+      const released=await withFleetLock(fleetDirectory(),"worker-approval",async()=>
+        cloneRequests.expireUnpublished(manager,business,id,peerId,now));
+      return released??r;
+    }catch{
+      return cloneRequests.provisioningState(manager,business,id,peerId,now,"blocked",
+        "Expired approval has an unconfirmed publication and requires review.");
+    }
+  }
+  const intent=intentFor(r);
   if(!authorized(r,now))
     return cloneRequests.provisioningState(manager,business,id,intent.id,now,"blocked",
       "Current workload, Manager authority or funding no longer permits provisioning.");

@@ -21,6 +21,7 @@ import {commercialEnabled,commercialMandate,saveOperationReport} from "./commerc
 import {ownerProgress} from "./owner-progress.js";
 import {startCommercialClockIfReady} from "./commercial-launch-clock.js";
 import {cloneDecisions} from "./clone-decisions.js";
+import {reconcileCloneProvisioning} from "./clone-provisioning.js";
 import {dispatchTeams} from "./team-dispatch.js";
 import {dispatchAvailableBusinessWork} from "./work-claims.js";
 import {runChiefCycle} from "./chief-cycle.js";
@@ -144,6 +145,8 @@ async function executeCommercialCycle(now:number){
       console.warn("Specialist case evidence unavailable.");
     }
     cloneDecisions.reconcile(now);
+    await reconcileCloneProvisioning(now);
+    if(!hasAuthority(revision)) return;
     const specialistHires=await reconcileSpecialistHires(now);
     if(!hasAuthority(revision))return;
     dispatchAvailableBusinessWork(now);
