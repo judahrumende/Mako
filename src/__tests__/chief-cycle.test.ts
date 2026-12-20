@@ -126,3 +126,27 @@ it("executes through capped worker tools and stops at the draft without sending"
     expect(runChiefCycle(Date.now()+7200000).status).toBe("blocked");
   } finally {vi.unstubAllGlobals(); f.dispose();}
 });
+
+it("queues a bounded review when many growth plans are available",async()=>{
+  const f=await fixture();
+  try{
+    f.enable(); f.connect(); f.fund(); f.approve();
+    const plan={decision:"decline expansion",policy:{reconciled:false,obligationsClear:false},evidence:{observedDays:30,deliveredOrders:5},
+      scenarios:[30,90,180,365].map(day=>({day,orders:5,contributionCents:1000,withoutLargestBuyerCents:500})),
+      policyReady:false};
+    const growthPlan={availability:"available",authorizesSpending:false,recurring:[],
+      plans:Array.from({length:20},(_,i)=>({businessId:"business-"+i,trialId:i+1,source:null,plan}))};
+    const goal={deadline:null,remainingCents:1000000,status:"recovery",growthPlan} as unknown as
+      NonNullable<Parameters<typeof runChiefCycle>[1]>;
+    const result=runChiefCycle(Date.now(),goal);
+    expect(result.status,result.reason).toBe("queued");
+    const db=createDatabase(stateFile(f.directory));
+    try{
+      const prompt=new JobStore(db.raw,false).get(result.jobId!)!.prompt;
+      expect(prompt.length).toBeLessThanOrEqual(4000);
+      expect(prompt).toContain("decline expansion");
+      expect(prompt).toContain("no spending authority");
+      expect(prompt).toContain("Recovery review");
+    }finally{db.close();}
+  }finally{f.dispose();}
+});
