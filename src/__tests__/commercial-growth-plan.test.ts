@@ -47,7 +47,7 @@ it("makes the normal Judge expose the read-only plan and keeps an empty fleet un
   vi.stubEnv("ARCHIPELAGO_HOME",home);
   try{
     const plan=readCommercialGrowthPlan();
-    expect(plan).toEqual({availability:"available",plans:[],authorizesSpending:false});
+    expect(plan).toEqual({availability:"available",plans:[],recurring:[],authorizesSpending:false});
     const judge=judgePortfolio({reconciled:false,unallocatedCash:0,unallocatedLabor:0,
       unallocatedPurchases:0,missingTax:[],experimentEconomics:[]},[],Date.now(),plan);
     expect(judge.growthPlan).toEqual(plan);

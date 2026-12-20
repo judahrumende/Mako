@@ -6,6 +6,7 @@ import {serviceOrders} from "./service-orders.js";
 import {copyFor,sellerFor} from "./introduction-seller.js";
 import {growthSnapshot} from "./growth-snapshot.js";
 import {readCommercialFeasibility} from "./commercial-feasibility.js";
+import {subscriptionRetention} from "./subscriptions.js";
 import {calculateCommercialGrowthPlan,type GrowthPlanEvidence,type GrowthPlanPolicy} from "./commercial-growth-plan.js";
 
 const DAY=86400000;
@@ -21,19 +22,25 @@ function observedRows(now:number){
   const ledger=readCustomerPaymentLedger(now);
   const payments=new Map(ledger.payments.map(p=>[p.reference,p]));
   const orders=serviceOrders();
-  return {orders,ledger,rows:orders.flatMap((o):Array<Row & {business:string;seller:string}>=>{
+  const history: Array<Row & {business:string;seller:string}>=[];
+  const rows=orders.flatMap((o):Array<Row & {business:string;seller:string}>=>{
     const p=payments.get(o.reference);
-    if(!p || p.currency!=="AUD" || p.independentAt===null || p.independentAt>now ||
-      p.timePrecision!=="instant" || p.state!=="settled" || p.netCents<=0 ||
-      p.refundedCents || p.reversedCents || !o.accepted || o.review || o.reversed ||
-      !o.transmittedAt || o.transmittedAt>now || o.buyerAcceptance && o.buyerAcceptance.at>now)return [];
+    if(!p || p.independentAt===null || p.independentAt>now || p.paidAt>now ||
+      p.observedAt>now || !p.history.some(h=>h.observedAt<=now && h.netCents>0 &&
+        (h.state==="settled" || h.state==="refunded")))return [];
     const b=customerAcceptedBinding(o.reference),buyer=readCustomerIdentity(o.reference,now);
     if(!b || !buyer || b.experimentId!==o.experimentId || p.cohort!==String(o.experimentId) ||
-      p.business!==b.business || p.sellerAbn!==b.seller.abn || p.amountCents!==o.priceCents ||
-      p.paidAt>now || p.observedAt>now)return [];
-    return [{reference:o.reference,buyer,at:p.paidAt,net:p.netCents,trial:o.experimentId,
-      business:b.business,seller:b.seller.abn}];
-  })};
+      p.business!==b.business || p.sellerAbn!==b.seller.abn || p.amountCents!==o.priceCents)return [];
+    const row={reference:o.reference,buyer,at:p.paidAt,net:p.netCents,trial:o.experimentId,
+      business:b.business,seller:b.seller.abn};
+    // A refunded first order still establishes prior acquisition.
+    history.push(row);
+    if(p.currency!=="AUD" || p.timePrecision!=="instant" || p.state!=="settled" || p.netCents<=0 ||
+      p.refundedCents || p.reversedCents || !o.accepted || o.review || o.reversed ||
+      !o.transmittedAt || o.transmittedAt>now || o.buyerAcceptance && o.buyerAcceptance.at>now)return [];
+    return [row];
+  });
+  return {orders,ledger,rows,history};
 }
 
 export function readCommercialGrowthPlan(now=Date.now(),funnel=readCommercialFunnel(now)){
@@ -67,8 +74,10 @@ export function readCommercialGrowthPlan(now=Date.now(),funnel=readCommercialFun
       const rows=observed.rows.filter(r=>r.business===copy.brand && r.trial===c.trialId);
       const all=observed.rows.filter(r=>r.business===copy.brand &&
         rows.some(x=>x.seller===r.seller));
+      const history=observed.history.filter(r=>r.business===copy.brand &&
+        rows.some(x=>x.seller===r.seller));
       const first=new Map<string,Row>();
-      for(const row of [...all].sort((a,b)=>a.at-b.at || a.reference.localeCompare(b.reference))){
+      for(const row of [...history].sort((a,b)=>a.at-b.at || a.reference.localeCompare(b.reference))){
         const key=JSON.stringify([row.seller,row.buyer]);
         if(!first.has(key))first.set(key,row);
       }
@@ -101,5 +110,9 @@ export function readCommercialGrowthPlan(now=Date.now(),funnel=readCommercialFun
     return {businessId:c.businessId,trialId:c.trialId,source:group.length===1?c.source:null,
       plan:calculateCommercialGrowthPlan(e,policy)};
   });
-  return {availability:funnel.availability,plans,authorizesSpending:false as const};
+  // Subscription releases do not establish accepted delivery costs or spare
+  // capacity. Keep their verified retention separate from one-off margins.
+  let recurring:ReturnType<typeof subscriptionRetention>["cohorts"]|null=null;
+  try{recurring=subscriptionRetention(now).cohorts.filter(c=>c.mode==="live");}catch{/* Unknown. */}
+  return {availability:funnel.availability,plans,recurring,authorizesSpending:false as const};
 }

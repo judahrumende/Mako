@@ -45,7 +45,7 @@ export function calculateCommercialGrowthPlan(e:GrowthPlanEvidence,p:GrowthPlanP
       windowUsed+=Math.min(before,Math.max(0,e.availableSlots!-windowUsed));
       orders+=count;
       if(!Number.isSafeInteger(orders))return unknown;
-      previous=full;
+      previous=count;
     }
     const contribution=safe(Number(BigInt(orders)*BigInt(e.contributionCents!)/BigInt(e.deliveredOrders!)));
     const downside=contribution===null?null:safe(Number(BigInt(contribution)*
@@ -59,6 +59,10 @@ export function calculateCommercialGrowthPlan(e:GrowthPlanEvidence,p:GrowthPlanP
   return {currency:"AUD" as const,evidence:e,policy:p,observedMonthlyCapacity:capacity,
     observedMonthlyNewBuyers:acquired,scenarios,
     decision:viable && policyReady?"review expansion" as const:"decline expansion" as const,
+    reason:!valid?"Evidence is incomplete or outside the supported range.":!policyReady?
+      "Reconcile the saved budget, protected reserves and outstanding obligations.":!viable?
+      "Observed contribution or the concentration scenario does not support expansion.":
+      "Review the conditional scenarios within the saved policy before any commitment.",
     authorizesSpending:false as const,
     assumptions:["Conditional on the observed acquisition and retention rates continuing.",
       "One order per buyer per 30 days, capped at observed delivery throughput and recorded slots in their stated window.",

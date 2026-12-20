@@ -47,6 +47,7 @@ export function runChiefCycle(now: number, goal?: Goal): Outcome {
     const evidence = {
       growthPlan:goal?.growthPlan && {availability:goal.growthPlan.availability,
         total:goal.growthPlan.plans.length,authorizesSpending:false,
+        recurring:goal.growthPlan.recurring?.slice(0,20)??null,
         plans:goal.growthPlan.plans.slice(0,20).map(({businessId,trialId,plan})=>({
           businessId,trialId,decision:plan.decision,evidence:plan.evidence,scenarios:plan.scenarios,
           policyReady:plan.policy.reconciled && plan.policy.obligationsClear &&
