@@ -1,48 +1,34 @@
-import {commercialDeliveryLessons,refreshCommercialDeliveryLessons,reviewCommercialDeliveryLesson} from "../commerce/commercial-delivery-learning.js";
-import {refreshSubscriptions} from "../commerce/subscriptions.js";
-import {reconcileCustomerRepeats} from "../commerce/customer-retention.js";
+import {channels,mailbox} from "../commerce/commercial-channels.js";
+export {commercialTick} from "../commerce/commercial-cycle.js";
+import {commercialDeliveryLessons,reviewCommercialDeliveryLesson} from "../commerce/commercial-delivery-learning.js";
 import { authorizePartnerReferral, importPartnerReferrals, revokePartnerReferral, referralPanelData } from "../commerce/discovery-source-referrals.js";
 import { importSignalSnapshot, recentSignalRows } from "../commerce/discovery-source-signals.js";
 import { importTenderSnapshot, recentTenderRows } from "../commerce/discovery-source-tenders.js";
-import { runCommercialDecisions, readCommercialDecisions } from "../commerce/commercial-decisions.js";
+import { readCommercialDecisions } from "../commerce/commercial-decisions.js";
 import { managerAcquisition, portfolioAcquisition } from "../commerce/acquisition-measures.js";
 import { importMarketplaceSnapshot, marketplaceRows } from "../commerce/discovery-source-marketplace.js";
 import { importDirectorySnapshot, recentDirectoryRows } from "../commerce/discovery-source-directory.js";
 import { importPublicRequest, recentPublicRequests } from "../commerce/public-request-records.js";
 import { bindRecordedRequests, unbindRecordedRequests, recordedRequestChoices } from "../commerce/discovery-recorded-requests.js";
-import { runDiscoverySchedules, discoveryScheduleStatus } from "../commerce/discovery-scheduler.js";
+import { discoveryScheduleStatus } from "../commerce/discovery-scheduler.js";
 import { businessSellerSummary, configureBusinessInbox, recordBusinessSupport } from "../commerce/business-sellers.js";
 import { reconcileCustomerFinders, finderStatus, finderAssignment, managerProspects, managerProspectHistory, pauseCustomerFinder, replaceCustomerFinder } from "../commerce/customer-finder.js";
-import {nextEditionBrief,publishEditions} from "../commerce/edition-publication.js";
-import { fulfilServiceOrders } from "../commerce/service-orders.js";
-import { refreshDueCustomerCheckouts } from "../commerce/customer-checkout.js";
 import { approvedServiceIds } from "../commerce/service-mandate.js";
-import { rankServices, serviceSignals } from "../commerce/service-discovery.js";
-import { allServices as services } from "../commerce/service-catalog.js";
 import { createHmac,randomBytes } from "node:crypto";
 import { publicOffer } from "../commerce/public-offer.js";
-import { judgePortfolio } from "../commerce/commercial-judge.js";
-import { readCommercialGrowthPlan } from "../commerce/commercial-growth-evidence.js";
-import { growthSnapshot } from "../commerce/growth-service.js";
-import { commercialChecks, commercialEnabled, commercialMandate, decideOperation, saveOperationReport } from "../commerce/commercial-mandate.js";
+import { commercialChecks, commercialEnabled, commercialMandate, decideOperation } from "../commerce/commercial-mandate.js";
 import { ownerProgress, recordOwnerReceipt } from "../commerce/owner-progress.js";
-import { commercialLaunchClock, startCommercialClockIfReady } from "../commerce/commercial-launch-clock.js";
+import { commercialLaunchClock } from "../commerce/commercial-launch-clock.js";
 import { commercialReadiness, confirmCommercialReadiness } from "../commerce/commercial-readiness.js";
-import { dispatchTeams, teamRoster } from "../commerce/team-dispatch.js";
-import { runChiefCycle } from "../commerce/chief-cycle.js";
+import { teamRoster } from "../commerce/team-dispatch.js";
 import { businessSalesStatus } from "../integrations/business-sales.js";
 import { mailStatus } from "../sales-mail.js";
-import { prepareParallelDrafts, salesSearchStatus } from "../sales.js";
 import { localReadOrMutation, readJsonBody, sendJson, type RouteHandler } from "./dashboard-http.js";
 
-import { linkVentureTrial, markVentureAdmitted, proposeSuccessor, nextVenture, reconcileVentures, venturePage, ventureSummary } from "../commerce/ventures.js";
-import { ventureEvidence } from "../commerce/venture-evidence.js";
-import { dispatchVenture, ventureJobId, ventureJobPending } from "../commerce/venture-work.js";
+import { venturePage, ventureSummary } from "../commerce/ventures.js";
 
 import {channelSelectionFor} from "../commerce/channel-selection.js";
-import { refreshOfferDecisions, offerDecisionPage } from "../commerce/offer-validation.js";
-import { expandTrials } from "../commerce/parallel-trials.js";
-import { parallelReviews } from "../commerce/parallel-reviews.js";
+import { offerDecisionPage } from "../commerce/offer-validation.js";
 import { bindIntroductionSeller, recordIntroductionPermission, revokeIntroductionPermission, introductionReview } from "../commerce/scoped-introductions.js";
 import { withSalesLock } from "../dispatch-lock.js";
 import { fleetDirectory } from "../fleet-paths.js";
@@ -51,108 +37,6 @@ const sessionKey=randomBytes(32);
 function confirmation(binding:string,revision:number){
   return createHmac("sha256",sessionKey).update(binding+"."+revision).digest("hex");
 }
-function mailbox(){
-  const business=businessSalesStatus();
-  return business.connected ? business.mailboxActive ? business.email : null : mailStatus().email;
-}
-function channels(){
-  const business=businessSalesStatus();
-  const search=salesSearchStatus();
-  const issues:string[]=[];
-  if(!(business.connected ? business.mailboxActive : mailStatus().connected)) issues.push("Connect an authorised sales inbox.");
-  const digital=approvedServiceIds().length>0;
-  if(search.demandTest?.serviceId && !digital) issues.push("Select services or start a new Sales test.");
-  if(!digital && (!search.enabled || !search.configured)) issues.push("Enable discovery in Sales.");
-  if(!search.demandTest || search.demandTest.blocker) issues.push("Approve an active demand test in Sales.");
-  return issues;
-}
-
-export async function commercialTick(now=Date.now()){
-  // Existing subscriptions need read-only reconciliation even when new work is paused.
-  try{await refreshSubscriptions(1);}catch{console.warn("Subscription review unavailable.");}
-  const mandate=commercialMandate();
-  if(!mandate?.enabled || !commercialEnabled()) return;
-  startCommercialClockIfReady(now);
-  const {launch,revision}=mandate;
-  try{
-    const checkoutRefresh=await refreshDueCustomerCheckouts(1);
-    if(!commercialEnabled() || commercialMandate()?.revision!==revision)return;
-    const fulfilled=fulfilServiceOrders();
-    reconcileCustomerRepeats();
-    const progress=ownerProgress(launch,now);
-    if(!progress.available) throw Error("Financial evidence unavailable");
-    const clock=progress.clock;
-    let decision:ReturnType<typeof runCommercialDecisions>=null;
-    try{decision=runCommercialDecisions(now);}catch{console.warn("Commercial decision evidence unavailable.");}
-    const growth=growthSnapshot();
-    // Resolve safe retirements before filling vacancies. A committed Sales
-    // admission can be recovered by id after a crash between the two stores.
-    const inputs=ventureEvidence(now,growth);
-    reconcileVentures(inputs,now,ventureJobPending,revision);
-    const intake=expandTrials(now,revision);
-    refreshOfferDecisions(now);
-    const current=ventureEvidence(now,growth);
-    const reviews=await parallelReviews(current);
-    if(!commercialEnabled() || commercialMandate()?.revision!==revision) return;
-    // No asynchronous gap between the final evidence read and decisions.
-    // Never use stale worker output as authority to retire or spend.
-    const reviewed=new Map(current.map((v,i)=>[v.key,{input:v,review:reviews[i]}]));
-    const latest=growthSnapshot();
-    const fresh=ventureEvidence(now,latest);
-    for(const item of fresh){
-      const result=reviewed.get(item.key);
-      if(result && JSON.stringify(result.input)===JSON.stringify(item)){
-        item.priority=result.review.priority;
-        item.recommendation=result.review.recommendation;
-      }
-    }
-    const ventures=reconcileVentures(fresh,now,ventureJobPending,revision);
-    reconcileCustomerFinders(false);
-    await runDiscoverySchedules(now);
-    if(!commercialEnabled() || commercialMandate()?.revision!==revision) return;
-    const drafts=prepareParallelDrafts(20);
-    const parallel={...intake,reviewed:reviews.length,drafts};
-    const growthPlan=readCommercialGrowthPlan(now);
-    const judge=judgePortfolio(latest,fresh,now,growthPlan);
-    const hours=(now-launch)/3600000;
-    const ids=approvedServiceIds();
-    const signals=serviceSignals(ids,now);
-    const ranks=rankServices(ids,signals);
-    let editionBrief;
-    try{
-      if(!channels().length){
-        publishEditions(signals,now);
-        editionBrief=nextEditionBrief(ranks.filter(r=>r.score>=1).map(r=>r.serviceId));
-      }
-    }catch{console.warn("Edition publication unavailable. Review the direct catalogue.");}
-    const preferred=ranks.find(r=>r.score>=0);
-    const service=services.find(s=>s.id===preferred?.serviceId);
-    const focus=service && preferred ? {template:service.id,name:service.name,scope:service.scope,reason:preferred.reason} : undefined;
-    const chief=runChiefCycle(now,{growthPlan,decision:decision?{warnings:decision.warnings,pivot:decision.strongestPivot,ownerDecision:decision.ownerDecision,
-      review:{focus:decision.focus,deadline:decision.deadline,netCents:decision.netCents,gapCents:decision.gapCents,
-        backlog:decision.backlog,refundCents:decision.refundCents,reversedCents:decision.reversedCents,
-        bank:decision.bank,unknowns:decision.unknowns,
-        experiment:decision.experiments.find(e=>e.businessId===decision.strongestPivot?.businessId)??null}}:undefined,
-      focus,editionBrief,digital:ids.length>0,...clock,judge:judge.reason,ventures,
-      stage:hours>=72?"allocation review":hours>=48?"strategy review":hours>=24?"shortlist":"validation",
-      missedGap:clock.milestones.filter(m=>m.gapAtDeadlineCents).at(-1)?.gapAtDeadlineCents??undefined,
-      profitDue:progress.profitDeadline!==null && now>=progress.profitDeadline});
-    if(!commercialEnabled() || commercialMandate()?.revision!==revision) return;
-    try { refreshCommercialDeliveryLessons(now); } catch { /* Learning must not block commercial work. */ }
-    const teams=await dispatchTeams(now);
-    if(!commercialEnabled() || commercialMandate()?.revision!==revision) return;
-    const next=nextVenture(now,ventureJobId,revision) ??
-      (latest.reconciled && !latest.customerCorrections && !latest.dueFollowUps
-        ? proposeSuccessor(now,ventureJobId,revision) : undefined);
-    if(next)linkVentureTrial(next);
-    const assignment=next && dispatchVenture(next,now);
-    if(assignment?.jobId)markVentureAdmitted(assignment.jobId);
-    saveOperationReport(revision,now,{chief,teams,judge,growthPlan,ventures,assignment,parallel,fulfilled,checkoutRefresh,focus});
-  }catch{
-    saveOperationReport(revision,now,{error:"Review unavailable. Check Jobs and Finance."});
-  }
-}
-
 function offerReviewPage(offset=0,experimentId?:number){
   const page=offerDecisionPage(offset,experimentId);
   return {...page,items:page.items.map(d=>({...d,channelSelection:channelSelectionFor(d.experimentId)}))};
