@@ -211,6 +211,8 @@ it("replays an acknowledged page after a lost cursor update and distinguishes re
   const now=Date.now();
   try{
     const {business}=await fleet(now,true);
+    // Simulate setup taking longer than the source interval. Scheduler ticks use the logical clock.
+    vi.spyOn(Date,"now").mockReturnValue(now+10000);
     let reads=0;
     const p={identity:"buyer",source:"request-1",intentKey:"first",observedAt:now-1000,
       fit:"Matches",need:"Help",contact:"unknown" as const,sourceKind:"request" as const,
@@ -227,7 +229,7 @@ it("replays an acknowledged page after a lost cursor update and distinguishes re
     spy.mockRestore();
     expect(managerProspects(business,"retail")).toHaveLength(1);
     expect(discoveryScheduleStatus(business,"retail",now,[source]).sources[0].cursor).toBeNull();
-    await runDiscoverySchedules(Date.now(),[source]);
+    await runDiscoverySchedules(now,[source]);
     expect(reads).toBe(1);
     await runDiscoverySchedules(now+2000,[source]);
     expect(reads).toBe(2);
