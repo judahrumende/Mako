@@ -14,7 +14,7 @@ import {withCommercialJobs} from "./team-dispatch.js";
 
 type Requests=typeof cloneRequests;
 export type CloneAuthority={maximumCostNanos:number;availableCostNanos:number;slots:number;
-  missing:string[];privateAccess:string[]};
+  missing:string[];privateAccess:string[];pendingCovers?:boolean};
 type Authority=(request:CloneRequest,db:Database.Database,now:number)=>CloneAuthority;
 
 // One approval represents one potential peer. The finance ledger remains the
@@ -29,6 +29,21 @@ function currentAuthority(request:CloneRequest,db:Database.Database,now:number):
   if(review && (review.status!=="approved" || review.digest!==role?.digest))
     missing.push("A current reviewed role revision is required from the Manager.");
   if(!role)missing.push("A reviewed role revision is required from the Manager.");
+  if(role && request.roleFingerprint!==role.revision+":"+role.digest)
+    missing.push("The Manager must review the current source role revision.");
+  if(role && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='business_stack_bindings'").get()){
+    const binding=db.prepare("SELECT role,revision,digest FROM business_stack_bindings WHERE agent=?")
+      .get(request.requesterId) as {role:string;revision:string;digest:string}|undefined;
+    if(binding && (binding.role!==role.role || binding.revision!==role.revision || binding.digest!==role.digest))
+      missing.push("The Manager must reconcile the Agent's reviewed role binding.");
+  }
+  const outstanding=(db.prepare("SELECT body FROM clone_requests WHERE id<>? AND state IN ('approved','provisioning','blocked')")
+    .all(request.id) as {body:string}[]).map(p=>JSON.parse(p.body) as CloneRequest);
+  const sameRole=outstanding.filter(r=>r.businessId===request.businessId&&r.role===request.role).length;
+  // An outstanding peer is a promise against this role's capacity. Use its
+  // full possible availability when deciding whether another is necessary.
+  const pendingCovers=sameRole>0 && request.evidence.windows.every(w=>
+    w.gapMs<=sameRole*Math.max(0,w.deadline-now));
   if(role?.capabilities.some(c=>!["read_file","preview_service_quote"].includes(c)))
     privateAccess.push("Owner authorization for the role's private account is required.");
   let maximumCostNanos=0,availableCostNanos=0;
@@ -45,14 +60,13 @@ function currentAuthority(request:CloneRequest,db:Database.Database,now:number):
       availableCostNanos=Math.min(remaining,Math.floor(finance.availableCents/rate*1_000_000_000));
       // Count approved, unprovisioned commitments fleet-wide under the same
       // operation-store lock. Provisioning makes its own finance reservation.
-      const pending= db.prepare("SELECT body FROM clone_requests WHERE id<>? AND state IN ('approved','provisioning','blocked')").all(request.id) as {body:string}[];
-      const held=pending.map(p=>JSON.parse(p.body) as CloneRequest).reduce((n,r)=>n+(r.maximumCostNanos??0),0);
+      const held=outstanding.reduce((n,r)=>n+(r.maximumCostNanos??0),0);
       availableCostNanos=Math.max(0,availableCostNanos-held);
     }
   }catch{missing.push("Owner must restore the approved funded API allowance.");}
-  const pending=(db.prepare("SELECT count(*) FROM clone_requests WHERE id<>? AND state IN ('approved','provisioning','blocked')").pluck().get(request.id) as number);
+  const pending=outstanding.length;
   const peers=team?.agentIds.filter(id=>team.roles?.[id]===request.role).length??0;
-  return {maximumCostNanos,availableCostNanos,slots:Math.max(0,maxConcurrentWorkers-peers-pending),missing,privateAccess};
+  return {maximumCostNanos,availableCostNanos,slots:Math.max(0,maxConcurrentWorkers-peers-pending),missing,privateAccess,pendingCovers};
 }
 
 export {currentAuthority as cloneDecisionAuthority};
@@ -65,7 +79,7 @@ export function createCloneDecisions(requests:Requests=cloneRequests,authority:A
       return requests.decide(manager,business,id,now,"automatic",(r,e,db)=>{
         const live=authority(r,db,now);
         const chosen=e.recommendation==="clone" && !live.missing.length && !live.privateAccess.length &&
-          live.slots>=1 && live.maximumCostNanos>0 && live.availableCostNanos>=live.maximumCostNanos
+          !live.pendingCovers && live.slots>=1 && live.maximumCostNanos>0 && live.availableCostNanos>=live.maximumCostNanos
           ? "approved" : "declined";
         const review:CloneReview={
           reassignment:e.windows.some(w=>w.requesterGapMs>0 && w.gapMs===0)
@@ -77,6 +91,7 @@ export function createCloneDecisions(requests:Requests=cloneRequests,authority:A
           roleFingerprint:r.roleFingerprint
         };
         const unmet=[...live.missing,...live.privateAccess];
+        if(live.pendingCovers)unmet.push("An approved addition already covers the potential shortfall.");
         if(live.slots<1)unmet.push("Manager must wait for concurrent capacity.");
         if(live.maximumCostNanos<=0||live.availableCostNanos<live.maximumCostNanos)
           unmet.push("Owner must provide sufficient approved funding.");
