@@ -11,6 +11,8 @@ import {growthWorkerActive} from "./growth-service.js";
 import {agentDirectory,canRunUnattended,loadAgent} from "../local-config.js";
 import {fleetPaused} from "../state/fleet-state.js";
 import {readSales} from "../sales-store.js";
+import {approvedServiceIds} from "./service-mandate.js";
+import {allServices} from "./service-catalog.js";
 
 const roles = {
   "audience-plan":"marketing", "content-assets":"content-creator", "site-search":"seo",
@@ -106,15 +108,23 @@ export function recordBusinessOperatingEvidence(business:string,manager:string,r
 // retained as evidence only and never parsed into a capability or permission.
 function trialFacts(db:Database.Database,b:Venture){
   if(!has(db,"discovery_trial_bindings"))return null;
-  const binding=db.prepare<[string],{trialId:number;serviceId:string;revision:number}>(
-    "SELECT trialId,serviceId,revision FROM discovery_trial_bindings WHERE businessId=? AND enabled=1").get(b.id);
-  if(!binding)return null;
+  const binding=db.prepare<[string],{trialId:number;serviceId:string;revision:number;approvedAt:number}>(
+    "SELECT trialId,serviceId,revision,approvedAt FROM discovery_trial_bindings WHERE businessId=? AND enabled=1").get(b.id);
+  if(!binding || !approvedServiceIds().includes(binding.serviceId))return null;
+  const service=allServices.find(s=>s.id===binding.serviceId);
+  if(!service)return null;
   return readSales(s=>{
     if(!has(s,"demand_experiments"))return null;
     const row=s.prepare<[number],{hypothesis:string;channel:string;closedAt:number|null;serviceId:string|null}>(
       "SELECT hypothesis,channel,closedAt,serviceId FROM demand_experiments WHERE id=?").get(binding.trialId);
     if(!row || row.closedAt!==null || row.serviceId!==binding.serviceId)return null;
-    return {offer:hash([binding,row.hypothesis]),channel:row.channel,revision:String(binding.revision)};
+    const orders=has(s,"service_orders")?s.prepare<[number,string],{reference:string;issuedAt:number;review:number}>(
+      "SELECT reference,issuedAt,review FROM service_orders WHERE experimentId=? AND serviceId=? ORDER BY reference")
+      .all(binding.trialId,binding.serviceId):[];
+    return {offer:{revision:hash([binding,row.hypothesis,service.scope]),description:service.name+" · "+service.scope,
+      fulfilment:"digital" as const},channel:row.channel,revision:String(binding.revision),
+      observedAt:binding.approvedAt,commitments:orders.map(o=>({reference:o.reference,revision:hash(o),dueAt:null,
+        result:o.review?"Review order before release":"Check order fulfilment"}))};
   })??null;
 }
 
@@ -126,11 +136,16 @@ function inputs(db:Database.Database,b:Venture){
   const snapshot=latest(db,b.id,b.managerId);
   const trial=trialFacts(db,b);
   const mandate=commercialMandate();
-  const facts=snapshot && snapshot.sourceRevision===operatingSource(db,b)?JSON.parse(snapshot.body) as BusinessOperatingEvidence:null;
-  const roster:{role:string;agent:string;status:string}[]=facts?baselineRoster(b.id).map(r=>({
+  const recorded=snapshot && snapshot.sourceRevision===operatingSource(db,b)?JSON.parse(snapshot.body) as BusinessOperatingEvidence:null;
+  const facts:BusinessOperatingEvidence|null=recorded ?? (trial?{
+    offer:trial.offer,commitments:trial.commitments,needs:[],access:[],
+    channels:[{kind:trial.channel==="partners"?"referral":"other",authorized:null,measurable:null,
+      reference:"trial:"+trial.revision,revision:trial.offer.revision,observedAt:trial.observedAt}]
+  }:null);
+  const roster:{role:string;agent:string;status:string}[]=facts?.needs.length?baselineRoster(b.id).map(r=>({
     role:r.role,agent:r.linkedAgentId??r.agentId,status:r.status
   })):[];
-  if(facts && has(db,"business_stack_bindings")){
+  if(facts?.needs.length && has(db,"business_stack_bindings")){
     const members=teamRoster().find(t=>t.businessId===b.key && t.managerId===b.managerId);
     const bindings=db.prepare<[string],{role:string;agent:string;revision:string;digest:string}>(
       "SELECT role,agent,revision,digest FROM business_stack_bindings WHERE business=?").all(b.id);
@@ -153,7 +168,7 @@ function inputs(db:Database.Database,b:Venture){
     }
   }
   roster.sort((a,c)=>a.role.localeCompare(c.role)||a.agent.localeCompare(c.agent));
-  const revisions={business:operatingSource(db,b),operating:snapshot ? String(snapshot.revision)+(facts?"":":stale") : "unknown",
+  const revisions={business:operatingSource(db,b),operating:snapshot ? String(snapshot.revision)+(recorded?"":":stale") : "unknown",
     trial:trial?hash(trial):"unknown",roster:hash(roster),mandate:String(mandate?.revision??"unknown")};
   return {facts,roster,revisions,mandate};
 }
