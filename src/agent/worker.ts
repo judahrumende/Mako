@@ -1,4 +1,5 @@
 import { commercialJobAllowed } from "../commerce/team-dispatch.js";
+import { businessWorkAllowed, startBusinessWork, renewBusinessWork, completeBusinessWork, type WorkClaim } from "../commerce/work-claims.js";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory, loadAgent, stateFile } from "../local-config.js";
@@ -118,6 +119,9 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       if (claim.kind === "replay") return { state: claim.job.state, jobId: claim.job.id };
       const { job } = claim;
       const venture = job.id.startsWith("commercial-venture-");
+      const businessWork = job.id.startsWith("commercial-work-");
+      let workClaim:WorkClaim|undefined;
+      let renewedAt=0;
       const commercial = venture || /^commercial-(team|chief)-/.test(job.id);
       let activity: JobActivity | undefined;
       try {
@@ -133,6 +137,14 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       db.setAgentState("running");
       let delegatedTask: string | undefined;
       const active = () => {
+        if (businessWork) {
+          const now=Date.now();
+          if (!businessWorkAllowed(id,job.id,now)) throw new InferenceStop("limit","Business work ownership or authority changed.");
+          if (workClaim && now-renewedAt>=30_000) {
+            renewBusinessWork(workClaim,now);
+            renewedAt=now;
+          }
+        }
         if (commercial && !commercialJobAllowed(id, job.id)) throw new InferenceStop("limit", "Commercial authority is inactive or has changed.");
         if (Date.now() >= deadline) throw new InferenceStop("limit", "Job chain active time limit reached.");
         if (!reportJobPaymentActive(id, job.id)) throw new InferenceStop("limit", "The report payment is reversed or needs settlement review.");
@@ -149,6 +161,17 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       };
       try {
         active();
+        if (businessWork) {
+          let started:ReturnType<typeof startBusinessWork>;
+          try { started=startBusinessWork(id,job.id,Date.now()); }
+          catch { throw new InferenceStop("limit","Business work needs reconciliation before another attempt."); }
+          if (started.kind==="completed") {
+            jobs.complete(job,started.output);
+            return {state:"succeeded" as const,jobId:job.id};
+          }
+          workClaim=started.claim;
+          renewedAt=Date.now();
+        }
         const growthReview = id === "chief-of-staff" && !job.effectStarted
           ? queuedGrowthReviewOutput(job.id, job.prompt) : undefined;
         if (growthReview !== undefined) {
@@ -212,7 +235,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const skills = task ? new LearnedSkills(db.raw, false) : undefined;
         const skillTask = task && skills ? { task, skill: skills.pin(job.id, task) } : undefined;
         // Keep bounded queue inference. Managers draft privately without any tools.
-        const execute = venture || mode.kind === "text" ? runTextDraft : runLocalAutomaton;
+        const execute = businessWork || venture || mode.kind === "text" ? runTextDraft : runLocalAutomaton;
         let invalidReport = false;
         await execute({
           ...config,
@@ -235,7 +258,11 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           } : undefined, catalogReport: !!report,
           purchaseContext: { agent: id, jobId: job.id },
           activity: jobActivity.recordBestEffort,
-          active, beforeEffect: () => { if (commercial) active(); jobs.markEffect(job); }, checkpoint: jobs.checkpoint(job.id),
+          active, beforeEffect: () => {
+            if (businessWork) throw new InferenceStop("limit","Business work requires a separately authorised effect adapter.");
+            if (commercial) active();
+            jobs.markEffect(job);
+          }, checkpoint: jobs.checkpoint(job.id),
           saveProgress: progress => {
             if (progress.kind === "done") {
               const artifact = progress.skillDraft?.artifact ?? skillTask?.skill?.artifact;
@@ -246,6 +273,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
                 progress.catalogPrepared ?? false, verified, progress.skillDraft?.procedure);
               if (report && !verified) { invalidReport = true; return; }
               if (task && !unsafeLearnedDraft(progress.skillDraft?.procedure)) skills?.finish(job.id, task, progress.skillDraft, verified, report?.fingerprint);
+              if (workClaim) completeBusinessWork(workClaim,progress.output,Date.now());
               jobs.complete(job, progress.output, task || supervised || commercial ? undefined : progress.continuation);
             } else {
               const { kind, requestId, ...checkpoint } = progress;

@@ -18,6 +18,7 @@ import {commercialEnabled,commercialMandate,saveOperationReport} from "./commerc
 import {ownerProgress} from "./owner-progress.js";
 import {startCommercialClockIfReady} from "./commercial-launch-clock.js";
 import {dispatchTeams} from "./team-dispatch.js";
+import {dispatchAvailableBusinessWork} from "./work-claims.js";
 import {runChiefCycle} from "./chief-cycle.js";
 import {prepareParallelDrafts} from "../sales.js";
 import {linkVentureTrial,markVentureAdmitted,proposeSuccessor,nextVenture,reconcileVentures} from "./ventures.js";
@@ -126,6 +127,7 @@ async function executeCommercialCycle(now:number){
       profitDue:progress.profitDeadline!==null && now>=progress.profitDeadline});
     if(!hasAuthority(revision)) return;
     try { refreshCommercialDeliveryLessons(now); } catch { /* Learning must not block commercial work. */ }
+    dispatchAvailableBusinessWork(now);
     const teams=await dispatchTeams(now);
     if(!hasAuthority(revision)) return;
     financialProgress(launch,now);

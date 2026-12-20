@@ -54,6 +54,21 @@ export function teamRoster(): Team[] {
   return roster().map(({members,...team})=>team);
 }
 
+// A claim is a routing decision, never an additional grant of authority.
+export function businessWorkMember(businessId:string, agentId:string, managerOnly=false):boolean {
+  try {
+    if (!commercialEnabled() || fleetPaused() || !openAiStatus().connected || !ventureTeamAllowed(businessId)) return false;
+    const team=roster().find(t=>t.businessId===businessId);
+    const member=team?.members.find(m=>m.id===agentId);
+    if (!team || !member || (managerOnly && team.managerId!==agentId)) return false;
+    checkAgent(chief);
+    const model=approvedModelSpending(checkAgent(agentId,member)).monetary;
+    if (model?.provider!=="openai" || !model.automatic) return false;
+    return withCommercialJobs(chief,()=>true,true) &&
+      withCommercialJobs(agentId,(_jobs,db)=>remainingMonthlyAllowance(db,model.budget)>=model.budget.maxRequestNanos,true);
+  } catch { return false; }
+}
+
 function checkAgent(id:string, member?:Member) {
   const config = loadAgent(agentDirectory(id));
   if (config.providerMode!=="openai" || !canRunUnattended(config)) throw Error("Automatic work unavailable");
