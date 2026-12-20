@@ -61,7 +61,7 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
   let acceptanceAt = "";
   let proposalOutput = "Review complete.";
   let providerCalls = 0;
-  const checkoutStates=new Map<string,{settled:boolean;refundCents:number}>();
+  const checkoutStates=new Map<string,{settled:boolean;refundCents:number;paidAt:number}>();
   const checkoutSessions=new Map<string,Record<string,unknown>>();
   const providerInputs:string[]=[];
   const externalInbound:Record<string,unknown>[]=[];
@@ -98,14 +98,14 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
       const n=/([0-9]+)$/.exec(url.pathname)?.[1],session=n?checkoutSessions.get(n):undefined;
       if(!n || !session)throw Error("Unknown isolated checkout");
       const reference=(session.metadata as {reference:string}).reference;
-      const {settled,refundCents}=checkoutStates.get(reference)??{settled:false,refundCents:0};
+      const {settled,refundCents,paidAt}=checkoutStates.get(reference)??{settled:false,refundCents:0,paidAt:0};
       if(url.pathname.startsWith("/v1/checkout/sessions/"))return reply({...session,status:settled?"complete":"open",
         payment_status:settled?"paid":"unpaid",payment_intent:settled?"pi_fixture"+n:null});
       if(url.pathname.startsWith("/v1/payment_intents/"))return reply({object:"payment_intent",id:"pi_fixture"+n,livemode:true,
         amount:session.amount_total,amount_received:session.amount_total,currency:"usd",metadata:session.metadata,
         status:"succeeded",latest_charge:"ch_fixture"+n});
       if(url.pathname.startsWith("/v1/charges/"))return reply({object:"charge",id:"ch_fixture"+n,payment_intent:"pi_fixture"+n,
-        livemode:true,amount:session.amount_total,amount_captured:session.amount_total,currency:"usd",created:Math.floor(Date.now()/1000),
+        livemode:true,amount:session.amount_total,amount_captured:session.amount_total,currency:"usd",created:Math.floor(paidAt/1000),
         disputed:false,refunded:refundCents===session.amount_total,amount_refunded:refundCents,captured:true,paid:true,status:"succeeded",balance_transaction:"txn_fixture"+n});
       if(url.pathname.startsWith("/v1/balance_transactions/"))return reply({object:"balance_transaction",id:"txn_fixture"+n,
         source:"ch_fixture"+n,amount:session.amount_total,currency:"usd",status:"available",fee:100});
@@ -262,7 +262,7 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
       setCheckoutState(reference:string,settled:boolean,refundCents=0){
         if(![...checkoutSessions.values()].some(s=>(s.metadata as {reference:string}).reference===reference))
           throw Error("Unknown checkout reference");
-        checkoutStates.set(reference,{settled,refundCents});
+        checkoutStates.set(reference,{settled,refundCents,paidAt:checkoutStates.get(reference)?.paidAt||(settled?Date.now():0)});
       },
       receive(message:import("../../integrations/business-sales.js").BusinessInbound){
         externalInbound.push({message_id:message.id,thread_id:message.threadId,labels:["received"],from:message.from,

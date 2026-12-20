@@ -2,6 +2,7 @@
 // disposable home. No provider requests are permitted from this process.
 import {createDashboardServer} from "../../dashboard/server.js";
 import {createDeliveryServer} from "../../dashboard/service-delivery.js";
+import "./commercial-fixture-clock.js";
 // Hold the scheduler clock while observing a freshly started application.
 const interval=globalThis.setInterval;
 globalThis.setInterval=((..._args:Parameters<typeof setInterval>)=>interval(()=>{},2147483647).unref()) as typeof setInterval;
