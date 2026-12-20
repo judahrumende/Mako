@@ -123,3 +123,48 @@ it("holds legacy acceptance evidence after an interrupted retry",()=>{
   downloadServiceOrder(token).complete();
   expect(ventureEvidence(Date.now())[0].evidence).toContain("Orders transmitted: 1. Customer acceptances on active payments: 1.");
 });
+
+import { serviceSignals } from "../commerce/service-discovery.js";
+
+it("holds the same mismatched quote in both service and Venture projections",()=>{
+  const {reference,token}=issueServiceOrder(request);
+  confirmServicePayment(settle(reference));
+  fulfilServiceOrders();
+  downloadServiceOrder(token).complete();
+  recordServiceCost(reference,400,"Verified fixture cost");
+  acceptServiceDelivery({reference,approved:true,evidence:"Customer accepted file"});
+  growthService({action:"reconcile",approved:true,evidence:"Fixture costs",cashExpensesCents:0,
+    laborCents:0,holdsCents:0,otherCommitmentsCents:0});
+  expect(serviceSignals([request.serviceId])[0]).toMatchObject({offers:1,completed:1,netCents:4500});
+  withSales(db=>db.prepare("UPDATE service_quotes SET priceCents=priceCents+1 WHERE messageId='sent'").run());
+  expect(ventureEvidence(Date.now())[0]).toMatchObject({pending:true,netCents:null});
+  expect(serviceSignals([request.serviceId])[0]).toMatchObject({completed:0,netCents:null,pending:true});
+});
+
+it("counts sent offers per organisation and holds uncertain sends without counting drafts",()=>{
+  const now=Date.now();
+  withSales(db=>{
+    db.prepare("INSERT INTO sales_leads(id,organization,sourceUrl,evidence,discoveredAt,stage) VALUES ('second','same','https://example.invalid/second','private',?,'qualified')").run(now);
+    db.prepare("INSERT INTO demand_organizations VALUES ('buyer','org','private'),('second','org','private')").run();
+    db.prepare("INSERT INTO demand_parallel_leads VALUES ('second',2)").run();
+    db.prepare("INSERT INTO sales_messages(id,leadId,subject,body,state,createdAt,sentAt,kind) VALUES ('second-quote','second','quote','private','draft',?,NULL,'quote')").run(now);
+    db.prepare("INSERT INTO service_quotes VALUES ('second-quote',2,'csv-cleanup',4900,?)").run(now+60000);
+  });
+  expect(ventureEvidence(now)[0]).toMatchObject({exposure:1,pending:true});
+  expect(serviceSignals([request.serviceId],now)[0].offers).toBe(1);
+  withSales(db=>db.prepare("UPDATE sales_messages SET state='unconfirmed' WHERE id='second-quote'").run());
+  expect(serviceSignals([request.serviceId],now)[0]).toMatchObject({offers:1,pending:true});
+  withSales(db=>db.prepare("UPDATE sales_messages SET state='sent',sentAt=? WHERE id='second-quote'").run(now));
+  expect(serviceSignals([request.serviceId],now)[0].offers).toBe(1);
+  expect(ventureEvidence(now)[0].exposure).toBe(1);
+});
+
+import {copySchema} from "../commerce/business-copies.js";
+it("keeps named copies out of generic service ranking while retaining their Venture evidence",()=>{
+  withSales(db=>{
+    copySchema(db);
+    db.prepare("INSERT INTO business_copies(id,template,brand,identity,snapshot,experimentId) VALUES ('named','csv-cleanup','Named','named','{}',2)").run();
+  });
+  expect(ventureEvidence(Date.now())[0]).toMatchObject({key:"demand:2",exposure:1});
+  expect(serviceSignals([request.serviceId])[0]).toMatchObject({offers:0,completed:0,netCents:null});
+});

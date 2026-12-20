@@ -4,10 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { services } from "../commerce/service-catalog.js";
 import { discoveryQuery, matchService, rankServices, serviceSignals } from "../commerce/service-discovery.js";
+import {withFinance} from "../manual-finance.js";
+import {growthService} from "../commerce/growth-service.js";
 import { recordServiceCost } from "../commerce/service-mandate.js";
 import { serviceOrders } from "../commerce/service-orders.js";
 import { withSales } from "../sales-store.js";
 import { demandStore } from "../sales-demand.js";
+import {serviceQuoteSchema} from "../commerce/service-quotes.js";
 
 vi.mock("../commerce/service-orders.js",()=>({serviceOrders:vi.fn(()=>[])}));
 const ids=services.map(s=>s.id);
@@ -56,18 +59,28 @@ it("uses verified contribution with uncertainty, rotates validation and never se
 });
 
 it("deduplicates observed customers and holds unknown costs, reversals and undelivered payments",()=>{
+  withFinance(f=>f.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200}));
+  growthService({action:"reconcile",approved:true,evidence:"Fixture costs",cashExpensesCents:0,
+    laborCents:0,holdsCents:0,otherCommitmentsCents:0});
   const now=Date.now();
   withSales(db=>{
     demandStore(db);
     db.prepare("INSERT INTO demand_experiments(hypothesis,market,channel,startedAt,timeLimitMinutes) VALUES('test','AU','inbound',?,60)").run(now);
     db.prepare(`INSERT INTO sales_leads(id,organization,sourceUrl,evidence,discoveredAt,stage,email,consentAt)
       VALUES('lead','private','https://buyer.example','request',?,'qualified','buyer@example.invalid',?)`).run(now,now);
+    serviceQuoteSchema(db);
+    db.prepare("UPDATE demand_experiments SET serviceId='csv-cleanup' WHERE id=1").run();
+    db.prepare("INSERT INTO demand_parallel_leads VALUES ('lead',1)").run();
+    db.prepare("INSERT INTO sales_messages(id,leadId,subject,body,state,createdAt,sentAt,kind) VALUES ('quote','lead','quote','private','sent',?,?,'quote')").run(now,now);
+    db.prepare("INSERT INTO service_quotes VALUES ('quote',1,'csv-cleanup',4900,?)").run(now+1000);
+    db.exec("CREATE TABLE service_orders(reference TEXT,messageId TEXT,leadId TEXT,experimentId INTEGER,serviceId TEXT,priceCents INTEGER)");
+    db.prepare("INSERT INTO service_orders VALUES ('fixture','quote','lead',1,'csv-cleanup',4900)").run();
     const insert=db.prepare("INSERT INTO demand_observations(id,experimentId,kind,leadId,evidence,recordedAt) VALUES(?,1,'conversation','lead',?,?)");
     insert.run("a","Please clean my CSV",now);
     insert.run("b","CSV cleanup requested",now);
     insert.run("old","XML sitemap",now-32*86400000);
   });
-  const order={reference:"fixture",priceCents:4900,serviceId:"csv-cleanup",paid:true,accepted:true,reversed:false,downloadedAt:now,transmittedAt:now,gstCents:400};
+  const order={reference:"fixture",experimentId:1,priceCents:4900,serviceId:"csv-cleanup",paid:true,accepted:true,reversed:false,ready:true,review:false,currency:"AUD",issuedAt:now,downloadedAt:now,transmittedAt:now,gstCents:400};
   const set=(change:Partial<typeof order>)=>vi.mocked(serviceOrders).mockReturnValue([{...order,...change}] as ReturnType<typeof serviceOrders>);
   set({});
   expect(serviceSignals(["csv-cleanup"],now)[0]).toMatchObject({qualified:1,requests:1,netCents:null,pending:true});

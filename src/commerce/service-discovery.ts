@@ -1,6 +1,6 @@
 import { allServices as services } from "./service-catalog.js";
-import { serviceCosts } from "./service-mandate.js";
-import { serviceOrders } from "./service-orders.js";
+import {growthSnapshot} from "./growth-snapshot.js";
+import {serviceTrialFacts,commercialAccountingVerified} from "./commercial-evidence.js";
 import { demandStore, type DemandChannel } from "../sales-demand.js";
 import { readSales } from "../sales-store.js";
 
@@ -45,7 +45,7 @@ function empty(serviceId:string):ServiceEvidence{
 // Read only aggregate counts outside Sales. Repeated sources, contacts at one
 // organisation, and forwarded copies of a conversation count once per need.
 export function serviceSignals(allowedIds:readonly string[],now=Date.now()):ServiceEvidence[]{
-  const separate=new Set<number>();
+  const facts=serviceTrialFacts(now);
   const rows=new Map(services.filter(s=>allowedIds.includes(s.id)).map(s=>[s.id,empty(s.id)]));
   if(!rows.size)return [];
   readSales(db=>{
@@ -55,7 +55,6 @@ export function serviceSignals(allowedIds:readonly string[],now=Date.now()):Serv
     // Named copies evaluate their own order and cost history independently.
     const reserved=new Set<string>();
     if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='business_copies'").get()){
-      for(const r of db.prepare<[],{experimentId:number}>("SELECT experimentId FROM business_copies WHERE experimentId IS NOT NULL AND id NOT LIKE 'auto-%'").all())separate.add(r.experimentId);
       for(const r of db.prepare<[],{leadId:string}>("SELECT leadId FROM business_intake").all())reserved.add(r.leadId);
     }
     type Signal={leadId:string|null;kind:string;text:string;details:string|null;origin:string|null;lead:string|null;qualified:number};
@@ -89,32 +88,21 @@ export function serviceSignals(allowedIds:readonly string[],now=Date.now()):Serv
       if(!requests.has(key)){requests.add(key);row.requests++;}
       if(s.qualified && !qualified.has(key)){qualified.add(key);row.qualified++;}
     }
-    if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='service_quotes'").get()){
-      for(const q of db.prepare<[],{serviceId:string;n:number}>(`
-        SELECT q.serviceId,count(DISTINCT COALESCE(o.organizationId,m.leadId)) n
-        FROM service_quotes q JOIN sales_messages m ON m.id=q.messageId
-        LEFT JOIN demand_organizations o ON o.leadId=m.leadId
-        WHERE m.state='sent' ${separate.size?"AND NOT EXISTS(SELECT 1 FROM business_copies c WHERE c.experimentId=q.experimentId AND c.id NOT LIKE 'auto-%')":""} GROUP BY q.serviceId`).all()){
-        const row=rows.get(q.serviceId);
-        if(row)row.offers=q.n;
-      }
-    }
   });
-  const costs=serviceCosts();
-  for(const order of serviceOrders()){
-    if(separate.has(order.experimentId))continue;
-    const row=rows.get(order.serviceId);
+  // Named copies have their own Venture decisions. Generic rankings use only
+  // independently attributed trials, with the same verified order facts.
+  for(const [trial,f] of facts.byTrial){
+    if(facts.separate.has(trial))continue;
+    const row=rows.get(f.serviceId);
     if(!row)continue;
-    if(order.reversed){row.pending=true;row.netCents=null;continue;}
-    if(!order.paid)continue;
-    if(!order.accepted || !order.transmittedAt || order.review){row.pending=true;row.netCents=null;continue;}
-    row.completed++;
-    const cost=costs.get(order.reference);
-    if(row.pending || cost===undefined || !Number.isSafeInteger(cost) || cost<0 ||
-       order.gstCents===null || !Number.isSafeInteger(order.gstCents) || order.gstCents<0){
-      row.pending=true;row.netCents=null;continue;
-    }
-    row.netCents=(row.netCents??0)+order.priceCents-order.gstCents-cost;
+    row.offers=facts.genericOffers.get(f.serviceId)??0;
+    row.completed+=f.completed;
+    if(f.pending || f.contribution===null){row.pending=true;row.netCents=null;}
+    else if(!row.pending && f.completed)row.netCents=(row.netCents??0)+f.contribution;
+  }
+  if([...rows.values()].some(r=>r.completed>0)){
+    const verified=commercialAccountingVerified(growthSnapshot(),now);
+    if(!verified)for(const row of rows.values())if(row.completed>0){row.pending=true;row.netCents=null;}
   }
   return [...rows.values()];
 }
