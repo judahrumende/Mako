@@ -314,7 +314,7 @@ function snapshot(db:DB,scope:Scope,now:number,read:FunnelRead,selected?:readonl
     counts.quotes=quoted.size;
     const accepted=new Set<string>(),paid=new Set<string>(),pending=new Set<string>(),delivered=new Set<string>(),refunded=new Set<string>();
     const paidCounts=new Map<string,number>();
-    let net=0,hasPayment=false,otherCurrency=false,profitUnknown=false,totalPaidCost=0,costUnknown=false;
+    let net=0,hasPayment=false,otherCurrency=false,profitUnknown=false,costUnknown=false;
     const converted=new Set<string>();
     let conversionUnknown=false;
     const contributions=new Map<string,number>();
@@ -353,25 +353,28 @@ function snapshot(db:DB,scope:Scope,now:number,read:FunnelRead,selected?:readonl
         payment.feeCents<0){financialKnown=false;feeKnown=false;}
       else fees+=payment.feeCents;
       if(payment.refundedCents>0 || payment.reversedCents>0)refunded.add(buyer);
-      if(!["settled","refunded","reversed"].includes(payment.state)){financialKnown=false;continue;}
+      if(!["settled","refunded","reversed"].includes(payment.state)){
+        financialKnown=false;taxKnown=false;continue;
+      }
       if(payment.netCents<=0)continue;
       const contactAt=exposureAt.get(buyer);
       if(contactAt!==undefined){
-        if(payment.timePrecision!=="instant")conversionUnknown=true;
-        else if(payment.paidAt>=contactAt){
+        const settlement=payment.history.find(h=>["settled","refunded"].includes(h.state) && h.netCents>0);
+        const observedSettlementAt=settlement?.observedAt??null;
+        if(payment.timePrecision!=="instant" || observedSettlementAt===null)conversionUnknown=true;
+        else if(payment.paidAt>=contactAt && observedSettlementAt>=contactAt && observedSettlementAt<=now){
           converted.add(buyer);
-          settlementTimes.push(payment.paidAt-contactAt);
+          settlementTimes.push(observedSettlementAt-contactAt);
         }
       }
       paid.add(buyer);paidCounts.set(buyer,(paidCounts.get(buyer)??0)+1);
-      if(payment.currency!=="AUD"){profitUnknown=true;costUnknown=true;otherCurrency=true;continue;}
+      if(payment.currency!=="AUD"){profitUnknown=true;costUnknown=true;otherCurrency=true;taxKnown=false;continue;}
       hasPayment=true;net+=payment.netCents;
       if(payment.refundedCents || payment.reversedCents || !Number.isSafeInteger(o.gstCents) ||
         o.gstCents<0 || o.gstCents>o.priceCents){financialKnown=false;taxKnown=false;}
       else tax+=o.gstCents;
       const cost=costs.get(o.reference);
       if(cost===undefined || payment.feeCents===null){costUnknown=true;profitUnknown=true;}
-      else totalPaidCost+=cost+payment.feeCents;
       // Transmission is a transport event. Separate acceptance is required.
       const acceptedDelivery=!!read.sales && has(read.sales,"service_delivery_acceptances") &&
         !!read.sales.prepare("SELECT 1 FROM service_delivery_acceptances WHERE reference=? AND acceptedAt<=?")
@@ -415,7 +418,8 @@ function snapshot(db:DB,scope:Scope,now:number,read:FunnelRead,selected?:readonl
         taxCents:taxKnown?tax:null,contributionBeforeSharedCents:contribution,
         settlement:{observations:settlementTimes.length,minMs:settlementTimes.length?Math.min(...settlementTimes):null,
           maxMs:settlementTimes.length?Math.max(...settlementTimes):null}},
-      costs:{currency:"AUD" as const,attributableCents:sourceCost===null||costUnknown?null:sourceCost+totalPaidCost},
+      costs:{currency:"AUD" as const,attributableCents:sourceCost===null||!orderKnown||!feeKnown||costUnknown
+        ?null:sourceCost+direct+fees},
       receipts:{currency:"AUD" as const,netCents:otherCurrency?null:hasPayment?net:g.trialId===null?null:0},
       bottleneck:diagnosis(counts)};
   });

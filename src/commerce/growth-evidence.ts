@@ -68,10 +68,13 @@ export function growthEvidence(db: Database.Database, finance: Finance, now = Da
   const costs = new Map(orders.map(order => {
     const allocations = costAllocations.filter(row => row.target === order.invoiceId);
     const worker = capital.workers.find(row => row.reference === order.invoiceId);
-    const cash = allocations.filter(row => row.category === "cash").reduce((sum, row) => sum + row.amountCents, 0);
+    const cash = allocations.filter(row => row.category === "cash" && row.purpose !== "support")
+      .reduce((sum, row) => sum + row.amountCents, 0);
+    const support = allocations.filter(row => row.category === "cash" && row.purpose === "support")
+      .reduce((sum, row) => sum + row.amountCents, 0);
     const labor = allocations.filter(row => row.category === "labor").reduce((sum, row) => sum + row.amountCents, 0);
     const directCost = Math.max(historicalAcceptance.get(order.invoiceId)?.deliveryCostCents ?? 0, cash + (worker?.actualCents ?? 0)) +
-      (fees.get(order.invoiceId) ?? 0);
+      support + (fees.get(order.invoiceId) ?? 0);
     return [order.invoiceId, { directCost, labor, worker }] as const;
   }));
   const economicSales = capital.sales.map(sale => {
@@ -81,7 +84,8 @@ export function growthEvidence(db: Database.Database, finance: Finance, now = Da
   const policyInput = {
     ...capital, sales: economicSales, configured: budget.configured, paidPreorderCustomers,
     fundedOrders: orders.filter(order => order.paid && !order.deliveryReceipt).length,
-    economicCostsComplete: unallocatedCash === 0 && unallocatedLabor === 0 && source !== null &&
+    economicCostsComplete: unallocatedCash === 0 && unallocatedLabor === 0 &&
+      costAllocations.every(row=>!!row.purpose) && source !== null &&
       source.usage.every(agent => agent.charges.every(charge => charge.status === "actual" && charge.costNanos !== null)),
   };
   return { budget, capital, orders, pilots, paidPreorders, policyInput, source, costs,

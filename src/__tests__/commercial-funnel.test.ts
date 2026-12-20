@@ -86,6 +86,8 @@ import {recordVerifiedCustomerPayment} from "../commerce/customer-payment-ledger
 
 it("separates an accepted unpaid quote from a paid order with failed delivery",async()=>{
   const {home,now}=seed();
+  vi.useFakeTimers();
+  vi.setSystemTime(now-200);
   try{
     operationStore(true,db=>{
       db.exec(`CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,serviceId TEXT,enabled INTEGER,approvedAt INTEGER);
@@ -120,14 +122,16 @@ it("separates an accepted unpaid quote from a paid order with failed delivery",a
     const terms={reference:"order",business:"North",cohort:"2",sellerAbn:"51824753556",currency:"AUD" as const,amountCents:4900};
     await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({
       terms,source:{reference:"order",sellerAbn:terms.sellerAbn,currency:"AUD",amountCents:4900},
-      paymentId:"payment",eventId:"held",revision:1,paidAt:now-100,mode:"live",independent:false,
+      paymentId:"payment",eventId:"held",revision:1,paidAt:now-400,mode:"live",independent:false,
       state:"held",capturedCents:4900,refundedCents:0,reversedCents:0,feeCents:100
     })},"held");
     expect(count("pending payment")).toBe(1);
     expect(count("payment")).toBe(0);
+    expect(managerCommercialFunnel("b1","m1",Date.now())[0].financial.taxCents).toBeNull();
+    vi.setSystemTime(now-100);
     await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({
       terms,source:{reference:"order",sellerAbn:terms.sellerAbn,currency:"AUD",amountCents:4900},
-      paymentId:"payment",eventId:"event",revision:2,paidAt:now-100,mode:"live",independent:true,
+      paymentId:"payment",eventId:"event",revision:2,paidAt:now-400,mode:"live",independent:true,
       state:"settled",capturedCents:4900,refundedCents:0,reversedCents:0,feeCents:100
     })},"event");
     expect(count("payment")).toBe(1);
@@ -137,6 +141,7 @@ it("separates an accepted unpaid quote from a paid order with failed delivery",a
     expect(result.receipts.netCents).toBe(4900);
     expect(result.conversion).toEqual({exposed:1,paid:1});
     expect(result.stages.find(s=>s.name==="profitability")?.count).toBeNull();
+    vi.setSystemTime(now);
     // Transport completion alone does not establish acceptance.
     withSales(db=>db.prepare("UPDATE service_orders SET transmittedAt=?,review=0 WHERE reference='order'").run(now-50));
     expect(count("delivery")).toBe(0);
@@ -157,7 +162,7 @@ it("separates an accepted unpaid quote from a paid order with failed delivery",a
     expect(financial.settlement).toMatchObject({observations:1,minMs:400,maxMs:400});
     await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({
       terms,source:{reference:"order",sellerAbn:terms.sellerAbn,currency:"AUD",amountCents:4900},
-      paymentId:"payment",eventId:"refund",revision:3,paidAt:now-100,mode:"live",independent:true,
+      paymentId:"payment",eventId:"refund",revision:3,paidAt:now-400,mode:"live",independent:true,
       state:"refunded",capturedCents:4900,refundedCents:4900,reversedCents:0,feeCents:100
     })},"refund");
     expect(count("payment")).toBe(0);
@@ -166,7 +171,8 @@ it("separates an accepted unpaid quote from a paid order with failed delivery",a
     expect(managerCommercialFunnel("b1","m1",Date.now())[0].financial).toMatchObject({
       acquisitionCents:300,orderCostCents:700,feeCents:100,contributionBeforeSharedCents:-1100,
       settlement:{observations:0,minMs:null,maxMs:null}});
-  }finally{rmSync(home,{recursive:true,force:true});}
+    expect(managerCommercialFunnel("b1","m1",Date.now())[0].costs.attributableCents).toBe(1100);
+  }finally{vi.useRealTimers();rmSync(home,{recursive:true,force:true});}
 });
 
 it("counts current recipient permission separately from research and deduplicates buyers",()=>{

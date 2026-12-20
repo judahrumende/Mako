@@ -90,17 +90,22 @@ export function executeGrowthCommand(payload: unknown) {
         usdRateCents: input.usdRateCents === null || input.usdRateCents === undefined ? null : cents(input.usdRateCents),
       });
     } else if (input.action === "allocate-cost") {
-      const { capital, orders, source } = growthEvidence(db, finance, now);
+      const { capital, orders, pilots, source } = growthEvidence(db, finance, now);
       if (!capital.reconciled) throw new Error("Reconcile verified costs before allocating them.");
       const category = input.category;
       if (category !== "cash" && category !== "labor") throw new Error("Choose cash expense or economic labor.");
-      const target = salesText(input.target, "order invoice or experiment reference", 100);
-      if (!orders.some(order => order.invoiceId === target) &&
+      const purpose=input.purpose;
+      if (purpose!==undefined && purpose!==null && purpose!=="acquisition" && purpose!=="delivery" &&
+          purpose!=="support" && purpose!=="shared") throw new Error("Choose a valid cost purpose.");
+      const target = salesText(input.target, "order invoice, experiment or shared reference", 100);
+      if (target!=="shared" && !orders.some(order => order.invoiceId === target) &&
+          !accounting.acceptanceHistory().some(order=>order.reference===target) &&
+          !pilots.some(pilot=>pilot.reference===target) &&
           !(/^test:[1-9]\d*$/.test(target) && withSales(sales => {
             demandStore(sales);
             return sales.prepare("SELECT 1 FROM demand_experiments WHERE id=? AND 'test:' || id=?").get(target.slice(5), target);
           }))) {
-        throw new Error("Choose an existing order or experiment.");
+        throw new Error("Choose an existing order, experiment or shared target.");
       }
       const sourceId = salesText(input.sourceId, "unique expense or time source ID", 128).toUpperCase();
       if (sourceId.startsWith("PROVIDER:")) {
@@ -109,7 +114,7 @@ export function executeGrowthCommand(payload: unknown) {
           throw new Error("Use the confirmed provider charge and its recorded job or acquisition test.");
         }
       }
-      accounting.allocateCost({ sourceId, target, category,
+      accounting.allocateCost({ sourceId, target, category, purpose,
         amountCents: cents(input.amountCents), evidence: salesText(input.evidence, "verified cost evidence", 1000) });
     } else if (input.action === "worker-cost" || input.action === "close-worker") {
       const worker = accounting.allocations().find(row => row.jobId === input.jobId && row.agentId === input.agentId);
