@@ -271,6 +271,10 @@ try {
       ["settings", "/settings", "Settings"],
     ]) {
       await visit(route, title);
+      await page.waitForFunction(() => {
+        const view = document.querySelector("#workspace-view");
+        return !view || view.getAttribute("aria-busy") === "false";
+      });
       if (name === "chief" && (size === "phone" || size === "narrow")) {
         await page.locator(".chief-mode").getByText("Test fixture", { exact: true }).waitFor();
       }
@@ -284,12 +288,13 @@ try {
       } else {
         await page.keyboard.press(tabToLink);
       }
-      await page.waitForFunction(() => document.activeElement === document.querySelector(".skip-link"))
-        .catch(async error => {
-          const active = await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 300));
-          throw new Error(`${route} @ ${size} skip link; active element: ${active}`, { cause: error });
-        });
+      await page.waitForFunction(() => document.activeElement === document.querySelector(".skip-link"));
       assert.equal(await skip.evaluate(el => el === document.activeElement), true, `${route} @ ${size} skip link`);
+      assert.ok(await skip.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return box.width > 0 && box.height > 0 && box.top >= 0 && box.left >= 0 &&
+          box.bottom <= innerHeight && box.right <= innerWidth;
+      }), `${route} @ ${size} visible skip link`);
       await page.keyboard.press("Enter");
       await page.waitForFunction(() => document.activeElement === document.querySelector("main"));
       assert.equal(await page.locator("main").evaluate(el => el === document.activeElement), true, `${route} @ ${size} main focus`);

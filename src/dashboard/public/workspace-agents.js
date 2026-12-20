@@ -340,7 +340,14 @@ export async function mountAgents(root) {
     stage.setAttribute("aria-labelledby", active?.id || list[0].id);
     if (active?.dataset.agentsKey !== activeWorkTab) {
       activeWorkTab = active?.dataset.agentsKey;
-      active?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      if (active) {
+        // Scroll the tab strip without changing the document's keyboard
+        // navigation starting point on initial render.
+        const strip = tabs.getBoundingClientRect();
+        const item = active.getBoundingClientRect();
+        if (item.left < strip.left) tabs.scrollLeft += item.left - strip.left;
+        else if (item.right > strip.right) tabs.scrollLeft += item.right - strip.right;
+      }
     }
   }
   bindTabKeys(tabs);
