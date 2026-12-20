@@ -52,6 +52,58 @@ function validatePlan(plan:WorkloadPlan,scope:WorkloadScope,team:Team){
       [...c.unavailable,...c.commitments].some(i=>!number(i.start)||!number(i.end)||i.end<i.start)))
     throw Error("Invalid workload evidence");
 }
+// The dispatch queue is the production source for transferable work. A claimed
+// item or a subject with an established owner cannot become clone demand.
+function queueAssessment(db:Database.Database,team:Team,scope:WorkloadScope,now:number,storeFor:(team:Team,id:string)=>string){
+  if(!team.roles || !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='business_work'").get())
+    throw Error("No scoped workload evidence");
+  type QueueRow={key:string;kind:string;action:string;eligible:string;claimant:string|null;jobId:string|null;
+    state:string;dueAt:number;ownerId:string|null};
+  const rows=db.prepare<[string],QueueRow>(`SELECT w.key,w.kind,w.action,w.eligible,w.claimant,w.jobId,w.state,w.dueAt,s.ownerId
+    FROM business_work w JOIN business_work_subjects s
+      ON s.businessId=w.businessId AND s.kind=w.kind AND s.subjectId=w.subjectId
+    WHERE w.businessId=? ORDER BY w.key`).all(scope.businessId);
+  const stores=new Map(team.agentIds.map(id=>[id,jobs(storeFor(team,id))]));
+  const roleMembers=team.agentIds.filter(id=>team.roles?.[id]===scope.role);
+  const observations:Observation[]=[];
+  for(const row of rows){
+    if(row.state!=="completed"||!row.claimant||!row.jobId||!roleMembers.includes(row.claimant))continue;
+    const job=stores.get(row.claimant)?.items.find(j=>j.id===row.jobId);
+    if(job?.state==="succeeded" && job.finished!==null && job.workMs>0)
+      observations.push({kind:row.action,durationMs:job.workMs,finishedAt:job.finished});
+  }
+  const day=Math.floor(now/86400000)*86400000;
+  const end=Math.max(day,...rows.map(r=>r.dueAt));
+  const capacity=roleMembers.map(id=>{
+    const store=stores.get(id)!;
+    const physical=storeFor(team,id);
+    const unknownRunning=store.items.some(j=>j.state==="running" &&
+      !rows.some(r=>r.claimant===id && r.jobId===j.id));
+    const commitments=rows.filter(r=>r.claimant && storeFor(team,r.claimant)===physical &&
+      ["assigned","started","blocked"].includes(r.state)).map(r=>{
+      const samples=observations.filter(o=>o.kind===r.action).map(o=>o.durationMs).sort((a,b)=>a-b);
+      const job=store.items.find(j=>j.id===r.jobId);
+      const start=job?.started??day;
+      return {start,end:start+(samples[Math.floor(samples.length/2)]??Math.max(0,end-start))};
+    });
+    return {businessId:scope.businessId,agentId:id,role:scope.role,start:day,end,
+      observedAt:store.paused||unknownRunning||fleetPaused()?-1:day,
+      source:"Scoped dispatch queue and current Agent availability",kind:"active" as const,
+      unavailable:[],commitments};
+  });
+  // Logical baseline roles may share a physical Manager. Count that store once.
+  const seen=new Set<string>();
+  const unique=capacity.filter(c=>{
+    const physical=storeFor(team,c.agentId);
+    if(seen.has(physical))return false;
+    seen.add(physical);return true;
+  });
+  const units=rows.filter(r=>r.state==="ready" && (JSON.parse(r.eligible) as string[]).includes(scope.requesterId))
+    .map(r=>({id:r.key,kind:r.action,dueAt:r.dueAt,estimateMs:null,arrivedAt:day,
+      independent:!r.ownerId && !["order","thread"].includes(r.kind),
+      blocker:r.ownerId || ["order","thread"].includes(r.kind)?"serial review" as const:null}));
+  return {...assessWorkload({...scope,now,units,capacity:unique,observations}),evidenceChange:"Current scoped dispatch queue."};
+}
 export function createWorkloadEvidence(resolveTeams:()=>Team[]=teamRoster, storeFor:(team:Team,id:string)=>string=(_,id)=>id){
   function teamFor(scope:WorkloadScope,actorId:string){
     const team=resolveTeams().find(t=>t.businessId===scope.businessId);
@@ -71,16 +123,20 @@ export function createWorkloadEvidence(resolveTeams:()=>Team[]=teamRoster, store
         ON CONFLICT(business,requester,role) DO UPDATE SET body=excluded.body`)
         .run(scope.businessId,scope.requesterId,scope.role,JSON.stringify(plan));});
     },
-    read(actorId:string,scope:WorkloadScope,now:number){
+    read(actorId:string,scope:WorkloadScope,now:number,transaction?:Database.Database){
       const team=teamFor(scope,actorId);
       if(!Number.isSafeInteger(now)||now<0)throw Error("Invalid assessment time");
-      const plan=operationStore(false,db=>{
+      const readPlan=(db:Database.Database)=>{
         if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='workload_plans'").get())return undefined;
         const row=db.prepare("SELECT body FROM workload_plans WHERE business=? AND requester=? AND role=?")
           .get(scope.businessId,scope.requesterId,scope.role) as {body:string}|undefined;
         return row?JSON.parse(row.body) as WorkloadPlan:undefined;
-      });
-      if(!plan)throw Error("No scoped workload evidence");
+      };
+      const plan=transaction?readPlan(transaction):operationStore(false,readPlan);
+      if(!plan){
+        const readQueue=(db:Database.Database)=>queueAssessment(db,team,scope,now,storeFor);
+        return transaction?readQueue(transaction):operationStore(false,readQueue);
+      }
       validatePlan(plan,scope,team);
       const stores=new Map(team.agentIds.map(id=>[id,jobs(storeFor(team,id))]));
       const records=new Map([...stores].map(([id,store])=>[id,new Map(store.items.map(j=>[j.id,j]))]));
@@ -111,7 +167,7 @@ export function createWorkloadEvidence(resolveTeams:()=>Team[]=teamRoster, store
         }
       }
       const result=assessWorkload({...scope,now,units,capacity,observations,events});
-      const change=operationStore(true,db=>{
+      const recordChange=(db:Database.Database)=>{
         init(db);
         return db.transaction(()=>{
           const prior=db.prepare(`SELECT revision,body,reason FROM workload_assessments
@@ -128,7 +184,8 @@ export function createWorkloadEvidence(resolveTeams:()=>Team[]=teamRoster, store
             VALUES(?,?,?,?,?,?)`).run(scope.businessId,scope.requesterId,scope.role,result.revision,reason,JSON.stringify(result));
           return reason;
         }).immediate();
-      });
+      };
+      const change=transaction?recordChange(transaction):operationStore(true,recordChange);
       return {...result,evidenceChange:change};
     }
   };
