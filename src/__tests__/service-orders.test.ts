@@ -150,3 +150,17 @@ it("replaces an expired service offer with a fresh approval identity",async()=>{
   expect(replacement.review).toMatchObject({staleTerms:false,blocked:false});
   expect(()=>claimSalesMail(replacement.review.draft.id,"sales@example.invalid",false)).toThrow(/approve/i);
 });
+
+it("rejects corrupted frozen output even if its stored digest is replaced",async()=>{
+  const {createHash}=await import("node:crypto");
+  const {reference,token}=issueServiceOrder(request);
+  confirmServicePayment(settle(reference));
+  expect(fulfilServiceOrders()).toBe(1);
+  const transfer=downloadServiceOrder(token);
+  const corrupted=JSON.stringify({...transfer.file,content:"Invalid replacement"});
+  withSales(db=>db.prepare("UPDATE service_orders SET output=?,checksum=? WHERE reference=?")
+    .run(corrupted,createHash("sha256").update(corrupted).digest("hex"),reference));
+  expect(()=>downloadServiceOrder(token)).toThrow();
+  expect(()=>transfer.complete()).toThrow();
+  expect(serviceOrders()[0].transmittedAt).toBeNull();
+});

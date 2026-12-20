@@ -48,3 +48,14 @@ export function exactPayment(payments: Iterable<ActivePayment>, terms: {
   }
   return undefined;
 }
+
+// Shared interpretation for locally confirmed payments. Callers supply the
+// order's exact terms and the same time-scoped finance observations.
+export function paymentEvidence(payments: Iterable<ActivePayment> | null | undefined,
+  reversed: ReadonlySet<string> | null | undefined,
+  terms: Parameters<typeof exactPayment>[1]) {
+  if (reversed?.has(terms.reference)) return { state: "reversed" as const, active: false, reversed: true };
+  if (!payments || !reversed) return { state: "unresolved" as const, active: false, reversed: false };
+  const active = !!exactPayment(payments, terms);
+  return { state: active ? "active" as const : "missing" as const, active, reversed: false };
+}

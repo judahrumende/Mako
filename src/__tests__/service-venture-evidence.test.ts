@@ -65,6 +65,9 @@ it("counts exact service quotes and holds attribution until verified download, c
   recordServiceCost(reference,400,"Confirmed fixture cost");
   expect(evidence()[0]).toMatchObject({pending:true,netCents:null});
   acceptServiceDelivery({reference,approved:true,evidence:"Customer accepted file in follow-up email"});
+  recordServiceCost(reference,400,"Confirmed fixture cost");
+  expect(()=>recordServiceCost(reference,0,"Changed after acceptance")).toThrow(/pinned/);
+  expect(()=>recordServiceCost("SV00000000000000",400,"Unrelated cost")).toThrow(/originating/);
   growthService({action:"reconcile",approved:true,evidence:"Confirmed fixture costs",cashExpensesCents:0,
     laborCents:0,holdsCents:0,otherCommitmentsCents:0});
   expect(evidence()[0]).toMatchObject({pending:false,orders:1,netCents:4500});
