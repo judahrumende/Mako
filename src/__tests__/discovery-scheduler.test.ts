@@ -8,7 +8,7 @@ import { reconcileVentures } from "../commerce/ventures.js";
 import { reconcileCustomerFinders, managerProspects, pauseCustomerFinder } from "../commerce/customer-finder.js";
 import { runDiscoverySchedules, discoveryScheduleStatus, type DiscoverySource } from "../commerce/discovery-scheduler.js";
 
-vi.mock("../commerce/commercial-launch-clock.js",()=>({startCommercialClockIfReady:()=>{}}));
+vi.mock("../commerce/commercial-launch-clock.js",async original=>({...await original<typeof import("../commerce/commercial-launch-clock.js")>(),startCommercialClockIfReady:()=>{}}));
 vi.mock("../commerce/growth-service.js",async original=>({...await original<typeof import("../commerce/growth-service.js")>(),growthWorkerActive:()=>true}));
 vi.mock("../commerce/commercial-mandate.js",async original=>({...await original<typeof import("../commerce/commercial-mandate.js")>(),commercialEnabled:()=>true}));
 
@@ -241,5 +241,55 @@ it("schedules only the persisted permitted alternative and keeps revoked seconda
       [source("primary"),{...source("secondary"),inventory:()=>undefined}]);
     expect(access.map(a=>a.state)).toEqual(["revoked","unavailable"]);
     expect(calls.filter(c=>c.startsWith(businessId+":"))).toHaveLength(1);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("reports configured withdrawn secondary sources before their first dispatch",async()=>{
+  const {authorizePartnerReferral,revokePartnerReferral}=await import("../commerce/discovery-source-referrals.js");
+  const {importDirectorySnapshot,directorySource}=await import("../commerce/discovery-source-directory.js");
+  const {readCommercialProofProjection}=await import("../commerce/commercial-proof-projection.js");
+  const {catalogueRevision,selectServices}=await import("../commerce/service-mandate.js");
+  const {discoverySources}=await import("../commerce/discovery-sources.js");
+  const {operationStore}=await import("../commerce/commercial-mandate.js");
+  const home=mkdtempSync(join(tmpdir(),"proof-withdrawn-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture(),f=finders[0];
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    importDirectorySnapshot({businessId:f.businessId,confirmed:true,
+      sourceUrl:"https://registry.example/extract",permission:"Licensed local extract",attribution:"Registry",
+      records:[{recordId:"one",organization:"Acme Ltd",domain:"acme.example",verifiedOrganization:"Acme Ltd",
+        verificationUrl:"https://acme.example/",observedAt:now-1000,status:"current"}]});
+    await runDiscoverySchedules(now,[directorySource]);
+    const grant={businessId:f.businessId,partnerId:"partner-1",partnerName:"Trade Guild",
+      sourceUrl:"https://guild.example/introductions",purpose:"csv-cleanup",permission:"Partner agreement 42",confirmed:true};
+    authorizePartnerReferral(grant);
+    revokePartnerReferral(f.businessId,"partner-1","csv-cleanup",true);
+    const check=()=>{
+      const access=readCommercialProofProjection(now+1).access;
+      expect(access).toEqual(expect.arrayContaining([
+        expect.objectContaining({businessId:f.businessId,sourceId:"licensed-directory",state:"available"}),
+        expect.objectContaining({businessId:f.businessId,sourceId:"partner-referrals",state:"revoked"})
+      ]));
+      expect(access.some(a=>a.businessId===finders[1].businessId && a.sourceId==="partner-referrals")).toBe(false);
+      expect(access.some(a=>a.businessId===f.businessId && a.sourceId==="recorded-requests")).toBe(false);
+    };
+    check();
+    authorizePartnerReferral(grant);
+    selectServices([],1,catalogueRevision,true);
+    check();
+    // An unreadable catalogue or invalid selection cannot establish withdrawal.
+    for(const [catalogue,ids] of [["unrecognized","[]"],[catalogueRevision,'["unknown-service"]']]){
+      operationStore(true,db=>db.prepare("UPDATE service_decisions SET catalogue=?,ids=? WHERE version=2").run(catalogue,ids));
+      expect(readCommercialProofProjection(now+1).access).toEqual(expect.arrayContaining([
+        expect.objectContaining({businessId:f.businessId,sourceId:"partner-referrals",state:"unavailable"})
+      ]));
+    }
+    const source=discoverySources().find(s=>s.id==="partner-referrals")!;
+    expect(source.candidates!()).toContain(f.businessId);
+    expect(source.inventory(f.businessId,now)).toBeUndefined();
+    revokePartnerReferral(f.businessId,"partner-1","csv-cleanup",true);
+    expect(source.candidates!()).not.toContain(f.businessId);
+    expect(source.configuredCandidates!()).toContain(f.businessId);
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });

@@ -35,7 +35,12 @@ export function readCommercialProofProjection(now=Date.now()){
     });
     const ids=new Set(businessIds);
     for(const source of sources){
-      const candidates=new Set((source.candidates?.()??businessIds).filter(id=>ids.has(id)));
+      const configured=source.configuredCandidates?.()??source.candidates?.();
+      const candidates=new Set((configured??businessIds).filter(id=>ids.has(id)));
+      // Only explicit configuration or observed evidence can introduce a
+      // source into the projection. An unbound adapter is not a failed source.
+      for(const id of configured??[])
+        if(ids.has(id))add(id,source.id);
       for(const scope of byScope.values())if(scope.sourceId===source.id)candidates.add(scope.businessId);
       businesses.set(source.id,candidates);
     }

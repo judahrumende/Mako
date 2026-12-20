@@ -5,7 +5,7 @@ import { readSales } from "../sales-store.js";
 import { operationStore } from "./commercial-mandate.js";
 import { sellerFor, copyFor, sellersFor, copiesFor } from "./introduction-seller.js";
 import { communicationMandate } from "./communication-mandate.js";
-import { approvedServiceIds } from "./service-mandate.js";
+import { approvedServiceIds, serviceDecision } from "./service-mandate.js";
 import { matchService } from "./service-discovery.js";
 import type { DiscoverySource } from "./discovery-scheduler.js";
 
@@ -19,9 +19,8 @@ function binding(businessId:string,now:number){
   const seller=sellerFor(businessId);
   if(!seller?.enabled || !approvedServiceIds().includes(seller.offerId))return;
   const copy=copyFor(seller.copyId);
-  const scope=communicationMandate().scopes.find(s=>s.enabled && s.businessId===businessId &&
-    s.seller===seller.seller && s.scope.offerId===seller.offerId && s.scope.expiresAt>now && s.scope.classes.some(c=>["reply","sample","follow-up"].includes(c)));
-  if(!copy || copy.account!==seller.seller || copy.template!==seller.offerId || !scope)return;
+  const scope=communicationMandate().scopes.find(s=>s.businessId===businessId && s.seller===seller.seller);
+  if(!copy || copy.account!==seller.seller || copy.template!==seller.offerId || !allowsInboundScope(scope,seller.offerId,now))return;
   return {seller,copy,scope};
 }
 function rows(businessId:string,now:number):InboundRow[]{
@@ -62,6 +61,11 @@ function inboundScope(businessId:string,seller:NonNullable<ReturnType<typeof sel
     permission:"Original authenticated Business inbox enquiries, for scoped response research only",
     dailyPages:100,dailyCostCents:0,pageCostCents:0,intervalMs:1000};
 }
+type CommunicationRevision=ReturnType<typeof communicationMandate>["scopes"][number];
+function allowsInboundScope(scope:CommunicationRevision|undefined,offerId:string,now:number):scope is CommunicationRevision{
+  return !!scope?.enabled && scope.scope.offerId===offerId && scope.scope.expiresAt>now &&
+    scope.scope.classes.some(c=>["reply","sample","follow-up"].includes(c));
+}
 function inboundInventoryBatch(businessIds:readonly string[],now:number){
   const result=new Map<string,ReturnType<typeof inboundScope>>();
   const sellers=sellersFor(businessIds);
@@ -74,8 +78,7 @@ function inboundInventoryBatch(businessIds:readonly string[],now:number){
     if(!seller.enabled || !approved.has(seller.offerId))continue;
     const copy=copies.get(seller.copyId),scope=bySeller.get(JSON.stringify([id,seller.seller]));
     if(!copy || copy.account!==seller.seller || copy.template!==seller.offerId ||
-      !scope?.enabled || scope.scope.offerId!==seller.offerId || scope.scope.expiresAt<=now ||
-      !scope.scope.classes.some(c=>["reply","sample","follow-up"].includes(c)))continue;
+      !allowsInboundScope(scope,seller.offerId,now))continue;
     result.set(id,inboundScope(id,seller,scope));
   }
   return result;
@@ -86,6 +89,19 @@ export const inboundSource:DiscoverySource={
     if(!has(db,"introduction_sellers"))return [];
     return db.prepare<[],{businessId:string}>("SELECT DISTINCT businessId FROM introduction_sellers").all().map(r=>r.businessId);
   }),
+  withdrawnCandidates(businessIds,now){
+    const sellers=sellersFor(businessIds);
+    const mandate=serviceDecision();
+    const confirmedDecision=mandate.recognized;
+    const scopes=new Map(communicationMandate().scopes.map(s=>[JSON.stringify([s.businessId,s.seller]),s]));
+    const result=new Set<string>();
+    for(const [id,seller] of sellers){
+      const scope=scopes.get(JSON.stringify([id,seller.seller]));
+      if(!seller.enabled || (confirmedDecision && !mandate.ids.includes(seller.offerId)) ||
+        (scope && !allowsInboundScope(scope,seller.offerId,now)))result.add(id);
+    }
+    return result;
+  },
   inventoryBatch:inboundInventoryBatch,
   inventory(businessId,now){
     const b=binding(businessId,now);

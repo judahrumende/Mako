@@ -43,6 +43,7 @@ import { decideCommunication } from "../commerce/communication-mandate.js";
 import { bindIntroductionSeller } from "../commerce/scoped-introductions.js";
 import { recordBusinessInbound } from "../sales.js";
 import { discoverySources } from "../commerce/discovery-sources.js";
+import { readDiscoveryAccessBatch } from "../commerce/discovery-access.js";
 
 it("discovers only original scoped enquiries and never grants contact authority",async()=>{
   const home=mkdtempSync(join(tmpdir(),"inbound-discovery-"));
@@ -56,12 +57,26 @@ it("discovers only original scoped enquiries and never grants contact authority"
       db.prepare("INSERT INTO business_copies(id,template,brand,identity,snapshot) VALUES('copy','csv-cleanup','North','north','{}')").run();
     });
     configureBusinessInbox("copy","seller@example.com",true);
-    decideCommunication({businessId:finders[0].businessId,seller:"seller@example.com",offerId:"csv-cleanup",
-      recipients:["buyer@example.net"],channel:"email",classes:["reply"],maxPerRecipient:5,windowHours:24,maxPerWindow:10,expiresAt:now+86400000},0,true);
+    const authority={businessId:finders[0].businessId,seller:"seller@example.com",offerId:"csv-cleanup",
+      recipients:["buyer@example.net"],channel:"email",classes:["reply"],maxPerRecipient:5,windowHours:24,maxPerWindow:10,expiresAt:now+86400000};
+    decideCommunication(authority,0,true);
     bindIntroductionSeller({businessId:finders[0].businessId,copyId:"copy",confirmed:true});
     const inbound=discoverySources().find(s=>s.id==="recorded-inbound")!;
     const ids=finders.map(f=>f.businessId),batch=inbound.inventoryBatch!(ids,now);
     for(const id of ids)expect(batch.get(id)).toEqual(inbound.inventory(id,now));
+    const access=()=>readDiscoveryAccessBatch(ids.map(businessId=>({businessId,sourceId:inbound.id})),now);
+    expect(inbound.withdrawnCandidates!(ids,now).size).toBe(0);
+    expect(access().map(a=>a.state)).toEqual(["unknown","unavailable"]);
+    decideCommunication({...authority,classes:["introduction"]},1,true);
+    expect(inbound.inventory(finders[0].businessId,now)).toBeUndefined();
+    expect(access().map(a=>a.state)).toEqual(["revoked","unavailable"]);
+    decideCommunication(authority,2,true);
+    expect(access().map(a=>a.state)).toEqual(["unknown","unavailable"]);
+    decideCommunication({...authority,offerId:"other-offer"},3,true);
+    expect(inbound.inventory(finders[0].businessId,now)).toBeUndefined();
+    expect(access().map(a=>a.state)).toEqual(["revoked","unavailable"]);
+    decideCommunication(authority,4,true);
+    expect(access().map(a=>a.state)).toEqual(["unknown","unavailable"]);
     const msg={id:"original",threadId:"thread",from:"buyer@example.net",subject:"[North] CSV cleanup",text:"We need CSV cleanup",receivedAt:now-1000};
     recordBusinessInbound("seller@example.com",msg);
     recordBusinessInbound("seller@example.com",msg);

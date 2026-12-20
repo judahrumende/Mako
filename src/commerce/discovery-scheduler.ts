@@ -19,6 +19,12 @@ export type SourceRequest = {
 export type DiscoverySource = {
   id:string; kind:DiscoveryKind;
   candidates?:()=>readonly string[];
+  // Read models may also need previously configured sources whose authority
+  // has been withdrawn. This never participates in scheduler eligibility.
+  configuredCandidates?:()=>readonly string[];
+  // Positive evidence of withdrawn authority, for read models only. An absent
+  // scope or an adapter error cannot establish withdrawal.
+  withdrawnCandidates?:(businessIds:readonly string[],now:number)=>ReadonlySet<string>;
   replacesLegacySearch?:boolean;
   inventory:(businessId:string,now:number)=>SourceScope|undefined;
   inventoryBatch?:(businessIds:readonly string[],now:number)=>Map<string,SourceScope>;

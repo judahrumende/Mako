@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { operationStore } from "./commercial-mandate.js";
 import { finderAssignment } from "./customer-finder.js";
-import { approvedServiceIds } from "./service-mandate.js";
+import { approvedServiceIds, serviceDecision } from "./service-mandate.js";
 import { matchService } from "./service-discovery.js";
 import { publicSource } from "../sales-store.js";
 import type { DiscoverySource } from "./discovery-scheduler.js";
@@ -193,6 +193,22 @@ export const referralsSource:DiscoverySource={
   id:"partner-referrals",kind:"referrals",
   candidates:()=>operationStore(false,db=>!exists(db,"referral_grants")?[]:
     db.prepare<[],{businessId:string}>("SELECT DISTINCT businessId FROM referral_grants WHERE enabled=1").all().map(r=>r.businessId)),
+  configuredCandidates:()=>operationStore(false,db=>!exists(db,"referral_grants")?[]:
+    db.prepare<[],{businessId:string}>("SELECT DISTINCT businessId FROM referral_grants").all().map(r=>r.businessId)),
+  withdrawnCandidates(businessIds){
+    return operationStore(false,db=>{
+      const result=new Set<string>();
+      if(!businessIds.length || !exists(db,"referral_grants"))return result;
+      const mandate=serviceDecision();
+      const confirmedDecision=mandate.recognized;
+      const rows=db.prepare<[string],Grant>(`SELECT * FROM referral_grants
+        WHERE businessId IN (SELECT value FROM json_each(?))`).all(JSON.stringify(businessIds));
+      const authorized=new Set(rows.filter(g=>g.enabled && (!confirmedDecision || mandate.ids.includes(g.purpose))).map(g=>g.businessId));
+      for(const g of rows)if(!authorized.has(g.businessId) &&
+        (!g.enabled || (confirmedDecision && !mandate.ids.includes(g.purpose))))result.add(g.businessId);
+      return result;
+    });
+  },
   inventory:scopeFor,
   inventoryBatch:referralInventoryBatch,
   async read({businessId,scope,cursor,signal}){
