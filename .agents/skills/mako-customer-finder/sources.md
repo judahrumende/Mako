@@ -15,3 +15,8 @@ The procedures combine published methods. No package, credentials or connector a
 | [Dedupe](https://github.com/dedupeio/dedupe) | Suggest potential identity collisions for review. Preserve Mako's canonical IDs and suppression history. |
 
 Mako reference contracts on main include [Finder](https://github.com/judahrumende/Mako/blob/main/docs/agents/customer-finder.md) and [capacity benchmark](https://github.com/judahrumende/Mako/blob/main/docs/agents/finder-capacity.md). Confirm the running revision. The historical 10,000 benchmark is synthetic. This skill changes the research objective only.
+
+Use the [international public index](../../../docs/agents/global-discovery.md)
+for scoped global procurement research. Count an adjacent need only as a
+review candidate. Recheck the notice, supplier eligibility and actual scope
+before recording supported fit. Never infer contact authority from publication.

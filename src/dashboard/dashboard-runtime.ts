@@ -1,3 +1,4 @@
+import {refreshGlobalDiscovery} from "../commerce/global-refresh.js";
 import { etsyTick } from "../commerce/etsy-publisher.js";
 import { syncMarketplace } from "../commerce/marketplace-store.js";
 import { startDeliveryServer } from "./service-delivery.js";
@@ -83,6 +84,11 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[],
     try { await syncMarketplace(fetch,false,()=>server.listening && !fleetPaused() && commercialEnabled()); } catch (error) { onError?.(error);console.warn("Marketplace reconciliation unavailable."); }
     finally { reviewing=false; }
   }
+  const publicReads=new AbortController();
+  const refresh=()=>{if(server.listening)void refreshGlobalDiscovery(publicReads.signal)
+    .catch(()=>console.warn("Global discovery refresh unavailable."));};
+  const publicTimer=setInterval(refresh,300000);
+  publicTimer.unref();
   let discovering=false;
   async function discover(onError?:(error:unknown)=>void){
     if(discovering || !server.listening)return;
@@ -92,15 +98,20 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[],
   }
   const discoveryTimer=setInterval(()=>void discover(),30_000);
   discoveryTimer.unref();
-  server.once("listening",()=>void discover());
-  server.once("close",()=>clearInterval(discoveryTimer));
   const commercialTimer=setInterval(()=>void review(),30_000);
   commercialTimer.unref();
   server.once("listening",()=>{
+    refresh();
+    void discover();
     const errors:unknown[]=[];
     void review(error=>errors.push(error)).finally(()=>onStartupReviewComplete?.(errors));
   });
-  server.once("close",()=>clearInterval(commercialTimer));
+  server.once("close",()=>{
+    clearInterval(publicTimer);
+    publicReads.abort();
+    clearInterval(discoveryTimer);
+    clearInterval(commercialTimer);
+  });
   let checkingSales = false;
   const salesTimer = setInterval(async () => {
     if (checkingSales) return;

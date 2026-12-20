@@ -153,3 +153,79 @@ it("scopes ASIC name filters per business and rejects a stale register",async()=
     }finally{db.close();}
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
+
+it("refreshes public evidence once, then routes only to active authorised country and offer scopes",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"finder-global-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a,b]}=await fixture();
+    const {selectServices,catalogueRevision}=await import("../commerce/service-mandate.js");
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    const {globalFetchers,refreshGlobalDiscovery}=await import("../commerce/global-refresh.js");
+    const {globalSource}=await import("../commerce/global-source.js");
+    const {managerAcquisition}=await import("../commerce/acquisition-measures.js");
+    const notices=Array.from({length:4},(_,i)=>({id:"wb:"+i,buyerId:"wb-org:"+i,buyer:"Organisation "+i,
+      country:"CO",title:["Limpieza de archivos CSV","Survey analysis","Not looking for CSV cleanup","Office chairs"][i],
+      url:"https://projects.worldbank.org/notice/"+i,published:now-500,deadline:now+600000}));
+    const fetchWorld=vi.spyOn(globalFetchers,"world").mockResolvedValue(notices);
+    for(const k of ["canada","americas","europe"] as const)vi.spyOn(globalFetchers,k).mockResolvedValue([]);
+    const signal=new AbortController().signal;
+    await refreshGlobalDiscovery(signal);
+    expect(fetchWorld).not.toHaveBeenCalled();
+    const file=join(home,"global-discovery.json");
+    writeFileSync(file,JSON.stringify({"*":{offers:["csv-cleanup","feedback-analysis"],countries:["CO"]},
+      [b.businessId]:{offers:["csv-cleanup"],countries:["CA"]}}));
+    await refreshGlobalDiscovery(signal);
+    await refreshGlobalDiscovery(signal);
+    expect(fetchWorld).toHaveBeenCalledTimes(1);
+    const before=globalSource.inventory(a.businessId,Date.now())!;
+    expect(before).toBeDefined();
+    expect(globalSource.inventory(b.businessId,Date.now())).toBeUndefined();
+    await runDiscoverySchedules(Date.now(),undefined,"bulk");
+    expect(managerAcquisition(a.businessId,a.managerId)).toMatchObject({raw:1,distinctRelevant:0,contactable:0,qualified:0});
+    expect(managerAcquisition(b.businessId,b.managerId).raw).toBe(0);
+    expect(managerProspectHistory(a.businessId,a.managerId)[0]).toMatchObject({fitEvidence:"unverified",offerId:"csv-cleanup",contact:"unknown"});
+    const {publishPublicFeeds}=await import("../commerce/shared-discovery.js");
+    await publishPublicFeeds({world:[{...notices[0],title:"CSV cleanup revised"}]},signal);
+    expect(managerProspects(a.businessId,a.managerId)[0].disposition).toBe("superseded");
+    await runDiscoverySchedules(Date.now(),[globalSource],"bulk");
+    expect(managerProspectHistory(a.businessId,a.managerId)).toHaveLength(2);
+    expect(managerProspects(a.businessId,a.managerId)[0].need).toContain("revised");
+    await publishPublicFeeds({world:[]},signal);
+    expect(managerProspects(a.businessId,a.managerId)[0].disposition).toBe("withdrawn");
+    rmSync(join(home,"shared-discovery.db"));
+    await publishPublicFeeds({world:[{...notices[0],buyerId:"new-buyer"}]},signal);
+    expect(globalSource.retainCursor!(before.key,globalSource.inventory(a.businessId,Date.now())!.key)).toBe(false);
+    await runDiscoverySchedules(Date.now(),[globalSource],"bulk");
+    expect(managerProspectHistory(a.businessId,a.managerId)).toHaveLength(3);
+    writeFileSync(file,JSON.stringify({"*":{offers:["csv-cleanup"],countries:["*"]},[a.businessId]:null}));
+    await expect(globalSource.read({businessId:a.businessId,scope:before,requestId:"test",cursor:null,signal})).rejects.toThrow("scope");
+    expect(globalSource.inventory(b.businessId,Date.now())).toBeDefined();
+  }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},20000);
+
+it.runIf(process.env.MAKO_GLOBAL_SAMPLE)("runs captured official feeds through two disposable Finder ledgers",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"finder-global-captured-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {finders}=await fixture();
+    const {selectServices,catalogueRevision}=await import("../commerce/service-mandate.js");
+    const {managerAcquisition}=await import("../commerce/acquisition-measures.js");
+    const {publishPublicFeeds}=await import("../commerce/shared-discovery.js");
+    const {globalFetchers}=await import("../commerce/global-refresh.js");
+    selectServices(["feedback-analysis","csv-cleanup"],0,catalogueRevision,true);
+    writeFileSync(join(home,"global-discovery.json"),JSON.stringify(Object.fromEntries(finders.map((f,i)=>
+      [f.businessId,{offers:[i?"csv-cleanup":"feedback-analysis"],countries:["*"]}]))));
+    const input=Object.fromEntries(Object.keys(globalFetchers).map(k=>[k,
+      JSON.parse(readFileSync(join(process.env.MAKO_GLOBAL_SAMPLE!,"mako-"+k+".json"),"utf8"))]));
+    const stats=await publishPublicFeeds(input,AbortSignal.timeout(15000));
+    await runDiscoverySchedules(Date.now(),undefined,"bulk");
+    const results=finders.map(f=>{
+      const {raw,distinctRelevant,qualified,contactable,shortfall}=managerAcquisition(f.businessId,f.managerId);
+      return {raw,distinctRelevant,qualified,contactable,shortfall};
+    });
+    console.log("Captured notices through Finder",JSON.stringify({stats,results}));
+    expect(stats.accepted).toBeGreaterThan(0);
+    for(const r of results)expect(r).toMatchObject({distinctRelevant:0,qualified:0,contactable:0,shortfall:100000});
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},30000);

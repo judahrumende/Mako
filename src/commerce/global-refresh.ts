@@ -1,0 +1,34 @@
+import {fetchCanada} from "./canada-feed.js";
+import {withFleetLock} from "../dispatch-lock.js";
+import {fleetDirectory} from "../fleet-paths.js";
+import {commercialEnabled,operationStore} from "./commercial-mandate.js";
+import {finderAssignmentsBatch} from "./customer-finder.js";
+import {globalBindings,resolveProfiles} from "./global-source.js";
+import {backoffFeed,feedsDue,publishPublicFeeds,type Feed} from "./shared-discovery.js";
+import {fetchWorldBank} from "./world-bank-feed.js";
+import {fetchEurope} from "./europe-feed.js";
+import {fetchAmericas} from "./americas-feed.js";
+import type {GlobalNotice} from "./global-notice.js";
+
+export const globalFetchers={world:fetchWorldBank,europe:fetchEurope,americas:fetchAmericas,canada:fetchCanada};
+function authorised(){
+  if(!globalBindings() || !commercialEnabled())return false;
+  const ids=operationStore(false,db=>db.prepare("SELECT 1 FROM sqlite_master WHERE name='customer_finders'").get()
+    ?db.prepare<[],{businessId:string}>("SELECT businessId FROM customer_finders").all().map(r=>r.businessId):[]);
+  const profiles=resolveProfiles(ids);
+  return [...finderAssignmentsBatch([...profiles.keys()]).values()].some(f=>f.status==="active");
+}
+export async function refreshGlobalDiscovery(signal:AbortSignal){
+  if(!globalBindings())return;
+  await withFleetLock(fleetDirectory(),"global-discovery",async()=>{
+    if(!authorised())return;
+    const due=feedsDue(Date.now());
+    if(!due.length)return;
+    const input:Partial<Record<Feed,GlobalNotice[]>>={};
+    await Promise.all(due.map(async feed=>{
+      try{input[feed]=await globalFetchers[feed](AbortSignal.any([signal,AbortSignal.timeout(90000)]));}
+      catch{backoffFeed(feed);console.warn("Public procurement refresh unavailable",feed);}
+    }));
+    if(!signal.aborted && Object.keys(input).length && authorised())await publishPublicFeeds(input,signal);
+  });
+}

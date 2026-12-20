@@ -135,3 +135,9 @@ journal I/O as material costs. The timed run also included repeated authority
 and checkpoint reads. Synthetic cost and source availability do not establish
 real provider prices, inventory, permissions or quotas. The benchmark reports
 runtime and RSS on each run because they depend on machine and disk load.
+
+## Shared international discovery
+
+[Worldwide discovery results and reproduction](global-discovery.md) cover
+four live feeds, 3,000 simulated business profiles, scoped ledger checks
+and a separate 100,000-record synthetic shared-index test.

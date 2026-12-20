@@ -1,3 +1,4 @@
+import {globalDisposition} from "./global-source.js";
 import { referralDisposition } from "./discovery-source-referrals.js";
 import { publicSignalState, signalDisposition } from "./discovery-source-signals.js";
 import { tenderDisposition } from "./discovery-source-tenders.js";
@@ -256,9 +257,9 @@ export function handoffProspect(businessId:string,finderId:string,p:ProspectHand
 
 // This is the Manager's scoped read. The Finder has no cross-Business read,
 // sending, quoting, purchasing or publication interface.
-function describeEvidence(businessId:string,evidence:string):ProspectHandoff {
+function describeEvidence(businessId:string,evidence:string,globalState:ReturnType<typeof globalDisposition>):ProspectHandoff {
   const p=JSON.parse(evidence) as ProspectHandoff;
-  return {...p,...signalDisposition(businessId,p.source,Date.now(),p.observedAt),...inboundDisposition(businessId,p.source),...requestDisposition(businessId,p.source),...directoryDisposition(businessId,p.source),...tenderDisposition(businessId,p.source,Date.now(),p.observedAt),...marketplaceDisposition(businessId,p.source),...referralDisposition(businessId,p.source)};
+  return {...p,...globalState(p),...signalDisposition(businessId,p.source,Date.now(),p.observedAt),...inboundDisposition(businessId,p.source),...requestDisposition(businessId,p.source),...directoryDisposition(businessId,p.source),...tenderDisposition(businessId,p.source,Date.now(),p.observedAt),...marketplaceDisposition(businessId,p.source),...referralDisposition(businessId,p.source)};
 }
 export type ManagerQualification = {
   buyerId:string; firstSeenAt:number; evidence:ProspectHandoff;
@@ -297,6 +298,7 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
     WHERE o.businessId=@business AND NOT EXISTS(SELECT 1 FROM referral_observations n
       WHERE n.businessId=o.businessId AND n.source=o.source AND n.seq>o.seq)`
     : "SELECT NULL source,NULL status WHERE 0";
+  const globalState=globalDisposition(businessId,now);
   const ids=approvedServiceIds();
   const approved=new Set(ids);
   // Read the latest signal through the same connection and snapshot as the
@@ -321,11 +323,11 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
   db.function("finderPublicState",state);
   db.function("finderQualificationScore",(raw:string,status:string|null,signal:string|null)=>{
     const evidence=JSON.parse(raw) as ProspectHandoff;
-    return qualifyProspect({...evidence,...signalState(signal,evidence.observedAt),...inboundDisposition(businessId,evidence.source,now),...directoryDisposition(businessId,evidence.source,now),...marketplaceDisposition(businessId,evidence.source,now),...tenderDisposition(businessId,evidence.source,now,evidence.observedAt),...referralDisposition(businessId,evidence.source,now),...(status?{disposition:status}:{})},now,offerId).score;
+    return qualifyProspect({...evidence,...globalState(evidence),...signalState(signal,evidence.observedAt),...inboundDisposition(businessId,evidence.source,now),...directoryDisposition(businessId,evidence.source,now),...marketplaceDisposition(businessId,evidence.source,now),...tenderDisposition(businessId,evidence.source,now,evidence.observedAt),...referralDisposition(businessId,evidence.source,now),...(status?{disposition:status}:{})},now,offerId).score;
   });
   db.function("finderResearchScore",(raw:string,status:string|null,suppressed:number,signal:string|null)=>{
     const p=JSON.parse(raw) as ProspectHandoff;
-    const evidence={...p,...signalState(signal,p.observedAt),
+    const evidence={...p,...globalState(p),...signalState(signal,p.observedAt),
       ...(status?{disposition:status}:{}),...(suppressed?{contact:"denied" as const}:{})};
     return leadResearchRank(evidence,now).score;
   });
@@ -354,7 +356,7 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
     .all({business:businessId,limit,offset,buyer:buyerId??null,...(exists("referral_observations")?{now}:{})}) as {buyer:string;evidence:string;firstAt:number|null;suppressed:number;status:string|null;signal:string|null}[];
   return rows.map(row=>{
     const raw=JSON.parse(row.evidence) as ProspectHandoff;
-    const evidence={...raw,...signalState(row.signal,raw.observedAt),...inboundDisposition(businessId,raw.source,now),...directoryDisposition(businessId,raw.source,now),...tenderDisposition(businessId,raw.source,now,raw.observedAt),...marketplaceDisposition(businessId,raw.source,now),...referralDisposition(businessId,raw.source,now),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
+    const evidence={...raw,...globalState(raw),...signalState(row.signal,raw.observedAt),...inboundDisposition(businessId,raw.source,now),...directoryDisposition(businessId,raw.source,now),...tenderDisposition(businessId,raw.source,now,raw.observedAt),...marketplaceDisposition(businessId,raw.source,now),...referralDisposition(businessId,raw.source,now),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
     return {buyerId:row.buyer,firstSeenAt:row.firstAt??raw.observedAt,evidence,
       buyerDisposition:raw.disposition??"repeat",qualification:qualifyProspect(evidence,now,offerId)};
   });
@@ -388,9 +390,10 @@ export function managerProspectHistory(businessId:string,managerId:string,offset
   return operationStore(false,db=>{
     if(!operatingTeams(db).some(t=>t.businessId===businessId && t.managerId===managerId))
       throw Error("Manager scope denied.");
+    const globalState=globalDisposition(businessId,Date.now());
     return db.prepare<[string,number],{evidence:string}>(
       "SELECT evidence FROM finder_handoff_events WHERE businessId=? ORDER BY rowid DESC LIMIT 100 OFFSET ?")
-      .all(businessId,offset).map(r=>describeEvidence(businessId,r.evidence));
+      .all(businessId,offset).map(r=>describeEvidence(businessId,r.evidence,globalState));
   });
 }
 

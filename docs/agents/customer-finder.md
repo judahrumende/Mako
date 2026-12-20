@@ -109,3 +109,7 @@ remain on watch with unknown contact authority.
 UK procurement bindings. They supply unverified candidates to the same
 Finder. See [capacity evidence](finder-capacity.md) for the difference
 between scheduler receipts and first-relevant buyers.
+
+[Worldwide procurement](global-discovery.md) uses parallel title matching
+and a shared public database. The daily metric still requires independent
+support for offer fit and first-seen buyer identity.
