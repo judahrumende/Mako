@@ -94,7 +94,7 @@ try {
   await page.screenshot({path:join(out, "receipt.jpg")});
   assert.deepEqual(mutations, []);
   await writeFile(join(out,"audit.json"), JSON.stringify({ results,errors },null,2));
-  const failures = results.filter(x => x.overflow > 1 || !x.title.includes("Mako") || x.wallpaper || x.brokenArtwork ||
+  const failures = results.filter(x => x.overflow > 1 || !x.title.includes("Mako") || !x.wallpaper || x.brokenArtwork ||
     x.themeApplied !== x.theme || x.accent !== (x.theme === "dark" ? "#a6cbff" : "#245391"));
   console.log(out, results.length, failures.map(x=>[x.name,x.width,x.overflow,x.wallpaper,x.accent,x.themeApplied,x.brokenArtwork]), errors);
   if (errors.length || failures.length) process.exitCode = 1;

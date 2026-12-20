@@ -10,7 +10,7 @@ import {decideOperation} from "../commerce/commercial-mandate.js";
 import {withSales} from "../sales-store.js";
 import {demandStore} from "../sales-demand.js";
 import {selectServices,catalogueRevision} from "../commerce/service-mandate.js";
-import {offerDecisionFor} from "../commerce/offer-validation.js";
+import {offerDecisionFor,recordOfferReviewEvidence,refreshOfferDecisions} from "../commerce/offer-validation.js";
 import {createDashboardServer} from "../dashboard/server.js";
 import {commercialTick} from "../dashboard/commercial-operation.js";
 
@@ -62,6 +62,23 @@ it("records a dated offer decision in the commercial review and rejects unsuppor
       .toMatchObject({decision:"defer",reason:expect.stringMatching(/stale/)});
     expect(offerDecisionFor(44)?.decision).toBe("test");
     expect(offerDecisionFor(44,now+31*86400000)).toBeUndefined();
+    // Audit evidence must support the selected AUD price and its cost floor.
+    withSales(db=>{
+      db.prepare("INSERT INTO demand_experiments(id,hypothesis,market,channel,startedAt,timeLimitMinutes,automatic) VALUES (999,'Supplier price comparison','Purchasing','buyer-requests',?,60,1)").run(now-1000);
+      db.prepare("INSERT INTO demand_observations(id,experimentId,kind,sourceUrl,evidence,recordedAt,details) VALUES ('audit-current',999,'buyer-request','https://example.org/audit','Supplier price list comparison',?,?)")
+        .run(now-500,JSON.stringify({fit:"supported",responseRoute:"Reply"}));
+    });
+    const proof={observationId:"audit-current",observedAt:now,buyerProblem:"Compare lists",urgency:"Due soon",workaround:"Manual",
+      price:{currency:"AUD" as const,amountMinor:29900,source:"https://example.org/price"},
+      cost:{currency:"AUD" as const,cashMinor:30000,labourMinutes:0,hourlyMinor:0,source:"https://example.org/cost"},
+      payment:{terms:"Prepaid",source:"https://example.org/payment"}};
+    recordOfferReviewEvidence(999,proof,Date.now());
+    refreshOfferDecisions(Date.now());
+    expect(offerDecisionFor(999)?.decision).toBe("defer");
+    expect(offerDecisionFor(999)?.reason).toMatch(/cost floor/);
+    recordOfferReviewEvidence(999,{...proof,price:{...proof.price,currency:"USD"},cost:{...proof.cost,currency:"USD",cashMinor:0}},Date.now());
+    refreshOfferDecisions(Date.now());
+    expect(offerDecisionFor(999)?.reason).toMatch(/cost floor/);
     await commercialTick();
     const base="http://127.0.0.1:"+address.port+"/api/commercial-operation/offer-decisions?experimentId=44";
     expect((await (await fetch(base)).json()).total).toBe(1);

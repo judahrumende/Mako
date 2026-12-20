@@ -25,7 +25,7 @@ function seed(){
   operationStore(true,db=>{
     db.exec(`CREATE TABLE ventures(id TEXT,managerId TEXT,state TEXT);
       CREATE TABLE customer_finders(businessId TEXT,managerId TEXT);
-      CREATE TABLE acquisition_observations(event TEXT,business TEXT,buyer TEXT,sourceId TEXT,at INTEGER);
+      CREATE TABLE acquisition_observations(event TEXT,business TEXT,buyer TEXT,sourceId TEXT,at INTEGER,relevant INTEGER);
       CREATE TABLE portfolio_buyers(id TEXT,review INTEGER,suppressed INTEGER,owner TEXT);
       CREATE TABLE portfolio_buyer_keys(key TEXT,buyer TEXT);
       CREATE TABLE finder_qualification_sources(businessId TEXT,buyer TEXT,source TEXT,observedAt INTEGER,evidence TEXT);
@@ -35,7 +35,7 @@ function seed(){
     for(const [business,buyer,email] of [["b1","buyer1","one@example.org"],["b2","buyer2","two@example.org"]]){
       const p={identity:email,source:"request",observedAt:now-1000,fit:"Fit",need:"CSV",contact:"allowed",
         sourceKind:"request",offerId:"csv-cleanup",fitEvidence:"supported"};
-      db.prepare("INSERT INTO acquisition_observations VALUES(?,?,?,?,?)").run(hash(JSON.stringify([business,buyer,p.source,p.observedAt,null])),business,buyer,"requests",now-1000);
+      db.prepare("INSERT INTO acquisition_observations VALUES(?,?,?,?,?,1)").run(hash(JSON.stringify([business,buyer,p.source,p.observedAt,null])),business,buyer,"requests",now-1000);
       db.prepare("INSERT INTO portfolio_buyer_keys VALUES(?,?)").run(hash("email:"+email),buyer);
       db.prepare("INSERT INTO finder_qualification_sources VALUES(?,?,?,?,?)").run(business,buyer,"request",now-1000,JSON.stringify(p));
     }
@@ -102,7 +102,14 @@ it("separates an accepted unpaid quote from a paid order with failed delivery",a
     const terms={reference:"order",business:"North",cohort:"2",sellerAbn:"51824753556",currency:"AUD" as const,amountCents:4900};
     await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({
       terms,source:{reference:"order",sellerAbn:terms.sellerAbn,currency:"AUD",amountCents:4900},
-      paymentId:"payment",eventId:"event",revision:1,paidAt:now-100,mode:"live",independent:true,
+      paymentId:"payment",eventId:"held",revision:1,paidAt:now-100,mode:"live",independent:false,
+      state:"held",capturedCents:4900,refundedCents:0,reversedCents:0,feeCents:100
+    })},"held");
+    expect(count("pending payment")).toBe(1);
+    expect(count("payment")).toBe(0);
+    await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({
+      terms,source:{reference:"order",sellerAbn:terms.sellerAbn,currency:"AUD",amountCents:4900},
+      paymentId:"payment",eventId:"event",revision:2,paidAt:now-100,mode:"live",independent:true,
       state:"settled",capturedCents:4900,refundedCents:0,reversedCents:0,feeCents:100
     })},"event");
     expect(count("payment")).toBe(1);
@@ -110,6 +117,7 @@ it("separates an accepted unpaid quote from a paid order with failed delivery",a
     const result=managerCommercialFunnel("b1","m1",Date.now())[0];
     expect(result.bottleneck.stage).toBe("delivery");
     expect(result.receipts.netCents).toBe(4900);
+    expect(result.conversion).toEqual({exposed:1,paid:1});
     expect(result.stages.find(s=>s.name==="profitability")?.count).toBeNull();
     // Transport completion alone does not establish acceptance.
     withSales(db=>db.prepare("UPDATE service_orders SET transmittedAt=?,review=0 WHERE reference='order'").run(now-50));
@@ -121,11 +129,156 @@ it("separates an accepted unpaid quote from a paid order with failed delivery",a
     expect(count("delivery")).toBe(1);
     await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({
       terms,source:{reference:"order",sellerAbn:terms.sellerAbn,currency:"AUD",amountCents:4900},
-      paymentId:"payment",eventId:"refund",revision:2,paidAt:now-100,mode:"live",independent:true,
+      paymentId:"payment",eventId:"refund",revision:3,paidAt:now-100,mode:"live",independent:true,
       state:"refunded",capturedCents:4900,refundedCents:4900,reversedCents:0,feeCents:100
     })},"refund");
     expect(count("payment")).toBe(0);
     expect(count("refunds")).toBe(1);
     expect(managerCommercialFunnel("b1","m1",Date.now())[0].receipts.netCents).toBe(0);
+  }finally{rmSync(home,{recursive:true,force:true});}
+});
+
+it("counts current recipient permission separately from research and deduplicates buyers",()=>{
+  const {home,now}=seed();
+  try{
+    operationStore(true,db=>{
+      db.exec(`CREATE TABLE introduction_sellers(seq INTEGER PRIMARY KEY,businessId TEXT,body TEXT);
+        CREATE TABLE introduction_permissions(seq INTEGER PRIMARY KEY,businessId TEXT,buyerId TEXT,body TEXT);`);
+      const seller={businessId:"b1",copyId:"copy",seller:"seller@example.org",offerId:"csv-cleanup",enabled:1,revision:2};
+      db.prepare("INSERT INTO introduction_sellers VALUES(1,'b1',?)").run(JSON.stringify(seller));
+      const permission={businessId:"b1",buyerId:"buyer1",offerId:"csv-cleanup",recipient:"one@example.org",
+        evidence:"Confirmed recipient permission",expiresAt:now+60000,revision:1,enabled:1,sellerRevision:2};
+      db.prepare("INSERT INTO introduction_permissions VALUES(1,'b1','buyer1',?)").run(JSON.stringify(permission));
+      // A second observation of the same buyer and a withdrawn permission do not add buyers.
+      db.prepare("INSERT INTO acquisition_observations VALUES(?,?,?,?,?,1)").run("duplicate","b1","buyer1","requests",now-100);
+      db.prepare("INSERT INTO introduction_permissions VALUES(2,'b1','buyer1',?)")
+        .run(JSON.stringify({...permission,revision:2,enabled:0}));
+    });
+    const count=(business:string,manager:string,name:string)=>managerCommercialFunnel(business,manager,now)[0]
+      .stages.find(s=>s.name===name)?.count;
+    expect(count("b1","m1","discovery")).toBe(1);
+    expect(count("b1","m1","permission")).toBe(0);
+    expect(count("b2","m2","permission")).toBe(0);
+    operationStore(true,db=>{
+      const p=JSON.parse((db.prepare("SELECT body FROM introduction_permissions WHERE seq=1").get() as {body:string}).body);
+      db.prepare("INSERT INTO introduction_permissions VALUES(3,'b1','buyer1',?)").run(JSON.stringify({...p,revision:3}));
+    });
+    expect(count("b1","m1","permission")).toBe(1);
+    expect(managerCommercialFunnel("b1","m1",now)[0].evidenceStrength).toBe("inconclusive");
+  }finally{rmSync(home,{recursive:true,force:true});}
+});
+
+import {readCommercialFeasibility,recordPlanningEvidence} from "../commerce/commercial-feasibility.js";
+import {createServer} from "node:http";
+import {commercialProofRoute} from "../dashboard/commercial-proof-route.js";
+
+it("uses only scoped accepted USD orders and current owner observations for a planning scenario",async()=>{
+  const {home,now}=seed();
+  try{
+    operationStore(true,db=>{
+      db.exec(`CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,serviceId TEXT,enabled INTEGER,approvedAt INTEGER);
+        CREATE TABLE introduction_sellers(seq INTEGER PRIMARY KEY,businessId TEXT,body TEXT);
+        CREATE TABLE commercial_launch(id INTEGER PRIMARY KEY,at INTEGER,revision INTEGER);
+        INSERT INTO commercial_launch VALUES(1,${now-3600000},1);
+        INSERT INTO discovery_trial_bindings VALUES('b1',2,'csv-cleanup',1,${now-2000}),('b2',2,'csv-cleanup',1,${now-2000});`);
+      for(const [i,b] of [[1,"b1"],[2,"b2"]] as const)
+        db.prepare("INSERT INTO introduction_sellers VALUES(?,?,?)")
+          .run(i,b,JSON.stringify({businessId:b,copyId:"copy"+i,seller:"seller"+i,offerId:"csv-cleanup",enabled:1,revision:1}));
+      db.prepare("INSERT INTO operation VALUES(1,?,0,1,'fixture',NULL,NULL)").run(now-3600000);
+    });
+    withSales(db=>{
+      db.exec(`CREATE TABLE business_copies(id TEXT,brand TEXT,template TEXT);
+        CREATE TABLE business_inboxes(copyId TEXT,account TEXT);
+        INSERT INTO business_copies VALUES('copy1','North','csv-cleanup'),('copy2','South','csv-cleanup');
+        INSERT INTO business_inboxes VALUES('copy1','seller1'),('copy2','seller2');
+        CREATE TABLE service_quotes(messageId TEXT,experimentId INTEGER,serviceId TEXT,priceCents INTEGER);
+        CREATE TABLE service_proposals(messageId TEXT,revision INTEGER,terms TEXT);
+        CREATE TABLE service_orders(reference TEXT,leadId TEXT,replyId TEXT,messageId TEXT,experimentId INTEGER,
+          serviceId TEXT,priceCents INTEGER,issuedAt INTEGER,gstCents INTEGER,transmittedAt INTEGER,review INTEGER);
+        CREATE TABLE accepted_proposals(reference TEXT,messageId TEXT,replyId TEXT,terms TEXT,acceptedAt INTEGER);`);
+      for(const [i,brand,email,price] of [[1,"North","one@example.org",250000],[2,"South","two@example.org",10000]] as const){
+        const lead="lead"+i,quote="quote"+i,order="order"+i;
+        const p={messageId:quote,revision:1,leadId:lead,experimentId:2,serviceId:"csv-cleanup",
+          brand,recipient:email,currency:"USD",priceCents:price};
+        db.prepare("INSERT INTO sales_leads(id,organization,sourceUrl,evidence,discoveredAt,stage,email) VALUES (?,'Fixture',?,'fit',?,'qualified',?)")
+          .run(lead,"https://example.org/lead"+i,now-900,email);
+        db.prepare("INSERT INTO sales_messages(id,leadId,subject,body,state,createdAt,sentAt) VALUES (?,?,'Quote','Terms','sent',?,?)")
+          .run(quote,lead,now-800,now-700);
+        db.prepare("INSERT INTO service_quotes VALUES(?,2,'csv-cleanup',?)").run(quote,price);
+        db.prepare("INSERT INTO service_proposals VALUES(?,1,?)").run(quote,JSON.stringify(p));
+        db.prepare("INSERT INTO service_orders VALUES(?,?,?, ?,2,'csv-cleanup',?,?,0,NULL,1)")
+          .run(order,lead,"reply"+i,quote,price,now-600);
+        db.prepare("INSERT INTO accepted_proposals VALUES(?,?,?,?,?)").run(order,quote,"reply"+i,JSON.stringify(p),now-500);
+      }
+    });
+    const terms={reference:"order1",business:"North",cohort:"2",sellerAbn:"51824753556",currency:"USD" as const,amountCents:250000};
+    await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({
+      terms,source:{reference:"order1",sellerAbn:terms.sellerAbn,currency:"USD",amountCents:250000},
+      paymentId:"pay1",eventId:"event1",revision:1,paidAt:now-100,mode:"live",independent:true,
+      state:"settled",capturedCents:250000,refundedCents:0,reversedCents:0,feeCents:100
+    })},"event1");
+    let at=Date.now();
+    const first=readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b1")!;
+    const second=readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b2")!;
+    expect(first.scenario.evidence.priceUsdCents?.value).toBe(250000);
+    expect(second.scenario.evidence.priceUsdCents?.value).toBe(10000);
+    const scope=first.planningScope!;
+    const e=(value:number)=>({value,source:"Owner capacity and permission register",observedAt:at});
+    const evidence={reachableBuyers:e(20),deliverySlots:e(3),settlementDelayMs:e(1000)};
+    expect(()=>recordPlanningEvidence({...scope,businessId:"wrong"},evidence,at)).toThrow();
+    expect(()=>recordPlanningEvidence(scope,{...evidence,reachableBuyers:e(Number.MAX_SAFE_INTEGER)},at)).toThrow();
+    expect(()=>recordPlanningEvidence(scope,{...evidence,deliverySlots:e(Number.MAX_SAFE_INTEGER)},at)).toThrow();
+    expect(()=>recordPlanningEvidence(scope,{...evidence,deliverySlots:{...e(3),observedAt:at-30*86400000}},at)).toThrow();
+    expect(()=>recordPlanningEvidence(scope,{...evidence,deliverySlots:{...e(3),observedAt:at+1}},at)).toThrow();
+    const server=createServer((request,response)=>{
+      void commercialProofRoute({request,response,pathname:"/api/commercial-proof/feasibility",searchParams:new URLSearchParams()})
+        .catch(()=>{response.writeHead(500);response.end();});
+    });
+    await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));
+    const address=server.address();
+    if(!address || typeof address==="string")throw Error("No local address");
+    const origin="http://127.0.0.1:"+address.port;
+    const post=(confirmed:boolean,local:boolean)=>fetch(origin+"/api/commercial-proof/feasibility",{
+      method:"POST",headers:{"Content-Type":"application/json",...(local?{Origin:origin}:{})},
+      body:JSON.stringify({scope,evidence,confirmed})
+    });
+    try{
+      expect((await post(true,false)).status).toBe(403);
+      expect((await post(false,true)).status).toBe(400);
+      const overflow=await fetch(origin+"/api/commercial-proof/feasibility",{
+        method:"POST",headers:{"Content-Type":"application/json",Origin:origin},
+        body:JSON.stringify({scope,evidence:{...evidence,reachableBuyers:e(Number.MAX_SAFE_INTEGER),
+          deliverySlots:e(Number.MAX_SAFE_INTEGER)},confirmed:true})
+      });
+      expect(overflow.status).toBe(400);
+      const recovered=await fetch(origin+"/api/commercial-proof/feasibility");
+      expect(recovered.status).toBe(200);
+      expect((await recovered.json()).cohorts.find((c:{businessId:string})=>c.businessId==="b1").scenario.ceilingCents).toBeNull();
+      expect((await post(true,true)).status).toBe(200);
+    }finally{await new Promise<void>(r=>server.close(()=>r()));}
+    at=Date.now();
+    // One observed conversion supports three additional orders, limited by delivery slots.
+    const saved=readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b1")!;
+    expect(saved.scenario.ceilingCents).toBe(750000);
+    expect(readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b2")!.scenario.ceilingCents).toBeNull();
+    expect(readCommercialFeasibility(at+30*86400000).cohorts.every(c=>c.scenario.ceilingCents===null)).toBe(true);
+    recordPlanningEvidence(scope,{...evidence,deliverySlots:null},at);
+    expect(readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b1")!.scenario.ceilingCents).toBeNull();
+    // A price revision can make previously representable counts too large.
+    // Reject the new snapshot before it reaches the store.
+    recordPlanningEvidence(scope,evidence,at);
+    const largePrice=4_000_000_000_000_000;
+    withSales(db=>{
+      db.prepare("UPDATE service_quotes SET priceCents=? WHERE messageId='quote1'").run(largePrice);
+      db.prepare("UPDATE service_orders SET priceCents=? WHERE reference='order1'").run(largePrice);
+      db.prepare("UPDATE service_proposals SET terms=json_set(terms,'$.priceCents',?) WHERE messageId='quote1'").run(largePrice);
+      db.prepare("UPDATE accepted_proposals SET terms=json_set(terms,'$.priceCents',?) WHERE reference='order1'").run(largePrice);
+      db.prepare("UPDATE customer_adapter_events SET payload=json_set(payload,'$.terms.amountCents',?,'$.capturedCents',?) WHERE reference='order1'")
+        .run(largePrice,largePrice);
+    });
+    expect(()=>recordPlanningEvidence(scope,{...evidence,reachableBuyers:e(1000),deliverySlots:e(1000)},at)).toThrow();
+    const revised=readCommercialFeasibility(at).cohorts.find(c=>c.businessId==="b1")!.scenario;
+    expect(revised.ceilingCents).toBeNull();
+    expect(revised.missing).toContain("scenario amount within safe range");
   }finally{rmSync(home,{recursive:true,force:true});}
 });

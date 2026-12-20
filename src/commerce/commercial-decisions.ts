@@ -8,6 +8,8 @@ import {readCommercialFunnel, type FunnelCohort} from "./commercial-funnel.js";
 import {readCustomerPaymentLedger} from "./customer-payment-ledger.js";
 import {readSales} from "../sales-store.js";
 import {serviceOrders} from "./service-orders.js";
+import {readDiscoveryAccess} from "./discovery-scheduler.js";
+import {finderAssignment} from "./customer-finder.js";
 
 const HOUR=3600000, DAY=24*HOUR;
 type Cohort=Pick<FunnelCohort,"businessId"|"source"|"stages"|"bottleneck"|"costs">;
@@ -16,6 +18,7 @@ type Input={
   bank:{balanceCents:number|null;at:number|null;requiresReview:boolean}|null;
   unknowns:string[];backlog:number|null;credibleBuys:number;capacityCents:number|null;
   days:number[];cohorts:Cohort[];pipelineCents?:number|null;
+  access?:ReturnType<typeof readDiscoveryAccess>[];
   milestones?:{deadline:number|null;targetCents:number;originalCents:number|null;correctedCents:number|null}[];
 };
 
@@ -26,6 +29,16 @@ export function decisionSchedule(launch:number,now:number){
   const keys=due.filter(([,h])=>now>=launch+h*HOUR).map(([key])=>key);
   keys.push("daily-"+Math.floor((now-launch)/DAY));
   return keys;
+}
+
+// The schedule uses the immutable launch. A late scheduler records the
+// observation at its actual time, while retaining the intended checkpoint.
+export function reviewFocus(launch:number,now:number){
+  if(!Number.isSafeInteger(launch) || !Number.isSafeInteger(now) || launch<=0 || now<launch)
+    return null;
+  const hours=(now-launch)/HOUR;
+  return hours>=72?"allocation":hours>=48?"results and costs":hours>=24?"exposure":
+    hours>=12?"access at 12 hours":hours>=6?"access at 6 hours":"initial access";
 }
 
 export function evaluateDecision(input:Input){
@@ -39,6 +52,8 @@ export function evaluateDecision(input:Input){
   const gapCents=netCents===null?null:Math.max(0,milestone.targetCents-netCents);
   const remainingMs=Math.max(0,milestone.deadline-now);
   const warnings:string[]=[];
+  if(now>=launch+6*HOUR && (!input.access?.length || input.access.some(a=>a.state!=="available")))
+    warnings.push("Acquisition access is unavailable, revoked or unverified. Check source permission and the last completed read.");
   if(gapCents!==null && gapCents>0 && capacityCents!==null && capacityCents<gapCents)
     warnings.push("Known settlement capacity cannot close the gap.");
   if(gapCents!==null && gapCents>0 && input.pipelineCents!=null && input.pipelineCents<gapCents)
@@ -55,9 +70,9 @@ export function evaluateDecision(input:Input){
     counterexample:"Check one accepted quote against actual settlement and delivery before extrapolating."};
   const pivots=cohorts.map(c=>({businessId:c.businessId,source:c.source,stage:c.bottleneck.stage,
     action:interventionFor(c),reason:c.bottleneck.reason}));
-  return {at:now,deadline:milestone.deadline,nextDeadline:milestone.deadline,targetCents:milestone.targetCents,netCents,missed,
+  return {at:now,focus:reviewFocus(launch,now),deadline:milestone.deadline,nextDeadline:milestone.deadline,targetCents:milestone.targetCents,netCents,missed,
     refundCents:input.refundCents,reversedCents:input.reversedCents,bank:input.bank,
-    unknowns:input.unknowns,gapCents,remainingMs,
+    access:input.access??[],unknowns:input.unknowns,gapCents,remainingMs,
     requiredDailyCents:gapCents===null||remainingMs===0?null:Math.ceil(gapCents*DAY/remainingMs),
     backlog:input.backlog,credibleBuys:input.credibleBuys,pipelineCents:input.pipelineCents??null,warnings,floor,pivots,
     strongestPivot:pivots.find(p=>["pause offer","payment","refund investigation"].includes(p.action.variable))??pivots[0]??null,
@@ -72,12 +87,14 @@ function commercialLaunchClockForReview(launch:number,now:number){
 function interventionFor(c:Cohort){
   const count=(name:string)=>c.stages.find(s=>s.name===name)?.count??null;
   const stage=c.bottleneck.stage;
+  const exposure=count("eligible exposure");
   const variable=(count("refunds")??0)>0?"refund investigation":stage==="delivery"?"pause offer":stage==="refunds"?"refund investigation":
     stage==="payment"?"payment":stage==="accepted quote"||stage==="quotes"?"offer":
+    stage==="engagement" && (exposure===null || exposure<10)?"observe":
     stage==="engagement"?"message":stage==="negotiation"||stage==="calls"?"next step":
     stage==="eligible exposure"||stage==="discovery"||stage==="qualification"?"channel":"next step";
-  const exposure=count("eligible exposure");
   const tests:Record<string,string>={
+    observe:"Low exposure is inconclusive. Keep the current message and observe replies from the permitted cohort before changing it.",
     channel:"Compare one permitted alternative source against the current source on distinct qualified buyers per page and cost.",
     message:"Use one factual introduction in new proposals. Compare eligible replies per distinct exposure with the prior cohort.",
     "next step":"Use the clearer acceptance instruction in new proposals. Compare accepted quotes per sent quote.",
@@ -92,7 +109,7 @@ function interventionFor(c:Cohort){
 }
 
 type Experiment={businessId:string;day:string;at:number;variable:string;source:string|null;
-  baseline:Record<string,number|null>;costCents:number|null;test:string;stop:string;outcome:unknown};
+  baseline:Record<string,number|null>;costCents:number|null;costCurrency?:"AUD";test:string;stop:string;outcome:unknown};
 const has=(db:import("better-sqlite3").Database,name:string)=>
   !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(name);
 function schema(db:import("better-sqlite3").Database){
@@ -122,6 +139,21 @@ function chooseCohorts(cohorts:Cohort[]){
   }
   return [...result.values()];
 }
+// Access is checked for every source before selecting one corrective
+// experiment per Business. A healthy source cannot hide another source.
+export function commercialAccessForCohorts(
+  cohorts:Pick<FunnelCohort,"businessId"|"source">[],
+  read:(businessId:string,sourceId:string)=>ReturnType<typeof readDiscoveryAccess>
+){
+  const seen=new Set<string>();
+  return cohorts.flatMap(c=>{
+    if(!c.source)return [];
+    const key=JSON.stringify([c.businessId,c.source]);
+    if(seen.has(key))return [];
+    seen.add(key);
+    return [read(c.businessId,c.source)];
+  });
+}
 function readInputs(launch:number,now:number):Input{
   const score=readPortfolioScoreboard(now);
   const funnel=readCommercialFunnel(now);
@@ -145,6 +177,13 @@ function readInputs(launch:number,now:number):Input{
   if(ledger.payments.some(p=>p.currency==="USD" && p.timePrecision==="date"))unknowns.push("Date-only payments excluded from daily repeatability.");
   unknowns.push("No verified upper bound for future settlement capacity.");
   const cohorts=chooseCohorts(funnel.cohorts);
+  const access=commercialAccessForCohorts(funnel.cohorts,(businessId,sourceId)=>{
+    try{
+      if(finderAssignment(businessId)?.status!=="active")
+        return {businessId,sourceId,state:"unavailable" as const,observedAt:null};
+      return readDiscoveryAccess(businessId,sourceId,now);
+    }catch{return {businessId,sourceId,state:"unknown" as const,observedAt:null};}
+  });
   // A quote is a credible near-term commitment only when its accepted
   // revision matches an actual open order. Keep AUD commitments separate.
   const orderByReference=new Map(orders.map(o=>[o.reference,o]));
@@ -159,7 +198,7 @@ function readInputs(launch:number,now:number):Input{
   const credibleBuys=acceptedUsd.length;
   const pipelineCents=acceptedUsd.reduce((n,r)=>n+(JSON.parse(r.terms) as {priceCents:number}).priceCents,0);
   return {launch,now,netCents:score.customer.netCents,refundCents:score.customer.refundedCents,
-    reversedCents:score.customer.reversedCents,bank:score.bank,unknowns,
+    reversedCents:score.customer.reversedCents,bank:score.bank,unknowns,access,
     backlog:orders.filter(o=>o.paid && !o.accepted).length,credibleBuys,pipelineCents,capacityCents:null,
     milestones:score.milestones,days:score.evidenceAvailable?days:[],cohorts};
 }
@@ -198,11 +237,11 @@ export function runCommercialDecisions(now=Date.now()){
         }
         const baseline=metrics(c);
         const outcome=previous?{from:previous.day,previousVariable:previous.variable,
-          before:previous.baseline,after:baseline,priorCostCents:previous.costCents,currentCostCents:c.costs.attributableCents,
+          before:previous.baseline,after:baseline,priorCostCents:previous.costCents,currentCostCents:c.costs.attributableCents,costCurrency:"AUD",
           result:(baseline["eligible exposure"]??0)<10?"Inconclusive. Low eligible exposure.":
             "Observed changes only. Attribution requires comparable effort and source."}:null;
         const experiment:Experiment={businessId:c.businessId,day,at:now,variable:pivot.action.variable,
-          source:c.source,baseline,costCents:c.costs.attributableCents,test:pivot.action.test,
+          source:c.source,baseline,costCents:c.costs.attributableCents,costCurrency:"AUD",test:pivot.action.test,
           stop:pivot.action.stop,outcome};
         db.prepare("INSERT OR IGNORE INTO commercial_experiments VALUES(?,?,?)")
           .run(c.businessId,day,JSON.stringify(experiment));
@@ -235,7 +274,8 @@ export function runCommercialDecisions(now=Date.now()){
       const previous=db.prepare<[],{report:string}>(
         "SELECT report FROM commercial_decisions ORDER BY rowid DESC LIMIT 1").get();
       const priorReport=previous?JSON.parse(previous.report):null;
-      if(!pending.length && JSON.stringify(priorReport?.warnings??[])===JSON.stringify(report.warnings))return report;
+      if(!pending.length && JSON.stringify(priorReport?.warnings??[])===JSON.stringify(report.warnings))
+        return {...report,experiments};
       const saved={...report,experiments,priorOutcome:experiments.map(e=>({businessId:e.businessId,outcome:e.outcome})),
         previousAt:priorReport?.at??null};
       const insert=db.prepare("INSERT OR IGNORE INTO commercial_decisions VALUES(?,?,?)");

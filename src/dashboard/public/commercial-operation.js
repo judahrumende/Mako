@@ -4,6 +4,7 @@ import {el,get,button,link,primary,aud} from "./workspace-ui.js";
 import {stack,field,disclosure,toggle,status} from "./workspace-library.js";
 
 import {offerValidationPanel} from "./offer-validation.js";
+import {commercialProofPanels} from "./commercial-proof.js";
 
 const api="/api/commercial-operation";
 const amount=value=>value==null?"Unreconciled":aud(value);
@@ -538,7 +539,7 @@ export function operationPanel(){
     const checks=[...s.blockers,...s.channels];
     const current=s.running?(checks.length||r?.error||r?.chief?.status==="blocked"||r?.teams?.blocked?.length?"Needs attention":"Enabled"):s.enabled?"Blocked":s.launch?"Stopped":"Setup";
     const body=stack(status(current,"neutral"),note("The Chief reviews sales and coordinates funded teams while this server runs. Existing model limits and purchase, message and payment approvals apply."));
-    body.append(portfolioScoreboard(),decisionPanel(),servicePanel(),subscriptionPanel(),offerValidationPanel(s.offerDecisions));
+    body.append(portfolioScoreboard(),decisionPanel(),servicePanel(),subscriptionPanel(),offerValidationPanel(s.offerDecisions),...commercialProofPanels());
     const commercialClock=s.commercialClock;
     if(commercialClock){
       const usd=value=>"US$"+(value/100).toLocaleString("en-US");

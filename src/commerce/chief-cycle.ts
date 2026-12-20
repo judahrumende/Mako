@@ -12,7 +12,10 @@ import { growthSnapshot } from "./growth-service.js";
 import { chiefConstitution, chiefReviewDecision } from "./chief-constitution.js";
 
 type Outcome = { status: "idle" | "blocked" | "queued"; reason: string; jobId?: string };
-type Goal = { decision?:{warnings:string[];pivot:unknown;ownerDecision:string|null}; editionBrief?:{serviceId:string;issued:number}; digital?:boolean; focus?:{template?:string;name:string;scope:string;reason:string}; ventures?:{active:number;profitable:number;retired:number;capacity:number}; deadline: number | null; remainingCents: number; status: string; judge?:string; stage?:string; missedGap?:number; profitDue?:boolean };
+type Goal = { decision?:{warnings:string[];pivot:unknown;ownerDecision:string|null;
+  review?:{focus:string|null;deadline:number;netCents:number|null;gapCents:number|null;backlog:number|null;
+    refundCents:number|null;reversedCents:number|null;bank:unknown;unknowns:string[];experiment:unknown}};
+  editionBrief?:{serviceId:string;issued:number}; digital?:boolean; focus?:{template?:string;name:string;scope:string;reason:string}; ventures?:{active:number;profitable:number;retired:number;capacity:number}; deadline: number | null; remainingCents: number; status: string; judge?:string; stage?:string; missedGap?:number; profitDue?:boolean };
 const blocked = (reason: string): Outcome => ({ status: "blocked", reason });
 const idle = (reason: string): Outcome => ({ status: "idle", reason });
 const hour = 3600_000;
@@ -95,6 +98,8 @@ export function runChiefCycle(now: number, goal?: Goal): Outcome {
           "Use business_plan to reuse the matching template, check existing copies before saving, and keep each brand separate. For a download in focus from the 50 new templates, run business_plan readiness, sample and editions using its template ID. Prefer eligible releases with verified contribution. When a positive contributor has released every available edition and no draft is waiting, use propose-edition to create one distinct original private successor with a new use case. Never reuse private data or submit a cosmetic duplicate. Use release paths only on the configured public site. Never present releases as buyers or sales. Use only the approved download scope, never a broader research idea. The scheduler opens trials automatically from matching demand. Never treat an example as buyer input. Never transfer buyer lists or funds between copies.",
           "AUD cents at admission: " + JSON.stringify(evidence),
           "Constitution decision: " + JSON.stringify(decision),
+          goal?.decision?.review ? "Commercial review (revenue in USD cents, attributable costs in AUD cents): "+JSON.stringify(goal.decision.review)+
+            ". Preserve paid obligations. Apply only the recorded test and stop rule within existing authority." : "",
           task,
           goal?.editionBrief ? "For "+goal.editionBrief.serviceId+" all approved editions have been released. Use business_plan sample and editions then propose-edition to draft one new private product for seller review. Never publish arbitrary model content." : "",
           goal?.ventures ? "Portfolio (profitable means positive contribution before shared costs): "+JSON.stringify(goal.ventures)+". Keep positive contributors. For vacant places after retirement, propose a distinct feasible replacement with evidence and a no-cost test." : "",
