@@ -14,7 +14,7 @@ import type {WorkloadAssessment} from "./workload-assessment.js";
 import {releaseUnusedManagedAllocation} from "./managed-budget.js";
 
 export type CloneReview={reassignment:string;rescheduling:string;hiring:string;blocker:string;
-  requirement?:{owner:"Owner"|"Manager";reason:string};improvement:string;roleFingerprint?:string};
+  requirement?:{owner:"Owner"|"Manager";reason:string;code?:"funding-reconciliation"};improvement:string;roleFingerprint?:string};
 export type CloneTeam=WorkloadTeam & {generation:number};
 export type CloneState="requested"|"approved"|"declined"|"provisioning"|"blocked"|"active"|"cancelled"|"withdrawn"|"superseded"|"expired";
 export type CloneRequest={
@@ -24,6 +24,7 @@ export type CloneRequest={
   expectedGain:{milliseconds:number;units:number|null};maximumCostNanos:number|null;
   costUncertainty:string|null;reason:string;alternative?:string;reconsiderWhen?:string;
   peerId?:string;
+  reconsideredFrom?:string;
   decision?:{approverId:string;at:number;expiresAt:number|null;maximumCostNanos:number|null;
     revision:string;sourceRole:string;review?:CloneReview};
 };
@@ -102,7 +103,8 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
     if(actor!==t.managerId && !t.agentIds.includes(actor))throw Error("Clone request access denied");
     return t;
   }
-  function submit(actor:string,scope:WorkloadScope,now:number):CloneRequest|undefined{
+  function submit(actor:string,scope:WorkloadScope,now:number,
+    reconsider?:(prior:CloneRequest,db:Database.Database,current:WorkloadAssessment)=>boolean):CloneRequest|undefined{
     if(!validTime(now))throw Error("Invalid request time");
     const team=access(actor,scope.businessId);
     if(actor!==scope.requesterId || actor===team.managerId || actor==="chief-of-staff" ||
@@ -133,8 +135,17 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
         }
         return prior;
       }
-      if(all.some(r=>overlaps(r)&&["declined","withdrawn","superseded","cancelled","expired","active"].includes(r.state)&&
-        (db.prepare("SELECT material FROM clone_requests WHERE id=?").pluck().get(r.id)===key)))return undefined;
+      const terminal=all.filter(r=>overlaps(r)&&["declined","withdrawn","superseded","cancelled","expired","active"].includes(r.state)&&
+        db.prepare("SELECT material FROM clone_requests WHERE id=?").pluck().get(r.id)===key).at(-1);
+      if(terminal){
+        const role=businessStackCatalogue().roles.find(r=>r.role===scope.role&&r.status==="approved"&&!r.retired);
+        const fingerprint=role?role.revision+":"+role.digest:undefined;
+        if(!reconsider || terminal.state!=="declined" || terminal.requesterId!==actor ||
+          terminal.managerId!==team.managerId || terminal.managerGeneration!==team.generation ||
+          terminal.mandateRevision!==commercialMandate()?.revision || terminal.roleFingerprint!==fingerprint)return undefined;
+        const current=evidence.read(actor,scope,now,db);
+        if(current.revision!==e.revision || !reconsider(structuredClone(terminal),db,current))return undefined;
+      }
       const gap=e.windows.reduce((best,w)=>w.gapMs>best.gapMs?w:best,{gapMs:0,gapUnits:null as number|null});
       const id="clone-"+hash([scope.businessId,scope.role,key,team.managerId,team.generation,all.length]).slice(0,32);
       const r:CloneRequest={id,businessId:scope.businessId,role:scope.role,requesterId:actor,
@@ -146,6 +157,7 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
         reviewAt:e.windows.find(w=>w.gapMs>0)?.deadline??now+86400000,
         expectedGain:{milliseconds:gap.gapMs,units:gap.gapUnits},maximumCostNanos:null,
         costUncertainty:"Incremental commitment requires funding review.",reason:e.reason};
+      if(terminal)r.reconsideredFrom=terminal.id;
       save(db,r,key);return r;
     }).immediate());
   }

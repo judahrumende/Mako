@@ -17,6 +17,7 @@ type Requests=typeof cloneRequests;
 export type CloneAuthority={maximumCostNanos:number;availableCostNanos:number;slots:number;
   missing:string[];privateAccess:string[];pendingCovers?:boolean};
 type Authority=(request:CloneRequest,db:Database.Database,now:number)=>CloneAuthority;
+const reconcileFunding="Owner must reconcile the funded Manager allowance and protected reserve in Finance.";
 
 // One approval represents one potential peer. The finance ledger remains the
 // authority for final reservation. No credentials or spending limits are copied.
@@ -74,7 +75,7 @@ function currentAuthority(request:CloneRequest,db:Database.Database,now:number):
     if(maximumCostNanos<10_000_000 || maximumCostNanos%10_000_000!==0)
       missing.push("The approved allowance must cover a whole-cent peer commitment.");
     if(!managedFundingAvailable(team!.managerId,model.budget.approvedPlanLimitNanos,now))
-      missing.push("Owner must reconcile the funded Manager allowance and protected reserve in Finance.");
+      missing.push(reconcileFunding);
     else{
       const headroom=managedBudgetHeadroom(db,team!.managerId,request.id);
       availableCostNanos=Math.min(remaining,headroom??Infinity);
@@ -116,7 +117,8 @@ export function createCloneDecisions(requests:Requests=cloneRequests,authority:A
         if(live.slots<1)unmet.push("Manager must wait for concurrent capacity.");
         if(live.maximumCostNanos<=0||live.availableCostNanos<live.maximumCostNanos)
           unmet.push("Owner must provide sufficient approved funding.");
-        if(unmet.length)review.requirement={owner:unmet.some(v=>v.startsWith("Owner"))?"Owner":"Manager",reason:unmet.join(" ")};
+        if(unmet.length)review.requirement={owner:unmet.some(v=>v.startsWith("Owner"))?"Owner":"Manager",
+          reason:unmet.join(" "),...(live.missing.includes(reconcileFunding)?{code:"funding-reconciliation" as const}:{})};
         if(chosen==="approved"){
           if(unmet.length || e.recommendation!=="clone")throw Error("Authority changed; retry review.");
           return {reason:"One peer can divide independent work within current authority.",expiresAt:now+3600000,
@@ -138,6 +140,33 @@ export function createCloneDecisions(requests:Requests=cloneRequests,authority:A
     if(requests===cloneRequests && teams===cloneTeams)discoverCloneRequests(now);
     requests.reconcile(now);
     for(const team of teams()){
+      // A Finance-blocked automatic review may be reconsidered once the
+      // recorded requirement is satisfied. Submission preserves the old
+      // decision and checks current authority under the request write lock.
+      const history=requests.listForManager(team.managerId,team.businessId);
+      const reconsidered=new Set(history.map(r=>r.reconsideredFrom).filter(Boolean));
+      for(const prior of history){
+        const decision=prior.decision, review=decision?.review, requirement=review?.requirement;
+        // Older automatic reviews recorded the structured review and its
+        // funding requirement before the code was added. Manual declines
+        // have no such review.
+        const legacyFunding=!!review && !requirement?.code && !!prior.roleFingerprint &&
+          review.roleFingerprint===prior.roleFingerprint &&
+          requirement?.reason.split(/(?<=\.) /).includes(reconcileFunding);
+        if(prior.state!=="declined" || reconsidered.has(prior.id) ||
+          decision?.approverId!==prior.managerId || decision.revision!==prior.revision ||
+          decision.sourceRole!==prior.role || requirement?.owner!=="Owner" ||
+          (requirement.code!=="funding-reconciliation" && !legacyFunding))continue;
+        try{
+          requests.submit(prior.requesterId,{businessId:team.businessId,requesterId:prior.requesterId,role:prior.role},now,
+            (r,db,current)=>{
+              if(r.id!==prior.id)return false;
+              const live=authority({...r,evidence:current},db,now);
+              return !live.missing.length && !live.privateAccess.length && !live.pendingCovers &&
+                live.slots>=1 && live.maximumCostNanos>0 && live.availableCostNanos>=live.maximumCostNanos;
+            });
+        }catch{/* Unavailable authority cannot authorize reconsideration. */}
+      }
       for(const request of requests.listForManager(team.managerId,team.businessId)){
         if(request.state==="approved" && (request.decision?.expiresAt??Infinity)<=now){
           try{requests.releaseApproval(team.managerId,team.businessId,request.id,now);}catch{}
