@@ -108,8 +108,10 @@ export function recordBusinessOperatingEvidence(business:string,manager:string,r
     const sourceRevision=operatingSource(db,b);
     if(old && old.sourceRevision===sourceRevision &&
       material(JSON.parse(old.body) as BusinessOperatingEvidence)===material(e))return old.revision;
-    db.prepare("INSERT INTO business_operating_evidence VALUES(?,?,?,?,?,?)").run(business,manager,revision+1,now,body,sourceRevision);
-    return revision+1;
+    const next=(db.prepare("SELECT MAX(revision) FROM business_operating_evidence WHERE business=?")
+      .pluck().get(business) as number|null??0)+1;
+    db.prepare("INSERT INTO business_operating_evidence VALUES(?,?,?,?,?,?)").run(business,manager,next,now,body,sourceRevision);
+    return next;
   }).immediate());
 }
 
@@ -350,4 +352,14 @@ export function reconcileBusinessStaffing(now=Date.now()){
   const businesses=operationStore(false,db=>has(db,"ventures")?db.prepare<[],{id:string;managerId:string}>(
     "SELECT id,managerId FROM ventures WHERE state!='retired' ORDER BY id").all():[]);
   return businesses.flatMap(b=>assessBusinessStaffingNeeds(b.id,b.managerId,now));
+}
+
+export function currentBusinessOperatingEvidence(business:string,manager:string){
+  if(!exists())return;
+  return operationStore(false,db=>{
+    const b=scope(db,business,manager);
+    const record=latest(db,business,manager);
+    if(!record || record.sourceRevision!==operatingSource(db,b))return;
+    return {revision:record.revision,evidence:JSON.parse(record.body) as BusinessOperatingEvidence};
+  });
 }

@@ -1,3 +1,4 @@
+import {managedCapacityAllowsAdmission} from "./managed-retirement.js";
 import {readBusinessStaffingNeed} from "./team-staffing-assessment.js";
 import {businessStackAssignment} from "../skills/business-stack.js";
 import { createHash } from "node:crypto";
@@ -88,9 +89,27 @@ function subjectOwner(db:Database.Database,r:Row) {
   return db.prepare<[string,string,string],{ownerId:string|null}>(`SELECT ownerId FROM business_work_subjects
     WHERE businessId=? AND kind=? AND subjectId=?`).get(r.businessId,r.kind,r.subjectId)?.ownerId;
 }
+function routedEligibility(db:Database.Database,r:Row,id:string) {
+  const candidates=JSON.parse(r.eligible) as string[];
+  if(candidates.includes(id))return true;
+  const target=businessStackAssignment(id);
+  const scope=businessWorkScope(r.businessId);
+  if(target && (target.business===scope.id || target.business===scope.key) &&
+    candidates.some(candidate=>{
+      const source=businessStackAssignment(candidate);
+      return source?.role===target.role && (source.business===scope.id || source.business===scope.key);
+    }))return true;
+  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='baseline_assignments'").get())return false;
+  const assignments=db.prepare<[string],{agentId:string;managerId:string;linkedAgentId:string|null;role:string}>(
+    "SELECT agentId,managerId,linkedAgentId,role FROM baseline_assignments WHERE businessId=? AND paused=0 AND resolution IS NULL").all(scope.id);
+  const binding=businessStackAssignment(id);
+  return assignments.some(a=>candidates.includes(a.agentId) &&
+    (id===a.managerId && !a.linkedAgentId || id===a.linkedAgentId ||
+     !!binding && (binding.business===scope.id || binding.business===scope.key) && binding.role===a.role));
+}
 function eligible(db:Database.Database,r:Row,id:string) {
   const owner=subjectOwner(db,r);
-  if(!JSON.parse(r.eligible).includes(id) || owner && owner!==id || !businessWorkMember(r.businessId,id))return false;
+  if(!routedEligibility(db,r,id) || owner && owner!==id || !businessWorkMember(r.businessId,id))return false;
   if(r.kind==="staffing-review"){
     const scope=businessWorkScope(r.businessId);
     if(!scope.managerId)return false;
@@ -170,9 +189,11 @@ export function dispatchBusinessWork(businessId:string,agentId:string,now:number
       for (const r of rows) {
         if (r.state==="assigned") {
           if (r.claimant===agentId && (r.expiresAt??0)>now && eligible(db,r,agentId)) return decode(r) as WorkClaim;
+          if (r.claimant!==agentId && routedEligibility(db,r,agentId) && !subjectOwner(db,r))
+            event(db,r,now,"claimDenied",agentId);
           continue;
         }
-        if (!eligible(db,r,agentId)) continue;
+        if (!managedCapacityAllowsAdmission(businessId,agentId) || !eligible(db,r,agentId)) continue;
         const generation=r.generation+1, jobId="commercial-work-"+r.key+"-"+generation;
         db.prepare(`UPDATE business_work SET claimant=?,generation=?,expiresAt=?,state='assigned',jobId=?,progress='Queued'
           WHERE key=?`).run(agentId,generation,now+leaseMs,jobId,r.key);

@@ -57,6 +57,7 @@ export async function provisionApprovedClone(manager:string,business:string,id:s
     throw Error("A current Manager approval is required.");
   const peerId=managedAgentId(r.id);
   const saved=managedAgent(peerId);
+  if(saved?.state==="retired" && r.state==="active")return r;
   // A confirmed publication is acknowledged even when authority has since
   // changed. New work remains subject to current membership and pause checks.
   if(saved?.state==="active" && managedIdentityConfirmed(saved) && managedReportingCurrent(saved)){

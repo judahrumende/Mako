@@ -3,6 +3,7 @@ import {withFleetLock} from "../dispatch-lock.js";
 import {fleetDirectory} from "../fleet-paths.js";
 import {refreshSubscriptions} from "./subscriptions.js";
 import {reconcileCustomerRepeats} from "./customer-retention.js";
+import {reconcileManagedCapacity} from "./managed-retirement.js";
 import {reconcileBaselineTeams} from "./baseline-roster.js";
 import {reconcileBusinessStaffing,latestStaffingLifecycle} from "./team-staffing-assessment.js";
 import {reconcileCustomerFinders} from "./customer-finder.js";
@@ -149,6 +150,8 @@ async function executeCommercialCycle(now:number){
     cloneDecisions.reconcile(now);
     await reconcileCloneProvisioning(now);
     if(!hasAuthority(revision)) return;
+    const capacityReview=await reconcileManagedCapacity(now);
+    if(!hasAuthority(revision))return;
     const specialistHires=await reconcileSpecialistHires(now);
     const staffingAssessments=reconcileBusinessStaffing(now);
     const staffingScopes=new Map(staffingAssessments.map(a=>[a.businessId,a.managerId]));
