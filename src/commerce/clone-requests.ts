@@ -22,6 +22,7 @@ export type CloneRequest={
   state:CloneState;createdAt:number;updatedAt:number;reviewAt:number;
   expectedGain:{milliseconds:number;units:number|null};maximumCostNanos:number|null;
   costUncertainty:string|null;reason:string;alternative?:string;reconsiderWhen?:string;
+  peerId?:string;
   decision?:{approverId:string;at:number;expiresAt:number|null;maximumCostNanos:number|null;
     revision:string;sourceRole:string;review?:CloneReview};
 };
@@ -298,8 +299,28 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
       save(db,r,key);return r;
     }).immediate());
   }
+  // A publication may be acknowledged after the authority that started it
+  // changed. Record the outcome against its original identity in either case.
+  function provisioningState(actor:string,business:string,id:string,peerId:string,now:number,
+    state:"provisioning"|"blocked"|"active",reason:string){
+    const team=access(actor,business);
+    if(actor!==team.managerId||!validTime(now)||!peerId||!reason.trim())throw Error("Current Manager required");
+    return operationStore(true,db=>db.transaction(()=>{
+      schema(db);
+      const r=rows(db,business).find(r=>r.id===id);
+      if(!r || !r.decision?.maximumCostNanos || r.peerId && r.peerId!==peerId ||
+        !["approved","provisioning","blocked","active"].includes(r.state))throw Error("Invalid clone transition");
+      if(r.state==="active")return r;
+      if(state==="provisioning" && (r.managerId!==actor||r.managerGeneration!==team.generation))
+        throw Error("Stale Manager");
+      if(r.state===state && r.reason===reason)return r;
+      r.peerId=peerId;r.state=state;r.reason=reason;r.updatedAt=now;
+      const key=db.prepare("SELECT material FROM clone_requests WHERE id=?").pluck().get(id) as string;
+      save(db,r,key);return r;
+    }).immediate());
+  }
   return {submit,read,listForManager,decline,decide,refreshAuthority,reconcile,releaseApproval,
-    teamFor,access};
+    provisioningState,teamFor,access};
 }
 export const cloneRequests=createCloneRequests();
 export function reconcileCloneRequests(now:number){

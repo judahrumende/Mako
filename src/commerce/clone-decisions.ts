@@ -10,7 +10,7 @@ import {commercialMandate} from "./commercial-mandate.js";
 import {recordedCloneNotices} from "./clone-notices.js";
 import {operationStore} from "./commercial-store.js";
 import {cloneRequests,cloneTeams,type CloneRequest,type CloneReview} from "./clone-requests.js";
-import {withCommercialJobs} from "./team-dispatch.js";
+import {businessWorkMember,withCommercialJobs} from "./team-dispatch.js";
 
 type Requests=typeof cloneRequests;
 export type CloneAuthority={maximumCostNanos:number;availableCostNanos:number;slots:number;
@@ -29,14 +29,16 @@ function currentAuthority(request:CloneRequest,db:Database.Database,now:number):
   if(review && (review.status!=="approved" || review.digest!==role?.digest))
     missing.push("A current reviewed role revision is required from the Manager.");
   if(!role)missing.push("A reviewed role revision is required from the Manager.");
+  if(!businessWorkMember(request.businessId,request.requesterId))
+    missing.push("The source must be an independently eligible Agent of this Business.");
   if(role && request.roleFingerprint!==role.revision+":"+role.digest)
     missing.push("The Manager must review the current source role revision.");
   if(role && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='business_stack_bindings'").get()){
     const binding=db.prepare("SELECT role,revision,digest FROM business_stack_bindings WHERE agent=?")
       .get(request.requesterId) as {role:string;revision:string;digest:string}|undefined;
-    if(binding && (binding.role!==role.role || binding.revision!==role.revision || binding.digest!==role.digest))
+    if(!binding || binding.role!==role.role || binding.revision!==role.revision || binding.digest!==role.digest)
       missing.push("The Manager must reconcile the Agent's reviewed role binding.");
-  }
+  }else if(role)missing.push("The Manager must bind the reviewed source role.");
   const outstanding=(db.prepare("SELECT body FROM clone_requests WHERE id<>? AND state IN ('approved','provisioning','blocked')")
     .all(request.id) as {body:string}[]).map(p=>JSON.parse(p.body) as CloneRequest);
   const sameRole=outstanding.filter(r=>r.businessId===request.businessId&&r.role===request.role).length;
