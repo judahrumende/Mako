@@ -1,38 +1,21 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { chromium, webkit } from "playwright";
 import Database from "better-sqlite3";
+import { createBrowserFixture, sendChatCompletion } from "./verification-fixture.mjs";
 
-const fleet = await mkdtemp(join(tmpdir(), "archipelago-work-sessions-"));
-process.env.ARCHIPELAGO_HOME = fleet;
-delete process.env.ARCHIPELAGO_ALLOW_PAID;
-const realFetch = globalThis.fetch;
-globalThis.fetch = (input, init) => {
-  const url = new URL(input instanceof Request ? input.url : String(input));
-  assert.equal(url.hostname, "127.0.0.1");
-  return realFetch(input, { ...init, redirect: "error" });
-};
+const browserFixture = await createBrowserFixture({ prefix: "archipelago-work-sessions-", allowPaid: undefined });
 const realNow = Date.now;
 const minute = 60_000;
 let offset = 0;
 Date.now = () => realNow() + offset;
 const setTime = at => { offset = at - realNow(); };
-const servers = [];
-const listen = async server => {
-  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  servers.push(server);
-  return `http://127.0.0.1:${server.address().port}`;
-};
 const calls = [];
 let release, started;
 const delayed = new Promise(resolve => { release = resolve; });
 const delayedStarted = new Promise(resolve => { started = resolve; });
-let browser;
 try {
-  process.env.ARCHIPELAGO_FIXTURE_URL = await listen(createServer(async (request, response) => {
+  await browserFixture.startProvider(createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
     calls.push(JSON.parse(body));
@@ -40,14 +23,14 @@ try {
       started();
       await delayed;
     }
-    response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+    sendChatCompletion(response, {
       id: `session-${calls.length}`, model: "z-ai/glm-5.3-flash",
       usage: { prompt_tokens: 30, completion_tokens: 8, cost: 0.0000014 },
-      choices: [{ finish_reason: "stop", message: { content: "A recorded answer." } }],
-    }));
+      message: { content: "A recorded answer." },
+    });
   }));
   const { createDashboardServer } = await import("../src/dashboard/server.ts");
-  const origin = await listen(createDashboardServer());
+  const origin = await browserFixture.listen(createDashboardServer());
   const post = (route, body) => fetch(origin + route, {
     method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
@@ -61,12 +44,13 @@ try {
   }
   const { stateFile, agentDirectory } = await import("../src/local-config.ts");
   const { JobStore } = await import("../src/state/jobs.ts");
+  const { SCHEMA_VERSION } = await import("../src/state/schema.ts");
+  const { upgradeExistingAgents } = await import("../src/state/agent-snapshot.ts");
   const legacyChat = crypto.randomUUID(), legacyMessage = crypto.randomUUID();
   const legacy = new Database(stateFile(agentDirectory("legacy")));
   try {
-    legacy.exec(`CREATE TABLE chief_conversations (
-      id TEXT PRIMARY KEY, title TEXT NOT NULL, updatedAt INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0
-    );
+    legacy.exec(`DROP TABLE chief_messages;
+    DELETE FROM schema_version WHERE version=${SCHEMA_VERSION};
     CREATE TABLE chief_messages (
       id TEXT PRIMARY KEY, conversationId TEXT NOT NULL, text TEXT NOT NULL, prompt TEXT NOT NULL, createdAt INTEGER NOT NULL,
       dispatchError TEXT, modelSelection TEXT
@@ -75,8 +59,9 @@ try {
     legacy.prepare("INSERT INTO chief_conversations(id,title,updatedAt) VALUES (?,?,?)").run(legacyChat, "Old report", now);
     legacy.prepare("INSERT INTO chief_messages(id,conversationId,text,prompt,createdAt) VALUES (?,?,?,?,?)")
       .run(legacyMessage, legacyChat, "Research historic account activity.", "Original saved prompt", now);
-    new JobStore(legacy).enqueueOnce(`worker-chat-${legacyMessage}`, "Original saved prompt", "Original saved answer");
+    new JobStore(legacy, false).enqueueOnce(`worker-chat-${legacyMessage}`, "Original saved prompt", "Original saved answer");
   } finally { legacy.close(); }
+  upgradeExistingAgents();
   const legacyPath = `/api/agents/legacy/conversations/${legacyChat}`;
   const migrated = await read(legacyPath);
   assert.equal(migrated.id, legacyChat);
@@ -86,9 +71,8 @@ try {
   assert.equal(migrated.workSession.grouping, "historical");
   assert.equal((await read(legacyPath)).workSession.id, migrated.workSession.id);
   assert.equal((await post(`${legacyPath}/messages`, { id: legacyMessage, text: "Research historic account activity." })).status, 202);
-  browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch();
-  const context = await browser.newContext({ viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
-  await context.route("**/*", route => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
+  await browserFixture.launchBrowser((process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium));
+  const context = await browserFixture.newContext(origin, { viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -161,22 +145,25 @@ try {
 
   // The request's selected routing, not the latest chat, survives a lost response.
   let lostResponse;
+  let lostPosts = 0;
   await page.route("**/api/chief/conversations/messages", async route => {
+    lostPosts++;
     const response = await route.fetch();
     lostResponse = await response.json();
     await route.abort();
-  }, { times: 1 });
+  });
   await chiefEditor.fill("Research Quarterly Zenith expenses.");
   await send.click();
-  await page.getByRole("button", { name: "Retry same message" }).waitFor();
-  assert.ok(lostResponse.conversationId);
+  await page.waitForURL(url => lostResponse && url.searchParams.get("chat") === lostResponse.conversationId);
   await page.reload();
-  await page.getByRole("button", { name: "Retry same message" }).click();
   await page.waitForURL(url => url.searchParams.get("chat") === lostResponse.conversationId);
   await page.locator(".chief-bubble").getByText("Research Quarterly Zenith expenses.", { exact: true }).waitFor();
   await page.locator(".chief-answer").getByText("A recorded answer.", { exact: true }).waitFor();
   assert.equal(chatId(), lostResponse.conversationId);
   assert.equal((await read(`${chief}/${chatId()}`)).messages.length, 1);
+  assert.equal(lostPosts, 1);
+  assert.equal(await page.getByRole("button", { name: "Retry same message" }).count(), 0);
+  await page.unroute("**/api/chief/conversations/messages");
   assert.equal(calls.filter(call => call.messages?.at(-1)?.content?.includes("Current owner message:\nResearch Quarterly Zenith expenses.")).length, 1);
 
   const activeRequest = { id: crypto.randomUUID(), text: "Research Zeta market outlook" };
@@ -225,11 +212,5 @@ try {
 } finally {
   Date.now = realNow;
   release();
-  await browser?.close();
-  for (const server of servers.reverse()) {
-    const closed = new Promise(resolve => server.close(resolve));
-    server.closeAllConnections();
-    await closed;
-  }
-  await rm(fleet, { recursive: true, force: true });
+  await browserFixture.dispose();
 }

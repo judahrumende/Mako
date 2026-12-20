@@ -3,9 +3,9 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { fleetDirectory } from "../fleet-paths.js";
-import { audCents, withFinance } from "../manual-finance.js";
+import { audCents, withFinance, readFinanceProjection } from "../manual-finance.js";
 import { withFleetLock } from "../dispatch-lock.js";
-import { bankPayment, runOrders } from "../order-operations.js";
+import { bankPayment, orderOperations } from "../order-operations.js";
 import type { ReportOrder } from "../orders.js";
 import type { CardAllocation, CardAdjustment } from "../card-settlement.js";
 
@@ -138,6 +138,37 @@ function invoiceFor(db: Database.Database, reference: string) {
   if (!row) throw new Error("OnlinePay invoice not found.");
   return row;
 }
+
+// Customer checkout uses the same private merchant connections. The owner must
+// explicitly bind the merchant entity to the saved seller before it is offered.
+export function customerOnlinePayConfig(sellerAbn: string) {
+  const mode = process.env.ARCHIPELAGO_CUSTOMER_ONLINEPAY_MODE;
+  if ((mode !== "test" && mode !== "live") ||
+      (mode === "live" && !liveEnabled()) ||
+      process.env.ARCHIPELAGO_CUSTOMER_ONLINEPAY_ABN !== sellerAbn ||
+      !readFinanceProjection((_db, finance) => finance.businessIdentity()?.abn === sellerAbn) ||
+      !fs.existsSync(path.join(fleetDirectory(), "onlinepay.db")))
+    throw new Error("OnlinePay is unavailable for this seller.");
+  const db = privateDatabase();
+  try {
+    const c = connection(db, mode);
+    if (!c || c.entityId !== process.env.ARCHIPELAGO_CUSTOMER_ONLINEPAY_ENTITY?.toLowerCase())
+      throw new Error("OnlinePay merchant does not match the approved seller.");
+    return { mode: mode as Mode, entityId: c.entityId, contractId: c.contractId, threeDsId: c.threeDsId };
+  } finally { db.close(); }
+}
+
+export async function customerOnlinePayRequest(sellerAbn: string, entityId: string, mode: Mode, endpoint: string, body?: object) {
+  const config = customerOnlinePayConfig(sellerAbn);
+  if (config.mode !== mode || config.entityId !== entityId) throw new Error("OnlinePay merchant changed.");
+  const db = privateDatabase();
+  try {
+    const c = connection(db, mode);
+    if (!c || c.entityId !== entityId) throw new Error("Reconnect the original merchant.");
+    return await request(c, endpoint, body);
+  } finally { db.close(); }
+}
+export { lookupPath as onlinePayLookupPath, checkoutUrl as onlinePayCheckoutUrl };
 
 export function linkedCheckoutStatus(reference: string) {
   if (!fs.existsSync(path.join(fleetDirectory(), "onlinepay.db"))) return null;
@@ -419,7 +450,7 @@ async function settleBatch(db: Database.Database, fields: Record<string, unknown
   }
   withFinance(finance => finance.settleCardBatch({ batchId, ...payment, rows, adjustments }));
   for (const invoice of adjustedInvoices) mark(db, invoice, "held", "Actual adjustment included in a later bank settlement.");
-  for (const id of orderIds) await runOrders("chief-of-staff", ["retry", id]);
+  for (const id of orderIds) await orderOperations("chief-of-staff").retry(id);
 }
 
 function recordAdjustment(db: Database.Database, fields: Record<string, unknown>) {

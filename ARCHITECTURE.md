@@ -5,14 +5,19 @@ The supervisor decides which agent can start. Each worker runs the agent's norma
 | Component | Responsibility |
 | --- | --- |
 | `src/index.ts` | Operator CLI and process entry point |
-| `src/local-config.ts` | Per-agent configuration, workspace paths, and SQLite import |
+| `src/local-config.ts` and `src/fleet-paths.ts` | Normalized per-agent configuration, fleet identity and workspace paths, and SQLite import |
+| `src/state/database.ts` and `src/state/agent-schema.ts` | Versioned agent database installation and migration; domain-owned repositories |
+| `src/state/agent-snapshot.ts` | Read-only agent snapshots and explicit startup upgrades |
 | `src/state/jobs.ts` | Due jobs, claims, inbox wakes, completion, continuations, and recovery |
 | `src/dispatch-lock.ts` | OS-backed SQLite locks for the fleet's supervisor and worker slot |
-| `src/supervisor.ts` | Read-only due-job scan, one child process at a time, and round-robin dispatch |
+| `src/supervisor.ts` | Due-job scans and bounded, round-robin fleet dispatch |
 | `src/agent/worker.ts` | Claim, job limit, shutdown, key assignment, and completion |
 | `src/agent/local-loop.ts` and `src/agent/workspace.ts` | Model turns, local tools, existing memory and goals, and bounded workspace access |
-| `src/inference/openrouter.ts` | Pinned model, key-cap check, request accounting, and stop conditions |
-| `src/orders.ts` and `src/manual-finance.ts` | AUD invoices, owner-confirmed deposits, and purchase reservations |
+| `src/inference/` and `src/state/provider-usage.ts` | Provider-specific request policies and shared attempt accounting |
+| `src/conversations/` | Conversation admission, turn linkage, Work sessions, Delegation, and history |
+| `src/worker-approval.ts` | Durable Worker approval, funding reservation, and publication |
+| `src/orders.ts`, `src/order-operations.ts`, and `src/manual-finance.ts` | AUD invoices, typed order operations, owner-confirmed deposits, and purchase reservations |
+| `src/payment-evidence.ts` | Active order payment evidence shared by settlement, fulfillment, and growth authorities |
 
 Job and spend records are additive tables in each agent's database. Claim and completion check the claim token. Completion and insertion of the follow-up run in one write transaction. An operator message inserts its inbox row and due job together. An older follow-up stays queued when a message wakes the agent early.
 
@@ -26,6 +31,6 @@ Agents under one OS user share that user's permissions. Per-agent directories se
 
 ## Workspace frontend
 
-The local dashboard uses a shared server-rendered shell in `src/dashboard/workspace-shell.ts`. It serves page-specific HTML, CSS and ES modules from `src/dashboard/public`. Existing agent actions and Work flows share the shell with Home, Agents, Jobs, Inbox and Finance. The route map and legacy aliases live in `src/dashboard/server.ts`.
+The local dashboard uses a shared server-rendered shell in `src/dashboard/workspace-shell.ts`. It serves page-specific HTML, CSS and ES modules from `src/dashboard/public`. Existing agent actions and Work flows share the shell with Home, Agents, Jobs, Inbox and Finance. `src/dashboard/server.ts` composes the domain HTTP route groups; `src/dashboard/page-routes.ts` owns the page and asset allowlist.
 
-`src/dashboard/workspace-reads.ts` owns bounded fleet job reads and direct job lookup. The combined job list exposes short task labels and state, with full instructions, usage and results loaded on an individual job page. Agent state, provider evidence and approval operations still come from their owning services. The dashboard serves only on loopback and uses the existing origin checks for writes.
+`src/jobs/workspace-reads.ts` owns bounded fleet job reads and direct job lookup. `src/jobs/job-execution-evidence.ts` supplies the same execution evidence to conversation history and job details. The dashboard serves only on loopback and uses the existing origin checks for writes. Execution and domain services do not import dashboard modules.

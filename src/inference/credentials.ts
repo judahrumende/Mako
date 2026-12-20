@@ -5,15 +5,17 @@ import Database from "better-sqlite3";
 import { withFleetLock, withWorkerLock } from "../dispatch-lock.js";
 import { agentDirectory, fleetDirectory, loadAgent, readProviderCredential, stateFile, type ProviderId } from "../local-config.js";
 import { createDatabase } from "../state/database.js";
-import { createOpenRouter, InferenceStop, OPENROUTER_MODEL } from "./openrouter.js";
+import { createOpenRouter, OPENROUTER_MODEL } from "./openrouter.js";
+import { InferenceStop } from "./client.js";
 import { openRouterKeySource, readOpenRouterKey } from "../agent/provider.js";
 import { chatGptStatus } from "./chatgpt-session.js";
 import { openAiStatus } from "./openai-session.js";
+import { approvedModelSpending } from "./approved-model-spending.js";
 
 export function configuredCredential(directory: string, provider: ProviderId) {
   if (provider !== "openrouter") throw new Error("ChatGPT uses account sign-in.");
   const config = loadAgent(directory);
-  if (!config.providerChain.includes(provider)) throw new Error("Provider is not configured for this agent.");
+  if (config.providerMode !== provider) throw new Error("Provider is not configured for this agent.");
   return { config, keySource: openRouterKeySource(config) };
 }
 
@@ -45,8 +47,7 @@ function credentialFingerprint(key: string): string {
 }
 
 export function connectionCheckedAt(db: Database.Database, directory: string, config: ReturnType<typeof loadAgent>): number | null {
-  if (config.providerChain[0] === "chatgpt") return chatGptStatus().checkedAt;
-  if (config.providerChain[0] === "openai") return openAiStatus().checkedAt;
+  if (approvedModelSpending(config).preferred === "chatgpt") return chatGptStatus().checkedAt;
   const record = db.prepare<[string], string>("SELECT value FROM kv WHERE key = ?").pluck().get(connectionCheckKey);
   const match = record && /^(\d{13}):([a-f0-9]{64})$/.exec(record);
   if (!match) return null;

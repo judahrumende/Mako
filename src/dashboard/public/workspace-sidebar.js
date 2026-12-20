@@ -1,6 +1,7 @@
 import { agentIdFromLocation } from "./workspace-agent-id.js";
-import { agentPath, agentStatus, aud, button, el, get, jobPath, jobStatus, link, noAgentsMessage, proposalPath, quiet, primary, workspaceIcon as svgIcon } from "./workspace-ui.js";
-import { teamStatus } from "./workspace-activity.js";
+import { mountCommand } from "./workspace-command.js";
+import { agentAvatar, agentPath, agentStatus, aud, button, el, get, jobPath, jobStatus, link, noAgentsMessage, proposalPath, primary, readPendingRun, workspaceIcon as svgIcon } from "./workspace-ui.js";
+import { observeChiefOverview, teamStatus } from "./workspace-activity.js";
 
 const storageKey = "archipelago.sidebar.records.v1";
 const agentPattern = /^[a-z][a-z0-9-]{0,31}$/u;
@@ -31,18 +32,29 @@ function readSaved() {
 }
 
 function writeSaved(state) {
-  try { localStorage.setItem(storageKey, JSON.stringify(state)); } catch {}
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(state));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-export function agentPinned(id) {
-  return readSaved().agents.includes(id);
-}
-
-export function toggleAgentPin(id) {
-  const saved = readSaved();
-  saved.agents = agentPinned(id) ? saved.agents.filter(value => value !== id) : [...saved.agents, id].slice(-savedLimit);
-  writeSaved(saved);
-  document.dispatchEvent(new Event("sidebar-records-changed"));
+export function pinControl(kind, key, name, current = readSaved()[kind].includes(key)) {
+  const label = `${current ? "Unpin" : "Pin"} ${name}`;
+  const control = button("", () => {
+    const saved = readSaved();
+    saved[kind] = saved[kind].includes(key) ? saved[kind].filter(value => value !== key)
+      : [...saved[kind], key].slice(-savedLimit);
+    writeSaved(saved);
+    document.dispatchEvent(new Event("sidebar-records-changed"));
+  }, "ws-icon-control ws-pin-control");
+  control.append(svgIcon("pin"));
+  control.setAttribute("aria-pressed", String(current));
+  control.setAttribute("aria-label", label);
+  control.title = label;
+  control.dataset.focus = `pin:${kind}:${key}`;
+  return control;
 }
 
 const keyFor = job => `${job.agentId}/${job.id}`;
@@ -54,14 +66,11 @@ export function initializeSidebar(sidebar) {
   const container = $("ws-shortcuts");
   const primaryAction = $("ws-primary-action");
   const chiefContainer = $("ws-chief-shortcuts");
-  const agentWorkspace = Boolean($("ws-agent-tree"));
+
   const search = $("ws-search");
-  const searchInput = $("ws-search-input");
-  const searchResults = $("ws-search-results");
-  const searchStatus = $("ws-search-status");
+  const showCommand = mountCommand($("ws-command"), updateSearch, navigate);
   $("ws-search-shortcut").textContent = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
-  const inboxLinks = document.querySelectorAll('.ws-navigation a[href="/inbox"]');
-  const destinations = [...$("ws-rail").querySelectorAll("a[data-label]")]
+  const destinations = [...$("ws-rail").querySelectorAll(".ws-navigation a[data-label]"), ...sidebar.querySelectorAll(".ws-record-links a")]
     .map(anchor => ({ title: anchor.dataset.label, href: anchor.getAttribute("href") }));
   let saved = readSaved();
   let agents = null;
@@ -76,6 +85,7 @@ export function initializeSidebar(sidebar) {
   let searchOrigin;
   let searchScroll;
   let searchRevision = 0;
+  let searchSession = 0;
   let remoteResults = [];
   let remotePartial = false;
   let remoteCapped = false;
@@ -84,33 +94,63 @@ export function initializeSidebar(sidebar) {
   let visitRecorded = false;
   let chiefOverview;
   let chiefSnapshot;
-  let chiefLoading = false;
-  let chiefTimer;
-  let searchSignature;
+  let searchQuery = "";
+  let navigationStatus = "";
+  let navigationRequest;
+  let fleetUnavailable = false;
 
-  function changeSaved(update) {
+  const shortcuts = el("div", "");
+  const summary = el("summary", "", "Saved work");
+  summary.dataset.focus = "workspace-fold";
+  const records = el("div", "");
+  const action = el("div", "mp-surface ws-recents-action");
+  const error = el("div", "ws-meta");
+  error.setAttribute("role", "alert");
+  const savedRecords = el("details", "ws-chief-workspace", summary, records, action, error);
+  savedRecords.open = Boolean(currentJob);
+  savedRecords.hidden = true;
+  container.append(shortcuts, savedRecords);
+  let pendingClear;
+  let showAction;
+
+  function remainingVisits(recent) {
+    return pendingClear ? recent.filter(item => pendingClear.get(item.id) !== item.at) : recent;
+  }
+
+  function finishClear(commit) {
+    const restoreFocus = action.contains(document.activeElement);
     saved = readSaved();
-    update(saved);
-    writeSaved(saved);
+    if (commit && pendingClear) {
+      const recent = remainingVisits(saved.recent);
+      if (recent.length !== saved.recent.length && !writeSaved({ ...saved, recent })) {
+        error.textContent = "Couldn’t clear recents in this browser.";
+      } else saved.recent = recent;
+    }
+    pendingClear = undefined;
     render();
+    if (restoreFocus) (savedRecords.hidden ? sidebar.querySelector("[data-search]") : summary)?.focus();
+    if (search.open) renderSearch();
   }
 
-  function pinControl(kind, key, name) {
-    const current = saved[kind].includes(key);
-    const label = `${current ? "Unpin" : "Pin"} ${name}`;
-    const control = button("", () => {
-      changeSaved(state => {
-        state[kind] = state[kind].includes(key) ? state[kind].filter(value => value !== key)
-          : [...state[kind], key].slice(-savedLimit);
+  async function loadAction() {
+    try {
+      const { mountRecents } = await import("./workspace-delete.js");
+      showAction = mountRecents(action, {
+        onConfirm() {
+          error.textContent = "";
+          pendingClear = new Map(saved.recent.map(item => [item.id, item.at]));
+          render();
+        },
+        onUndo: () => finishClear(false),
+        onExpire: () => finishClear(true),
       });
-    }, "ws-icon-control ws-pin-control");
-    control.append(svgIcon("pin"));
-    control.setAttribute("aria-pressed", String(current));
-    control.setAttribute("aria-label", label);
-    control.title = label;
-    control.dataset.focus = `pin:${kind}:${key}`;
-    return control;
+      showAction(saved.recent.length ? "ready" : "empty");
+    } catch {
+      error.textContent = "Couldn’t load Clear recents. Reload to try again.";
+    }
   }
+
+  savedRecords.addEventListener("toggle", loadAction, { once: true });
 
   function itemLink(title, href, detail, current, tone) {
     const metadata = detail ? el("small", "", detail) : null;
@@ -132,23 +172,25 @@ export function initializeSidebar(sidebar) {
   }
 
   function render() {
-    const snapshot = JSON.stringify([saved, agents, attention, attentionPartial, [...jobs.values()], [...unresolved], busy, !!chiefOverview?.profile]);
+    const pendingRun = readPendingRun();
+    const snapshot = JSON.stringify([saved, !!pendingClear, agents, fleetUnavailable, attention, attentionPartial, [...jobs.values()], [...unresolved], busy, !!chiefOverview?.profile, pendingRun]);
     if (snapshot === rendered) return;
     rendered = snapshot;
     const scroll = sidebar.querySelector(".ws-panel-scroll");
     const scrollTop = scroll.scrollTop;
     const focused = container.contains(document.activeElement) || primaryAction.contains(document.activeElement)
       ? document.activeElement.dataset.focus : "";
-    const needsSetup = agents?.length === 0;
-    const agentPage = location.pathname === "/agents";
-    const jobPage = location.pathname === "/jobs";
-    const newChat = chiefOverview?.profile && !agentPage && !jobPage;
-    const mainAction = link(needsSetup || agentPage ? "Set up an agent" : newChat ? "New chat" : "New job",
-      needsSetup || agentPage ? "/agents/new" : newChat ? "/chief?new=1" : "/jobs/new", primary);
-    mainAction.prepend(svgIcon(newChat ? "compose" : "plus"));
-    mainAction.dataset.focus = "new-action";
-    primaryAction.replaceChildren(el("div", "ws-panel-actions",
-      mainAction, needsSetup ? el("p", "ws-meta ws-panel-text", noAgentsMessage) : null));
+    const needsSetup = !fleetUnavailable && agents?.length === 0;
+    const newChat = chiefOverview?.profile && location.pathname === "/chief";
+    const mainAction = pendingRun ? link("Check your last run", "/jobs/new", primary)
+      : needsSetup ? link("Start setup", "/agents/new", primary)
+      : newChat ? link("New chat", "/chief?new=1", primary) : null;
+    if (mainAction) {
+      mainAction.prepend(svgIcon(pendingRun ? "activity" : newChat && !needsSetup ? "compose" : "plus"));
+      mainAction.dataset.focus = "new-action";
+    }
+    primaryAction.replaceChildren(...(mainAction ? [el("div", "ws-panel-actions", mainAction,
+      needsSetup && !pendingRun && !document.body.classList.contains("ws-home") ? el("p", "ws-meta ws-panel-text", noAgentsMessage) : null)] : []));
 
     const agentEntries = [...(agents ?? [])].sort((a, b) =>
       Number(b.id === "chief-of-staff") - Number(a.id === "chief-of-staff")
@@ -157,73 +199,54 @@ export function initializeSidebar(sidebar) {
       || a.name.localeCompare(b.name));
     const priorityAgents = agentEntries.filter(agent =>
       agent.id === "chief-of-staff" || agent.id === currentAgent || saved.agents.includes(agent.id));
-    const displayedAgents = agentWorkspace ? agentEntries.filter(agent => saved.agents.includes(agent.id))
+    const displayedAgents = document.body.classList.contains("ws-agents-workspace") ? []
       : location.pathname === "/chief" && chiefOverview?.profile ? agentEntries.filter(agent => agent.id !== "chief-of-staff") : agentEntries;
     const agentRows = displayedAgents.slice(0, Math.max(visibleLimit, priorityAgents.length)).map(agent => {
       const status = agentStatus(agent);
-      return el("li", "ws-panel-row", itemLink(agent.name, agentPath(agent.id),
-        status.textContent === "Ready" ? "" : status.textContent, agent.id === currentAgent, status.dataset.tone),
-      pinControl("agents", agent.id, agent.name));
+      const entry = itemLink(agent.name, agentPath(agent.id),
+        status.textContent === "Ready" ? "" : status.textContent, agent.id === currentAgent, status.dataset.tone);
+      entry.classList.add("ws-agent-shortcut");
+      entry.prepend(agentAvatar(agent));
+      return el("li", "ws-panel-row", entry,
+        pinControl("agents", agent.id, agent.name, saved.agents.includes(agent.id)));
     });
 
-    const keys = [...new Set([...saved.pinned, ...saved.recent.map(item => item.id)])]
+    const keys = [...new Set([...saved.pinned, ...remainingVisits(saved.recent).map(item => item.id)])]
       .filter(key => jobs.has(key) || unresolved.has(key)).slice(0, Math.max(visibleLimit, saved.pinned.length + 1));
     const jobRows = keys.map(key => {
       const job = jobs.get(key);
       if (!job) return el("li", "ws-panel-row", itemLink("Saved job", jobLink(key), "Status unavailable", key === currentJob),
-        saved.pinned.includes(key) ? pinControl("pinned", key, "saved job") : null);
+        saved.pinned.includes(key) ? pinControl("pinned", key, "saved job", true) : null);
       const status = jobStatus(job);
       const title = titleFor(job);
       return el("li", "ws-panel-row", itemLink(title, jobLink(key), status.textContent, key === currentJob, status.dataset.tone),
-        pinControl("pinned", key, title));
+        pinControl("pinned", key, title, saved.pinned.includes(key)));
     });
-    const footer = el("div", "ws-panel-footer", link("All jobs", "/jobs"));
-    if (saved.recent.length) {
-      const clear = button("Clear recents", () => changeSaved(state => { state.recent = []; }), "");
-      clear.dataset.focus = "clear-recents";
-      footer.append(clear);
-    }
-
     const retry = button("Retry sidebar", () => { if (!busy) void refresh(true); }, "");
     retry.dataset.focus = "retry-sidebar";
     retry.setAttribute("aria-disabled", String(busy));
     const notice = attentionPartial ? el("div", "ws-panel-footer", el("p", "ws-meta", "Some items are unavailable."), retry) : null;
-    for (const inbox of inboxLinks) {
-      inbox.querySelector(".ws-attention-dot").hidden = !attention.length;
-      if (attention.length) inbox.setAttribute("aria-description", "Items to review");
-      else inbox.removeAttribute("aria-description");
-    }
-
-    const workspaceGroups = [
-      agentRows.length ? group(agentWorkspace ? "Pinned agents" : "Agents", agentRows, el("div", "ws-panel-footer", link("All agents", "/agents"))) : null,
-      jobRows.length || saved.recent.length ? group("Recent jobs", jobRows, footer, "ws-recent-heading") : null,
-    ].filter(Boolean);
-    const workspaceOpen = container.querySelector(".ws-chief-workspace")?.open ?? false;
-    const workspaceDetails = chiefOverview?.profile && location.pathname === "/chief"
-      ? el("details", "ws-chief-workspace", el("summary", "", "Workspace"), ...workspaceGroups,
-        el("div", "ws-panel-footer", link("Overview", "/workspace"), link("All agents", "/agents"), link("All jobs", "/jobs")))
-      : null;
-    if (workspaceDetails) {
-      workspaceDetails.open = workspaceOpen;
-      workspaceDetails.querySelector("summary").dataset.focus = "workspace-fold";
-    }
-    container.replaceChildren(...[
+    savedRecords.hidden = !jobRows.length && !saved.recent.length && !pendingClear;
+    records.replaceChildren(group("Recent and pinned records", jobRows, null, "ws-recent-heading"));
+    showAction?.(pendingClear ? "pending" : saved.recent.length ? "ready" : "empty");
+    shortcuts.replaceChildren(...[
       attention.length ? group("Needs attention", attention.slice(0, 3).map(item =>
         el("li", "", itemLink(item.title, item.href, item.action, false, "warn"))),
-      el("div", "ws-panel-footer", link("Open Inbox", "/inbox"))) : null,
+      attention.length > 3 ? el("div", "ws-panel-footer", link("See decisions on Home", "/workspace")) : null) : null,
       notice,
-      ...(workspaceDetails ? [workspaceDetails] : workspaceGroups),
+      agentRows.length ? group("Agents", agentRows, el("div", "ws-panel-footer", link("All agents", "/agents"))) : null,
     ].filter(Boolean));
 
     if (focused) {
       const next = [...container.querySelectorAll("[data-focus]"), ...primaryAction.querySelectorAll("[data-focus]")].find(control => control.dataset.focus === focused);
-      (next ?? (focused === "clear-recents" ? $("ws-recent-heading") : null) ?? chiefContainer.querySelector("a") ?? mainAction).focus({ preventScroll: true });
+      (next ?? chiefContainer.querySelector("a") ?? mainAction
+        ?? sidebar.querySelector(".ws-navigation a[aria-current]") ?? sidebar.querySelector("[data-search]")).focus({ preventScroll: true });
     }
     scroll.scrollTop = scrollTop;
   }
 
   function renderChief() {
-    if (!chiefContainer || agentWorkspace) return;
+    if (!chiefContainer || location.pathname !== "/chief") return;
     const data = chiefOverview;
     const status = teamStatus(data);
     const snapshot = JSON.stringify([data?.profile, data?.conversations, status]);
@@ -237,19 +260,12 @@ export function initializeSidebar(sidebar) {
       return;
     }
     const profile = data.profile;
-    const avatar = el("span", "ws-chief-avatar", profile.name === "Chief of Staff" ? "CS" : profile.name.trim().split(/\s+/u).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase());
-    avatar.setAttribute("aria-hidden", "true");
-    if (profile.avatar.startsWith("data:image/png;base64,")) {
-      const image = el("img", "");
-      image.src = profile.avatar;
-      image.alt = "";
-      const fallback = avatar.textContent;
-      image.addEventListener("error", () => { avatar.textContent = fallback; }, { once: true });
-      avatar.replaceChildren(image);
-    } else avatar.dataset.preset = profile.avatar;
+    const avatar = agentAvatar({ ...profile, id: "chief-of-staff" });
+    avatar.classList.add("ws-chief-avatar");
     const identity = link(el("span", "ws-chief-identity-text",
-      el("strong", "", profile.name), profile.name === "Chief of Staff" ? null : el("small", "", "Chief of Staff"),
+      el("strong", "", profile.name),
       el("small", `ws-chief-status${status.live ? " is-working" : ""}`, el("i", ""), status.shortLabel || status.label)), "/chief", "ws-chief-identity");
+    identity.title = "Chief of Staff";
     identity.prepend(avatar);
     identity.dataset.focus = "chief";
     const edit = link(svgIcon("more"), "/chief?profile=1", "ws-chief-edit");
@@ -259,28 +275,9 @@ export function initializeSidebar(sidebar) {
     const history = data.conversations.slice(0, 12).map(item => el("li", "",
       itemLink(item.title, `/chief?chat=${encodeURIComponent(item.id)}`, null, item.id === chatId)));
     chiefContainer.replaceChildren(el("div", "ws-chief-card", el("div", "ws-chief-identity-row", identity, edit)),
-      history.length ? group("Conversations", history, null) : el("p", "ws-meta ws-panel-text", "Your conversations will appear here."));
+      ...(history.length ? [group("Conversations", history, null)] : []));
     if (focused) [...chiefContainer.querySelectorAll("[data-focus]")].find(item => item.dataset.focus === focused)?.focus({ preventScroll: true });
     scroll.scrollTop = scrollTop;
-  }
-
-  async function refreshChief() {
-    clearTimeout(chiefTimer);
-    if (chiefLoading || document.hidden) return;
-    if (location.pathname === "/chief" && chiefOverview !== undefined) return;
-    chiefLoading = true;
-    try { chiefOverview = await get("/api/chief/overview"); }
-    catch {
-      chiefOverview = chiefOverview?.profile ? { ...chiefOverview, active: [], operation: undefined,
-        searchStatus: null, partial: true, stale: true } : null;
-    }
-    finally {
-      chiefLoading = false;
-      renderChief();
-      render();
-      if (search.open) renderSearch();
-      if (location.pathname !== "/chief") chiefTimer = setTimeout(refreshChief, chiefOverview?.active.length || chiefOverview?.searchStatus?.state === "running" ? 1500 : 10000);
-    }
   }
 
   async function refresh(force = false) {
@@ -288,7 +285,7 @@ export function initializeSidebar(sidebar) {
       if (force) queued = true;
       return;
     }
-    if (!force && Date.now() - fetchedAt < 30000) return;
+    if (!force && Date.now() - fetchedAt < 2000) return;
     busy = true;
     if (attentionPartial) render();
     saved = readSaved();
@@ -303,6 +300,7 @@ export function initializeSidebar(sidebar) {
       get("/api/sales/attention"),
     ]);
     const [fleet, reviews, purchases, proposals, details, sales] = result.map(item => item.status === "fulfilled" ? item.value : null);
+    fleetUnavailable = !fleet;
     if (fleet) agents = fleet.agents;
     attention = [
       ...(reviews?.jobs ?? []).map(job => ({ title: titleFor(job), action: "Review job", href: jobLink(keyFor(job)) })),
@@ -312,7 +310,7 @@ export function initializeSidebar(sidebar) {
         action: "Review purchase", href: `/finance?tab=purchases&agent=${encodeURIComponent(item.agent)}` })),
       ...(proposals?.proposals ?? []).map(item => ({ title: item.name, action: "Review suggested agent", href: proposalPath(item.id) })),
       ...(sales?.pending ?? []).map(item => ({ title: item.organization, action: item.reason,
-        href: `/work?view=sales&lead=${encodeURIComponent(item.id)}` })),
+        href: `/jobs/sales?lead=${encodeURIComponent(item.id)}` })),
       ...(fleet?.agents ?? []).filter(agent => !agent.usageReviewCount && !agent.needsReview
         && (agent.attentionCount || agent.state === "unavailable")).map(agent =>
         ({ title: agent.name, action: "Check agent setup", href: `${agentPath(agent.id)}?tab=settings` })),
@@ -347,10 +345,29 @@ export function initializeSidebar(sidebar) {
     }
   }
 
+  async function navigate({ href, agentId }) {
+    navigationRequest?.abort();
+    if (agentId) {
+      const request = new AbortController();
+      navigationRequest = request;
+      navigationStatus = "Checking agent…";
+      renderSearch();
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
+      const fleet = await get("/api/agents", { signal }).catch(() => null);
+      if (!search.open || request.signal.aborted) return;
+      if (!fleet?.agents.some(agent => agent.id === agentId)) {
+        navigationStatus = fleet ? "This agent is no longer available." : "Couldn’t check this agent. Try again.";
+        renderSearch();
+        return;
+      }
+    }
+    location.assign(href);
+  }
+
   function renderSearch() {
-    const query = searchKey(searchInput.value.trim());
+    const query = searchKey(searchQuery);
     const includes = (...texts) => !query || texts.filter(Boolean).some(text => searchKey(text).includes(query));
-    const recentJobs = saved.recent.map(item => jobs.get(item.id)).filter(Boolean);
+    const recentJobs = remainingVisits(saved.recent).map(item => jobs.get(item.id)).filter(Boolean);
     const pinnedJobs = saved.pinned.map(key => jobs.get(key)).filter(Boolean);
     const seen = new Set();
     const jobResults = (query ? [...remoteResults, ...recentJobs, ...pinnedJobs] : recentJobs)
@@ -360,36 +377,34 @@ export function initializeSidebar(sidebar) {
         seen.add(key);
         return true;
       }).slice(0, query ? 12 : 5);
+    const views = destinations.filter(item => includes(item.title));
     const groups = [
-      ["Destinations", destinations.filter(item => includes(item.title)).map(item => itemLink(item.title, item.href))],
+      ["Destinations", views],
       ["Conversations", (chiefOverview?.conversations ?? []).filter(item => includes(item.title)).slice(0, 12)
-        .map(item => itemLink(item.title, `/chief?chat=${encodeURIComponent(item.id)}`))],
+        .map(item => ({ title: item.title, href: `/chief?chat=${encodeURIComponent(item.id)}` }))],
       ["Agents", query ? (agents ?? []).filter(agent => includes(agent.name, agent.id)).slice(0, 12)
-        .map(agent => itemLink(agent.name, agentPath(agent.id), agentStatus(agent).textContent)) : []],
-      [query ? "Jobs" : "Recent jobs", jobResults.map(job => itemLink(titleFor(job), jobLink(keyFor(job)), `${job.agentName} · ${jobStatus(job).textContent}`))],
+        .map(agent => ({ title: agent.name, href: agentPath(agent.id), agentId: agent.id, detail: agentStatus(agent).textContent })) : []],
+      [query ? "Matching records" : "Recent records", jobResults.map(job => ({
+        title: titleFor(job), href: jobLink(keyFor(job)), agentId: job.agentId, detail: `${job.agentName} · ${jobStatus(job).textContent}`,
+      }))],
     ].filter(([, items]) => items.length);
-    const signature = JSON.stringify(groups.map(([name, items]) => [name, items.map(item => [item.href, item.textContent])]));
-    if (signature !== searchSignature) {
-      searchSignature = signature;
-      const focused = searchResults.contains(document.activeElement) ? document.activeElement.dataset.focus : "";
-      searchResults.replaceChildren(...groups.map(([name, items]) => el("section", "", el("h3", "ws-search-group", name),
-        el("ul", "ws-search-results", ...items.map(item => el("li", "", item))))));
-      if (focused) ([...searchResults.querySelectorAll("a")].find(anchor => anchor.dataset.focus === focused) ?? searchInput)
-        .focus({ preventScroll: true });
-    }
-    searchStatus.textContent = remotePartial ? "Some job results are unavailable."
+    const status = remotePartial ? "Some job results are unavailable."
       : remoteCapped ? "Showing up to 12 job matches. Refine your search to see fewer results."
       : query.length === 1 ? "Type at least two characters to search all job titles."
       : !groups.length && !searchTimer && !searchRequest ? "No matching destinations, agents, or jobs." : "";
+    showCommand({ session: searchSession, groups, status: navigationStatus || status });
   }
 
-  function updateSearch() {
+  function updateSearch(value) {
+    navigationRequest?.abort();
+    navigationStatus = "";
     clearTimeout(searchTimer);
     searchTimer = undefined;
     searchRequest?.abort();
     searchRequest = undefined;
     const revision = ++searchRevision;
-    const query = searchInput.value.trim();
+    const query = value.trim();
+    searchQuery = query;
     remoteResults = [];
     remotePartial = false;
     remoteCapped = false;
@@ -420,22 +435,23 @@ export function initializeSidebar(sidebar) {
 
   function openSearch(trigger) {
     if (search.open) return;
+    ++searchSession;
     searchOrigin = trigger;
-    searchScroll = { left: scrollX, top: scrollY, behavior: "instant" };
-    searchInput.value = "";
+    searchScroll = { left: document.body.scrollLeft, top: document.body.scrollTop, behavior: "instant" };
     search.showModal();
-    searchInput.focus({ preventScroll: true });
-    updateSearch();
+    updateSearch("");
     void refresh();
   }
 
   for (const trigger of document.querySelectorAll("[data-search]")) {
     trigger.addEventListener("click", () => openSearch(trigger));
   }
-  searchInput.addEventListener("input", updateSearch);
   $("ws-search-close").addEventListener("click", () => search.close());
   search.addEventListener("click", event => { if (event.target === search) search.close(); });
   search.addEventListener("close", () => {
+    if (search.open) return;
+    showCommand(null);
+    navigationRequest?.abort();
     ++searchRevision;
     clearTimeout(searchTimer);
     searchRequest?.abort();
@@ -445,62 +461,45 @@ export function initializeSidebar(sidebar) {
       const target = [$("ws-collapse"), $("ws-expand"), $("ws-menu")].find(control => control?.getClientRects().length);
       target?.focus({ preventScroll: true });
     }
-    if (searchScroll) window.scrollTo(searchScroll);
+    if (searchScroll) document.body.scrollTo(searchScroll);
     searchScroll = undefined;
   });
-  search.addEventListener("keydown", event => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      search.close();
-      return;
-    }
-    if (!["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) return;
-    const links = [...searchResults.querySelectorAll("a")];
-    if (!links.length) return;
-    if (event.key === "Enter") {
-      if (event.target === searchInput) {
-        event.preventDefault();
-        links[0].click();
-      }
-      return;
-    }
-    event.preventDefault();
-    const index = links.indexOf(document.activeElement);
-    if (event.key === "ArrowDown") (links[index + 1] ?? searchInput).focus();
-    else (index < 0 ? links.at(-1) : links[index - 1] ?? searchInput).focus();
-  });
   document.addEventListener("keydown", event => {
-    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || event.target.closest("input,textarea,[contenteditable=true]")) return;
+    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
+    if (!search.open && event.target.closest("input,textarea,[contenteditable=true]")) return;
     event.preventDefault();
     openSearch(document.activeElement);
   });
 
+  const sidebarVisible = () => !sidebar.hidden && !sidebar.closest("dialog:not([open])");
   window.addEventListener("storage", event => {
     if (event.key !== storageKey) return;
     saved = readSaved();
     render();
-    if (!sidebar.hidden || search.open) void refresh(true);
+    if (sidebarVisible() || search.open) void refresh(true);
   });
   document.addEventListener("sidebar-records-changed", () => {
     saved = readSaved();
     render();
   });
   function refreshWhenVisible() {
-    if (!document.hidden && (!sidebar.hidden || matchMedia("(min-width: 60em)").matches)) void refresh();
+    if (!document.hidden && (sidebarVisible() || matchMedia("(min-width: 60em)").matches)) void refresh();
   }
   window.addEventListener("focus", refreshWhenVisible);
   document.addEventListener("visibilitychange", refreshWhenVisible);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) void refreshChief(); else clearTimeout(chiefTimer); });
-  window.addEventListener("focus", refreshChief);
-  document.addEventListener("chief-changed", refreshChief);
-  document.addEventListener("chief-overview", event => {
-    chiefOverview = event.detail;
+  observeChiefOverview(data => {
+    chiefOverview = data;
     renderChief();
     render();
     if (search.open) renderSearch();
-  });
-  void refreshChief();
-  setInterval(refreshWhenVisible, 30000);
+  }, data => data?.stale ? 5000 : data?.active.length || data?.searchStatus?.state === "running" ? 1500 : 10000);
+  setInterval(refreshWhenVisible, 2500);
   if (currentJob) void refresh();
+  document.addEventListener("workspace:route", () => {
+    chiefSnapshot = rendered = undefined;
+    if (location.pathname !== "/chief") chiefContainer.replaceChildren();
+    else renderChief();
+    render();
+  });
   return { refresh };
 }

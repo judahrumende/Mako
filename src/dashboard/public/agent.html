@@ -4,20 +4,20 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#91bdeb">
-    <title>Agent · Archipelago</title>
+    <title>Agent · Mako</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
     <link rel="stylesheet" href="/dashboard.css">
-    <script type="module" src="/agent.js"></script>
     <script type="module" src="/workspace-agent.js"></script>
+    <script type="module" src="/agent.js"></script>
     <script type="module" src="/manual-payments.js"></script>
   </head>
   <body class="portfolio-page agent-dashboard">
     <div class="dashboard-shell">
       <a class="skip-link" href="#main-content">Skip to content</a>
       <header class="topbar home-topbar">
-        <a class="brand" href="/" aria-label="Archipelago home">
+        <a class="brand" href="/" aria-label="Mako home">
           <img class="brand-mark" src="/favicon.svg" alt="">
-          <span>Archipelago</span>
+          <span>Mako</span>
         </a>
         <nav class="top-nav" aria-label="Main navigation">
           <a class="nav-link" href="/"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#home"/></svg>Home</a>
@@ -55,15 +55,17 @@
             </section>
 
             <section class="fleet-card" id="agent-activity" aria-label="Model usage">
-              <details>
-              <summary>Model usage and diagnostics</summary>
+              <ui-collapsible class="ws-expandable">
+              <ui-collapsible-trigger><button type="button" class="ws-disclose">Model usage and diagnostics<i class="ph ph-caret-down" aria-hidden="true"></i></button></ui-collapsible-trigger>
+              <ui-collapsible-panel hidden>
               <dl class="fleet-readings">
                 <div><dt>Tokens this month</dt><dd id="month-tokens">0</dd></div>
                 <div><dt>Tokens today</dt><dd id="today-tokens">0</dd></div>
                 <div><dt>Provider calls this month</dt><dd id="month-calls">0</dd></div>
               </dl>
               <a id="usage-warning" class="agent-text-link" href="#reviews" hidden>Review unconfirmed charges</a>
-              </details>
+              </ui-collapsible-panel>
+            </ui-collapsible>
             </section>
           </div>
 
@@ -74,7 +76,7 @@
               <div id="review-items"></div>
             </section>
             <section class="fleet-card agent-section" id="recent-work" aria-labelledby="jobs-title">
-              <div class="fleet-card-heading"><h2 id="jobs-title">Recent jobs</h2><a class="button button-quiet" id="agent-run-link" href="/run">Run a job</a></div>
+              <div class="fleet-card-heading"><h2 id="jobs-title">Recent jobs</h2></div>
               <ol id="job-list" class="job-list"></ol>
               <p id="no-jobs" class="agent-empty" hidden>No jobs yet</p>
             </section>

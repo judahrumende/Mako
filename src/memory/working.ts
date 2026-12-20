@@ -7,19 +7,18 @@
 
 import type BetterSqlite3 from "better-sqlite3";
 import { ulid } from "ulid";
-import type { WorkingMemoryEntry, WorkingMemoryType } from "../types.js";
-import { estimateTokens } from "../agent/context.js";
+import type { WorkingMemoryEntry, WorkingMemoryType } from "./model.js";
+import { estimateTokens } from "./token-counter.js";
 import { createLogger } from "../observability/logger.js";
 const logger = createLogger("memory.working");
 
 type Database = BetterSqlite3.Database;
 
+type WorkingMemoryUpdate = Partial<Pick<WorkingMemoryEntry, "content" | "contentType" | "priority" | "expiresAt">>;
+
 export class WorkingMemoryManager {
   constructor(private db: Database) {}
 
-  /**
-   * Add a new working memory entry. Returns the ULID id.
-   */
   add(entry: {
     sessionId: string;
     content: string;
@@ -28,147 +27,128 @@ export class WorkingMemoryManager {
     expiresAt?: string | null;
     sourceTurn?: string | null;
   }): string {
-    const id = ulid();
-    const tokenCount = estimateTokens(entry.content);
-    try {
-      this.db.prepare(
-        `INSERT INTO working_memory (id, session_id, content, content_type, priority, token_count, expires_at, source_turn)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        id,
-        entry.sessionId,
-        entry.content,
-        entry.contentType,
-        entry.priority ?? 0.5,
-        tokenCount,
-        entry.expiresAt ?? null,
-        entry.sourceTurn ?? null,
-      );
-    } catch (error) {
-      logger.error("Failed to add entry", error instanceof Error ? error : undefined);
-    }
-    return id;
+    return wmInsert(this.db, {
+      ...entry,
+      tokenCount: estimateTokens(entry.content),
+      priority: entry.priority ?? 0.5,
+      expiresAt: entry.expiresAt ?? null,
+      sourceTurn: entry.sourceTurn ?? null,
+    });
   }
 
-  /**
-   * Get all working memory entries for a session, ordered by priority descending.
-   */
   getBySession(sessionId: string): WorkingMemoryEntry[] {
-    try {
-      const rows = this.db.prepare(
-        "SELECT * FROM working_memory WHERE session_id = ? ORDER BY priority DESC, created_at DESC",
-      ).all(sessionId) as any[];
-      return rows.map(deserializeWorkingMemory);
-    } catch (error) {
-      logger.error("Failed to get entries", error instanceof Error ? error : undefined);
-      return [];
-    }
+    return wmGetBySession(this.db, sessionId);
   }
 
-  /**
-   * Update an existing working memory entry.
-   */
-  update(id: string, updates: Partial<Pick<WorkingMemoryEntry, "content" | "priority" | "expiresAt" | "contentType">>): void {
-    const setClauses: string[] = [];
-    const params: unknown[] = [];
-
-    if (updates.content !== undefined) {
-      setClauses.push("content = ?");
-      params.push(updates.content);
-      setClauses.push("token_count = ?");
-      params.push(estimateTokens(updates.content));
-    }
-    if (updates.priority !== undefined) {
-      setClauses.push("priority = ?");
-      params.push(updates.priority);
-    }
-    if (updates.expiresAt !== undefined) {
-      setClauses.push("expires_at = ?");
-      params.push(updates.expiresAt);
-    }
-    if (updates.contentType !== undefined) {
-      setClauses.push("content_type = ?");
-      params.push(updates.contentType);
-    }
-
-    if (setClauses.length === 0) return;
-
-    params.push(id);
-    try {
-      this.db.prepare(
-        `UPDATE working_memory SET ${setClauses.join(", ")} WHERE id = ?`,
-      ).run(...params);
-    } catch (error) {
-      logger.error("Failed to update entry", error instanceof Error ? error : undefined);
-    }
+  update(id: string, { content, contentType, priority, expiresAt }: WorkingMemoryUpdate): void {
+    wmUpdate(this.db, id, {
+      content, contentType, priority, expiresAt,
+      tokenCount: content === undefined ? undefined : estimateTokens(content),
+    });
   }
 
-  /**
-   * Delete a working memory entry by id.
-   */
   delete(id: string): void {
-    try {
-      this.db.prepare("DELETE FROM working_memory WHERE id = ?").run(id);
-    } catch (error) {
-      logger.error("Failed to delete entry", error instanceof Error ? error : undefined);
-    }
+    wmDelete(this.db, id);
   }
 
-  /**
-   * Prune lowest-priority entries when a session exceeds maxEntries.
-   * Returns number of entries removed.
-   */
-  prune(sessionId: string, maxEntries: number = 20): number {
-    if (maxEntries < 0) return 0;
-    try {
-      const count = this.db.prepare(
-        "SELECT COUNT(*) as cnt FROM working_memory WHERE session_id = ?",
-      ).get(sessionId) as { cnt: number };
-
-      if (count.cnt <= maxEntries) return 0;
-
-      const toRemove = count.cnt - maxEntries;
-      const result = this.db.prepare(
-        `DELETE FROM working_memory WHERE id IN (
-          SELECT id FROM working_memory WHERE session_id = ?
-          ORDER BY priority ASC, created_at ASC
-          LIMIT ?
-        )`,
-      ).run(sessionId, toRemove);
-      return result.changes;
-    } catch (error) {
-      logger.error("Failed to prune", error instanceof Error ? error : undefined);
-      return 0;
-    }
+  prune(sessionId: string, maxEntries = 20): number {
+    return maxEntries < 0 ? 0 : wmPrune(this.db, sessionId, maxEntries);
   }
 
-  /**
-   * Clear all expired entries across all sessions.
-   * Returns number of entries removed.
-   */
   clearExpired(): number {
-    try {
-      const result = this.db.prepare(
-        "DELETE FROM working_memory WHERE expires_at IS NOT NULL AND expires_at < datetime('now')",
-      ).run();
-      return result.changes;
-    } catch (error) {
-      logger.error("Failed to clear expired", error instanceof Error ? error : undefined);
-      return 0;
-    }
+    return wmClearExpired(this.db);
   }
 }
 
-function deserializeWorkingMemory(row: any): WorkingMemoryEntry {
-  return {
-    id: row.id,
-    sessionId: row.session_id,
-    content: row.content,
-    contentType: row.content_type,
-    priority: row.priority,
-    tokenCount: row.token_count,
-    expiresAt: row.expires_at ?? null,
-    sourceTurn: row.source_turn ?? null,
-    createdAt: row.created_at,
-  };
+export function wmInsert(db: Database, entry: Omit<WorkingMemoryEntry, "id" | "createdAt">): string {
+  const id = ulid();
+  try {
+    db.prepare(
+      `INSERT INTO working_memory (id, session_id, content, content_type, priority, token_count, expires_at, source_turn)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(id, entry.sessionId, entry.content, entry.contentType, entry.priority, entry.tokenCount, entry.expiresAt, entry.sourceTurn);
+  } catch (error) {
+    logger.error("wmInsert failed", error instanceof Error ? error : undefined);
+  }
+  return id;
+}
+
+export function wmGetBySession(db: Database, sessionId: string): WorkingMemoryEntry[] {
+  try {
+    const rows = db.prepare<unknown[], MemoryRow>("SELECT * FROM working_memory WHERE session_id = ? ORDER BY priority DESC, created_at DESC").all(sessionId);
+    return rows.map(deserializeWorkingMemoryRow);
+  } catch (error) {
+    logger.error("wmGetBySession failed", error instanceof Error ? error : undefined);
+    return [];
+  }
+}
+
+export function wmUpdate(db: Database, id: string, updates: Partial<WorkingMemoryEntry>): void {
+  const fields = [
+    ["content", "content"],
+    ["priority", "priority"],
+    ["expiresAt", "expires_at"],
+    ["contentType", "content_type"],
+    ["tokenCount", "token_count"],
+  ] as const satisfies readonly (readonly [keyof WorkingMemoryUpdate | "tokenCount", string])[];
+  const setClauses: string[] = [];
+  const params: unknown[] = [];
+  for (const [field, column] of fields) {
+    if (updates[field] === undefined) continue;
+    setClauses.push(`${column} = ?`);
+    params.push(updates[field]);
+  }
+  if (setClauses.length === 0) return;
+  params.push(id);
+  try {
+    db.prepare(`UPDATE working_memory SET ${setClauses.join(", ")} WHERE id = ?`).run(...params);
+  } catch (error) {
+    logger.error("wmUpdate failed", error instanceof Error ? error : undefined);
+  }
+}
+
+export function wmDelete(db: Database, id: string): void {
+  try { deleteWorkingById(db, id); }
+  catch (error) { logger.error("wmDelete failed", error instanceof Error ? error : undefined); }
+}
+
+export function deleteWorkingById(db: Database, id: string): number {
+  return db.prepare("DELETE FROM working_memory WHERE id = ?").run(id).changes;
+}
+
+export function wmPrune(db: Database, sessionId: string, maxEntries: number): number {
+  try {
+    const count = db.prepare("SELECT COUNT(*) as cnt FROM working_memory WHERE session_id = ?").get(sessionId) as { cnt: number };
+    if (count.cnt <= maxEntries) return 0;
+    const toRemove = count.cnt - maxEntries;
+    const result = db.prepare(
+      "DELETE FROM working_memory WHERE id IN (SELECT id FROM working_memory WHERE session_id = ? ORDER BY priority ASC, created_at ASC LIMIT ?)",
+    ).run(sessionId, toRemove);
+    return result.changes;
+  } catch (error) { logger.error("wmPrune failed", error instanceof Error ? error : undefined); return 0; }
+}
+
+export function wmClearExpired(db: Database): number {
+  try {
+    const result = db.prepare("DELETE FROM working_memory WHERE expires_at IS NOT NULL AND expires_at < datetime('now')").run();
+    return result.changes;
+  } catch (error) { logger.error("wmClearExpired failed", error instanceof Error ? error : undefined); return 0; }
+}
+
+type MemoryRow = {
+  id: WorkingMemoryEntry["id"];
+  session_id: WorkingMemoryEntry["sessionId"];
+  content: WorkingMemoryEntry["content"];
+  content_type: WorkingMemoryEntry["contentType"];
+  priority: WorkingMemoryEntry["priority"];
+  token_count: WorkingMemoryEntry["tokenCount"];
+  expires_at: WorkingMemoryEntry["expiresAt"];
+  source_turn: WorkingMemoryEntry["sourceTurn"];
+  created_at: WorkingMemoryEntry["createdAt"];
+};
+
+function deserializeWorkingMemoryRow(row: MemoryRow): WorkingMemoryEntry {
+  return { id: row.id, sessionId: row.session_id, content: row.content, contentType: row.content_type,
+    priority: row.priority, tokenCount: row.token_count, expiresAt: row.expires_at ?? null,
+    sourceTurn: row.source_turn ?? null, createdAt: row.created_at };
 }

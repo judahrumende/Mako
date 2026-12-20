@@ -223,11 +223,6 @@ describe("OnlinePay checkout", () => {
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
       const pageErrors: string[] = [];
       page.on("pageerror", error => pageErrors.push(error.message));
-      await page.goto(`${origin}/agents/new`);
-      await page.getByRole("heading", { name: "Set up Chief of Staff" }).waitFor();
-      await page.getByRole("button", { name: "Continue", exact: true }).click();
-      await page.getByRole("button", { name: "Continue with this amount" }).click();
-      expect(await page.getByRole("link", { name: "set up Westpac OnlinePay" }).getAttribute("href")).toBe("/finance?tab=checkout");
       await page.goto(`${origin}/finance?tab=checkout`);
       await page.getByRole("heading", { name: "Billing", exact: true }).waitFor();
       expect(await page.getByLabel("API key", { exact: true }).isVisible()).toBe(false);

@@ -1,9 +1,9 @@
+import { testDatabase } from "../test-database.js";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import Database from "better-sqlite3";
+import { tmpdir } from "node:os";
 import type BetterSqlite3 from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MIGRATION_V9, MIGRATION_V10 } from "../../state/schema.js";
+import { beforeEach, onTestFinished, describe, expect, it, vi } from "vitest";
 import { EventStream } from "../../memory/event-stream.js";
 import { KnowledgeStore } from "../../memory/knowledge-store.js";
 import {
@@ -12,7 +12,7 @@ import {
 } from "../../memory/compression-engine.js";
 import type { ContextUtilization } from "../../memory/context-manager.js";
 
-const CHECKPOINT_DIR = path.resolve(".omc/state/checkpoints");
+let checkpointDirectory: string;
 
 let db: BetterSqlite3.Database;
 let eventStream: EventStream;
@@ -20,15 +20,6 @@ let knowledgeStore: KnowledgeStore;
 let inference: { chat: ReturnType<typeof vi.fn> };
 let utilizationSnapshot: ContextUtilization;
 let engine: CompressionEngine;
-
-function createTestDb(): BetterSqlite3.Database {
-  const testDb = new Database(":memory:");
-  testDb.pragma("journal_mode = WAL");
-  testDb.pragma("foreign_keys = ON");
-  testDb.exec(MIGRATION_V9);
-  testDb.exec(MIGRATION_V10);
-  return testDb;
-}
 
 function appendEventAt(params: {
   createdAt: string;
@@ -68,9 +59,10 @@ function seedInferenceEvents(count: number): string[] {
 }
 
 beforeEach(async () => {
-  await fs.rm(CHECKPOINT_DIR, { recursive: true, force: true });
-
-  db = createTestDb();
+  const directory = await fs.mkdtemp(path.join(tmpdir(), "archipelago-compression-"));
+  onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
+  checkpointDirectory = directory;
+  db = testDatabase().raw;
   eventStream = new EventStream(db);
   knowledgeStore = new KnowledgeStore(db);
   inference = {
@@ -99,12 +91,8 @@ beforeEach(async () => {
     eventStream,
     knowledgeStore,
     inference as any,
+    checkpointDirectory,
   );
-});
-
-afterEach(async () => {
-  db.close();
-  await fs.rm(CHECKPOINT_DIR, { recursive: true, force: true });
 });
 
 describe("CompressionEngine.evaluate", () => {
@@ -305,7 +293,7 @@ describe("CompressionEngine.execute", () => {
       .all() as Array<{ content: string }>;
     expect(errorRows.some((row) => row.content.includes('"stage":3'))).toBe(true);
 
-    const files = await fs.readdir(CHECKPOINT_DIR);
+    const files = await fs.readdir(checkpointDirectory);
     expect(files.some((file) => file.endsWith(".json"))).toBe(true);
   });
 
@@ -322,7 +310,7 @@ describe("CompressionEngine.execute", () => {
 
     await engine.execute(plan);
 
-    const filePath = path.join(CHECKPOINT_DIR, `${checkpointId}.json`);
+    const filePath = path.join(checkpointDirectory, `${checkpointId}.json`);
     const raw = await fs.readFile(filePath, "utf8");
     expect(raw).toContain(checkpointId);
   });

@@ -1,0 +1,146 @@
+:root.ac-scope[data-theme] .checkout-preview {
+  & #main-content { display: grid; gap: 10px; justify-items: center; color: var(--cloud-ink) }
+  & #main-content > a { justify-self: start; color: var(--cloud-dim) }
+  & #main-content > .ar-meta { color: var(--cloud-dim); text-align: center; max-width: 42ch }
+  & #main-content .owner-checkout {
+    --color-grayscale-9: var(--cloud-dim);
+    --color-grayscale-10: var(--cloud-dim);
+    --color-grayscale-12: var(--cloud-ink);
+    width: 100%;
+    padding: 0;
+    box-shadow: none;
+    border: none;
+    background: transparent;
+    text-shadow: none;
+  }
+  & .owner-checkout > .small-shadow > div { padding: 60px 12px 32px }
+  & .owner-checkout button:focus-visible { outline: 2px solid var(--coast-blue); outline-offset: 3px }
+  & .wallet-review button { border-radius: 30px }
+  & .wallet-review button:first-child { border-color: transparent; background: var(--ui-hover); color: var(--cloud-ink) }
+  & .owner-checkout button[aria-label$="card"], & .owner-checkout button[aria-label$="chime"] {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: var(--ui-soft);
+    color: var(--cloud-ink);
+    border: none;
+  }
+  & .owner-checkout:has(.owner-receipt) button[aria-label$="chime"] { display: none }
+  & .owner-checkout > .small-shadow > div:has(.owner-receipt) { padding-top: 16px }
+  & .payment-methods {
+    margin-top: 12px;
+    width: min(336px,100%);
+    text-align: center;
+    color: var(--cloud-ink);
+    & button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 44px;
+      font: 500 14px/1.2 var(--font-ui);
+      padding-inline: 14px;
+      color: inherit;
+      background: var(--ui-soft);
+      border-radius: 24px;
+      &:hover { background: var(--ui-hover) }
+    }
+  }
+  & #wallet-choices {
+    height: 140px;
+    position: relative;
+    display: grid;
+    grid-template-columns: 28% 28%;
+    place-content: space-between;
+    align-items: center;
+    margin-top: 8px;
+    & > svg { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--cloud-dim) }
+    & > span {
+      position: absolute;
+      inset: 50% auto auto 50%;
+      transform: translate(-50%, -50%);
+      display: grid;
+      place-items: center;
+      border-radius: 16px;
+      width: 48px;
+      height: 48px;
+      background: var(--cloud-ink);
+      color: var(--cloud-sky);
+    }
+    & button {
+      position: relative;
+      font-size: 13px;
+      flex-direction: column;
+      padding: 0;
+      height: 62px;
+      border-radius: 14px;
+      gap: 4px;
+      &[aria-pressed=true] { box-shadow: inset 0 0 0 1.5px var(--cloud-ink) }
+    }
+  }
+}
+@media print {
+  html:has(body.checkout-preview [data-stage=complete]),
+  body.checkout-preview:has([data-stage=complete]) {
+    display: block !important;
+    background: white !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: auto !important;
+    min-height: 100vh !important;
+    color-scheme: light;
+    width: auto !important;
+    overflow: visible !important;
+  }
+  body.checkout-preview:has([data-stage=complete]) {
+    & :has(.printer-paper) { display: contents !important }
+    & :not(:has(.printer-paper), .printer-paper, .printer-paper *),
+    & :has(.printer-paper)::before, & :has(.printer-paper)::after { display: none !important }
+    & .printer-paper {
+      display: block !important;
+      max-width: 320px;
+      width: 100%;
+      color: black !important;
+      background: white !important;
+      clip-path: none !important;
+      box-shadow: none !important;
+    }
+  }
+}
+
+#sandbox-payment .ar-reader, #sandbox-receipt .ar-printer {
+  width: min(100%, 350px);
+  margin: 18px auto;
+  text-shadow: none;
+}
+#sandbox-payment .ar-reader, #sandbox-receipt .ar-machine {
+  background: #232325;
+  color: white;
+  box-shadow: inset 0 2px 2px #ffffff12, 0 8px 20px #0001;
+}
+#sandbox-payment .ar-bank-card {
+  color: white;
+  background: linear-gradient(140deg,#505059,#17171a);
+  box-shadow: inset 0 0 0 1px #ffffff24,0 4px 12px #0003;
+}
+#sandbox-payment .ar-reader .ar-label { color: white }
+#sandbox-payment .ar-reader .ar-meta { color: #d1d1d4 }
+#sandbox-payment .ar-reader button:not(.ar-bank-card) {
+  width: 100%;
+  color: #141416;
+  border-radius: 24px;
+  background: white;
+  min-height: 44px;
+}
+#sandbox-payment .ar-reader button.ar-action { background: #38383c; color: white }
+#sandbox-receipt .ar-paper, #sandbox-receipt .ar-label { color: #161618 }
+@media print {
+  html:has(#sandbox-delivered:not([hidden])), body:has(#sandbox-delivered:not([hidden])) {
+    display: block !important; background: white !important; overflow: visible !important; height: auto !important;
+  }
+  body:has(#sandbox-delivered:not([hidden])) {
+    & :has(.ar-paper) { display: contents !important }
+    & :not(:has(.ar-paper), .ar-paper, .ar-paper *) { display: none !important }
+    & .ar-paper { animation: none; margin: auto; max-width: 320px; background: white }
+  }
+}

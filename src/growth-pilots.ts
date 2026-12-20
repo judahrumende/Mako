@@ -87,8 +87,8 @@ function month(value: unknown) {
   return value;
 }
 
-function currentMonth() {
-  return new Date().toISOString().slice(0, 7);
+function currentMonth(now = Date.now()) {
+  return new Date(now).toISOString().slice(0, 7);
 }
 
 function approved(value: unknown) {
@@ -156,16 +156,28 @@ function activePaid(row: PilotRow) {
   return row.receiptAgent === agent && row.receiptAmount === row.amountCents && row.reversedAt === null;
 }
 
-function orderView(row: PilotRow) {
+function orderView(row: PilotRow, now = Date.now()) {
   const { receiptAgent, receiptAmount, reversedAt, ...order } = row;
   const paid = activePaid(row);
   const state = reversedAt !== null ? "reversed" :
     order.cancelledAt !== null ? "cancelled" :
       receiptAgent !== null && !paid ? "payment-mismatch" :
         order.fulfilledAt !== null ? "fulfilled" :
-          order.period !== null && order.period < currentMonth() ? "expired" :
+          order.period !== null && order.period < currentMonth(now) ? "expired" :
             paid ? "paid" : "pending";
   return { ...order, activePaid: paid, fulfilled: order.fulfilledAt !== null, state };
+}
+
+// Observation never installs the pilot schema on an older ledger.
+export function readGrowthPilots(db: Database.Database, now = Date.now()) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='growth_pilot_orders'").get()) return [];
+  return db.prepare<[], PilotRow>(`
+    SELECT p.*, r.agent AS receiptAgent, r.amountCents AS receiptAmount, b.reversedAt,
+      (SELECT COUNT(*) FROM growth_pilot_usage u WHERE u.orderId=p.id) AS usageCount
+    FROM growth_pilot_orders p
+    LEFT JOIN bank_receipts r ON r.reference=p.reference
+    LEFT JOIN bank_reversals b ON b.reference=p.reference
+    ORDER BY p.createdAt,p.id`).all().map(row=>orderView(row,now));
 }
 
 function csv(value: unknown, name: string) {
@@ -214,6 +226,7 @@ export function createGrowthPilotStore(db: Database.Database, finance: ReturnTyp
     LEFT JOIN bank_reversals b ON b.reference = p.reference`;
   const all = db.prepare<[], PilotRow>(`${select} ORDER BY p.createdAt, p.id`);
   const find = db.prepare<[string], PilotRow>(`${select} WHERE p.id = ?`);
+  const byReference = db.prepare<[string], PilotRow>(`${select} WHERE p.reference = ?`);
   const findUsage = db.prepare<[string, string], UsageRow>(
     `SELECT fingerprint, inputEvidence, resultJson
       FROM growth_pilot_usage_requests JOIN growth_pilot_usage USING (orderId, fingerprint)
@@ -232,7 +245,15 @@ export function createGrowthPilotStore(db: Database.Database, finance: ReturnTyp
   }
 
   return {
-    list: () => all.all().map(orderView),
+    list: (now = Date.now()) => all.all().map(row => orderView(row, now)),
+    find: (id: string, now = Date.now()) => {
+      const row = find.get(id);
+      return row && orderView(row, now);
+    },
+    byReference: (reference: string, now = Date.now()) => {
+      const row = byReference.get(reference);
+      return row && orderView(row, now);
+    },
     issue: db.transaction((input: unknown, eligibility: GrowthPilotEligibility) => {
       const terms = parseTerms(input);
       const order = toOrder(terms);

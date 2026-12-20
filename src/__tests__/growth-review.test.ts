@@ -7,7 +7,7 @@ import { createConfiguredAgent, stateFile } from "../local-config.js";
 import { agentDirectory } from "../fleet-paths.js";
 import { JobStore } from "../state/jobs.js";
 import { work } from "../agent/worker.js";
-import { growthReviewPrompt, growthService, growthSnapshot, recordGrowthReview } from "../dashboard/growth-service.js";
+import { growthReviewPrompt, growthService, growthSnapshot, recordGrowthReview } from "../commerce/growth-service.js";
 import { withFinance, withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
 

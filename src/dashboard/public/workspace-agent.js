@@ -1,7 +1,11 @@
+import { currentChiefOverview } from "./workspace-activity.js";
 import { agentIdFromLocation } from "./workspace-agent-id.js";
-import { agentAvatar, agentPath, agentStatus, badge, el, get, jobPath, jobStatus, jobTime, link, recordedTime, primary, quiet, row, rowList, setCurrent } from "./workspace-ui.js";
+import { profileUrl } from "./profile-navigation.js";
+import { card, meta, status as reviewStatus } from "./workspace-library.js";
+import { agentAvatar, agentPath, agentStatus, badge, el, get, jobPath, link, recordedTime, primary, row, rowList, setCurrent } from "./workspace-ui.js";
 import { agentCardSection, agentJobRow, agentRole, agentScope, dispatchLabel } from "./workspace-agent-cards.js";
 
+import {horizon} from "./coast.js";
 const id = agentIdFromLocation();
 const params = new URLSearchParams(location.search);
 const tabs = [
@@ -44,19 +48,21 @@ if (id) {
     const item = link(label, path(key));
     return key === chosen[0] ? setCurrent(item) : item;
   }).filter(Boolean));
+  $("agent-tabs").firstElementChild.after(link("Profile", profileUrl(id)));
   const crumb = link("Back to Agents", "/agents", "ws-breadcrumb");
   $("agent-content").prepend(crumb);
   const title = $("page-title");
   const state = $("agent-state");
   const header = title.parentElement;
-  const avatar = el("div", "ws-agent-profile-avatar");
+  const avatar = link("", profileUrl(id), "ws-agent-profile-avatar");
+  avatar.setAttribute("aria-label", "View profile");
   const role = el("p");
   const activity = el("p");
   const scope = el("p", "ws-meta");
   const dispatch = el("p", "ws-meta");
   const actions = el("div", "ws-actions");
-  header.append(el("div", "ws-agent-profile",
-    el("div", "ws-agent-profile-identity", avatar, el("div", "", title, state, role, activity)),
+  header.append(el("div", "ws-agent-profile cloud-glass coast-banner",horizon(),
+    el("div", "ws-agent-profile-identity", avatar, el("div", "", link(title, profileUrl(id), ""), state, role, activity)),
     el("div", "ws-agent-profile-meta", scope, dispatch), actions));
   const justCreated = params.get("created") === "1";
   let revision = 0;
@@ -64,39 +70,38 @@ if (id) {
   document.addEventListener("workspace:agent", async event => {
     const current = ++revision;
     const agent = event.detail;
-    const credential = agent.credentials[0];
+    const credential = agent.credentials.find(item => item.provider === agent.missingPrimaryKey) ?? agent.credentials[0];
     const chatGpt = credential?.provider === "chatgpt";
     const providerName = credential?.provider === "openai" ? "OpenAI API" : chatGpt ? "ChatGPT" : "OpenRouter";
     const setupNeeded = !credential?.configured;
     const hold = agent.reviews.length > 0 || agent.usageReviews.length > 0;
     const first = id === "chief-of-staff" && !agent.jobs.length;
-    const run = `/jobs/new?agent=${encodeURIComponent(id)}${first ? "&first=1" : ""}`;
     const needsFirstCheck = first && !agent.connectionCheckedAt;
     const next = hold ? link("Review outstanding items", `${path("jobs")}#reviews`, primary)
       : agent.state === "paused" ? link("Open settings", path("settings"), primary)
-      : setupNeeded || needsFirstCheck ? link(setupNeeded ? "Fix connection" : "Check connection", `${path("settings")}#providers`, primary)
-      : link(first ? "Review first job" : justCreated ? "Give it a job" : "Run a job", run, primary);
-    refreshContent(actions, next);
-    refreshContent(avatar, agentAvatar(agent, chiefAvatar));
+        : setupNeeded || needsFirstCheck ? link(setupNeeded ? "Fix connection" : "Check connection", `${path("settings")}#providers`, primary)
+        : null;
+    refreshContent(actions, ...[next].filter(Boolean));
+    actions.hidden = !next;
+    refreshContent(avatar, agentAvatar(agent, chiefAvatar ?? agent.avatar));
     role.textContent = agentRole(agent);
     refreshContent(schedule, el("div", "ws-section-head", el("h2", "", "Schedules"),
       badge(agent.unattended ? "Automatic dispatch eligible" : "Manual")),
       rowList(agent.schedules.map(item => row({
         title: item.id, subtitle: item.enabled ? `Next due ${recordedTime(item.nextDueAt) ?? "time unavailable"}` : "Paused",
       })), "No recurring jobs are scheduled."));
-    const [fleet, records, team] = await Promise.all([
+    const [fleet, team] = await Promise.all([
       get("/api/agents").catch(() => null),
-      get(`/api/jobs?agent=${encodeURIComponent(id)}`).catch(() => null),
-      get("/api/chief/overview").catch(() => null),
+      currentChiefOverview(),
     ]);
     if (current !== revision) return;
     const summary = fleet?.agents.find(item => item.id === id);
-    const dispatcher = team?.dispatcher?.agents.find(item => item.agentId === id);
+    const dispatcher = team?.stale ? undefined : team?.dispatcher?.agents.find(item => item.agentId === id);
     if (id === "chief-of-staff" && team?.profile) chiefAvatar = team.profile.avatar;
-    refreshContent(avatar, agentAvatar(agent, chiefAvatar));
+    refreshContent(avatar, agentAvatar(agent, chiefAvatar ?? summary?.avatar ?? agent.avatar));
     scope.textContent = agentScope(summary ?? agent) ?? "Scope unavailable";
     dispatch.textContent = `Local workspace · ${dispatchLabel(dispatcher)}`;
-    const jobs = agent.jobs.map(job => ({ ...job, ...records?.jobs.find(item => item.id === job.id) }));
+    const jobs = agent.jobs;
     const active = jobs.find(job => job.state === "running") ?? team?.active?.find(job => job.agentId === id && job.state === "running");
     const finished = jobs.filter(job => ["succeeded", "failed"].includes(job.state))
       .sort((a, b) => (new Date(b.finishedAt ?? 0).getTime() || 0) - (new Date(a.finishedAt ?? 0).getTime() || 0));
@@ -108,7 +113,7 @@ if (id) {
     state.className = status.className;
     state.removeAttribute("data-state");
     state.dataset.tone = status.dataset.tone ?? "neutral";
-    state.textContent = status.textContent;
+    refreshContent(state, ...status.childNodes);
     const lastActivity = Math.max(0, ...jobs.flatMap(job => [job.lastEventAt, job.finishedAt, job.startedAt]
       .filter(value => value !== null && value !== undefined).map(value => new Date(value).getTime()).filter(Number.isFinite)),
     ...(id === "chief-of-staff" && team?.chiefPresence?.lastActivityAt ? [team.chiefPresence.lastActivityAt] : []));
@@ -116,14 +121,14 @@ if (id) {
     const jobRow = job => agentJobRow(id, job);
     const output = outputs[0]?.output.trim().split(/\r?\n/u).filter(Boolean).slice(0, 3).join(" ").slice(0, 320);
     const notice = setupNeeded || needsFirstCheck
-      ? el("section", "ws-agent-card ws-agent-review-card ws-stack-small", el("h2", "", setupNeeded ? "Connection required" : "Check the connection"),
+      ? el("section", "ws-agent-card ws-agent-review-card ws-stack-small cloud-glass", el("h2", "", setupNeeded ? "Connection required" : "Check the connection"),
         el("p", "", `${providerName} ${setupNeeded ? "needs setup before this agent can use it." : "is configured but has not been checked."}`),
         link("Manage connection", `${path("settings")}#providers`)) : null;
     const overview = el("div", "ws-agent-overview-cards",
-      justCreated ? el("section", "ws-agent-card ws-stack-small", el("h2", "", "Agent created"),
-        el("p", "", "Your agent has been saved. Review its connection and give it a job when you’re ready.")) : null,
-      hold ? el("section", "ws-agent-card ws-agent-review-card ws-stack-small",
-        el("h2", "", "Needs your review"), badge("Waiting for you", "warn"),
+      justCreated ? card(el("h2", "", "Agent created"),
+        el("p", "", "Your agent has been saved. Recorded activity will appear here.")) : null,
+      hold ? card(
+        el("h2", "", "Needs your review"), reviewStatus("Waiting for you", "attention"),
         el("p", "", "Review outstanding jobs or model charges before further work."), link("Open reviews", `${path("jobs")}#reviews`)) : null,
       active ? agentCardSection("Current job", rowList([jobRow(active)], ""))
         : agent.state === "running" ? agentCardSection("Current job", el("p", "ws-meta", "Current job details unavailable.")) : null,
@@ -136,20 +141,8 @@ if (id) {
       agentCardSection("Next", queued.length ? rowList(queued.slice(0, 3).map(jobRow), "") :
         el("p", "ws-meta", summary?.nextJobAt ? `Next job ${recordedTime(summary.nextJobAt) ?? "time unavailable"}` : "No future job recorded."), link("View jobs and schedules", path("jobs"))),
       notice,
-      el("p", "ws-meta", `${!records || records.partial?.length || !dispatcher || !summary ? "Some agent activity could not be checked · " : ""}Last checked ${recordedTime(Date.now())}`),
-      first ? link("Preview first job", run, quiet) : null);
+      meta(`${!dispatcher || !summary ? "Some agent activity could not be checked · " : ""}Last checked ${recordedTime(Date.now())}`));
     refreshContent($("agent-overview"), overview);
-    const list = $("job-list");
-    for (const [index, entry] of [...list.children].entries()) {
-      const job = jobs[index];
-      if (!job) continue;
-      const marker = entry.querySelector(".job-state");
-      const label = jobStatus(job);
-      marker.className = label.className;
-      marker.textContent = label.textContent;
-      marker.dataset.tone = label.dataset.tone ?? "neutral";
-      entry.querySelector(".finance-muted").textContent = jobTime(job);
-    }
     $("usage-warning").href = `${path("jobs")}#reviews`;
   });
 }

@@ -1,4 +1,5 @@
-import { agentAvatar, agentPath, agentStatus, el, jobPath, jobStatus, jobTime, link, quiet, recordedTime, row, section, workspaceIcon } from "./workspace-ui.js";
+import { agentAvatar, agentPath, agentStatus, el, jobPath, jobStatus, jobTime, link, quiet, recordedTime, row, section } from "./workspace-ui.js";
+import { icon, meta } from "./workspace-library.js";
 
 export const agentRole = agent => agent.id === "chief-of-staff" ? "Chief of Staff" : "Agent";
 export const agentScope = agent => agent.taskSummary ?? null;
@@ -13,10 +14,6 @@ export function dispatchLabel(dispatcher) {
   }
 }
 
-function glyph(name) {
-  return workspaceIcon(name, "ws-agent-record-icon");
-}
-
 export const recordTitle = job => (job.title ?? job.prompt ?? "").trim().split(/\r?\n/u)[0].slice(0, 96) || "Agent job";
 
 export function agentJobRow(id, job, { output = false } = {}) {
@@ -26,13 +23,13 @@ export function agentJobRow(id, job, { output = false } = {}) {
     href: jobPath(id, job.id),
     end: output ? el("span", "ws-agent-open-result", "Open result") : jobStatus(job),
   });
-  item.firstElementChild.prepend(glyph(output ? "document" : "activity"));
+  item.firstElementChild.prepend(icon(output ? "file-text" : "wave-sine"));
   return item;
 }
 
 export function agentCardSection(title, content, action) {
   const card = section(title, content, action);
-  card.classList.add("ws-agent-card", "ws-agent-section-card");
+  card.classList.add("ws-agent-card", "ws-agent-section-card", "cloud-glass");
   return card;
 }
 
@@ -43,10 +40,10 @@ export function agentCard(agent, { active, recent, dispatcher, avatarSelection, 
   const identity = el("div", "ws-agent-card-identity",
     agentAvatar(agent, avatarSelection),
     el("div", "ws-agent-card-name", el("h2", "", agent.name),
-      el("p", "ws-meta", agentRole(agent)), agentScope(agent) ? el("p", "", agentScope(agent)) : null),
+      meta(agentRole(agent)), agentScope(agent) ? el("p", "", agentScope(agent)) : null),
     status);
   const label = active?.state === "running" || agent.state === "running" ? "Current job" : active ? "Queued job"
-    : agent.nextJobAt ? "Next job" : recent || agent.lastJobState ? "Recent job" : "Work";
+    : agent.nextJobAt ? "Next job" : recent || agent.lastJobState ? "Recent job" : "Activity";
   const job = active ?? (agent.state === "running" || agent.nextJobAt ? null : recent);
   const value = job ? recordTitle(job)
     : agent.state === "running" ? "Current job details unavailable"
@@ -55,9 +52,9 @@ export function agentCard(agent, { active, recent, dispatcher, avatarSelection, 
     : partial || agent.state === "unavailable" ? "Job activity unavailable" : "No jobs recorded";
   return el("li", "ws-agent-card", el("div", "ws-agent-card-content", identity,
     el("p", "ws-agent-dispatch ws-meta", `Local workspace · ${dispatchLabel(dispatcher)}`),
-    el("div", "ws-agent-card-work", glyph("activity"), el("div", "",
-      el("p", "ws-meta", label), el("p", "ws-agent-card-work-title", value),
-      job ? el("p", "ws-meta", [...new Set([jobStatus(job).textContent, job.activity, jobTime(job)].filter(Boolean))].join(" · ")) : null))),
+    el("div", "ws-agent-card-work", icon("wave-sine"), el("div", "",
+      meta(label), el("p", "ws-agent-card-work-title", value),
+      job ? meta([...new Set([jobStatus(job).textContent, job.activity, jobTime(job)].filter(Boolean))].join(" · ")) : null))),
   el("div", "ws-agent-card-actions", open));
 }
 

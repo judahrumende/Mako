@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { createBrowserFixture, sendChatCompletion } from "./verification-fixture.mjs";
 
 const root = resolve(".");
 const playwright = process.env.PLAYWRIGHT_MODULE ?? "playwright";
@@ -11,18 +12,8 @@ const browserEngine = process.env.PLAYWRIGHT_ENGINE === "webkit" ? "webkit" : "c
 const { [browserEngine]: launcher } = await import(isAbsolute(playwright) ? pathToFileURL(playwright) : playwright);
 const out = await mkdtemp(join(tmpdir(), "archipelago-dashboard-proof-"));
 console.log(`Evidence: ${out}`);
-const fleet = await mkdtemp(join(tmpdir(), "archipelago-dashboard-fleet-"));
-process.env.ARCHIPELAGO_HOME = fleet;
-delete process.env.ARCHIPELAGO_ALLOW_PAID;
-const realFetch = globalThis.fetch;
-globalThis.fetch = (input, init) => {
-  const url = new URL(input instanceof Request ? input.url : String(input));
-  if (url.href === "https://openrouter.ai/api/v1/key") {
-    return Promise.resolve(Response.json({ data: { limit: 0.5, is_management_key: false } }));
-  }
-  assert.equal(url.hostname, "127.0.0.1");
-  return realFetch(input, { ...init, redirect: "error" });
-};
+const browserFixture = await createBrowserFixture({ prefix: "archipelago-dashboard-fleet-", allowPaid: "1", openRouterKeyProbe: true });
+const { fleet } = browserFixture;
 const incoming = Promise.withResolvers();
 const release = Promise.withResolvers();
 const chatIncoming = Promise.withResolvers();
@@ -38,30 +29,16 @@ const fixture = createServer(async (req, res) => {
     chatIncoming.resolve();
     await chatRelease.promise;
   }
-  res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+  sendChatCompletion(res, {
     id: `local-draft-${call}`, model: "z-ai/glm-5.3-flash",
     usage: { prompt_tokens: 20, completion_tokens: 8, cost: 0.0000014 },
-    choices: [{ finish_reason: "stop", message: { content: "# The original fixture draft" } }],
-  }));
-});
-const listeners = [];
-const listen = async server => {
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      server.off("error", reject);
-      resolve();
-    });
+    message: { content: "# The original fixture draft" },
   });
-  listeners.push(server);
-  return `http://127.0.0.1:${server.address().port}`;
-};
-let browser;
+});
 try {
-  process.env.ARCHIPELAGO_FIXTURE_URL = await listen(fixture);
-  process.env.ARCHIPELAGO_ALLOW_PAID = "1";
+  await browserFixture.startProvider(fixture);
   const { createDashboardServer } = await import(pathToFileURL(join(root, "src/dashboard/server.ts")));
-  const origin = await listen(createDashboardServer());
+  const origin = await browserFixture.listen(createDashboardServer());
   assert.equal((await fetch(origin + "/index.html")).status, 404);
   assert.equal((await fetch(origin + "/missing")).status, 404);
   assert.deepEqual((await (await fetch(origin + "/api/agents")).json()).agents, []);
@@ -76,19 +53,25 @@ try {
     });
     assert.equal(response.status, 201);
   };
-  browser = await launcher.launch({ channel: process.env.PLAYWRIGHT_CHANNEL, headless: true });
+  const browser = await browserFixture.launchBrowser(launcher, { channel: process.env.PLAYWRIGHT_CHANNEL, headless: true });
   const desktop = { width: 1440, height: 900 };
   const phone = { width: 390, height: 844 };
   const tabToLink = browserEngine === "webkit" ? "Alt+Tab" : "Tab";
-  const context = await browser.newContext({ viewport: desktop, reducedMotion: "reduce" });
-  await context.route("**/*", route => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
+  const context = await browserFixture.newContext(origin, { viewport: desktop, reducedMotion: "reduce" });
   const page = await context.newPage();
   const browserErrors = [];
-  page.on("pageerror", error => browserErrors.push(error.message));
+  page.on("pageerror", error => browserErrors.push(`${page.url()}: ${error.stack ?? error.message}`));
   page.setDefaultTimeout(7500);
   const visit = async (route, title) => {
     await page.goto(origin + route);
-    await page.getByRole("heading", { level: 1, name: title, exact: true }).waitFor();
+    if (title === "Home") {
+      // The confirmed empty fleet hides the Home header in favour of setup.
+      assert.equal(await page.title(), "Home · Mako");
+      await page.getByRole("heading", { level: 1, name: title, exact: true })
+        .or(page.locator(".home-welcome").getByText("You don’t have any agents yet.", { exact: true })).waitFor();
+    } else {
+      await page.getByRole("heading", { level: 1, name: title, exact: true }).waitFor();
+    }
   };
   const capture = label => page.screenshot({ path: join(out, `${label}.png`), animations: "disabled" });
   const visibleText = text => page.getByText(text, { exact: true }).waitFor();
@@ -100,7 +83,7 @@ try {
   await capture("home-first-visit");
   await page.route("**/api/purchase-notifications", route => route.abort());
   await page.reload();
-  await page.getByText("Some workspace activity is unavailable. Reload to check again.").waitFor();
+  await page.getByText("Some workspace activity is unavailable. Checking again automatically.").waitFor();
   await page.unroute("**/api/purchase-notifications");
   await visit("/jobs/new", "Run a job");
   await page.getByRole("status").getByText("You don’t have any agents yet.", { exact: true }).waitFor();
@@ -113,7 +96,7 @@ try {
   await still.waitFor();
   assert.equal(await still.locator(".aj-result").getAttribute("data-open"), "true");
   await page.locator("main").getByRole("link", { name: "Try a practice job" }).click();
-  await page.waitForURL("**/work?view=sample");
+  await page.waitForURL("**/jobs/practice");
   await page.getByRole("button", { name: "Use these files" }).click();
   await page.getByRole("button", { name: "Compare prices" }).click();
   await page.getByText("ABC-1", { exact: true }).waitFor();
@@ -141,14 +124,17 @@ try {
   await visit("/", "Home");
   const startSetup = page.locator("main").getByRole("link", { name: "Set up an agent" });
   await startSetup.hover();
-  const background = () => startSetup.evaluate(element => getComputedStyle(element).backgroundColor);
-  const hover = await background();
+  const opacity = () => startSetup.evaluate(element => Number(getComputedStyle(element).opacity));
+  const hover = await opacity();
   await page.mouse.down();
-  assert.notEqual(await background(), hover);
+  // The current primary control shows its pressed state through opacity.
+  await page.waitForFunction(({ element, hover }) => element.matches(":active") && Number(getComputedStyle(element).opacity) < hover,
+    { element: await startSetup.elementHandle(), hover });
+  assert.ok(await opacity() < hover);
   await page.mouse.move(0, 0);
   await page.mouse.up();
   await visit("/jobs/new?mode=demo", "Compare two example files");
-  await page.waitForURL("**/work?view=sample");
+  await page.waitForURL("**/jobs/practice");
   assert.equal(providerCalls, 0);
   assert.deepEqual((await (await fetch(origin + "/api/agents")).json()).agents, []);
   await capture("sample-job-result");
@@ -263,12 +249,13 @@ try {
   await keyDialog.getByRole("button", { name: "Check key", exact: true }).click();
   await visibleText("Saved key checked. The connection step is complete.");
   await visit("/workspace", "Home");
-  await visibleText("The connection is checked. Review its first job when you’re ready.");
+  const chiefSummary = async () => (await (await fetch(origin + "/api/agents")).json()).agents.find(agent => agent.id === "chief-of-staff");
+  assert.ok((await chiefSummary()).connectionCheckedAt);
   await page.reload();
-  await visibleText("The connection is checked. Review its first job when you’re ready.");
+  await page.getByRole("heading", { level: 1, name: "Home", exact: true }).waitFor();
   await writeFile(join(fleet, "agents/chief-of-staff/credentials/openrouter.key"), "rotated-fixture-key");
   await page.reload();
-  await page.getByRole("link", { name: "Check the connection", exact: true }).waitFor();
+  assert.ok(!(await chiefSummary()).connectionCheckedAt);
 
   await seedAgent("draft-agent", "Draft agent");
   await seedAgent("price-audit", "Price audit");
@@ -280,12 +267,23 @@ try {
     for (const [name, route, title] of [
       ["home", "/workspace", "Home"], ["chief", "/chief?new=1", "What can I help with?"], ["agents", "/agents", "Agents"], ["agent", "/agents/chief-of-staff", "Chief of Staff"],
       ["jobs", "/jobs", "Jobs"], ["setup", "/agents/new", "Create agent"],
-      ["work", "/work", "Supplier price audits"], ["finance", "/finance", "Finance"],
+      ["orders", "/jobs?orders=1", "Jobs"], ["finance", "/finance", "Finance"],
       ["settings", "/settings", "Settings"],
     ]) {
       await visit(route, title);
-      await page.keyboard.press(tabToLink);
+      if (name === "chief" && (size === "phone" || size === "narrow")) {
+        await page.locator(".chief-mode").getByText("Test fixture", { exact: true }).waitFor();
+      }
       const skip = page.getByRole("link", { name: "Skip to content" });
+      if (route === "/jobs?orders=1") {
+        // Opening the orders link intentionally focuses its expanded disclosure.
+        const orders = page.getByRole("button", { name: "Orders", exact: true });
+        assert.equal(await orders.getAttribute("aria-expanded"), "true");
+        assert.equal(await orders.evaluate(el => el === document.activeElement), true);
+        await skip.focus();
+      } else {
+        await page.keyboard.press(tabToLink);
+      }
       assert.equal(await skip.evaluate(el => el === document.activeElement), true, `${route} @ ${size} skip link`);
       await page.keyboard.press("Enter");
       assert.equal(await page.locator("main").evaluate(el => el === document.activeElement), true, `${route} @ ${size} main focus`);
@@ -328,7 +326,17 @@ try {
   const systemTheme = page.getByRole("radio", { name: "System", exact: true });
   await darkTheme.check();
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "dark");
-  assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(21, 21, 21)");
+  assert.match(await page.evaluate(() => getComputedStyle(document.body).backgroundImage), /halftone-clouds\.png/);
+  const fieldColor = () => page.evaluate(() => {
+    // Custom properties retain light-dark() until a color property resolves it.
+    const probe = document.createElement("span");
+    probe.style.backgroundColor = "var(--cloud-field)";
+    document.body.append(probe);
+    const color = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return color;
+  });
+  const darkField = await fieldColor();
   await page.reload();
   await darkTheme.waitFor();
   assert.equal(await darkTheme.isChecked(), true);
@@ -339,7 +347,8 @@ try {
   await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
   await page.emulateMedia({ colorScheme: "light" });
   await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
-  assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(250, 250, 250)");
+  assert.match(await page.evaluate(() => getComputedStyle(document.body).backgroundImage), /halftone-clouds\.png/);
+  assert.notEqual(await fieldColor(), darkField);
   const refreshSettings = page.getByRole("button", { name: "Check again" });
   await refreshSettings.focus();
   await page.keyboard.press("Enter");
@@ -355,8 +364,7 @@ try {
     assert.equal(await page.locator("#run-review").isVisible(), false);
   }
   await page.setViewportSize(desktop);
-  await visit("/agents/chief-of-staff", "Chief of Staff");
-  await page.getByRole("link", { name: "Review first job" }).click();
+  await page.goto(origin + "/jobs/new?agent=chief-of-staff&first=1");
   await page.getByLabel("What should the Chief of Staff do?").waitFor();
   await page.getByRole("button", { name: "Review job" }).click();
   const runPost = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/chief-of-staff/run"));
@@ -367,12 +375,12 @@ try {
   })]);
   await visibleText("Running job");
   await page.reload();
-  await visibleText("Check your last run");
+  await page.getByRole("heading", { name: "Check your last run" }).waitFor();
   const checkStatus = page.getByRole("button", { name: "Check status" });
   const jobRoute = `/jobs/chief-of-staff/dashboard-${requestId}`;
   await page.route(`${origin}/api${jobRoute}`, route => route.abort(), { times: 1 });
   await checkStatus.click();
-  await visibleText("Couldn’t check the job. Try again when Archipelago is back.");
+  await visibleText("Couldn’t check the job. Try again when Mako is back.");
   await checkStatus.click();
   await page.waitForURL(origin + jobRoute);
   const currentStep = page.locator(".ws-job-status .ws-run-label");
@@ -381,17 +389,21 @@ try {
   const jobDisclosure = page.locator(".ws-job-status .ws-run-disclosure");
   await jobDisclosure.locator("summary").click();
   await capture("job-working");
-  const instructions = page.getByText("Task instructions", { exact: true });
+  const instructions = page.getByRole("button", { name: "Task instructions", exact: true });
   await instructions.click();
   await instructions.focus();
   release.resolve();
   await page.getByText("The original fixture draft", { exact: true }).waitFor({ timeout: 15000 });
   assert.equal(await currentStep.textContent(), "Completed");
   assert.equal(await jobDisclosure.evaluate(el => el.open), true);
-  assert.equal(await instructions.evaluate(el => el === document.activeElement && el.parentElement.open), true);
+  assert.equal(await instructions.evaluate(el => el === document.activeElement), true);
+  assert.equal(await instructions.getAttribute("aria-expanded"), "true");
   assert.equal(await page.locator(".ws-job-status > p.ws-muted").textContent(), "Review the result before using it.");
   await capture("job-finished-desktop");
   const shortcutPanel = page.locator("#ws-sidebar");
+  const collapseSidebar = page.getByRole("button", { name: "Collapse sidebar", exact: true });
+  if (await collapseSidebar.isVisible()) await collapseSidebar.click();
+  await page.getByRole("button", { name: "Expand sidebar" }).click();
   const pinnedJob = shortcutPanel.getByRole("button", { name: /Pin Write a short plan/ });
   await pinnedJob.click();
   await shortcutPanel.getByRole("button", { name: /Unpin Write a short plan/ }).waitFor();
@@ -403,10 +415,9 @@ try {
   await shortcutPanel.getByRole("button", { name: "Search workspace" }).click();
   const search = page.getByRole("dialog", { name: "Search workspace" });
   const foundJobs = page.waitForResponse(response => response.url().includes("/api/jobs?title=") && response.ok());
-  await search.getByRole("searchbox").fill("practical business");
+  await search.getByRole("combobox").fill("practical business");
   assert.ok((await (await foundJobs).json()).jobs.some(job => `/jobs/${job.agentId}/${job.id}` === jobRoute));
-  await search.getByRole("link", { name: /Write a short plan/ }).waitFor();
-  await page.keyboard.press("ArrowDown");
+  await search.getByRole("option", { name: /Write a short plan/, selected: true }).waitFor();
   await page.keyboard.press("Enter");
   await page.waitForURL(origin + jobRoute);
   await page.getByRole("heading", { level: 1 }).waitFor();
@@ -447,7 +458,8 @@ try {
   })));
   for (const [size, viewport] of [["desktop", desktop], ["phone", phone], ["narrow", { width: 320, height: 640 }]]) {
     const device = size !== "desktop";
-    const guided = await browser.newPage({ viewport, reducedMotion: "reduce", isMobile: device, hasTouch: device });
+    const guidedContext = await browserFixture.newContext(origin, { viewport, reducedMotion: "reduce", isMobile: device, hasTouch: device });
+    const guided = await guidedContext.newPage();
     const activate = control => device ? control.tap() : control.click();
     guided.setDefaultTimeout(7500);
     guided.on("pageerror", error => browserErrors.push(error.message));
@@ -487,7 +499,9 @@ try {
     assert.ok(await guided.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     await guided.getByRole("button", { name: "Create agent", exact: true }).click();
     await guided.getByRole("heading", { name: "Agent created" }).waitFor();
-    await guided.getByRole("link", { name: "Give it a job" }).click();
+    assert.equal(await guided.getByRole("link", { name: "Give it a job" }).count(), 0);
+    const createdId = new URL(guided.url()).pathname.split("/").at(-1);
+    await guided.goto(`${origin}/jobs/new?agent=${encodeURIComponent(createdId)}`);
     await guided.getByRole("heading", { name: "Describe the job" }).waitFor();
     await guided.getByRole("button", { name: "Change agent" }).click();
     await guided.getByRole("combobox", { name: "Agent" }).waitFor();
@@ -505,34 +519,52 @@ try {
     await guided.getByRole("combobox", { name: "Period" }).selectOption("30");
     await guided.waitForFunction(() => document.querySelector(".ws-receipt-picker input")?.max === "29");
     await guided.screenshot({ path: join(out, `finance-trend-${size}.png`) });
-    await guided.getByText("View daily amounts", { exact: true }).click();
-    assert.equal(await guided.locator(".ws-receipt-days li").count(), 30);
+    assert.equal(await guided.locator("#finance-tabs a[href*='tab=calendar']").count(), 0);
+    const calendar = guided.locator("#finance-overview > #calendar");
+    const days = calendar.locator(".finance-calendar-day:not(.outside)");
+    await days.first().click();
+    assert.equal(await calendar.locator(".finance-calendar-day").count(), 42);
+    await days.first().press("ArrowRight");
+    assert.equal(await days.nth(1).getAttribute("aria-pressed"), "true");
+    assert.match(await calendar.locator(".ws-calendar-amount strong").textContent(), /AUD/);
+    await calendar.getByRole("button", { name: "Show whole month" }).click();
+    assert.equal(await calendar.locator('[aria-pressed="true"]').count(), 0);
     assert.ok(await guided.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
-    await guided.close();
+    await guidedContext.close();
   }
   await page.setViewportSize(desktop);
   await page.goto(origin + "/chief?new=1");
   await page.getByRole("heading", { name: "What can I help with?", exact: true }).waitFor();
+  const dockedSidebar = page.getByRole("button", { name: "Collapse sidebar", exact: true });
+  if (await dockedSidebar.isVisible()) await dockedSidebar.click();
+  await page.getByRole("button", { name: "Expand sidebar" }).waitFor();
   const chiefGeometry = await page.evaluate(() => {
     const rect = selector => document.querySelector(selector).getBoundingClientRect();
     const header = rect(".chief-header"), rail = rect(".ws-rail"), sidebar = rect("#ws-sidebar");
-    const card = rect("#chief-card"), composer = rect("#chief-composer");
+    const composer = rect("#chief-composer"), pane = document.body.getBoundingClientRect();
     return { toolbarLeft: header.left, toolbarHeight: header.height, railWidth: rail.width, sidebarWidth: sidebar.width,
-      cardLeft: card.left, cardWidth: card.width, composerRight: composer.right, composerWidth: composer.width,
-      composerHeight: composer.height, avatarWidth: rect("#chief-card-avatar").width,
-      composerRadius: parseFloat(getComputedStyle(document.querySelector("#chief-composer")).borderRadius) };
+      paneCenter: pane.left + pane.width / 2,
+      composerCenter: composer.left + composer.width / 2, composerWidth: composer.width,
+      composerHeight: composer.height,
+      composerRadius: parseFloat(getComputedStyle(document.querySelector("#chief-composer .mp-composer")).borderRadius) };
   });
-  assert.equal(chiefGeometry.toolbarLeft, 272);
-  assert.equal(chiefGeometry.toolbarHeight, 36);
-  assert.equal(chiefGeometry.sidebarWidth, 272);
-  assert.equal(chiefGeometry.railWidth, 0);
-  assert.equal(chiefGeometry.cardWidth, 392);
-  assert.equal(chiefGeometry.avatarWidth, 36);
-  assert.ok(Math.abs(chiefGeometry.composerWidth - 744) <= 1);
-  assert.ok(chiefGeometry.cardLeft >= chiefGeometry.composerRight);
+  assert.equal(chiefGeometry.toolbarLeft, 68);
+  assert.ok(chiefGeometry.toolbarHeight >= 44);
+  assert.equal(chiefGeometry.sidebarWidth, 0);
+  assert.equal(chiefGeometry.railWidth, 68);
+  assert.equal(await page.locator("#chief-card").isVisible(), false);
+  await page.locator('#chief-welcome-avatar img[src="/coast/mascots/orbit.svg"]').evaluate(img => img.decode());
+  assert.ok(Math.abs(chiefGeometry.composerCenter - chiefGeometry.paneCenter) <= 1, JSON.stringify(chiefGeometry));
+  assert.ok(Math.abs(chiefGeometry.composerWidth - 700) <= 1, JSON.stringify(chiefGeometry));
   assert.ok(chiefGeometry.composerHeight >= 80);
-  assert.equal(chiefGeometry.composerRadius, 14);
+  assert.equal(chiefGeometry.composerRadius, 28);
   await page.getByLabel("Message your Chief of Staff").fill("Summarize today's work.");
+  await page.locator("#chief-card-open").click();
+  await page.locator("#chief-card").waitFor();
+  assert.equal((await page.locator("#chief-card").boundingBox()).width, 368);
+  await page.locator("#chief-card-close").click();
+  assert.equal(await page.locator("#chief-card-open").getAttribute("aria-expanded"), "false");
+  assert.equal(await page.locator("#chief-message").inputValue(), "Summarize today's work.");
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   await Promise.race([chatIncoming.promise, new Promise((_, reject) => {
     setTimeout(() => reject(new Error("Fixture did not receive the Chief message.")), 7500).unref();
@@ -540,6 +572,28 @@ try {
   const thinking = page.locator("#chief-history .ws-run-disclosure > summary").filter({ hasText: /Waiting for response/ });
   await thinking.waitFor();
   await page.locator(".ws-waiting-dots").waitFor();
+  const checkGlass = async role => {
+    const surface = page.locator(`[data-cloud="${role}"]:visible`).first();
+    await surface.waitFor();
+    const style = await surface.evaluate((el, role) => {
+      const css = getComputedStyle(el);
+      const probe = document.createElement("span");
+      // Pending activity is presented as a workspace panel.
+      probe.style.backgroundColor = role === "pending" ? "var(--cloud-panel)" : "var(--chat-glass)";
+      el.append(probe);
+      const glass = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return { background: css.backgroundColor, glass, radius: parseFloat(css.borderRadius),
+        border: parseFloat(css.borderTopWidth), borderStyle: css.borderTopStyle };
+    }, role);
+    assert.equal(style.background, style.glass, role);
+    assert.notEqual(style.background, "rgba(0, 0, 0, 0)", role);
+    assert.ok(style.radius > 0, role);
+    if (role === "pending" || role === "composer") {
+      assert.ok(style.border > 0 && style.borderStyle !== "none", role);
+    }
+  };
+  for (const role of ["owner", "pending", "composer"]) await checkGlass(role);
   await page.emulateMedia({ reducedMotion: "no-preference" });
   assert.equal(await thinking.locator(".ws-waiting-dots i").first().evaluate(el => getComputedStyle(el).animationName), "none");
   await thinking.click();
@@ -560,7 +614,9 @@ try {
     const style = getComputedStyle(element);
     return { font: parseFloat(style.fontSize), leading: parseFloat(style.lineHeight) };
   });
-  assert.ok(answerType.font >= 13.5 && answerType.font <= 14.5);
+  await checkGlass("answer");
+  await capture("cloud-chat");
+  assert.equal(answerType.font, 15);
   assert.ok(answerType.leading >= 22 && answerType.leading <= 24);
   await page.locator("#chief-activity-open").click();
   await page.locator("#chief-activity-dialog[open]").waitFor();
@@ -580,7 +636,6 @@ try {
     && document.activeElement === document.querySelector("#chief-conversation-menu summary"));
   await page.setViewportSize(desktop);
   await page.locator("#chief-card-open").click();
-  await page.locator("#chief-card-open").click();
   await page.locator("#chief-card-edit").click();
   await page.getByLabel("Display name").fill("Alex");
   await page.setViewportSize(phone);
@@ -595,7 +650,7 @@ try {
   await page.locator("#chief-card-edit").click();
   await page.getByLabel("Display name").fill("Alex");
   await page.getByRole("button", { name: "Coral avatar", exact: true }).click();
-  await page.locator("#chief-avatar-preview img").waitFor();
+  await page.locator('#chief-avatar-preview img[src^="data:image/png;base64,"]').waitFor();
   const coralAvatar = await page.locator("#chief-avatar-preview img").getAttribute("src");
   assert.match(coralAvatar, /^data:image\/png;base64,/);
   await page.getByRole("button", { name: "Save profile" }).click();
@@ -619,8 +674,8 @@ try {
   await page.locator("#chief-profile-dialog").waitFor({ state: "hidden" });
   await page.locator("#chief-card-name").getByText("Alex", { exact: true }).waitFor();
   await page.getByLabel("Message your Chief of Staff").fill("Unsaved fixture follow-up");
-  await page.waitForFunction(() => JSON.parse(sessionStorage.getItem("archipelago.chief.drafts") ?? "[]")
-    .some(draft => draft.text === "Unsaved fixture follow-up"));
+  await page.waitForFunction(() => Object.values(JSON.parse(sessionStorage.getItem("archipelago.conversation:chief-of-staff:v1") ?? "{}").drafts ?? {})
+    .includes("Unsaved fixture follow-up"));
   await page.reload();
   await page.locator("#chief-card-name").getByText("Alex", { exact: true }).waitFor();
   await page.locator("#chief-card-avatar img").waitFor();
@@ -696,11 +751,5 @@ try {
 } finally {
   release.resolve();
   chatRelease.resolve();
-  await browser?.close();
-  for (const listener of listeners.reverse()) {
-    const closed = new Promise(resolve => listener.close(resolve));
-    listener.closeAllConnections();
-    await closed;
-  }
-  await rm(fleet, { recursive: true, force: true });
+  await browserFixture.dispose();
 }

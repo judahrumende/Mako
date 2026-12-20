@@ -1,0 +1,353 @@
+import { referralDisposition } from "./discovery-source-referrals.js";
+import { signalDisposition } from "./discovery-source-signals.js";
+import { tenderDisposition } from "./discovery-source-tenders.js";
+import { acquisitionSchema, recordAcquisition, type AcquisitionOrigin } from "./acquisition-ledger.js";
+import { recordBuyerObservationsInStore } from "./portfolio-buyers.js";
+// A Finder is a deterministic, non-credentialed role. Its only output is a
+// scoped evidence handoff. Paid source access remains with the source adapter.
+import { createHash } from "node:crypto";
+import { marketplaceDisposition } from "./discovery-source-marketplace.js";
+import { inboundDisposition } from "./discovery-inbound.js";
+import { directoryDisposition } from "./discovery-source-directory.js";
+import { requestDisposition } from "./public-request-records.js";
+import type Database from "better-sqlite3";
+import type { Role } from "../skills/role-skills.js";
+import { agentDirectory, loadAgent } from "../local-config.js";
+import { approvedModelSpending } from "../inference/approved-model-spending.js";
+import { fleetPaused } from "../state/fleet-state.js";
+import { qualifyProspect, type ProspectEvidence, type Qualification } from "./prospect-qualification.js";
+import { approvedServiceIds } from "./service-mandate.js";
+import { remainingMonthlyAllowance } from "../state/provider-usage.js";
+import { commercialEnabled, operationStore } from "./commercial-mandate.js";
+import { teamRoster, withCommercialJobs } from "./team-dispatch.js";
+import { growthWorkerActive } from "./growth-service.js";
+
+type Store = Database.Database;
+type Assignment = {
+  businessId:string; id:string; managerId:string; generation:number; paused:number;
+};
+export type FinderStatus = "active" | "paused" | "unavailable" | "unfunded" | "unprovisioned";
+export type FinderAssignment = Omit<Assignment,"paused"> & { status:FinderStatus; locallyPaused:boolean; manifest:Role };
+export type ProspectHandoff = ProspectEvidence;
+
+function schema(db:Store) {
+  db.exec(`CREATE TABLE IF NOT EXISTS customer_finders(
+    businessId TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, managerId TEXT NOT NULL,
+    generation INTEGER NOT NULL, paused INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS customer_finder_history(
+      id TEXT PRIMARY KEY, businessId TEXT NOT NULL, managerId TEXT NOT NULL,
+      generation INTEGER NOT NULL, createdAt INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS finder_handoffs(
+      businessId TEXT NOT NULL, identity TEXT NOT NULL, finderId TEXT NOT NULL,
+      evidence TEXT NOT NULL, PRIMARY KEY(businessId,identity));
+    CREATE TABLE IF NOT EXISTS finder_handoff_events(
+      businessId TEXT NOT NULL, identity TEXT NOT NULL, source TEXT NOT NULL, observedAt INTEGER NOT NULL,
+      finderId TEXT NOT NULL, evidence TEXT NOT NULL, PRIMARY KEY(businessId,identity,source,observedAt));
+    CREATE TABLE IF NOT EXISTS finder_qualification_sources(
+      businessId TEXT NOT NULL,buyer TEXT NOT NULL,source TEXT NOT NULL,
+      observedAt INTEGER NOT NULL,evidence TEXT NOT NULL,
+      PRIMARY KEY(businessId,buyer,source));
+    CREATE TABLE IF NOT EXISTS finder_migrations(version INTEGER PRIMARY KEY);`);
+  if(!db.prepare("SELECT 1 FROM finder_migrations WHERE version=1").get()) db.transaction(()=>{ db.exec(`INSERT OR IGNORE INTO finder_qualification_sources
+    SELECT businessId,identity,json_extract(evidence,'$.source'),
+      json_extract(evidence,'$.observedAt'),evidence FROM finder_handoffs
+    WHERE json_extract(evidence,'$.source') IS NOT NULL
+      AND json_extract(evidence,'$.observedAt') IS NOT NULL;`);
+    db.prepare("INSERT OR IGNORE INTO finder_migrations VALUES(1)").run();
+  }).immediate();
+  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='portfolio_buyer_migrations'").get() ||
+     !db.prepare("SELECT 1 FROM portfolio_buyer_migrations WHERE version=1").get())
+    recordBuyerObservationsInStore(db,"migration",[]);
+  acquisitionSchema(db);
+}
+function identity(businessId:string,generation:number) {
+  return "finder-"+createHash("sha256").update(JSON.stringify([businessId,generation])).digest("hex").slice(0,24);
+}
+function record(db:Store, row:Assignment) {
+  db.prepare("INSERT INTO customer_finder_history VALUES(?,?,?,?,?)")
+    .run(row.id,row.businessId,row.managerId,row.generation,Date.now());
+}
+// Only a confirmed funded Team has a real Manager. Speculative ventures
+// and proposed workers do not create Finder identities.
+function operatingTeams(db:Store) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='ventures'").get()) return [];
+  const find = db.prepare<[string,string],{id:string}>(
+    "SELECT id FROM ventures WHERE key=? AND managerId=? AND state!='retired'");
+  return teamRoster().flatMap(team => {
+    const business = find.get(team.businessId,team.managerId);
+    return business ? [{businessId:business.id,managerId:team.managerId}] : [];
+  });
+}
+function describe(row:Assignment, teams:ReturnType<typeof operatingTeams>):FinderAssignment {
+  let status:FinderStatus="active";
+  if (row.paused || fleetPaused() || !commercialEnabled()) status="paused";
+  else if (!teams.some(t=>t.businessId===row.businessId && t.managerId===row.managerId)) status="unavailable";
+  else {
+    try {
+      if (!growthWorkerActive(row.managerId)) status="unfunded";
+      else {
+        const model=approvedModelSpending(loadAgent(agentDirectory(row.managerId))).monetary;
+        if (model?.provider!=="openai" || !model.automatic) status="unfunded";
+        else if (!withCommercialJobs(row.managerId,(_,db)=>
+          remainingMonthlyAllowance(db,model.budget)>=model.budget.maxRequestNanos,true)) status="unfunded";
+
+      }
+    } catch { status="unavailable"; }
+  }
+  const {paused:_,...fields}=row;
+  return {...fields,status,locallyPaused:!!row.paused,manifest:{business:row.businessId,role:"customer-finder",agent:row.id,skills:[]}};
+}
+
+export function reconcileCustomerFinders(includeStatus=true):FinderAssignment[] {
+  return operationStore(true,db=>{
+    schema(db);
+    const teams=operatingTeams(db);
+    return db.transaction(()=>{
+      for (const team of teams) {
+        const existing=db.prepare<[string],Assignment>("SELECT * FROM customer_finders WHERE businessId=?").get(team.businessId);
+        if (!existing) {
+          const row={...team,id:identity(team.businessId,1),generation:1,paused:0};
+          db.prepare("INSERT INTO customer_finders VALUES(@businessId,@id,@managerId,@generation,@paused)").run(row);
+          record(db,row);
+        } else if (existing.managerId!==team.managerId) {
+          const row={...existing,...team,generation:existing.generation+1};
+          row.id=identity(row.businessId,row.generation);
+          db.prepare("UPDATE customer_finders SET id=@id,managerId=@managerId,generation=@generation WHERE businessId=@businessId").run(row);
+          record(db,row);
+        }
+      }
+      if (!includeStatus) return [];
+      return teams.map(t=>describe(db.prepare<[string],Assignment>(
+        "SELECT * FROM customer_finders WHERE businessId=?").get(t.businessId)!,teams));
+    }).immediate();
+  });
+}
+
+// Reading never creates a role. A missing assignment remains visible until
+// the scheduler has reconciled the operating Team.
+export function finderAssignment(businessId:string):FinderAssignment|undefined {
+  try {
+    return operationStore(false,db=>{
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='customer_finders'").get()) return;
+      const row=db.prepare<[string],Assignment>("SELECT * FROM customer_finders WHERE businessId=?").get(businessId);
+      return row && describe(row,operatingTeams(db));
+    });
+  } catch { return undefined; }
+}
+
+export function finderStatus(offset=0) {
+  if (!Number.isSafeInteger(offset) || offset<0) throw Error("Invalid page.");
+  return operationStore(false,db=>{
+    const teams=operatingTeams(db);
+    const exists=db.prepare("SELECT 1 FROM sqlite_master WHERE name='customer_finders'").get();
+    return {total:teams.length,items:teams.slice(offset,offset+20).map(t=> {
+      const row=!!exists && db.prepare<[string],Assignment>("SELECT * FROM customer_finders WHERE businessId=?").get(t.businessId);
+      return row ? describe(row,teams) : {...t,status:"unprovisioned" as const};
+    })};
+  });
+}
+
+export function pauseCustomerFinder(businessId:string,paused:boolean) {
+  if (typeof paused!=="boolean") throw Error("Choose a pause state.");
+  return operationStore(true,db=>{
+    schema(db);
+    if (!db.prepare("UPDATE customer_finders SET paused=? WHERE businessId=?").run(+paused,businessId).changes)
+      throw Error("Unknown Finder.");
+    return finderAssignment(businessId);
+  });
+}
+
+// Rotation invalidates old leases while retaining evidence and source keys.
+export function replaceCustomerFinder(businessId:string) {
+  return operationStore(true,db=>{
+    schema(db);
+    const teams=operatingTeams(db);
+    if (!teams.some(t=>t.businessId===businessId)) throw Error("No operating Team.");
+    return db.transaction(()=>{
+      const old=db.prepare<[string],Assignment>("SELECT * FROM customer_finders WHERE businessId=?").get(businessId);
+      if (!old) throw Error("Unknown Finder.");
+      const row={...old,generation:old.generation+1};
+      row.id=identity(businessId,row.generation);
+      db.prepare("UPDATE customer_finders SET id=@id,generation=@generation WHERE businessId=@businessId").run(row);
+      record(db,row);
+      return describe(row,teams);
+    }).immediate();
+  });
+}
+
+function validText(value:unknown,max:number):value is string {
+  return typeof value==="string" && value.length>0 && value.length<=max && !/[\x00-\x1f]/.test(value);
+}
+
+// The source adapter supplies independently verified evidence and permission.
+// Batches share one authority check. Identity stays stable across replacements.
+export function handoffProspects(businessId:string,finderId:string,prospects:ProspectHandoff[],origin?:AcquisitionOrigin) {
+  if (!Array.isArray(prospects) || !prospects.length || prospects.length>500) throw Error("Invalid batch.");
+  for (const p of prospects) {
+    if (!p || !validText(p.identity,160) || !validText(p.source,500) ||
+      !validText(p.fit,1000) || !validText(p.need,1000) ||
+      !Number.isSafeInteger(p.observedAt) || p.observedAt<=0 || p.observedAt>Date.now() ||
+      (p.sourceKind!==undefined && !["request","inbound","directory","signal"].includes(p.sourceKind)) ||
+      (p.fitEvidence!==undefined && !["supported","unsuitable","unverified"].includes(p.fitEvidence)) ||
+      (p.offerId!==undefined && !validText(p.offerId,160)) ||
+      (p.deadline!==undefined && (!Number.isSafeInteger(p.deadline) || p.deadline<=0 || p.deadline>8640000000000000)) ||
+      (p.costCents!==undefined && (!Number.isSafeInteger(p.costCents) || p.costCents<0)) ||
+      (p.intentKey!==undefined && !validText(p.intentKey,500)) ||
+      !["unknown","allowed","denied"].includes(p.contact)) throw Error("Invalid prospect evidence.");
+  }
+  return operationStore(true,db=>{
+    schema(db);
+    return db.transaction(()=>{
+      const row=db.prepare<[string],Assignment>("SELECT * FROM customer_finders WHERE businessId=?").get(businessId);
+      if (!row || row.id!==finderId || describe(row,operatingTeams(db)).status!=="active")
+        throw Error("Finder authority unavailable.");
+      const event=db.prepare("INSERT OR IGNORE INTO finder_handoff_events VALUES(?,?,?,?,?,?)");
+      const current=db.prepare("INSERT OR IGNORE INTO finder_handoffs VALUES(?,?,?,?)");
+      const refresh=db.prepare(`UPDATE finder_handoffs SET finderId=?, evidence=?
+        WHERE businessId=? AND identity=? AND json_extract(evidence,'$.observedAt')<=?`);
+      const qualification=db.prepare(`INSERT INTO finder_qualification_sources VALUES(?,?,?,?,?)
+        ON CONFLICT(businessId,buyer,source) DO UPDATE SET observedAt=excluded.observedAt,evidence=excluded.evidence
+        WHERE excluded.observedAt>finder_qualification_sources.observedAt OR
+          (excluded.observedAt=finder_qualification_sources.observedAt AND
+           json_extract(finder_qualification_sources.evidence,'$.sourceKind') IS NULL AND
+           json_extract(excluded.evidence,'$.sourceKind') IS NOT NULL)`);
+      const matches=recordBuyerObservationsInStore(db,businessId,prospects);
+      let inserted=0;
+      for (const [i,p] of prospects.entries()) {
+        const match=matches[i];
+        recordAcquisition(db,businessId,match.buyer,p,match.disposition,Date.now(),origin);
+        const evidence=JSON.stringify({...p,disposition:match.disposition});
+        if(match.disposition==="review")continue;
+        qualification.run(businessId,match.buyer,p.source,p.observedAt,evidence);
+        if (!event.run(businessId,match.buyer,p.source,p.observedAt,finderId,evidence).changes) continue;
+        if (current.run(businessId,match.buyer,finderId,evidence).changes) inserted++;
+        else refresh.run(finderId,evidence,businessId,match.buyer,p.observedAt);
+      }
+      return {inserted};
+    }).immediate();
+  });
+}
+export function handoffProspect(businessId:string,finderId:string,p:ProspectHandoff) {
+  return handoffProspects(businessId,finderId,[p]);
+}
+
+// This is the Manager's scoped read. The Finder has no cross-Business read,
+// sending, quoting, purchasing or publication interface.
+function describeEvidence(businessId:string,evidence:string):ProspectHandoff {
+  const p=JSON.parse(evidence) as ProspectHandoff;
+  return {...p,...signalDisposition(businessId,p.source,Date.now(),p.observedAt),...inboundDisposition(businessId,p.source),...requestDisposition(businessId,p.source),...directoryDisposition(businessId,p.source),...tenderDisposition(businessId,p.source,Date.now(),p.observedAt),...marketplaceDisposition(businessId,p.source),...referralDisposition(businessId,p.source)};
+}
+export type ManagerQualification = {
+  buyerId:string; firstSeenAt:number; evidence:ProspectHandoff;
+  buyerDisposition:string; qualification:Qualification;
+};
+
+// All sources are ranked before paging. A buyer appears once, using their
+// strongest current evidence. The source table retains the other windows.
+function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:string,offset=0,limit=100,buyerId?:string):ManagerQualification[] {
+  const exists=(name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
+  if(!exists("finder_handoffs"))return [];
+  const source=exists("finder_qualification_sources")
+    ? "SELECT buyer,evidence,source,observedAt FROM finder_qualification_sources WHERE businessId=@business"
+    : "SELECT identity buyer,evidence,json_extract(evidence,'$.source') source,json_extract(evidence,'$.observedAt') observedAt FROM finder_handoffs WHERE businessId=@business";
+  const seen=exists("portfolio_buyer_seen") ? `
+    SELECT s.buyer,s.firstAt,b.review,b.suppressed FROM portfolio_buyer_seen s
+      JOIN portfolio_buyers b ON b.id=s.buyer WHERE s.business=@business` :
+    "SELECT NULL buyer,NULL firstAt,0 review,0 suppressed WHERE 0";
+  const requests=exists("public_request_observations") ? `
+    SELECT o.source,o.disposition,o.deadline,o.observedAt,o.serviceId
+    FROM public_request_observations o JOIN
+      (SELECT max(seq) seq FROM public_request_observations WHERE businessId=@business GROUP BY requestKey) latest
+      ON latest.seq=o.seq` : "SELECT NULL source,NULL disposition,NULL deadline,NULL observedAt,NULL serviceId WHERE 0";
+  const marketplace=exists("marketplace_observations") ? `
+    SELECT o.source,o.disposition,o.deadline,o.observedAt,o.serviceId
+    FROM marketplace_observations o JOIN
+      (SELECT max(seq) seq FROM marketplace_observations WHERE businessId=@business GROUP BY recordKey) latest
+      ON latest.seq=o.seq` : "SELECT NULL source,NULL disposition,NULL deadline,NULL observedAt,NULL serviceId WHERE 0";
+  const referrals=exists("referral_observations") ? `
+    SELECT o.source,CASE WHEN g.enabled IS NULL OR g.enabled=0 OR g.revision!=o.revision THEN 'withdrawn'
+      WHEN NOT finderReferralApproved(o.purpose) THEN 'service no longer approved'
+      WHEN o.disposition='eligible' AND o.observedAt<@now-2592000000 THEN 'expired'
+      ELSE o.disposition END status
+    FROM referral_observations o LEFT JOIN referral_grants g ON
+      g.businessId=o.businessId AND g.partnerId=o.partnerId AND g.purpose=o.purpose
+    WHERE o.businessId=@business AND NOT EXISTS(SELECT 1 FROM referral_observations n
+      WHERE n.businessId=o.businessId AND n.source=o.source AND n.seq>o.seq)`
+    : "SELECT NULL source,NULL status WHERE 0";
+  const approved=new Set(approvedServiceIds());
+  db.function("finderReferralApproved",(id:string)=>+approved.has(id));
+  const state=(disposition:string|null,deadline:number|null,observed:number|null,service:string|null)=>{
+    if(disposition===null)return undefined;
+    if(disposition==="eligible" && (Number(deadline)<=now || Number(observed)<now-30*86400000))return "expired";
+    if(disposition==="eligible" && service && !approved.has(service))return "service no longer approved";
+    return disposition;
+  };
+  db.function("finderPublicState",state);
+  db.function("finderQualificationScore",(raw:string,status:string|null)=>{
+    const evidence=JSON.parse(raw) as ProspectHandoff;
+    return qualifyProspect({...evidence,...signalDisposition(businessId,evidence.source,now,evidence.observedAt),...inboundDisposition(businessId,evidence.source,now),...directoryDisposition(businessId,evidence.source,now),...marketplaceDisposition(businessId,evidence.source,now),...tenderDisposition(businessId,evidence.source,now,evidence.observedAt),...referralDisposition(businessId,evidence.source,now),...(status?{disposition:status}:{})},now,offerId).score;
+  });
+  const rows=db.prepare(`WITH sources AS (${source}), seen AS (${seen}), requests AS (${requests} UNION ALL ${marketplace}), referrals AS (${referrals}),
+    joined AS (SELECT s.*,v.firstAt,v.suppressed,
+      coalesce(finderPublicState(r.disposition,r.deadline,r.observedAt,r.serviceId),t.status) status
+      FROM sources s LEFT JOIN seen v ON v.buyer=s.buyer LEFT JOIN requests r ON r.source=s.source LEFT JOIN referrals t ON t.source=s.source
+      WHERE coalesce(v.review,0)=0 AND (@buyer IS NULL OR s.buyer=@buyer)),
+    scored AS (SELECT *,finderQualificationScore(evidence,status) score FROM joined),
+    ranked AS (SELECT *,row_number() OVER(PARTITION BY buyer ORDER BY score DESC,observedAt DESC,source ASC) rn FROM scored)
+    SELECT * FROM ranked WHERE rn=1 ORDER BY score DESC,observedAt DESC,buyer ASC LIMIT @limit OFFSET @offset`)
+    .all({business:businessId,limit,offset,buyer:buyerId??null,...(exists("referral_observations")?{now}:{})}) as {buyer:string;evidence:string;firstAt:number|null;suppressed:number;status:string|null}[];
+  return rows.map(row=>{
+    const raw=JSON.parse(row.evidence) as ProspectHandoff;
+    const evidence={...raw,...signalDisposition(businessId,raw.source,now,raw.observedAt),...inboundDisposition(businessId,raw.source,now),...directoryDisposition(businessId,raw.source,now),...tenderDisposition(businessId,raw.source,now,raw.observedAt),...marketplaceDisposition(businessId,raw.source,now),...referralDisposition(businessId,raw.source,now),...(row.status?{disposition:row.status}:{}),...(row.suppressed?{contact:"denied" as const}:{})};
+    return {buyerId:row.buyer,firstSeenAt:row.firstAt??raw.observedAt,evidence,
+      buyerDisposition:raw.disposition??"repeat",qualification:qualifyProspect(evidence,now,offerId)};
+  });
+}
+
+// Stable, scoped read interface for downstream commercial decisions. A
+// qualification never authorises contact, spending, or a commitment.
+export function managerQualifications(businessId:string,managerId:string,offset=0,now=Date.now(),offerId?:string):ManagerQualification[] {
+  if (!Number.isSafeInteger(offset) || offset<0 || !Number.isSafeInteger(now) || now<=0) throw Error("Invalid page.");
+  return operationStore(false,db=>{
+    if (!operatingTeams(db).some(t=>t.businessId===businessId && t.managerId===managerId))
+      throw Error("Manager scope denied.");
+    return qualificationsInStore(db,businessId,now,offerId,offset,100);
+  });
+}
+export function managerQualificationById(businessId:string,managerId:string,buyerId:string,offerId:string,now=Date.now()) {
+  return operationStore(false,db=>{
+    if (!operatingTeams(db).some(t=>t.businessId===businessId && t.managerId===managerId))
+      throw Error("Manager scope denied.");
+    return qualificationsInStore(db,businessId,now,offerId,0,1,buyerId)[0];
+  });
+}
+export function managerProspects(businessId:string,managerId:string,offset=0) {
+  return managerQualifications(businessId,managerId,offset).map(row=>({...row.evidence,
+    qualification:row.qualification,firstSeenAt:row.firstSeenAt,buyerDisposition:row.buyerDisposition}));
+}
+
+// Retain separate source windows even when the current buyer is deduplicated.
+export function managerProspectHistory(businessId:string,managerId:string,offset=0):ProspectHandoff[]{
+  if(!Number.isSafeInteger(offset) || offset<0)throw Error("Invalid page.");
+  return operationStore(false,db=>{
+    if(!operatingTeams(db).some(t=>t.businessId===businessId && t.managerId===managerId))
+      throw Error("Manager scope denied.");
+    return db.prepare<[string,number],{evidence:string}>(
+      "SELECT evidence FROM finder_handoff_events WHERE businessId=? ORDER BY rowid DESC LIMIT 100 OFFSET ?")
+      .all(businessId,offset).map(r=>describeEvidence(businessId,r.evidence));
+  });
+}
+
+// Only the owning Manager's commercial review receives this bounded snapshot.
+// The source text is untrusted evidence and confers no contact authority.
+export function managerFinderContext(managerId:string):string {
+  try {
+    return operationStore(false,db=>{
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='finder_handoffs'").get()) return "";
+      const team=operatingTeams(db).find(t=>t.managerId===managerId);
+      if (!team) return "";
+      const rows=qualificationsInStore(db,team.businessId,Date.now(),undefined,0,20);
+      return rows.length ? JSON.stringify(rows) : "";
+    });
+  } catch { return ""; }
+}

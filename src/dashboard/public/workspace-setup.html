@@ -1,21 +1,27 @@
 <header class="ws-guide-header">
-  <a class="ws-brand" href="/"><img src="/favicon.svg" width="24" height="24" alt="">Archipelago</a>
+  <a class="ws-brand" href="/"><img src="/favicon.svg" width="24" height="24" alt="">Mako</a>
   <h1 id="setup-title">Create agent</h1>
   <a class="button button-quiet" id="setup-back-link" href="/agents">Exit setup</a>
 </header>
 <p id="setup-loading" class="ws-guide-content" role="status">Checking workspace…</p>
+<template id="setup-marker">
+  <span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path/></svg></span>
+</template>
 <div class="ws-guide-layout" id="setup-layout" hidden>
+  <aside class="cloud-plan" aria-label="Setup progress">
+    <ol id="setup-stages"></ol>
+  </aside>
   <form id="agent-form" class="ws-guide-form">
-    <div class="ws-guide-content ws-form">
+    <div class="ws-guide-content ws-form cloud-glass">
       <section class="setup-page" data-step="task">
         <h2 tabindex="-1">What should your agent do?</h2>
         <fieldset id="setup-task" class="ws-choice-list">
           <legend class="visually-hidden">Choose a job</legend>
-          <label><input type="radio" name="task" value="prices" checked><span><strong>Compare supplier prices</strong><small>See what changed between two price lists.</small></span></label>
-          <label><input type="radio" name="task" value="planning"><span><strong>Plan my work</strong><small>Turn a goal into a short list of next steps.</small></span></label>
-          <label><input type="radio" name="task" value="custom"><span><strong>Write my own task</strong><small>Tell the agent exactly what to do.</small></span></label>
+          <label><input type="radio" name="task" value="prices" checked><span><strong>Compare supplier prices</strong></span></label>
+          <label><input type="radio" name="task" value="planning"><span><strong>Plan my work</strong></span></label>
+          <label><input type="radio" name="task" value="custom"><span><strong>Write my own task</strong></span></label>
         </fieldset>
-        <p><a class="ws-link" data-setup-practice href="/work?view=sample&amp;from=setup">Try a practice job</a></p>
+        <p><a class="ws-link" data-setup-practice href="/jobs/practice?from=setup">Try a practice job</a></p>
       </section>
       <section class="setup-page" data-step="proposal" hidden>
         <h2 tabindex="-1">Review the suggested plan</h2>
@@ -38,7 +44,6 @@
       </section>
       <section class="setup-page" data-step="investment" hidden>
         <h2 tabindex="-1">Plan your investment</h2>
-        <p>Choose starting funds. See what a 90-day pilot could bring in.</p>
         <div class="ws-investment-input">
           <div class="setup-field">
             <label for="chief-investment">Starting investment (AUD)</label>
@@ -61,7 +66,7 @@
           <p id="chief-forecast-summary" role="status" class="ws-meta"></p>
           <details class="ws-investment-assumptions">
             <summary>How this is estimated</summary>
-            <p>A hypothetical AUD $299 supplier audit, with an AUD $10 operating contingency per audit. File comparisons run locally. OpenAI API usage is billed separately and capped in the next step; ChatGPT plan usage is the fallback. The scenario assumes up to one paid audit per month, for three months, within your starting funds after the cash reserve. No demand has been verified. Additional costs and taxes are excluded.</p>
+            <p>A hypothetical AUD $299 supplier audit, with an AUD $10 operating contingency per audit. File comparisons run locally. ChatGPT plan usage is preferred for text replies. API usage for bounded work is billed separately within approved limits. The scenario assumes up to one paid audit per month, for three months, within your starting funds after the cash reserve. No demand has been verified. Additional costs and taxes are excluded.</p>
           </details>
         </div>
       </section>
@@ -101,8 +106,8 @@
       </section>
       <section class="setup-page" data-step="bank" hidden>
         <h2 tabindex="-1">Set up your banking</h2>
-        <p>Customers can pay AUD invoices by transfer to your Westpac account. You confirm each deposit after checking your bank.</p>
-        <p>For card payments, <a class="ws-link" href="/finance?tab=checkout" target="_blank" rel="noopener noreferrer">set up Westpac OnlinePay</a> in a separate tab. Your agent setup stays here.</p>
+        <p>Confirm AUD transfers after checking your Westpac account.</p>
+        <p>For cards, <a class="ws-link" href="/finance?tab=checkout" target="_blank" rel="noopener noreferrer">set up Westpac OnlinePay</a>.</p>
         <div class="setup-field">
           <label for="setup-bank-name">Account name</label>
           <input id="setup-bank-name" maxlength="120" autocomplete="off" aria-describedby="setup-bank-hint">
@@ -115,11 +120,11 @@
           <label for="setup-bank-number">Account number</label>
           <input id="setup-bank-number" inputmode="numeric" maxlength="10" pattern="[0-9]{5,10}" autocomplete="off">
         </div>
-        <p class="ws-meta" id="setup-bank-hint">Enter only receiving details. Leave all three blank to set up banking later. These details are saved when you continue, even if you exit agent setup. This does not connect to your bank or move money.</p>
+        <p class="ws-meta" id="setup-bank-hint">Leave blank to skip. Continuing saves receiving details even if you exit setup. No bank connection or transfer.</p>
       </section>
       <section class="setup-page" data-step="spending" hidden>
         <h2 tabindex="-1">Set spending limits</h2>
-        <p>Choose how much of your available money to allocate to business expenses. Purchase requests still require your approval.</p>
+        <p>Purchases still need your approval.</p>
         <div class="setup-field">
           <label for="setup-seed">Starting funds (AUD)</label>
           <input id="setup-seed" inputmode="decimal" pattern="[0-9]{1,7}(\.[0-9]{1,2})?" aria-describedby="setup-seed-hint" required>
@@ -137,28 +142,22 @@
           <label for="setup-return">Minimum estimated revenue (% of cost)</label>
           <input id="setup-return" type="number" min="101" max="10000" step="1" required>
         </div>
-        <p class="ws-meta">These limits are saved when you continue and apply across the workspace. OpenAI API billing and ChatGPT plan usage are separate.</p>
+        <p class="ws-meta">Continuing saves workspace limits. OpenAI API charges and ChatGPT usage are separate.</p>
       </section>
       <section class="setup-page" data-step="connection" hidden>
-        <h2 tabindex="-1" id="connection-title">Connect your AI providers</h2>
-        <div id="openai-connection" class="ws-panel ws-stack-small">
-          <strong>Primary · GPT-6 Luna</strong>
-          <p>Use the OpenAI API for automatic work. Each agent has a US$10 budget that renews every calendar month (UTC), with at most US$0.02 per request.</p>
-          <p><a class="ws-link" href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">Create an OpenAI API key</a></p>
-          <div class="setup-field">
-            <label for="openai-key">OpenAI API key</label>
-            <input id="openai-key" type="password" maxlength="4096" autocomplete="off" spellcheck="false" aria-describedby="openai-connection-status">
-            <p id="openai-connection-status" class="ws-meta" role="status">Not connected</p>
-          </div>
-          <button class="button button-primary" id="openai-save-key" type="button">Check and save API key</button>
-        </div>
+        <h2 tabindex="-1" id="connection-title">Connect ChatGPT</h2>
         <div id="chatgpt-connection" class="ws-panel ws-stack-small">
-          <strong>Backup · ChatGPT plan</strong>
-          <p>Use your existing ChatGPT plan when the primary API is unavailable or its local spending limit is reached.</p>
+          <strong>Preferred · ChatGPT plan</strong>
+          <p>Approve account sharing in your browser to use ChatGPT for replies.</p>
           <p id="chatgpt-connection-status" role="status">Checking your connection…</p>
           <button class="button button-primary" id="chatgpt-sign-in" type="button">Continue with ChatGPT</button>
-          <p class="ws-meta">Your plan has usage limits. In ChatGPT usage settings, turn off extra credit use and automatic credit purchases to stay within the included allowance.</p>
+          <p class="ws-meta">To stay within your plan, turn off extra credits and automatic purchases.</p>
           <p><a class="ws-link" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage ChatGPT usage</a></p>
+        </div>
+        <div id="openai-connection" class="ws-panel ws-stack-small">
+          <strong>Optional backup · GPT-6 Luna</strong>
+          <p>Connect an API key in Settings for authorized work, automatic jobs and bounded backup text replies. The default approved ceiling is US$10 per UTC calendar month and US$0.02 per request, or less under an approved business plan.</p>
+          <p id="openai-connection-status" class="ws-meta" role="status">Not connected</p>
         </div>
         <div id="legacy-connection" class="ws-stack-small" hidden>
         <p id="openrouter-key-hint">This agent uses GLM 5.3 Flash. Create a standard OpenRouter key with a non-resetting cap of US$1 or less.</p>
@@ -173,11 +172,11 @@
         <p id="openrouter-key-error" role="status" hidden></p>
         </div>
 
-        <p><a class="ws-link" data-setup-practice href="/work?view=sample&amp;from=setup">Try a practice job</a></p>
+        <p><a class="ws-link" data-setup-practice href="/jobs/practice?from=setup">Try a practice job</a></p>
       </section>
       <section class="setup-page" data-step="optional-connections" hidden>
         <h2 tabindex="-1">Connect shared tools</h2>
-        <p>Set up a connection once for your fleet, or skip and manage it later in Connectors. Saved connections stay available even if you exit setup.</p>
+        <p>Connections are shared across agents and stay saved if you exit. You can add them later in Connectors.</p>
         <div id="setup-optional-connections" class="ws-stack-small"></div>
       </section>
       <section class="setup-page" data-step="review" hidden>
@@ -210,7 +209,7 @@
       <button class="button button-quiet" id="discard-setup-draft" type="button" hidden>Discard setup draft</button>
     </div>
     <footer class="ws-guide-footer">
-      <div class="ws-guide-controls">
+      <div class="ws-guide-controls cloud-glass">
         <button class="button button-quiet" id="previous-step" type="button" hidden>Back</button>
         <div class="ws-guide-progress">
           <p id="step-caption" class="ws-meta"></p>
@@ -221,3 +220,120 @@
     </footer>
   </form>
 </div>
+<template id="owner-setup-template">
+  <form id="owner-setup-form" class="ws-guide-form" novalidate>
+    <div class="ws-guide-content ws-form owner-setup-content cloud-glass">
+      <section class="setup-page" data-owner-page="connect" hidden>
+        <h2 tabindex="-1">Connect your AI</h2>
+        <section class="ws-panel ws-stack-small">
+          <div class="ws-section-head"><h3>ChatGPT</h3><span id="owner-chat-badge">Checking…</span></div>
+          <p id="owner-chat-status" role="status"></p>
+          <button type="button" class="button owner-inline" id="owner-chat-connect">Continue with ChatGPT</button>
+          <p class="ws-meta">Disable extra credits and automatic purchases in <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">ChatGPT usage settings</a>.</p>
+        </section>
+        <section class="ws-panel ws-stack-small">
+          <div class="ws-section-head"><h3>OpenAI API · GPT-6 Luna</h3><span id="owner-api-badge">Checking…</span></div>
+          <p>Autonomous work · Limits per agent: US$10/month and US$0.02/request.</p>
+          <p id="owner-api-status" role="status"></p>
+          <details id="owner-api-editor">
+            <summary>OpenAI API key</summary>
+            <div class="ws-stack-small">
+              <input id="owner-api-key" aria-label="OpenAI API key" type="password" maxlength="4096" autocomplete="off" spellcheck="false" data-owner-secret>
+              <button type="button" class="button" id="owner-api-save">Check and save API key</button>
+              <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">Create an OpenAI API key</a>
+            </div>
+          </details>
+        </section>
+        <ui-button pending-announcement="Checking"><button type="button" class="button button-quiet owner-inline" id="owner-provider-refresh">Refresh connections</button></ui-button>
+      </section>
+      <section class="setup-page" data-owner-page="invest" hidden>
+        <h2 tabindex="-1">Invest in your workspace</h2>
+        <p>Setting a budget won’t move money.</p>
+        <div class="ws-panel ws-stack-small owner-investment">
+          <label for="owner-funds">Starting funds (AUD)</label>
+          <input id="owner-funds" inputmode="decimal" pattern="[0-9]{1,7}(\.[0-9]{1,2})?" autocomplete="off" required>
+          <div class="ws-review-row"><p id="owner-recommended" class="ws-meta"></p><button type="button" class="button button-quiet" id="owner-use-recommendation">Use recommendation</button></div>
+        </div>
+        <details class="ws-panel" id="owner-policy">
+          <summary>Operating limits <span id="owner-policy-summary" class="ws-meta"></span></summary>
+          <div class="ws-stack-small">
+            <label for="owner-reserve">Protected cash reserve (AUD)</label>
+            <input id="owner-reserve" inputmode="decimal" pattern="[0-9]{1,7}(\.[0-9]{1,2})?" required>
+            <label for="owner-reinvest">Maximum reinvestment (%)</label>
+            <input id="owner-reinvest" type="number" min="0" max="100" step="1" required>
+            <label for="owner-return">Minimum estimated revenue (% of cost)</label>
+            <input id="owner-return" type="number" min="101" max="10000" step="1" required>
+          </div>
+        </details>
+        <div class="ws-panel ws-stack-small">
+          <strong>Separate model spending (USD)</strong>
+          <p class="owner-limit-row"><strong>US$10</strong> per UTC calendar month <span aria-hidden="true">·</span> <strong>US$0.02</strong> per request</p>
+          <p class="ws-meta">Limits apply per agent. ChatGPT, tools and other expenses are separate. Purchases and new Workers need approval.</p>
+        </div>
+        <details class="ws-panel" id="owner-forecast">
+          <summary>See an illustrative 90-day forecast</summary>
+          <div class="ws-stack-small">
+            <p id="owner-forecast-summary" role="status"></p>
+            <div id="owner-forecast-visual" aria-hidden="true"></div>
+            <p class="ws-meta">Assumes up to one AUD $299 audit per month with AUD $10 for costs. Demand is unverified. Other costs and taxes are excluded.</p>
+          </div>
+        </details>
+        <details class="ws-panel" id="owner-illustration">
+          <summary>How your investment could become revenue</summary>
+          <div class="ws-stack-small">
+            <p class="ws-meta">Example only. No real customers or payments.</p>
+            <div id="owner-operating-model" aria-hidden="true"></div>
+            <button type="button" class="button button-quiet owner-inline" id="owner-replay" hidden>Replay illustration</button>
+            <p>Allocate funds → Chief evaluates an opportunity → approved Workers deliver work → revenue is recorded only after bank settlement.</p>
+          </div>
+        </details>
+      </section>
+      <section class="setup-page" data-owner-page="enable" hidden>
+        <h2 tabindex="-1">Enable business operations</h2>
+        <p>Connect tools for research and approved messages, or start with research only.</p>
+        <div id="owner-tools" class="ws-stack-small"></div>
+        <section class="ws-panel ws-stack-small">
+          <div class="ws-section-head"><h3>Receiving payments</h3><span id="owner-bank-status" class="ws-status"></span></div>
+          <p>Check Westpac before confirming AUD deposits here. Setup won’t connect to your bank or move money.</p>
+          <p class="ws-meta">For optional card payments, <a class="ws-link" href="/finance?tab=checkout" target="_blank" rel="noopener noreferrer">set up Westpac OnlinePay</a>.</p>
+          <details id="owner-bank-editor">
+            <summary>Bank receiving details</summary>
+            <div class="ws-stack-small">
+              <label for="owner-bank-name">Account name</label>
+              <input id="owner-bank-name" maxlength="120" autocomplete="off" data-owner-secret>
+              <label for="owner-bank-bsb">BSB</label>
+              <input id="owner-bank-bsb" inputmode="numeric" maxlength="7" pattern="[0-9]{3}-?[0-9]{3}" autocomplete="off" data-owner-secret>
+              <label for="owner-bank-number">Account number</label>
+              <input id="owner-bank-number" inputmode="numeric" maxlength="10" pattern="[0-9]{5,10}" autocomplete="off" data-owner-secret>
+              <p class="ws-meta">Leave blank to keep saved details. Continuing saves all three fields separately from your draft.</p>
+            </div>
+          </details>
+        </section>
+        <div id="owner-capability" class="ws-panel ws-stack-small" role="status"></div>
+      </section>
+      <section class="setup-page" data-owner-page="launch" hidden>
+        <h2 tabindex="-1">Launch your Chief of Staff</h2>
+        <div class="owner-chief-identity ws-panel">
+          <span class="ws-chief-avatar" aria-hidden="true"><img src="/art/penguin.svg" alt=""></span>
+          <div><h3>Chief of Staff</h3><p>Find evidence-backed opportunities, protect your budget and coordinate Workers.</p></div>
+        </div>
+        <div id="owner-review" class="ws-panel ws-stack-small"></div>
+        <p id="owner-launch-note"></p>
+        <p class="ws-meta">Spending, sales messages, new Workers and report delivery still require approval or payment checks. Revenue isn’t guaranteed.</p>
+      </section>
+      <div id="owner-setup-error" class="ws-form-error" role="alert" hidden></div>
+      <p id="owner-setup-status" class="ws-meta" role="status"></p>
+      <button type="button" class="button button-quiet owner-inline" id="owner-discard" hidden>Discard setup draft</button>
+    </div>
+    <footer class="ws-guide-footer">
+      <div class="ws-guide-controls cloud-glass">
+        <button class="button button-quiet" id="owner-back" type="button" hidden>Back</button>
+        <div class="ws-guide-progress">
+          <p id="owner-step-caption" class="ws-meta"></p>
+          <progress id="owner-progress" aria-label="Setup steps completed" value="0" max="4"></progress>
+        </div>
+        <button class="button button-primary" id="owner-next" type="submit">Continue</button>
+      </div>
+    </footer>
+  </form>
+</template>

@@ -1,7 +1,6 @@
-import Database from "better-sqlite3";
+import { testDatabase } from "../test-database.js";
 import type BetterSqlite3 from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { MIGRATION_V9 } from "../../state/schema.js";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   EventStream,
   estimateTokens,
@@ -10,14 +9,6 @@ import {
 
 let db: BetterSqlite3.Database;
 let stream: EventStream;
-
-function createTestDb(): BetterSqlite3.Database {
-  const testDb = new Database(":memory:");
-  testDb.pragma("journal_mode = WAL");
-  testDb.pragma("foreign_keys = ON");
-  testDb.exec(MIGRATION_V9);
-  return testDb;
-}
 
 function appendAt(params: {
   type?: EventType;
@@ -44,12 +35,8 @@ function appendAt(params: {
 }
 
 beforeEach(() => {
-  db = createTestDb();
+  db = testDatabase().raw;
   stream = new EventStream(db);
-});
-
-afterEach(() => {
-  db.close();
 });
 
 describe("EventStream", () => {

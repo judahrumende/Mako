@@ -67,7 +67,7 @@ function requestPage(url: URL, address: string, signal: AbortSignal): Promise<Pa
       method: "GET", agent: false, family: 4, signal,
       ...(url.protocol === "https:" ? { rejectUnauthorized: true } : {}),
       lookup: (_hostname, _options, callback) => callback(null, address, 4),
-      headers: { Accept: "text/html, text/plain", "Accept-Encoding": "identity", "User-Agent": "Archipelago public research" },
+      headers: { Accept: "text/html, text/plain", "Accept-Encoding": "identity", "User-Agent": "Mako public research" },
     }, response => {
       const fail = (detail: string) => { reject(new PageAccessError("failed", detail)); response.destroy(); };
       const status = response.statusCode ?? 0;

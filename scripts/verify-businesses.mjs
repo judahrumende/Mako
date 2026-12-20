@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { readdir } from "node:fs/promises";
+import { chromium, webkit } from "playwright";
+import { createBrowserFixture, closeLoopback } from "./verification-fixture.mjs";
+
+const fixture = await createBrowserFixture({ prefix: "arch-business-", allowPaid: "0" });
+try {
+  const { createDashboardServer } = await import("../src/dashboard/server.ts");
+  const { createConfiguredAgent } = await import("../src/local-config.ts");
+  const { withFinance } = await import("../src/manual-finance.ts");
+  const seed = async (name, worker) => {
+    for (const id of ["chief-of-staff", worker]) {
+      await createConfiguredAgent({ id, name: id === worker ? worker : name, instructions: "Check local records.", openRouterKey: "fixture" });
+    }
+  };
+  await seed("Coral", "alpha");
+  withFinance(f => f.confirm({ reference: "AP01", agent: "alpha", amountCents: 29900, receivedAt: Date.now(), statementId: "fixture" }));
+  const server = createDashboardServer();
+  const origin = await fixture.listen(server);
+  const browser = await fixture.launchBrowser(process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(12000);
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  await page.goto(origin);
+  await page.getByRole("button", { name: "Add business" }).waitFor();
+  const switcher = page.getByRole("combobox", { name: "Switch business" });
+  assert.equal(await switcher.count(), 0);
+  assert.equal(await page.locator('#ws-sidebar a[href="/work"]').count(), 0);
+  await page.getByRole("button", { name: "Add business" }).click();
+  await page.getByPlaceholder("Business name").fill("Fieldnotes");
+  await page.getByRole("button", { name: "Create and set up Chief" }).click();
+  await page.waitForURL("**/agents/new/chief-of-staff");
+  const child = new URL(page.url()).origin;
+  assert.notEqual(origin, child);
+  const post = (where, path, body, source = where) => fetch(where + path, { method: "POST",
+    headers: { "Content-Type": "application/json", Origin: source }, body: JSON.stringify(body) });
+  const read = async (where, path) => (await fetch(where + path)).json();
+  assert.equal((await post(origin, "/api/businesses", {name:" fieldNOTES "})).status, 409);
+  assert.equal((await post(origin, "/api/businesses", {name:"Other"},child)).status, 403);
+  assert.equal((await post(child, "/api/businesses", {name:"Nested"})).status, 405);
+  assert.deepEqual((await read(child, "/api/agents")).agents, []);
+  const worker = { id:"bravo", name:"Bravo", provider:"openai", instructions:"Check local records." };
+  assert.equal((await post(child,"/api/agents",worker)).status,409);
+  await page.goto(child + "/workspace");
+  await page.getByRole("link",{name:"All businesses"}).click();
+  await page.waitForURL(origin + "/workspace");
+  await closeLoopback(server);
+  const root = join(fixture.fleet, "businesses");
+  process.env.ARCHIPELAGO_HOME = join(root, (await readdir(root))[0]);
+  await seed("Harbour", "bravo");
+  process.env.ARCHIPELAGO_HOME = fixture.fleet;
+  const restarted = await fixture.listen(createDashboardServer());
+  const {businesses} = await read(restarted,"/api/businesses");
+  assert.deepEqual(businesses.map(b=>[b.chief,b.workers,b.grossCents]),[["Coral",1,29900],["Harbour",1,0]]);
+  const second = businesses[1].origin;
+  assert.equal((await post(second,"/api/agents",{...worker,id:"chief-of-staff",launchAutopilot:true})).status,409);
+  assert.equal((await fetch(second + "/api/agents/alpha")).status,404);
+  assert.equal((await fetch(restarted + "/api/agents/bravo")).status,404);
+  await post(second,"/api/fleet/pause",{paused:true});
+  assert.equal((await read(second,"/api/fleet/pause")).paused,true);
+  assert.equal((await read(restarted,"/api/fleet/pause")).paused,false);
+  await page.goto(restarted);
+  const chart = page.getByRole("slider",{name:"Day on the money received chart"});
+  await chart.waitFor({state:"attached"});
+  await chart.focus();
+  await page.keyboard.press("End");
+  assert.match(await chart.getAttribute("aria-valuetext"),/299/);
+  await page.locator('#ws-sidebar [data-label="Businesses"]').click();
+  await switcher.waitFor();
+  assert.equal(await switcher.locator("option:checked").textContent(), "Main business");
+  if (process.argv[2]) await page.screenshot({path:process.argv[2]+"/main.png"});
+  await switcher.selectOption({label:"Fieldnotes"});
+  await page.waitForURL(second+"/workspace?business=1");
+  await page.locator(".home-workers").getByText("Harbour", {exact:true}).waitFor();
+  await page.getByRole("button", {name:"Resume operations", exact:true}).waitFor();
+  assert.equal(await switcher.locator("option:checked").textContent(),"Fieldnotes");
+  assert.equal(await page.locator(".home-workers").getByText("Coral", {exact:true}).count(),0);
+  await page.setViewportSize({width: 320, height: 760});
+  assert.ok(await page.evaluate(()=>document.body.scrollWidth <= innerWidth));
+  if (process.argv[2]) await page.screenshot({path:process.argv[2]+"/child.png"});
+  await switcher.selectOption({label:"Main business"});
+  await page.waitForURL(restarted+"/workspace?business=1");
+  await page.locator(".home-workers").getByText("Coral", {exact:true}).waitFor();
+  await page.getByRole("button", {name:"Pause operations", exact:true}).waitFor();
+  await page.setViewportSize({width: 1280, height: 720});
+  await page.goto(restarted);
+  await page.locator("#businesses").getByText("Fieldnotes", {exact:true}).waitFor();
+  const designs = page.getByRole("button",{name:"Folder designs"});
+  if (await designs.isVisible()) {
+    await designs.click();
+    const picker = page.getByRole("dialog",{name:"Folder designs"});
+    await picker.locator("select").first().selectOption({index:2});
+    await picker.getByRole("button",{name:"Done"}).click();
+  }
+  await page.goto(restarted+"/agents?view=teams");
+  await page.locator(".coast-team").last().waitFor();
+  assert.equal(await page.locator(".coast-team").count(),2);
+  assert.equal(await page.locator(".coast-team").last().getAttribute("href"),second+"/agents?bot=chief-of-staff&view=overview");
+  await page.locator(".coast-team").first().click();
+  await page.locator("main .coast-banner").waitFor();
+  await page.goto(restarted);
+  await page.locator("#businesses").getByText("Fieldnotes",{exact:true}).click();
+  await page.waitForURL(second+"/workspace");
+  assert.deepEqual(errors,[]);
+  console.log("Business setup, restart, Chief uniqueness, worker, revenue and pause isolation passed.");
+} finally {
+  await fixture.dispose();
+}

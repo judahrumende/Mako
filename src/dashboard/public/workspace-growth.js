@@ -1,4 +1,5 @@
-import { aud, badge, button, el, get, link, primary, quiet } from "./workspace-ui.js";
+import { watchVisible, aud, el, get, link, primary, proposalPath, quiet } from "./workspace-ui.js";
+import { action, card, disclosure, field as inputField, grow, label, meta, metric, row as inline, status as badge } from "./workspace-library.js";
 
 const stages = ["Set up", "First cash", "Repeat paid work", "Digital products", "Recurring software"];
 const post = body => get("/api/growth", {
@@ -6,20 +7,31 @@ const post = body => get("/api/growth", {
 });
 
 function field(label, name, type = "text", value = "") {
-  const input = el("input");
-  Object.assign(input, { name, type, value, required: true, autocomplete: "off" });
+  if (type === "checkbox") return el("label", "payment-check",
+    Object.assign(el("input"), { type, name, value, required: true, autocomplete: "off" }), label);
+  const wrapper = inputField(label, { type, value });
+  const input = wrapper.querySelector("input");
+  Object.assign(input, { name, required: true, autocomplete: "off" });
   if (type === "number") Object.assign(input, { min: "0", step: "1" });
   if (type === "file") input.accept = ".csv,text/csv";
-  if (type === "checkbox") return el("label", "payment-check", input, label);
-  return el("label", "ws-stack-small", label, input);
+  return wrapper;
 }
 
 export async function loadGrowth(root) {
   const status = el("p", "ws-meta", "Loading growth evidence…");
   status.setAttribute("role", "status");
   root.replaceChildren(status);
-  async function refresh() {
+  let revision = 0;
+  let signature;
+  let edited = false;
+  root.addEventListener("input", () => { edited = true; });
+  async function refresh(background = false) {
+    const id = ++revision;
     const state = await get("/api/growth");
+    const key = JSON.stringify(state, (name, value) => name === "checkedAt" ? undefined : value);
+    if (id !== revision || (background && (edited || key === signature || root.contains(document.activeElement) || root.querySelector("details[open]")))) return;
+    signature = key;
+    edited = false;
     function form(title, fields, makePayload) {
       const control = el("button", primary, title);
       control.type = "submit";
@@ -47,8 +59,7 @@ export async function loadGrowth(root) {
       });
       return node;
     }
-    const disclosure = (title, ...nodes) => el("details", "ws-panel ws-stack-small", el("summary", "", title), ...nodes);
-    const row = (label, value) => el("div", "ws-section-head", el("span", "", label), el("strong", "", value));
+    const row = (name, value) => inline(grow(name), label(value));
     const stage = el("ol", "ws-growth-stages", ...stages.map((name, index) => {
       const item = el("li", "", el("span", "ws-growth-stage-mark"), el("span", "", name));
       if (index === state.stage) item.setAttribute("aria-current", "step");
@@ -58,20 +69,19 @@ export async function loadGrowth(root) {
       return item;
     }));
     stage.setAttribute("aria-label", "Current growth stage");
-    const summary = el("section", "ws-panel ws-stack-small ws-growth-summary",
-      el("p", "ws-meta", "Next gate"),
+    const summary = card(
+      meta("Next gate"),
       el("h2", "", stages[state.stage]),
       el("p", "", state.nextAction),
-      el("div", "ws-actions", link(state.configured ? "Open sales" : "Set up operating funds", state.configured ? "/work?view=sales" : "/finance?tab=purchases", primary)),
+      el("div", "ws-actions", link(state.configured ? "Open sales" : "Set up operating funds", state.configured ? "/jobs/sales" : "/finance?tab=purchases", primary)),
       stage,
       el("div", "ws-growth-funds ws-stack-small",
-        el("p", "ws-meta", "Available operating funds"),
-        el("p", "ws-money-value", state.configured ? aud(state.availableCents) : "Not configured"),
+        metric(state.configured ? aud(state.availableCents) : "Not configured", "Available operating funds"),
         row("Protected reserve", aud(state.reserveCents)),
         state.configured && state.reserveShortfallCents > 0 ? row("Reserve shortfall", aud(state.reserveShortfallCents)) : null,
         row("Reinvestment committed or spent", aud(state.growthCommittedCents)),
         row("Available reinvestment", aud(state.growthAvailableCents))),
-      !state.reconciled ? el("p", "ws-meta", "Contribution is unconfirmed until costs and obligations are reconciled.") : null);
+      !state.reconciled ? badge("Reconcile costs and obligations to confirm contribution.", "waiting") : null);
     const progress = disclosure("Customer progress and contribution",
       row("Accepted paid work", aud(state.acceptedCents)),
       state.gstCents ? row("GST on accepted work", aud(state.gstCents)) : null,
@@ -99,7 +109,7 @@ export async function loadGrowth(root) {
           gstCents: Number(values.get("gstCents")), evidence: values.get("evidence") }))));
     const costs = ["cashExpensesCents", "laborCents", "holdsCents", "otherCommitmentsCents"];
     const reconcile = disclosure("Reconcile costs and obligations",
-      el("p", "ws-meta", "Use cumulative actual AUD costs with verified bank conversion for USD charges. Exclude recorded purchases, worker costs and separately recorded merchant fees. GST pinned on invoices is already reserved. Include economic labor, other tax and refund holds, and unpaid commitments."),
+      el("p", "ws-meta", "Enter actual AUD costs to date. Verify USD conversions with your bank. Include economic labor, other tax and refund holds, and unpaid commitments. Exclude recorded purchases, worker costs and separately recorded merchant fees. Invoice GST is already reserved."),
       form("Save reconciliation", [
         field("Verified bank and expense evidence", "evidence", "text", state.review?.evidence),
         ...costs.map((name, index) => field(["Additional cash expenses", "Economic labor", "Tax and refund holds", "Other outstanding commitments"][index] + " (AUD cents)", name, "number", state.review?.[name] ?? "")),
@@ -118,7 +128,7 @@ export async function loadGrowth(root) {
     const category = el("select", "", new Option("Cash expense", "cash"), new Option("Economic labor", "labor"));
     category.name = "category";
     const economics = disclosure("Customer and agent economics",
-      el("p", "ws-meta", "Amounts below use accepted payments and recorded costs. Shared and unallocated costs remain separate; these are not final profits."),
+      el("p", "ws-meta", "Accepted payments and recorded costs don’t show final profit. Shared and unallocated costs are separate."),
       row("Unallocated cash expenses", aud(state.unallocatedCash)),
       row("Unallocated economic labor", aud(state.unallocatedLabor)),
       row("Unallocated purchases", aud(state.unallocatedPurchases)),
@@ -135,7 +145,7 @@ export async function loadGrowth(root) {
         row("Accepted customers", test.customers), row("Acquisition costs attributed", aud(test.acquisitionCents)),
         row("Owner acquisition minutes", test.ownerMinutes),
         row("Cost per new paying customer", test.acquisitionCostPerCustomerCents === null ? "Unconfirmed" : aud(test.acquisitionCostPerCustomerCents)))),
-      el("details", "ws-stack-small", el("summary", "", "Provider charge sources"),
+      disclosure("Provider charge sources",
         state.providerCosts === null ? el("p", "ws-meta", "Provider costs unavailable.") :
           el("p", "ws-meta", "USD costs stay separate. Allocate only verified AUD bank conversions."),
         ...((state.providerCosts ?? []).slice(-100).map(source => el("div", "sales-message ws-stack-small",
@@ -146,21 +156,29 @@ export async function loadGrowth(root) {
         el("label", "", "Cost type", category), field("Actual AUD cents", "amountCents", "number"),
         field("Verified expense or labor evidence", "evidence"),
       ], values => ({ action: "allocate-cost", ...Object.fromEntries(values), amountCents: Number(values.get("amountCents")) })) : null);
-    const allocations = state.workers.map(worker => disclosure(`Worker allocation · ${worker.agentId}`,
-      row("Approved ceiling", aud(worker.amountCents)), row("Confirmed cost", aud(worker.actualCents)),
-      row("Remaining commitment", aud(worker.closedAt === null ? Math.max(0, worker.amountCents - worker.actualCents) : 0)),
-      form("Record cumulative worker cost", [field("Verified bank charge evidence", "evidence"),
-        field("Confirmed cumulative AUD cost (cents)", "actualCents", "number", worker.actualCents)],
-      values => ({ action: "worker-cost", agentId: worker.agentId, evidence: values.get("evidence"),
-        actualCents: Number(values.get("actualCents")) })),
-      worker.closedAt === null ? form("Close completed worker commitment", [
-        field("Verified final charges and fulfillment evidence", "evidence"),
-        field("Confirmed final AUD cost (cents)", "actualCents", "number", worker.actualCents),
-      ], values => ({ action: "close-worker", agentId: worker.agentId, evidence: values.get("evidence"),
-        actualCents: Number(values.get("actualCents")) })) : null));
+    const allocations = state.workers.map(worker => {
+      const { agentId, jobId } = worker;
+      const proposal = link("View originating proposal", proposalPath(jobId), quiet);
+      const amounts = [
+        row("Funding reference", worker.reference),
+        row("Approved ceiling", aud(worker.amountCents)), row("Confirmed cost", aud(worker.actualCents)),
+        row("Remaining commitment", aud(worker.closedAt === null ? Math.max(0, worker.amountCents - worker.actualCents) : 0)),
+      ];
+      if (worker.releasedAt !== null) return disclosure(`Retired Worker approval · ${agentId}`, ...amounts, proposal);
+      return disclosure(`Worker allocation · ${agentId}`, ...amounts, proposal,
+        form("Record cumulative worker cost", [field("Verified bank charge evidence", "evidence"),
+          field("Confirmed cumulative AUD cost (cents)", "actualCents", "number", worker.actualCents)],
+        values => ({ action: "worker-cost", agentId, jobId, evidence: values.get("evidence"),
+          actualCents: Number(values.get("actualCents")) })),
+        worker.closedAt === null ? form("Close completed worker commitment", [
+          field("Verified final charges and fulfillment evidence", "evidence"),
+          field("Confirmed final AUD cost (cents)", "actualCents", "number", worker.actualCents),
+        ], values => ({ action: "close-worker", agentId, jobId, evidence: values.get("evidence"),
+          actualCents: Number(values.get("actualCents")) })) : null);
+    });
     const methods = disclosure("All 17 revenue methods", ...state.methods.map(method =>
       el("div", "ws-stack-small", el("div", "ws-section-head", el("strong", "", `${method.priority}. ${method.name}`),
-        badge(method.blocker ? "Waiting" : "Eligible")), el("p", "ws-meta", method.blocker ?? "Review actual demand and approved funding."))));
+        method.blocker ? badge("Waiting", "waiting") : badge("Eligible")), meta(method.blocker ?? "Review actual demand and approved funding."))));
     const pilotForms = [];
     for (const kind of ["product", "monitoring"]) {
       if (!(kind === "product" ? state.productPreorderReady : state.softwareReady)) continue;
@@ -206,7 +224,15 @@ export async function loadGrowth(root) {
   try {
     await refresh();
     status.textContent = "";
+    watchVisible(async () => {
+      if (edited || root.contains(document.activeElement) || root.querySelector("form button:disabled")) return;
+      const message = "Growth refresh unavailable. Showing last confirmed figures.";
+      try {
+        await refresh(true);
+        if (status.textContent === message) status.textContent = "";
+      } catch { if (!status.textContent) status.textContent = message; }
+    });
   } catch (error) {
-    status.replaceChildren(error.message, " ", button("Try again", () => loadGrowth(root), quiet));
+    status.replaceChildren(error.message, " ", action("Try again", () => loadGrowth(root), "quiet"));
   }
 }

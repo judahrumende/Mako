@@ -1,16 +1,11 @@
-import Database from "better-sqlite3";
-import { agentDirectory } from "../fleet-paths.js";
-import { stateFile } from "../local-config.js";
+import type Database from "better-sqlite3";
 import { requiresCommercialMailReview } from "../sales.js";
-import { fileWorkScope, type FileWorkScope } from "../state/conversation-files.js";
-import { conversationJobPrefix } from "../state/jobs.js";
+import type { FileWorkScope } from "../state/conversation-files.js";
 import { OrdinarySendBlocked } from "../state/ordinary-mail.js";
 import type { LocalMailDraft } from "../state/conversation-mail.js";
+import { ownerTaskEvidence } from "../conversations/delegation-records.js";
 
 type Draft = LocalMailDraft & { threadId: string | null; jobId: string };
-type OwnerTask = {
-  text: string; createdAt: number; sender: string | null; delegationId: string | null; originJobId: string | null; originConversationId: string | null;
-};
 
 const commercial = /\b(?:sales?|sell(?:ing)?|prospects?|leads?|customers?|clients?|quotes?|quotations?|pricing|prices?|discounts?|offers?|proposals?|pitches?|invoices?|bill(?:ing)?|payment?s?|paid|settlements?|audits?|report[ -]?delivery|deliver(?:ing)?\b.{0,40}\breport|purchase(?:s)?|orders?|renewals?|remittance|campaigns?|bulk|mailing list|mass[ -]?mail|outreach|cold[ -]?email|marketing|promotions?|advertis(?:e|ing)|unsubscribe|opt[ -]?out|solicit(?:ation)?|fundrais(?:ing|e))\b|[$€£¥]\s*\d|\b(?:AUD|USD|GBP|EUR)\s+\d/i;
 const sensitive = /\b(?:passwords?|passcodes?|credentials?|(?:api|private|access)[ -]?keys?|secret(?:s)?|impersonat(?:e|ion)|pretend|spoof|mislead|wire[ -]?transfer|bank[ -]?(?:details|account)|credit[ -]?card|attachments?)\b/i;
@@ -28,35 +23,9 @@ function taskAllowsSend(text: string, draft: Draft) {
   return Boolean(draft.threadId && text.includes(draft.threadId));
 }
 
-function taskFor(db: Database.Database, scope: FileWorkScope): OwnerTask | undefined {
-  const stored = fileWorkScope(db, scope.jobId);
-  const prefix = conversationJobPrefix(scope.agentId);
-  if (!stored || stored.agentId !== scope.agentId || stored.conversationId !== scope.conversationId ||
-    !scope.jobId.startsWith(prefix)) return;
-  return db.prepare<[string, string], OwnerTask>(`SELECT text,createdAt,sender,delegationId,originJobId,originConversationId
-    FROM chief_messages WHERE id=? AND conversationId=?`).get(scope.jobId.slice(prefix.length), scope.conversationId);
-}
-
-function ownerTasks(db: Database.Database, scope: FileWorkScope) {
-  if (!db.prepare("SELECT 1 FROM agent_jobs WHERE id=? AND state='running'").get(scope.jobId)) return;
-  const task = taskFor(db, scope);
-  if (!task) return;
-  if (task.sender === null) return { tasks: [task.text], ownerTaskAt: task.createdAt };
-  if (task.sender !== "Chief of Staff" || !task.delegationId || !task.originJobId || !task.originConversationId) return;
-  const chief = new Database(stateFile(agentDirectory("chief-of-staff")), { readonly: true, fileMustExist: true });
-  try {
-    const origin = taskFor(chief, { agentId: "chief-of-staff", jobId: task.originJobId, conversationId: task.originConversationId });
-    const authorized = chief.prepare(`SELECT 1 FROM chief_delegations WHERE id=? AND originJobId=? AND workerId=? AND workerJobId=? AND task=?`)
-      .get(task.delegationId, task.originJobId, scope.agentId, scope.jobId, task.text);
-    if (authorized && origin?.sender === null && origin.delegationId === null) {
-      return { tasks: [origin.text, task.text], ownerTaskAt: origin.createdAt };
-    }
-  } finally { chief.close(); }
-}
-
 export function requireOrdinaryMailAuthority(db: Database.Database, scope: FileWorkScope, mailbox: string, draft: Draft,
   reply: { participants: string[]; text: string } = { participants: [], text: "" }, assignedTask?: string) {
-  const authority = ownerTasks(db, scope);
+  const authority = ownerTaskEvidence(db, scope);
   const tasks = authority?.tasks ?? [];
   const content = [...tasks, assignedTask ?? "", draft.subject, draft.body, reply.text].join("\n");
   for (const recipient of new Set([draft.to, ...reply.participants.filter(address => address !== mailbox)])) {

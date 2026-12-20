@@ -4,13 +4,14 @@
   flex-wrap: wrap;
   gap: .625rem 1.5rem;
   margin-block: 0 1.5rem;
-  border-bottom: 1px solid var(--ws-line);
-  padding-bottom: .625rem;
+  padding: .875rem;
+  background: var(--ar-face);
+  border-radius: var(--ac-r-panel);
+  box-shadow: var(--ar-shadow);
 }
 .ws-finance-nav-group { min-width: 0; }
-.ws-finance-nav-group > .ws-meta { display: block; padding-inline: .75rem; }
-.ws-finance-nav-group .ws-tabs { margin: .125rem 0 0; }
-.ws-finance .ws-finance-nav-group .ws-tabs a { padding-inline: .625rem; }
+.ws-finance-nav-group > .ar-meta { padding-inline: .75rem; }
+.ws-finance-nav-group .ar-nav { flex-flow: row wrap; margin-top: .125rem; }
 .ws-finance .ws-receipt-trend { margin: 0; }
 .ws-finance .ws-finance-overview { display: grid; gap: 1.25rem; align-items: start; }
 .ws-finance-overview > * { min-width: 0; }
@@ -20,7 +21,18 @@
   letter-spacing: -.035em;
 }
 .ws-finance .ws-receipt-plot svg { touch-action: pan-y; }
-.ws-finance-ledger { padding-block: .5rem; }
+.ws-finance-ledger-entry:nth-child(2) { --ws-chart-fill: var(--ar-series-3); }
+.ws-finance-ledger-entry dt::before {
+  content: "";
+  display: inline-block;
+  margin-inline-end: .5rem;
+  width: .56rem;
+  height: .56rem;
+  background: var(--ws-chart-fill);
+  border-radius: 2px;
+}
+.ws-finance-ledger-entry:last-child { --ws-chart-fill: var(--ar-series-2); }
+.ws-cost-list { --ws-chart-fill: var(--ar-series-2); }
 .ws-finance-ledger-values { margin: 0; }
 .ws-finance-ledger-entry {
   display: grid;
@@ -33,30 +45,12 @@
 .ws-finance-ledger-entry dd { margin: 0; font-weight: 500; font-variant-numeric: tabular-nums; }
 .ws-finance-ledger-entry .ws-comparison-bar { grid-column: 1 / -1; }
 .ws-finance-ledger-entry:last-child { border-bottom: 0; }
-.ws-finance .revenue-milestones {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0;
-  margin-block: .75rem;
-}
-.ws-finance .revenue-milestones > li { min-width: 0; padding-block: .75rem; }
-.ws-finance .revenue-milestones > li .ws-comparison-bar { margin-block: .5rem; }
+.ws-finance .ws-goal-group { gap: .625rem; padding: clamp(1rem, 2vw, 1.5rem); }
+.ws-finance .ws-goal-group > p { color: var(--ac-body); margin: 0; }
+.ws-finance .ws-goal-group > p:empty { display: none; }
+.ws-finance .ws-goal-group > h3 { font-size: 1.125rem; }
 .ws-finance #revenue-goals-title { margin-bottom: 1rem; }
 .ws-finance .ws-goal-group > h3 { margin-bottom: .25rem; }
-.ws-finance .ws-goal-heading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: .25rem .75rem;
-}
-.ws-finance .ws-goal-heading > strong {
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-.ws-finance .ws-goal-context { display: flex; flex-wrap: wrap; gap: .125rem .75rem; }
-.ws-finance .revenue-milestones details summary { font-weight: 400; color: var(--ws-body); }
 .ws-finance .ws-growth-stages {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -66,9 +60,6 @@
   gap: .5rem;
   font-size: var(--text-meta);
 }
-.ws-finance .ws-growth-summary { padding: clamp(1rem, 2vw, 1.5rem); gap: .5rem; }
-.ws-finance .ws-growth-summary > .ws-actions { margin-top: .25rem; }
-.ws-finance .ws-growth-summary > h2 + p { margin-top: 0; }
 .ws-growth-stages li { display: grid; align-content: start; gap: .5rem; color: var(--ws-muted); }
 .ws-growth-stage-mark { height: .375rem; border-radius: .25rem; background: var(--ws-chart-track); }
 .ws-growth-stages li[aria-current] { color: var(--ws-ink); font-weight: 600; }
@@ -79,23 +70,43 @@
   padding: 1rem;
   border-radius: var(--radius-inputs);
 }
-.ws-growth-funds .ws-section-head { margin: 0; }
+.ws-finance :is(#finance-overview, #finance-onlinepay) > .ar-details {
+  border-bottom: 1px solid var(--ws-line);
+  padding-block: .5rem;
+  color: var(--ac-ink);
+  font-size: var(--ac-ui);
+}
+.ws-finance :is(#finance-overview, #finance-onlinepay) > .ar-details > summary { font-weight: 550; }
+.ws-billing-records > .ar-action { align-self: flex-start; }
 .ws-finance .ws-billing-row { border-top: 1px solid var(--ws-line); padding-block: 1rem; }
 .ws-billing-row h3 { overflow-wrap: anywhere; }
-.ws-billing-amount { font-size: 1.25rem; font-variant-numeric: tabular-nums; }
 .ws-billing-records [data-mode] { border-left: 3px solid var(--ws-control); padding: .5rem .75rem; background: var(--ws-chart-surface); }
 .ws-billing-records [data-mode="live"] { border-color: var(--ws-warning-ink); color: var(--ws-warning-ink); background: var(--ws-warning-surface); }
 @media (min-width: 72rem) {
   .ws-finance .ws-finance-overview { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); }
   .ws-finance-overview > :nth-child(n+3) { grid-column: 1 / -1; }
-  .ws-finance .ws-receipt-trend { padding: 1.25rem; }
 }
 @media (max-width: 40rem) {
   .ws-finance-nav { display: grid; gap: .625rem; }
-  .ws-finance .ws-finance-nav-group .ws-tabs a { padding-inline: .5rem; }
-  .ws-finance .ws-goal-heading { gap: .25rem .5rem; }
+  .ws-finance-nav-group .ar-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ws-finance-nav-group .ar-link { gap: .375rem; padding-inline: .5rem; }
   .ws-finance .ws-growth-stages { grid-template-columns: minmax(0, 1fr); gap: .25rem; }
   .ws-growth-stages li { grid-template-columns: 1rem 1fr; align-items: center; }
   .ws-growth-stages li > .ws-meta { grid-column: 2; }
   .ws-growth-stage-mark { height: .375rem; }
 }
+
+:root.ac-scope[data-theme] body.workspace-ui .ws-receipt-plot .daily-receipt.ws-receipt-picker {
+  position: static;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  opacity: 1;
+  width: fit-content;
+  margin: .75rem auto 0;
+  padding: 0;
+  color: var(--cloud-ink);
+  font-size: .8125rem;
+  font-variant-numeric: tabular-nums;
+}
+.daily-receipt:focus-within { outline: 2px solid var(--coast-blue); outline-offset: 4px; }

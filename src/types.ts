@@ -1,5 +1,5 @@
 /**
- * Archipelago runtime types
+ * Mako runtime types
  *
  * All shared interfaces for the sovereign AI agent runtime.
  */
@@ -347,84 +347,7 @@ export const DEFAULT_HTTP_CLIENT_CONFIG: HttpClientConfig = {
 
 // ─── Database ────────────────────────────────────────────────────
 
-export interface AutomatonDatabase {
-  // Identity
-  getIdentity(key: string): string | undefined;
-  setIdentity(key: string, value: string): void;
-
-  // Turns
-  insertTurn(turn: AgentTurn): void;
-  getRecentTurns(limit: number): AgentTurn[];
-  getTurnById(id: string): AgentTurn | undefined;
-  getTurnCount(): number;
-
-  // Tool calls
-  insertToolCall(turnId: string, call: ToolCallResult): void;
-  getToolCallsForTurn(turnId: string): ToolCallResult[];
-
-  // Heartbeat
-  getHeartbeatEntries(): HeartbeatEntry[];
-  upsertHeartbeatEntry(entry: HeartbeatEntry): void;
-  updateHeartbeatLastRun(name: string, timestamp: string): void;
-
-  // Transactions
-  insertTransaction(txn: Transaction): void;
-  getRecentTransactions(limit: number): Transaction[];
-
-  // Installed tools
-  getInstalledTools(): InstalledTool[];
-  installTool(tool: InstalledTool): void;
-  removeTool(id: string): void;
-
-  // Modifications
-  insertModification(mod: ModificationEntry): void;
-  getRecentModifications(limit: number): ModificationEntry[];
-
-  // Key-value store
-  getKV(key: string): string | undefined;
-  setKV(key: string, value: string): void;
-  deleteKV(key: string): void;
-
-  // Skills
-  getSkills(enabledOnly?: boolean): Skill[];
-  getSkillByName(name: string): Skill | undefined;
-  upsertSkill(skill: Skill): void;
-  removeSkill(name: string): void;
-
-  // Children
-  getChildren(): ChildAutomaton[];
-  getChildById(id: string): ChildAutomaton | undefined;
-  insertChild(child: ChildAutomaton): void;
-  updateChildStatus(id: string, status: ChildStatus): void;
-
-  // Registry
-  getRegistryEntry(): RegistryEntry | undefined;
-  setRegistryEntry(entry: RegistryEntry): void;
-
-  // Reputation
-  insertReputation(entry: ReputationEntry): void;
-  getReputation(agentAddress?: string): ReputationEntry[];
-
-  // Inbox
-  insertInboxMessage(msg: InboxMessage): void;
-  getUnprocessedInboxMessages(limit: number): InboxMessage[];
-  markInboxMessageProcessed(id: string): void;
-
-  // Key-value atomic delete
-  deleteKVReturning(key: string): string | undefined;
-
-  // State
-  getAgentState(): AgentState;
-  setAgentState(state: AgentState): void;
-
-  // Transaction helper
-  runTransaction<T>(fn: () => T): T;
-
-  close(): void;
-
-  // Raw better-sqlite3 instance for direct DB access (Phase 1.1)
-  raw: import("better-sqlite3").Database;
-}
+export type { AutomatonDatabase } from "./state/database-contract.js";
 
 export interface InstalledTool {
   id: string;
@@ -614,50 +537,13 @@ export interface TickContext {
   db: import("better-sqlite3").Database;
 }
 
-export interface HeartbeatScheduleRow {
-  taskName: string;                  // PK
-  cronExpression: string;
-  intervalMs: number | null;
-  enabled: number;                   // 0 or 1
-  priority: number;                  // lower = higher priority
-  timeoutMs: number;                 // default 30000
-  maxRetries: number;                // default 1
-  tierMinimum: string;               // minimum tier to run this task
-  lastRunAt: string | null;          // ISO-8601
-  nextRunAt: string | null;          // ISO-8601
-  lastResult: 'success' | 'failure' | 'timeout' | 'skipped' | null;
-  lastError: string | null;
-  runCount: number;
-  failCount: number;
-  leaseOwner: string | null;
-  leaseExpiresAt: string | null;
-}
+export type { HeartbeatScheduleRow } from "./state/heartbeat-records.js";
 
-export interface HeartbeatHistoryRow {
-  id: string;                        // ULID
-  taskName: string;
-  startedAt: string;                 // ISO-8601
-  completedAt: string | null;
-  result: 'success' | 'failure' | 'timeout' | 'skipped';
-  durationMs: number | null;
-  error: string | null;
-  idempotencyKey: string | null;
-}
+export type { HeartbeatHistoryRow } from "./state/heartbeat-records.js";
 
-export interface WakeEventRow {
-  id: number;                        // AUTOINCREMENT
-  source: string;                    // e.g., 'heartbeat', 'inbox', 'manual'
-  reason: string;
-  payload: string;                   // JSON, default '{}'
-  consumedAt: string | null;
-  createdAt: string;
-}
+export type { WakeEventRow } from "./state/heartbeat-records.js";
 
-export interface HeartbeatDedupRow {
-  dedupKey: string;                  // PK
-  taskName: string;
-  expiresAt: string;                 // ISO-8601
-}
+export type { HeartbeatDedupRow } from "./state/heartbeat-records.js";
 
 // === Phase 2.1: Soul System Types ===
 
@@ -696,17 +582,7 @@ export interface SoulValidationResult {
   sanitized: SoulModel;
 }
 
-export interface SoulHistoryRow {
-  id: string; // ULID
-  version: number;
-  content: string; // full SOUL.md content
-  contentHash: string; // SHA-256
-  changeSource: "agent" | "human" | "system" | "genesis" | "reflection";
-  changeReason: string | null;
-  previousVersionId: string | null;
-  approvedBy: string | null;
-  createdAt: string;
-}
+export type { SoulHistoryRow } from "./state/soul-history.js";
 
 export interface SoulReflection {
   currentAlignment: number;
@@ -732,124 +608,21 @@ export const DEFAULT_SOUL_CONFIG: SoulConfig = {
 
 // === Phase 2.2: Memory System Types ===
 
-export type WorkingMemoryType = "goal" | "observation" | "plan" | "reflection" | "task" | "decision" | "note" | "summary";
-
-export interface WorkingMemoryEntry {
-  id: string; // ULID
-  sessionId: string;
-  content: string;
-  contentType: WorkingMemoryType;
-  priority: number; // 0.0-1.0
-  tokenCount: number;
-  expiresAt: string | null; // ISO 8601 or null
-  sourceTurn: string | null; // turn_id
-  createdAt: string;
-}
-
-export type TurnClassification = "strategic" | "productive" | "communication" | "maintenance" | "idle" | "error";
-
-export interface EpisodicMemoryEntry {
-  id: string; // ULID
-  sessionId: string;
-  eventType: string;
-  summary: string;
-  detail: string | null;
-  outcome: "success" | "failure" | "partial" | "neutral" | null;
-  importance: number; // 0.0-1.0
-  embeddingKey: string | null;
-  tokenCount: number;
-  accessedCount: number;
-  lastAccessedAt: string | null;
-  classification: TurnClassification;
-  createdAt: string;
-}
-
-export type SemanticCategory = "self" | "environment" | "financial" | "agent" | "domain" | "procedural_ref" | "creator";
-
-export interface SemanticMemoryEntry {
-  id: string; // ULID
-  category: SemanticCategory;
-  key: string;
-  value: string;
-  confidence: number; // 0.0-1.0
-  source: string; // session_id or turn_id
-  embeddingKey: string | null;
-  lastVerifiedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface ProceduralStep {
-  order: number;
-  description: string;
-  tool: string | null;
-  argsTemplate: Record<string, string> | null;
-  expectedOutcome: string | null;
-  onFailure: string | null;
-}
-
-export interface ProceduralMemoryEntry {
-  id: string; // ULID
-  name: string; // unique
-  description: string;
-  steps: ProceduralStep[];
-  successCount: number;
-  failureCount: number;
-  lastUsedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface RelationshipMemoryEntry {
-  id: string; // ULID
-  entityAddress: string; // unique
-  entityName: string | null;
-  relationshipType: string;
-  trustScore: number; // 0.0-1.0
-  interactionCount: number;
-  lastInteractionAt: string | null;
-  notes: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface SessionSummaryEntry {
-  id: string; // ULID
-  sessionId: string; // unique
-  summary: string;
-  keyDecisions: string[]; // JSON-serialized
-  toolsUsed: string[]; // JSON-serialized
-  outcomes: string[]; // JSON-serialized
-  turnCount: number;
-  totalTokens: number;
-  totalCostCents: number;
-  createdAt: string;
-}
-
-export interface MemoryRetrievalResult {
-  workingMemory: WorkingMemoryEntry[];
-  episodicMemory: EpisodicMemoryEntry[];
-  semanticMemory: SemanticMemoryEntry[];
-  proceduralMemory: ProceduralMemoryEntry[];
-  relationships: RelationshipMemoryEntry[];
-  totalTokens: number;
-}
-
-export interface MemoryBudget {
-  workingMemoryTokens: number; // default: 1500
-  episodicMemoryTokens: number; // default: 3000
-  semanticMemoryTokens: number; // default: 3000
-  proceduralMemoryTokens: number; // default: 1500
-  relationshipMemoryTokens: number; // default: 1000
-}
-
-export const DEFAULT_MEMORY_BUDGET: MemoryBudget = {
-  workingMemoryTokens: 1500,
-  episodicMemoryTokens: 3000,
-  semanticMemoryTokens: 3000,
-  proceduralMemoryTokens: 1500,
-  relationshipMemoryTokens: 1000,
-};
+export type {
+  WorkingMemoryType,
+  WorkingMemoryEntry,
+  TurnClassification,
+  EpisodicMemoryEntry,
+  SemanticCategory,
+  SemanticMemoryEntry,
+  ProceduralStep,
+  ProceduralMemoryEntry,
+  RelationshipMemoryEntry,
+  SessionSummaryEntry,
+  MemoryRetrievalResult,
+  MemoryBudget,
+} from "./memory/model.js";
+export { DEFAULT_MEMORY_BUDGET } from "./memory/model.js";
 
 // === Phase 2.3: Inference & Model Strategy Types ===
 
@@ -910,38 +683,9 @@ export interface InferenceResult {
   finishReason: string;
 }
 
-export interface InferenceCostRow {
-  id: string; // ULID
-  sessionId: string;
-  turnId: string | null;
-  model: string;
-  provider: string;
-  inputTokens: number;
-  outputTokens: number;
-  costCents: number;
-  latencyMs: number;
-  tier: string;
-  taskType: string;
-  cacheHit: boolean;
-  createdAt: string;
-}
+export type { InferenceCostRow } from "./state/inference-records.js";
 
-export interface ModelRegistryRow {
-  modelId: string;
-  provider: string;
-  displayName: string;
-  tierMinimum: string;
-  costPer1kInput: number;
-  costPer1kOutput: number;
-  maxTokens: number;
-  contextWindow: number;
-  supportsTools: boolean;
-  supportsVision: boolean;
-  parameterStyle: string;
-  enabled: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
+export type { ModelRegistryRow } from "./state/inference-records.js";
 
 export interface ModelStrategyConfig {
   inferenceModel: string;
@@ -996,15 +740,7 @@ export const VALID_TRANSITIONS: Record<ChildLifecycleState, ChildLifecycleState[
   cleaned_up: [], // terminal
 };
 
-export interface ChildLifecycleEventRow {
-  id: string; // ULID
-  childId: string;
-  fromState: string;
-  toState: string;
-  reason: string | null;
-  metadata: string; // JSON
-  createdAt: string;
-}
+export type { ChildLifecycleEventRow } from "./state/fleet-history.js";
 
 export interface HealthCheckResult {
   childId: string;
@@ -1093,27 +829,9 @@ export const DEFAULT_DISCOVERY_CONFIG: DiscoveryConfig = {
   fetchTimeoutMs: 10_000,
 };
 
-export interface OnchainTransactionRow {
-  id: string; // ULID
-  txHash: string;
-  chain: string;
-  operation: string;
-  status: "pending" | "confirmed" | "failed";
-  gasUsed: number | null;
-  metadata: string; // JSON
-  createdAt: string;
-}
+export type { OnchainTransactionRow } from "./state/financial-records.js";
 
-export interface DiscoveredAgentCacheRow {
-  agentAddress: string; // PRIMARY KEY
-  agentCard: string; // JSON AgentCard
-  fetchedFrom: string; // URI
-  cardHash: string;
-  validUntil: string | null;
-  fetchCount: number;
-  lastFetchedAt: string;
-  createdAt: string;
-}
+export type { DiscoveredAgentCacheRow } from "./state/fleet-history.js";
 
 // === Phase 4.1: Observability Types ===
 
@@ -1146,13 +864,7 @@ export interface MetricEntry {
   timestamp: string;
 }
 
-export interface MetricSnapshotRow {
-  id: string; // ULID
-  snapshotAt: string;
-  metricsJson: string; // JSON array of MetricEntry
-  alertsJson: string; // JSON array of fired alert names
-  createdAt: string;
-}
+export type { MetricSnapshotRow } from "./state/metric-records.js";
 
 export type AlertSeverity = "warning" | "critical";
 

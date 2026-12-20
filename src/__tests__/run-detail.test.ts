@@ -5,7 +5,7 @@ import { chromium } from "playwright";
 import { expect, it, vi } from "vitest";
 import { work } from "../agent/worker.js";
 import { createDashboardServer } from "../dashboard/server.js";
-import { workspaceJob } from "../dashboard/workspace-reads.js";
+import { workspaceJob } from "../jobs/workspace-reads.js";
 import { initializeAgent } from "../local-config.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { createDatabase } from "../state/database.js";
@@ -89,6 +89,14 @@ it("keeps recorded run activity and interrupted provisional text while only expo
     });
     expect(await page.locator(".job-draft").textContent()).toBe("Visible draft");
     expect(await page.getByRole("button", { name: "Copy result" }).isVisible()).toBe(false);
+    const stage = await browser.newPage({ viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
+    try {
+      await stage.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+      await stage.goto(`${origin}/agents?bot=alpha&run=${runId}`);
+      await stage.locator(".agents-job-answer").getByText("Visible draft", { exact: true }).waitFor();
+      expect(await stage.locator(".agents-stage .ws-run-activity").getAttribute("data-state")).toBe("streaming");
+      expect(await stage.locator(".agents-stage").getByText("Provisional response · No committed result", { exact: true }).isVisible()).toBe(true);
+    } finally { await stage.close(); }
     await summary.click();
     expect(await activity.getByText("Writing response", { exact: true }).count()).toBeGreaterThan(0);
     const task = page.getByText("Task instructions", { exact: true });
@@ -106,7 +114,8 @@ it("keeps recorded run activity and interrupted provisional text while only expo
     await page.getByRole("heading", { name: "Result", exact: true }).waitFor();
     expect(await page.locator(".job-draft").textContent()).toBe(completed);
     expect(await activity.evaluate(node => (node as HTMLDetailsElement).open)).toBe(true);
-    expect(await task.evaluate(node => (node.parentElement as HTMLDetailsElement).open)).toBe(true);
+    expect(await task.getAttribute("aria-expanded")).toBe("true");
+    expect(await page.locator("pre.ws-instructions").isVisible()).toBe(true);
     expect(await summary.evaluate(node => document.activeElement === node)).toBe(true);
     expect(await page.getByRole("button", { name: "Copy result" }).isVisible()).toBe(true);
     const downloading = page.waitForEvent("download");

@@ -1,0 +1,8 @@
+@import "@ui-sdk/core/layer.css";
+#ws-command, .ws-search [data-slot="command"] { display: flex; flex-direction: column; min-height: 0; }
+.ws-search input { width: 100%; margin: .375rem 0; flex: none; }
+.ws-search [data-slot="command-list"] { overflow: auto; overscroll-behavior: contain; padding: .25rem; margin: -.25rem; }
+.ws-search [data-slot="command-group-label"] { color: var(--ws-muted); font-size: var(--text-meta); margin-block: .625rem .25rem; }
+.ws-search [role="option"] { cursor: pointer; scroll-margin-block: .25rem; }
+.ws-search [role="option"] > span { overflow-wrap: anywhere; white-space: normal; }
+.ws-search [aria-selected="true"] { background: var(--color-nav-selected); outline: 1px solid var(--focus); outline-offset: -1px; }

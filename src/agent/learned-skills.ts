@@ -7,9 +7,8 @@ interface SkillVersion {
   artifact: string;
 }
 
-export class LearnedSkills {
-  constructor(private readonly db: Database.Database) {
-    db.exec(`
+export function initializeLearnedSkills(db: Database.Database) {
+  db.exec(`
       CREATE TABLE IF NOT EXISTS learned_workflows (
         task TEXT NOT NULL, version INTEGER NOT NULL, procedure TEXT NOT NULL, artifact TEXT NOT NULL,
         source_job TEXT NOT NULL REFERENCES agent_jobs(id), PRIMARY KEY (task, version)
@@ -25,7 +24,12 @@ export class LearnedSkills {
         task TEXT NOT NULL, fingerprint TEXT NOT NULL, job_id TEXT NOT NULL UNIQUE REFERENCES agent_jobs(id),
         PRIMARY KEY (task, fingerprint)
       );
-    `);
+  `);
+}
+
+export class LearnedSkills {
+  constructor(private readonly db: Database.Database, initialize = true) {
+    if (initialize) initializeLearnedSkills(db);
   }
 
   pin(jobId: string, task: string): SkillVersion | undefined {

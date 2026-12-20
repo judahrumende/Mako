@@ -5,7 +5,7 @@
  * genesis alignment, soul tools, schema migration.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, onTestFinished } from "vitest";
 import Database from "better-sqlite3";
 import { ulid } from "ulid";
 import {
@@ -30,53 +30,9 @@ import {
 } from "../state/database.js";
 import { MIGRATION_V5 } from "../state/schema.js";
 import type { SoulModel, SoulHistoryRow } from "../types.js";
+import { testDatabase } from "./test-database.js";
 
 // ─── Test Helpers ───────────────────────────────────────────────
-
-function createTestDb(): Database.Database {
-  const db = new Database(":memory:");
-  db.pragma("journal_mode = WAL");
-  db.pragma("foreign_keys = ON");
-  // Create schema_version table
-  db.exec(`CREATE TABLE IF NOT EXISTS schema_version (
-    version INTEGER PRIMARY KEY,
-    applied_at TEXT NOT NULL DEFAULT (datetime('now'))
-  )`);
-  // Apply V5 migration (soul_history + memory tables)
-  db.exec(MIGRATION_V5);
-  db.exec("INSERT INTO schema_version (version) VALUES (5)");
-
-  // Create minimal tables needed for reflection evidence gathering
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS tool_calls (
-      id TEXT PRIMARY KEY,
-      turn_id TEXT NOT NULL,
-      name TEXT NOT NULL,
-      arguments TEXT NOT NULL DEFAULT '{}',
-      result TEXT NOT NULL DEFAULT '',
-      duration_ms INTEGER NOT NULL DEFAULT 0,
-      error TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-    CREATE TABLE IF NOT EXISTS inbox_messages (
-      id TEXT PRIMARY KEY,
-      from_address TEXT NOT NULL,
-      content TEXT NOT NULL,
-      received_at TEXT NOT NULL DEFAULT (datetime('now')),
-      processed_at TEXT,
-      reply_to TEXT
-    );
-    CREATE TABLE IF NOT EXISTS transactions (
-      id TEXT PRIMARY KEY,
-      type TEXT NOT NULL,
-      amount_cents INTEGER,
-      balance_after_cents INTEGER,
-      description TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-  `);
-  return db;
-}
 
 function makeValidSoul(overrides: Partial<SoulModel> = {}): SoulModel {
   return {
@@ -458,11 +414,7 @@ describe("Soul History - DB helpers", () => {
   let db: Database.Database;
 
   beforeEach(() => {
-    db = createTestDb();
-  });
-
-  afterEach(() => {
-    db.close();
+    db = testDatabase().raw;
   });
 
   it("insertSoulHistory creates a record", () => {
@@ -631,11 +583,7 @@ describe("Soul Tools", () => {
   let db: Database.Database;
 
   beforeEach(() => {
-    db = createTestDb();
-  });
-
-  afterEach(() => {
-    db.close();
+    db = testDatabase().raw;
   });
 
   it("updateSoul with valid content succeeds and increments version", async () => {
@@ -739,6 +687,7 @@ describe("Soul Tools", () => {
 describe("Schema Migration - MIGRATION_V5", () => {
   it("creates soul_history table", () => {
     const db = new Database(":memory:");
+    onTestFinished(() => db.close());
     db.exec(`CREATE TABLE IF NOT EXISTS schema_version (
       version INTEGER PRIMARY KEY,
       applied_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -757,12 +706,11 @@ describe("Schema Migration - MIGRATION_V5", () => {
       .prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_soul_version'")
       .all();
     expect(indices).toHaveLength(1);
-
-    db.close();
   });
 
   it("soul_history CHECK constraints enforce valid change_source", () => {
     const db = new Database(":memory:");
+    onTestFinished(() => db.close());
     db.exec(MIGRATION_V5);
 
     // Valid source should work
@@ -778,8 +726,6 @@ describe("Schema Migration - MIGRATION_V5", () => {
          VALUES (?, ?, ?, ?, ?, datetime('now'))`,
       ).run("test2", 2, "content", "hash", "bad_source");
     }).toThrow();
-
-    db.close();
   });
 });
 

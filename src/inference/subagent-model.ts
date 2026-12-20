@@ -1,6 +1,6 @@
 import type { ProviderId } from "../local-config.js";
 import type { SubagentRunner } from "../state/subagents.js";
-import type { BoundedModelOption, InferenceStop, OpenRouterClient, SubagentCapability } from "./openrouter.js";
+import type { BoundedModelOption, InferenceStop, ProviderClient, SubagentCapability } from "./client.js";
 
 export type SubagentTaskAccess = {
   fileAccess: "none" | "read" | "write";
@@ -22,7 +22,7 @@ export type SubagentSelection = SelectionEvidence & (
 );
 
 export function selectSubagentModel({ inference, runner, authorizedProviders, taskAccess }: {
-  inference: OpenRouterClient;
+  inference: ProviderClient;
   runner: SubagentRunner;
   authorizedProviders: ProviderId[];
   taskAccess: TaskAccess;

@@ -1,4 +1,5 @@
-import { el, link, workspaceIcon as icon } from "./workspace-ui.js";
+import { el, jobEvidenceNotices, link, ownerResolutionLabel, workspaceIcon as icon } from "./workspace-ui.js";
+import { label, meta } from "./workspace-library.js";
 
 const states = {
   queued: "activity", running: "activity", streaming: "compose", succeeded: "check",
@@ -6,6 +7,46 @@ const states = {
 };
 const eventIcons = { file: "document", search: "search", writing: "compose", result: "check", warning: "alert" };
 const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+export function executionPresentation(record, { stale = false, paused = false } = {}) {
+  const conversation = Array.isArray(record.activity);
+  const events = conversation ? record.activity : record.events ?? [];
+  const recordedActivity = conversation ? record.currentActivity : record.activity;
+  const active = record.state === "running" || record.state === "queued";
+  const unconfirmed = active && (stale || record.state === "running" && record.fresh !== true);
+  const pendingAssignment = conversation && record.jobExists === false && record.delegation && record.state === "queued";
+  const scheduled = record.state === "queued" && new Date(record.dueAt).getTime() > Date.now();
+  const hasCommittedOutput = record.state === "succeeded" && (record.hasCommittedOutput ?? Boolean(record.output?.trim()));
+  const committed = hasCommittedOutput && Boolean(record.output?.trim());
+  const provisional = !committed && Boolean(record.partialOutput);
+  const provisionalStale = record.staleEvidence?.includes("partialOutput") || record.evidenceAvailability?.partialOutput === "unavailable";
+  const activity = recordedActivity === "Writing response" && provisionalStale ? "Current activity unavailable" : recordedActivity;
+  const recovering = record.state === "running" && /recovery/i.test(activity || "");
+  const state = unconfirmed ? "unconfirmed"
+    : record.state === "running" && provisional && !provisionalStale && activity === "Writing response" ? "streaming"
+    : conversation && record.proposal ? "needs_review" : record.state;
+  const waiting = !committed && !provisional && !recovering && !pendingAssignment && (state === "queued" && !scheduled && !paused || state === "running" && activity === "Waiting for response");
+  const label = ownerResolutionLabel(record) ?? {
+    unconfirmed: conversation ? "Execution unconfirmed" : "Status unconfirmed",
+    queued: pendingAssignment ? "Assignment pending confirmation" : scheduled ? "Scheduled" : paused ? "Queued · Agent paused or needs review" : "Waiting to start",
+    running: recovering ? "Checking recovery…" : activity || "Running",
+    streaming: conversation ? "Answering" : "Writing response",
+    succeeded: !hasCommittedOutput ? "Completed · No committed response" : conversation ? "Response completed" : "Completed",
+    failed: conversation ? !record.jobExists && record.delegation ? "Assignment blocked" : "Couldn’t finish" : "Failed",
+    needs_review: conversation && record.proposal ? "Worker proposal needs review" : "Needs review",
+  }[state];
+  const result = {
+    kind: committed ? "committed" : provisional ? "provisional" : provisionalStale || hasCommittedOutput ? "unavailable" : "none",
+    text: committed ? record.output : provisional ? record.partialOutput : "",
+    qualifier: provisional ? provisionalStale ? "Last confirmed provisional response · Current evidence unavailable"
+      : unconfirmed ? "Last observed provisional response · Execution unconfirmed"
+      : "Provisional response · No committed result" : "",
+  };
+  return { state, label, events, waiting, scheduled, result, notices: jobEvidenceNotices(record),
+    ownerResolved: record.ownerResolved, attempts: record.attempts, subagents: record.subagents,
+    staleEvidence: record.staleEvidence, subagentsStale: record.staleEvidence?.includes("subagents"),
+    startedAt: record.startedAt, finishedAt: record.finishedAt, lastObservedAt: record.lastObservedAt };
+}
 
 export function durationLabel(startedAt, endedAt) {
   if (startedAt == null || endedAt == null) return "";
@@ -37,7 +78,8 @@ function createSubagentCard(runKey, id) {
   const mark = el("span", "ac-mark"); mark.setAttribute("aria-hidden", "true");
   const state = el("span");
   status.append(mark, state);
-  const title = el("strong", "ws-subagent-title");
+  const title = label("");
+  title.classList.add("ws-subagent-title");
   const runner = el("span", "ws-subagent-runner");
   const provider = el("span", "ws-subagent-provider");
   provider.setAttribute("aria-hidden", "true");
@@ -55,34 +97,39 @@ function createSubagentCard(runKey, id) {
   });
   let signature;
   const section = (heading, ...content) => el("section", "ws-run-section", el("h3", "", heading), ...content);
-  function update(child, parentState) {
-    const current = child.status === "running" && parentState === "unconfirmed" ? "unconfirmed" : child.status;
+  function update(child, parentState, stale) {
+    const current = child.status === "running" && (stale || !["running", "streaming"].includes(parentState)) ? "unconfirmed" : child.status;
     const visual = {
       running: ["running", "Working", "ac-spinner"], succeeded: ["done", "Completed", "ph ph-check-circle"],
       failed: ["failed", "Failed", "ph ph-x-circle"], blocked: ["attention", "Blocked", "ph ph-warning-circle"],
       interrupted: ["cancelled", "Interrupted", "ph ph-minus-circle"], unconfirmed: ["unavailable", "Status unavailable", "ph ph-clock"],
     }[current];
     status.dataset.state = visual[0];
-    state.textContent = visual[1];
+    state.textContent = visual[1] + (stale && current !== "unconfirmed" ? " · Last confirmed" : "");
     mark.className = `ac-mark ${visual[2]}`;
     title.textContent = `Subagent · ${child.title}`;
     const identity = child.actualRunner ?? child.selectedRunner;
     provider.dataset.provider = identity?.provider ?? "";
     model.textContent = identity ? `${providerLabel(identity.provider)} · ${identity.model ?? "Model unavailable"}` +
-      (child.actualRunner?.reported ? "" : child.actualRunner ? " · Requested" : " · Selected") : "No model selected";
-    const next = JSON.stringify(child);
+      (child.actualRunner?.reported ? "" : child.actualRunner ? " · Requested" : " · Selected") +
+      (child.actualRunner && (stale || child.staleEvidence?.includes("attempts")) ? " · Last confirmed" : "") : "No model selected";
+    const next = JSON.stringify([child, stale]);
     if (next === signature) return;
     signature = next;
     const transcript = child.messages.map(message => el("div", "ws-subagent-message",
-      el("small", "", message.tool ? `Tool · ${message.tool}` :
+      meta(message.tool ? `Tool · ${message.tool}` :
         ({ system: "Instructions", user: "Prompt", assistant: "Response", tool: "Tool result" })[message.role]),
       message.content ? el("p", "", message.content) : null,
       message.tools?.length ? el("p", "", `Called: ${message.tools.join(", ")}`) : null));
     const decision = child.selection;
     const candidate = decision?.candidate;
+    const evidenceNotices = jobEvidenceNotices(child);
+    const attemptsStale = stale || child.staleEvidence?.includes("attempts");
+    const filesStale = stale || child.staleEvidence?.includes("files");
     body.replaceChildren(...[
+      stale ? section("Evidence unavailable", el("p", "", "Subagent records unavailable. Showing last confirmed records.")) : null,
       section("Assigned task", el("p", "", child.task),
-        el("small", "", [`Started ${clock.format(new Date(child.startedAt))}`,
+        meta([`Started ${clock.format(new Date(child.startedAt))}`,
           durationLabel(child.startedAt, child.finishedAt)].filter(Boolean).join(" · "))),
       decision ? section("Model selection", el("p", "", decision.reason),
         candidate ? el("p", "", `${providerLabel(candidate.provider)} · ${candidate.model}\n` +
@@ -91,14 +138,15 @@ function createSubagentCard(runKey, id) {
           `Request ceiling: USD ${candidate.requestCeilingNanos / 1_000_000_000}.`) : null,
         ...decision.excludedProviders.map(option => el("p", "", `${providerLabel(option.provider)} · ${option.reason}`))) : null,
       section("Messages", ...transcript),
-      child.attempts.length ? section("Provider activity", ...child.attempts.map(attempt => el("p", "",
+      child.attempts.length ? section(attemptsStale ? "Provider activity · Last confirmed" : "Provider activity", ...child.attempts.map(attempt => el("p", "",
         [clock.format(new Date(attempt.startedAt)), providerLabel(attempt.provider), attempt.reportedModel || attempt.requestedModel, attempt.status,
-          attempt.failureReason].filter(Boolean).join(" · ")))) : null,
+          attemptsStale && attempt.status === "pending" ? "Outcome unconfirmed" : null, attempt.failureReason].filter(Boolean).join(" · ")))) : null,
       child.activity.length ? section("Workspace activity", ...child.activity.map(event => el("p", "",
-        [clock.format(new Date(event.at)), event.label, event.detail, event.status].filter(Boolean).join(" · ")))) : null,
-      child.connectorEvidenceUnavailable?.length ? section("Evidence unavailable",
-        el("p", "", child.connectorEvidenceUnavailable.join(" · "))) : null,
-      child.files.length ? section("Associated files", ...child.files.map(file => el("p", "",
+        [clock.format(new Date(event.at)), event.label, event.detail, event.status, event.stale ? "Last confirmed" : null].filter(Boolean).join(" · ")))) : null,
+      evidenceNotices.length ? section("Evidence unavailable", ...evidenceNotices.map(text => el("p", "", text))) :
+        child.connectorEvidenceUnavailable?.length ? section("Evidence unavailable",
+          el("p", "", child.connectorEvidenceUnavailable.join(" · "))) : null,
+      child.files.length ? section(filesStale ? "Associated files · Last confirmed" : "Associated files", ...child.files.map(file => el("p", "",
         `${file.path} · ${file.operation}`))) : null,
       child.result ? section("Result", el("p", "", child.result)) : null,
       child.error ? section("Blocker", el("p", "", child.error)) : null,
@@ -107,8 +155,66 @@ function createSubagentCard(runKey, id) {
   return { card, update };
 }
 
-export function createRunActivity(runKey) {
-  const dense = document.body.classList.contains("ws-agents-workspace");
+// TaskRowsPlan and TaskRows share the transcript's disclosure. Reconcile by
+// observation identity so polling doesn't close a row or move keyboard focus.
+function updateTaskRows(list, events, state, ownerResolved) {
+  const current = ["running", "streaming"].includes(state)
+    ? events.findLastIndex(event => event.observation && !event.stale) : -1;
+  const previous = new Map([...list.children].map(row => [row.dataset.key, row]));
+  const counts = new Map();
+  events.forEach((event, index) => {
+    const identity = JSON.stringify([event.at, event.evidenceCategory, event.label, event.subagentId]);
+    const count = counts.get(identity) ?? 0;
+    counts.set(identity, count + 1);
+    const key = identity + count;
+    const finish = event.boundary === "finish";
+    const tone = event.stale ? "stale"
+      : event.status === "Failed" || event.detail === "Request rejected" || (finish && state === "failed") ? "failed"
+      : event.kind === "warning" || (finish && state === "needs_review") ? "waiting"
+      : index === current ? "running"
+      : event.kind === "result" || event.status === "Completed" || (finish && state === "succeeded" && !ownerResolved) ? "done"
+      : "recorded";
+    const status = [event.status, event.stale ? "Last confirmed" : null].filter(Boolean).join(" · ") ||
+      ({ done: "Completed", failed: "Failed", running: "Running", waiting: finish ? "Review" : "Warning" }[tone] ?? "");
+    let row = previous.get(key);
+    if (!row) {
+      const time = el("time");
+      const date = event.at == null ? null : new Date(event.at);
+      if (date && Number.isFinite(date.getTime())) {
+        time.dateTime = date.toISOString();
+        time.textContent = clock.format(date);
+      } else time.textContent = "Time unknown";
+      const mark = el("span", "task-mark");
+      mark.setAttribute("aria-hidden", "true");
+      const summary = el("summary", "task-line", mark, el("span", "task-title", event.label),
+        el("span", "task-pill"), icon("next", "task-arrow"));
+      const detail = el("div", "task-detail", el("span"), time);
+      row = el("li", "task-row", el("details", "", summary, detail));
+      row.dataset.key = key;
+      row.style.animationDelay = Math.min(index, 4) * 80 + "ms";
+    }
+    previous.delete(key);
+    if (row.dataset.tone !== tone) {
+      row.dataset.tone = tone;
+      const mark = row.querySelector(".task-mark");
+      if (tone === "done" || tone === "failed") mark.replaceChildren(icon(tone === "done" ? "check" : "alert"));
+      else mark.textContent = tone === "waiting" ? "!" : String(index + 1);
+    } else if (tone === "recorded" || tone === "running" || tone === "stale") {
+      row.querySelector(".task-mark").textContent = String(index + 1);
+    }
+    if (index === current) row.setAttribute("aria-current", "step");
+    else row.removeAttribute("aria-current");
+    const pill = row.querySelector(".task-pill");
+    pill.textContent = status;
+    pill.hidden = !status;
+    row.querySelector(".task-detail span").textContent = event.detail ?? "";
+    if (list.children[index] !== row) list.insertBefore(row, list.children[index] ?? null);
+  });
+  for (const row of previous.values()) row.remove();
+}
+
+export function createRunActivity(runKey, { defaultOpen = false, conversation = false } = {}) {
+  const dense = !conversation && document.body.classList.contains("ws-agents-workspace");
   const root = el("div", "ws-run-activity");
   const leading = icon("activity", "ws-run-icon");
   const runningMark = el("span", "ac-status", el("span", "ac-mark ac-spinner"));
@@ -134,25 +240,40 @@ export function createRunActivity(runKey) {
   const output = link("", "#", dense ? "ac-chip" : "button button-quiet");
   body.append(summarySection, activitySection, attemptsSection, output);
   const disclosure = el("details", "ws-run-disclosure", toggle, body);
+  if (conversation) root.classList.add("chat-tasks");
+  let manual = false;
   if (runKey) {
     const key = `archipelago.run-activity:${runKey}`;
-    try { disclosure.open = sessionStorage.getItem(key) === "open"; } catch {}
+    try {
+      const saved = sessionStorage.getItem(key);
+      manual = saved !== null;
+      disclosure.open = manual ? saved === "open" : defaultOpen;
+    }
+    catch { disclosure.open = defaultOpen; }
+    toggle.addEventListener("click", () => { manual = true; });
+    if (conversation) timeline.addEventListener("click", event => {
+      if (event.target.closest(".task-line")) {
+        manual = true;
+        try { sessionStorage.setItem(key, "open"); } catch {}
+      }
+    });
     disclosure.addEventListener("toggle", () => {
-      try {
-        if (disclosure.open) sessionStorage.setItem(key, "open");
-        else sessionStorage.removeItem(key);
-      } catch {}
+      if (conversation && !manual) return;
+      try { sessionStorage.setItem(key, disclosure.open ? "open" : "closed"); } catch {}
     });
   }
   const children = el("div", "ws-subagent-cards");
   const childCards = new Map();
   root.append(flatEvents, plain, disclosure, children);
   let rendered;
-  let waitTimer;
-  let waiting = false;
 
   function update({ state, label, events = [], waiting: nextWaiting = false, publicSummary, outputLink,
-    startedAt, finishedAt, lastObservedAt, attempts = [], subagents = [], ownerResolved = false }) {
+    startedAt, finishedAt, lastObservedAt, attempts = [], staleEvidence = [], subagents = [], subagentsStale = false, ownerResolved = false }) {
+    if (state === "unconfirmed") {
+      events = events.filter(event => !event.observation).map(event =>
+        event.evidenceCategory === "attempts" && /^Waiting for .*response$/.test(event.detail || "")
+          ? { ...event, detail: "Request outcome unconfirmed" } : event);
+    }
     root.dataset.state = state;
     root.dataset.waiting = String(nextWaiting);
     for (const child of subagents) {
@@ -162,7 +283,11 @@ export function createRunActivity(runKey) {
         childCards.set(child.id, view);
         children.append(view.card);
       }
-      view.update(child, state);
+      view.update(child, state, subagentsStale);
+    }
+    const visibleChildren = new Set(subagents.map(child => child.id));
+    for (const [id, view] of childCards) {
+      if (!visibleChildren.has(id)) { view.card.remove(); childCards.delete(id); }
     }
     const duration = durationLabel(startedAt, finishedAt ?? lastObservedAt);
     const expandedContent = events.length > 0 || Boolean(publicSummary || outputLink || attempts.length);
@@ -171,9 +296,9 @@ export function createRunActivity(runKey) {
     plain.hidden = expandedContent;
     const container = expandedContent ? toggle : plain;
     if (title.parentElement !== container) container.prepend(leading, runningMark, title, meta, dots);
-    const running = ["running", "streaming"].includes(state) && !nextWaiting;
+    const running = ["running", "streaming"].includes(state) && !nextWaiting && label !== "Current activity unavailable";
     runningMark.hidden = !running;
-    leading.hidden = running;
+    leading.toggleAttribute("hidden", running);
     leading.firstElementChild.setAttribute("href", `/workspace-icons.svg#${states[state] ?? "activity"}`);
     title.textContent = dense && duration && !ownerResolved ? `${state === "succeeded" ? "Worked for" : state === "unconfirmed" ? "Last observed work" : label + " ·"} ${duration}` : label;
     title.title = label;
@@ -183,12 +308,7 @@ export function createRunActivity(runKey) {
       plain.tabIndex = -1;
       plain.focus({ preventScroll: true });
     }
-    if (waiting !== nextWaiting) {
-      waiting = nextWaiting;
-      clearTimeout(waitTimer);
-      dots.hidden = true;
-      if (waiting) waitTimer = setTimeout(() => { dots.hidden = false; }, 180);
-    }
+    dots.hidden = !nextWaiting;
     summarySection.hidden = !publicSummary;
     summarySection.lastElementChild.textContent = publicSummary ?? "";
     activitySection.hidden = !events.length;
@@ -198,29 +318,41 @@ export function createRunActivity(runKey) {
       output.textContent = outputLink.label;
       output.href = outputLink.href;
     }
-    const signature = JSON.stringify([events, attempts]);
+    if (conversation) {
+      activitySection.classList.toggle("cloud-plan", events.length > 1);
+      if (!manual && !body.contains(document.activeElement)) {
+        disclosure.open = events.length > 0 && (running || state === "needs_review" || state === "failed");
+      }
+      if (duration && events.length) meta.textContent += " · " + duration;
+    }
+    const signature = JSON.stringify([events, attempts, staleEvidence, state, ownerResolved]);
     if (signature === rendered) return;
     rendered = signature;
-    timeline.replaceChildren(...events.map(event => {
+    if (conversation) updateTaskRows(timeline, events, state, ownerResolved);
+    else timeline.replaceChildren(...events.map(event => {
       const timestamp = event.at == null ? null : new Date(event.at);
       const time = el("time", "", timestamp && Number.isFinite(timestamp.getTime()) ? clock.format(timestamp) : "Time unknown");
       if (timestamp && Number.isFinite(timestamp.getTime())) time.dateTime = timestamp.toISOString();
-      return el("li", "", time, icon(eventIcons[event.kind] ?? "activity", "ws-run-event-icon"),
+      const completed = !event.stale && (event.kind === "result" || event.status === "Completed" ||
+        event.boundary === "finish" && state === "succeeded" && !ownerResolved);
+      return el("li", completed ? "ws-run-completed" : "", time, icon(completed ? "check" : eventIcons[event.kind] ?? "activity", "ws-run-event-icon"),
         el("div", "ws-run-event-text", el("span", "", event.label), event.detail ? el("p", "", event.detail) : null),
-        event.status ? el("span", "ws-run-event-state", event.status) : null);
+        event.status || event.stale ? el("span", "ws-run-event-state", [event.status, event.stale ? "Last confirmed" : null].filter(Boolean).join(" · ")) : null);
     }));
     if (dense) {
       flatEvents.hidden = !events.length;
       flatEvents.replaceChildren(...events.map(event => el("div", "ws-run-flat-event",
         icon(eventIcons[event.kind] ?? "activity"), el("span", "", event.label),
         event.detail ? el("small", "", event.detail) : null,
-        event.status ? el("small", "", event.status) : null,
+        event.status || event.stale ? el("small", "", [event.status, event.stale ? "Last confirmed" : null].filter(Boolean).join(" · ")) : null,
         outputLink && event.boundary === "finish" ? link("Job record", outputLink.href, "ac-chip") : null)));
+    }
+    if (dense || conversation) {
       attemptsSection.hidden = !attempts.length;
       attemptsSection.replaceChildren(...attempts.map(attempt => el("div", "ws-run-flat-event",
         runnerMark(attempt.runner ?? attempt.provider), el("span", "", providerLabel(attempt.runner ?? attempt.provider)),
         el("small", "", [attempt.reportedModel || attempt.recordedModel || attempt.requestedModel,
-          attempt.effort, attempt.status].filter(Boolean).join(" · ")))));
+          attempt.effort, attempt.status, staleEvidence.includes("attempts") ? "Last confirmed" : null].filter(Boolean).join(" · ")))));
     }
   }
   return { element: root, update };

@@ -1,49 +1,33 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
+import { createBrowserFixture, sendChatCompletion } from "./verification-fixture.mjs";
 
-const fleet = await mkdtemp(join(tmpdir(), "archipelago-agents-fleet-"));
 const evidence = await mkdtemp(join(tmpdir(), "archipelago-agents-proof-"));
 console.log(`Evidence: ${evidence}`);
-process.env.ARCHIPELAGO_HOME = fleet;
-process.env.ARCHIPELAGO_ALLOW_PAID = "1";
-const realFetch = globalThis.fetch;
-globalThis.fetch = (input, init) => {
-  const url = new URL(input instanceof Request ? input.url : String(input));
-  if (url.href === "https://openrouter.ai/api/v1/key") return Promise.resolve(Response.json({ data: { limit: 0.5, is_management_key: false } }));
-  assert.equal(url.hostname, "127.0.0.1");
-  return realFetch(input, { ...init, redirect: "error" });
-};
-const listeners = [];
-const listen = async server => {
-  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
-  listeners.push(server);
-  return `http://127.0.0.1:${server.address().port}`;
-};
-let browser;
+const browserFixture = await createBrowserFixture({ prefix: "archipelago-agents-fleet-", allowPaid: "1", openRouterKeyProbe: true });
 let page;
 let calls = 0;
 try {
-  process.env.ARCHIPELAGO_FIXTURE_URL = await listen(createServer(async (req, res) => {
+  await browserFixture.startProvider(createServer(async (req, res) => {
     for await (const chunk of req) void chunk;
-    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+    sendChatCompletion(res, {
       id: `workspace-visual-fixture-${++calls}`, model: "z-ai/glm-5.3-flash", usage: { prompt_tokens: 20, completion_tokens: 8, cost: 0.0000014 },
-      choices: [{ finish_reason: "stop", message: { content: "I reviewed the owner’s requested comparison. The verified inputs need to be supplied before confirming the final figures.\n\nKeep `freight_cost` separate from landed cost in the draft. The next step is to review the source records." } }],
-    }));
+      message: { content: "I reviewed the owner’s requested comparison. The verified inputs need to be supplied before confirming the final figures.\n\nKeep `freight_cost` separate from landed cost in the draft. The next step is to review the source records." },
+    });
   }));
   const { createDashboardServer } = await import("../src/dashboard/server.ts");
-  const origin = await listen(createDashboardServer());
+  const origin = await browserFixture.listen(createDashboardServer());
   const post = async (path, body) => {
     const response = await fetch(origin + path, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body) });
     assert.ok(response.ok, `${path} ${response.status}: ${await response.clone().text()}`);
     return response.json();
   };
-  browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" });
-  const context = await browser.newContext({ viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
-  await context.route("**/*", request => request.request().url().startsWith(origin + "/") ? request.continue() : request.abort());
+  await browserFixture.launchBrowser(chromium, { channel: process.env.PLAYWRIGHT_CHANNEL || "chrome" });
+  const context = await browserFixture.newContext(origin, { viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
   page = await context.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -56,12 +40,12 @@ try {
   for (const [id, name] of agents) await post("/api/agents", { id, name, instructions: "Use plain language.", openRouterKey: `${id}-fixture` });
   const avatar = await readFile(resolve("design-reference/archipelago-design-system/assets/coral.png"));
   await post("/api/chief/profile", { name: "Coral", avatar: `data:image/png;base64,${avatar.toString("base64")}`, description: "Chief of Staff", preference: "" });
-  await page.goto(origin + "/agents");
+  await page.goto(origin + "/agents?bot=chief-of-staff&auto=1");
   await page.locator("#chief-message").waitFor();
   await page.locator("#chief-message").fill("Review the freight assumptions and compare landed costs.");
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   await page.locator("#chief-history").getByText(/I reviewed the owner’s requested comparison/).waitFor({ timeout: 20000 });
-  await page.locator("#chief-message").fill("Keep the surcharge separate until I've checked it.");
+  await page.locator("#chief-message").fill("Review the freight assumptions and compare landed costs.\nKeep the surcharge separate until I've checked it.");
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   await page.locator("#chief-history .chief-answer").nth(1).getByText(/Keep/).waitFor({ timeout: 20000 });
   await page.locator("#chief-message").fill("Unsaved follow-up");
@@ -98,15 +82,29 @@ try {
     const w = selector => Math.round(rect(selector).width);
     const h = selector => Math.round(rect(selector).height);
     const tokens = getComputedStyle(document.documentElement);
-    return { left: w("#ws-sidebar"), center: w(".agents-center"), inspector: w(".agents-inspector"), tabs: h(".agents-work-header"), footer: h(".agents-statusbar"), canvas: color(".agents-center"), nav: color("#ws-sidebar"), inspectorFill: color(".agents-inspector"), composer: color("#chief-composer"), send: color("#chief-send"), selection: color(".agents-bot-row[aria-current]"), working: tokens.getPropertyValue("--ac-working").trim(), review: tokens.getPropertyValue("--ac-attention").trim(), font: getComputedStyle(document.body).fontFamily, geistLoaded: document.fonts.check('14px Geist') };
+    return { left: w("#ws-sidebar"), center: w(".agents-center"), inspector: w(".agents-inspector"), tabs: h(".agents-work-header"), footer: h(".agents-statusbar"), canvas: color(".agents-center"), nav: color("#ws-sidebar"), inspectorFill: color(".agents-inspector"), composer: color("#chief-composer .mp-composer"), send: color("#chief-send"), selection: color(".agents-bot-row[aria-current]"), working: tokens.getPropertyValue("--ac-working").trim(), review: tokens.getPropertyValue("--ac-attention").trim(), font: getComputedStyle(document.body).fontFamily, geistLoaded: document.fonts.check('14px Geist') };
   });
   console.log("Geometry", geometry);
   assert.deepEqual([geometry.left, geometry.center, geometry.inspector, geometry.tabs, geometry.footer], [272, 610, 386, 36, 24]);
-  assert.deepEqual([geometry.canvas, geometry.nav, geometry.inspectorFill, geometry.composer, geometry.send], ["rgb(21, 21, 21)", "rgb(42, 42, 42)", "rgb(23, 23, 23)", "rgb(30, 30, 30)", "rgb(57, 57, 57)"]);
-  assert.deepEqual([geometry.selection, geometry.working, geometry.review], ["rgb(64, 63, 63)", "#e2b53e", "#e87b35"]);
+  const reference = await context.newPage();
+  await reference.setContent(await readFile("design-reference/library/index.html", "utf8"));
+  const fills = await reference.locator(".mp-composer").evaluate(node =>
+    [node, node.querySelector(".mp-tactile")].map(control => getComputedStyle(control).backgroundColor));
+  await reference.close();
+  const scene = await page.locator("#workspace-background canvas").count();
+  const surface = await page.evaluate(() => {
+    const card = document.createElement("section");
+    card.className = "ar-card";
+    document.body.append(card);
+    const color = getComputedStyle(card).backgroundColor;
+    card.remove();
+    return color;
+  });
+  assert.deepEqual([geometry.canvas, geometry.nav, geometry.inspectorFill, geometry.composer, geometry.send], [scene ? "rgba(0, 0, 0, 0)" : "rgb(13, 15, 19)", surface, "rgb(25, 28, 33)", ...fills]);
+  assert.deepEqual([geometry.selection, geometry.working, geometry.review], ["rgb(57, 67, 82)", "#f6cb73", "#ff9863"]);
   assert.ok(geometry.font.includes("Geist") && geometry.geistLoaded);
   assert.equal(await page.locator('.agents-work-tab[aria-selected="true"]').evaluate(node => getComputedStyle(node, "::after").backgroundColor), "rgb(240, 240, 240)");
-  assert.equal(await page.locator(".agents-statusbar .ac-runner-icon").first().evaluate(node => node.getBoundingClientRect().width), 14);
+  assert.match(await page.locator(".agents-statusbar").textContent(), /Local workspace/);
   await capture("agents-receipt-1268");
   await receipt.locator("summary").click();
   await capture("agents-1268");
@@ -216,25 +214,25 @@ try {
   assert.equal(await live.evaluate((node, original) => node === original, liveNode), true);
   await capture("agents-stale-visual-fixture");
   await page.unroute("**/api/chief/overview");
-  await post("/api/agents/supplier-scout/run", { requestId: crypto.randomUUID(), prompt: "Review the supplier quote and explain the differences." });
-  await page.goto(origin + "/agents?bot=supplier-scout");
+  const launched = await post("/api/agents/supplier-scout/run", { requestId: crypto.randomUUID(), prompt: "Review the supplier quote and explain the differences." });
+  await page.goto(origin + `/agents?bot=supplier-scout&run=${encodeURIComponent(launched.id)}`);
   await page.locator(".agents-job-answer").getByText(/I reviewed/).waitFor();
   await capture("agents-worker-run");
-  await page.getByRole("textbox", { name: "Draft a job for Supplier Scout" }).fill("Review the next quote before dispatch.");
-  await page.getByRole("button", { name: "Review job draft" }).click();
+  assert.equal(await page.locator("main textarea").count(), 0);
+  await page.goto(origin + "/jobs/new?agent=supplier-scout");
   const task = page.getByLabel("What should the agent do?");
   await task.waitFor();
-  assert.equal(await task.inputValue(), "Review the next quote before dispatch.");
+  await task.fill("Review the next quote before dispatch.");
   await page.getByRole("button", { name: "Review job" }).click();
   assert.equal(await page.locator("#run-preview").textContent(), "Review the next quote before dispatch.");
   assert.equal(await page.getByRole("button", { name: "Start job" }).isVisible(), true);
   await capture("agents-worker-review");
   await page.setViewportSize({ width: 1440, height: 900 });
-  for (const route of ["/chief", "/workspace", "/agents", "/agents/chief-of-staff", "/agents?agent=chief-of-staff", "/jobs", "/jobs/new", "/inbox", "/work", "/finance", "/settings", "/help", "/agents/new", "/jobs/walkthrough", "/work?view=sample", "/classic"]) {
+  for (const route of ["/chief", "/workspace", "/agents", "/agents/chief-of-staff", "/agents?agent=chief-of-staff", "/jobs", "/jobs/new", "/inbox", "/jobs?orders=1", "/finance", "/settings", "/help", "/agents/new", "/jobs/walkthrough", "/jobs/practice", "/classic"]) {
     await page.goto(origin + route);
     await page.evaluate(() => document.fonts.ready);
     const theme = await page.evaluate(() => ({ theme: document.documentElement.dataset.theme, font: getComputedStyle(document.body).fontFamily, canvas: getComputedStyle(document.documentElement).getPropertyValue("--ac-canvas").trim() }));
-    assert.deepEqual([theme.theme, theme.canvas], ["dark", "#151515"], route);
+    assert.deepEqual([theme.theme, theme.canvas], ["dark", "#0d0f13"], route);
     assert.match(theme.font, /Geist/, route);
     console.log("Theme verified", route);
   }
@@ -257,7 +255,5 @@ try {
   console.error(await page?.locator("main").innerText());
   throw error;
 } finally {
-  await browser?.close();
-  await Promise.all(listeners.map(server => new Promise(resolve => server.close(resolve))));
-  await rm(fleet, { recursive: true, force: true });
+  await browserFixture.dispose();
 }

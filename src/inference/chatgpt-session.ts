@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, createPublicKey, randomBytes, randomUUID, verify } from "node:crypto";
 import { fleetDirectory } from "../fleet-paths.js";
-import { InferenceStop } from "./openrouter.js";
+import { InferenceStop, ProviderUnavailable } from "./client.js";
 import { withFleetLock } from "../dispatch-lock.js";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -125,8 +125,21 @@ export function beginChatGptSignIn(origin: string, returnPath: string) {
     redirect_uri: redirectUri, scope: scopes, resource, state: attempt.state, nonce: attempt.nonce,
     code_challenge_method: "S256", code_challenge: createHash("sha256").update(attempt.verifier).digest("base64url"),
   });
-  if (!previous) params.set("agent_name_hint", "Archipelago");
+  if (!previous) params.set("agent_name_hint", "Mako");
   return `${issuer}/api/accounts/authorize?${params}`;
+}
+
+export function firstChatGptSignInUrl(origin: string, returnPath: "/agents/new/chief-of-staff" | "/settings#connections",
+  requested = process.env.ARCHIPELAGO_OPEN_BROWSER === "1"): string | undefined {
+  if (!requested || process.env.ARCHIPELAGO_FIXTURE_URL || chatGptStatus().connected) return undefined;
+  try {
+    fs.mkdirSync(fleetDirectory(), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(fleetDirectory(), "chatgpt-first-sign-in-attempt"), "attempted\n",
+      { flag: "wx", mode: 0o600, flush: true });
+    return beginChatGptSignIn(origin, returnPath);
+  } catch {
+    return undefined;
+  }
 }
 
 async function exchange(params: Record<string, string>) {
@@ -134,7 +147,12 @@ async function exchange(params: Record<string, string>) {
     method: "POST", redirect: "error", body: new URLSearchParams({ ...params, resource }),
     signal: AbortSignal.timeout(15_000),
   });
-  if (!response.ok) throw new InferenceStop("auth", "ChatGPT authorization failed. Reconnect your account.");
+  if (!response.ok) {
+    if (params.grant_type === "refresh_token" && [400, 401, 403].includes(response.status)) {
+      throw new ProviderUnavailable("auth", "ChatGPT authorization was rejected. Reconnect your account.");
+    }
+    throw new InferenceStop("auth", "ChatGPT authorization failed. Reconnect your account.");
+  }
   const data = await response.json();
   if (typeof data.access_token !== "string" || !data.access_token || typeof data.refresh_token !== "string" || !data.refresh_token ||
       typeof data.token_type !== "string" || data.token_type.toLowerCase() !== "bearer" ||
@@ -208,7 +226,7 @@ async function eligibleModels(accessToken: string): Promise<string[]> {
 
 async function authorizedSession(): Promise<Session> {
   const saved = session();
-  if (!saved) throw new InferenceStop("auth", "Connect your ChatGPT account first.");
+  if (!saved) throw new ProviderUnavailable("auth", "Connect your ChatGPT account first.");
   let current = saved;
   if (saved.expiresAt <= Date.now() + 60_000) {
     const tokens = await exchange({ grant_type: "refresh_token", client_id: saved.clientId, refresh_token: saved.refreshToken });
@@ -229,7 +247,7 @@ export async function chatGptAccess(requestedModel?: string, signal?: AbortSigna
         if (!refreshed.models?.includes(requestedModel)) throw new InferenceStop("auth", "The selected ChatGPT model is no longer available.");
         return { ...refreshed, model: requestedModel };
       }
-      if (current.models?.length === 0) throw new InferenceStop("auth", "No eligible ChatGPT model is available. Reconnect your account.");
+      if (current.models?.length === 0) throw new ProviderUnavailable("auth", "No eligible ChatGPT model is available. Reconnect your account.");
       return current;
     });
     if (result) return result;

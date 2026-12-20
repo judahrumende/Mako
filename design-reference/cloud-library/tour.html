@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workspace tour · Archipelago Cloud</title>
+<link rel="stylesheet" href="cloud.css">
+<style>
+  body { margin: 0; background: #030303; color: white; font: 14px/1.5 Geist, sans-serif; }
+  header, nav { display: flex; align-items: center; gap: 8px; }
+  header { padding: 10px 16px; flex-wrap: wrap; }
+  small { color: #bbc0c0; }
+  nav { overflow-x: auto; padding: 0 12px 10px; scrollbar-width: thin; }
+  a, button { font: inherit; color: inherit; background: #242628; border: 0; border-radius: 22px;
+    padding: 8px 14px; cursor: pointer; white-space: nowrap; text-decoration: none; }
+  nav a { background: transparent; }
+  header a { margin-left: auto; }
+  :is(a,button):hover { background: #384044; }
+  :focus-visible { outline: 2px solid #598eff; }
+  [aria-current] { color: black; background: white; }
+  img { display: block; margin: auto; width: min(100%, 1440px); }
+  img.phone { width: min(100%, 390px); }
+  @media(max-width: 600px) {
+    header { padding: 8px; }
+    header strong { display: none; }
+    a,button { font-size: 13px; padding: 9px 10px; }
+  }
+</style>
+<header>
+  <strong>Workspace tour</strong><small>Demo screens</small>
+  <a href="owner-checkout.html">Try checkout ↗</a>
+  <button type="button"></button>
+</header>
+<nav aria-label="Tour screens"></nav>
+<main><img alt=""></main>
+<script>
+  const screens = {
+    connect: ["1. Connect", "Connect ChatGPT and an OpenAI API key."],
+    invest: ["2. Invest", "Review AUD 20 in starting funds and a protected AUD 10 reserve."],
+    enable: ["3. Enable", "Choose business tools and how to receive payments."],
+    launch: ["4. Launch", "Review a research-only launch and outstanding permissions."],
+    home: ["Home", "Example workspace with a Chief and a Worker."],
+    chief: ["Chief of Staff", "Start a conversation or open the profile sidebar."],
+    agents: ["Agents", "Inspect your agents and their work."],
+    finance: ["Finance", "Review receipts, costs and spending limits."],
+    settings: ["Settings", "Manage appearance and connections."],
+  };
+  const nav = document.querySelector("nav");
+  const image = document.querySelector("img");
+  const toggle = document.querySelector("button");
+  let phone = matchMedia("(max-width: 650px)").matches;
+  for (const [id, [label]] of Object.entries(screens)) {
+    const link = document.createElement("a");
+    link.href = "#" + id;
+    link.textContent = label;
+    nav.append(link);
+  }
+  function show() {
+    const hash = location.hash.slice(1);
+    const id = Object.hasOwn(screens, hash) ? hash : "connect";
+    for (const link of nav.children) {
+      if (link.hash === "#" + id) {
+        link.setAttribute("aria-current", "page");
+        link.scrollIntoView({ inline: "nearest", block: "nearest" });
+      } else link.removeAttribute("aria-current");
+    }
+    image.alt = screens[id].join(". ");
+    image.src = `tour/${id}-${phone ? 390 : 1440}.jpg`;
+    image.classList.toggle("phone", phone);
+    toggle.textContent = phone ? "Desktop" : "Mobile";
+    window.scrollTo(0, 0);
+  }
+  toggle.onclick = () => { phone = !phone; show(); };
+  window.addEventListener("hashchange", show);
+  show();
+</script>
+</html>

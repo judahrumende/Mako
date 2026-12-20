@@ -6,7 +6,7 @@
 
 import type BetterSqlite3 from "better-sqlite3";
 import type { MemoryBudget } from "../types.js";
-import { estimateTokens } from "../agent/context.js";
+import { estimateTokens } from "./token-counter.js";
 import type { ContextUtilization } from "./context-manager.js";
 import {
   KnowledgeStore,

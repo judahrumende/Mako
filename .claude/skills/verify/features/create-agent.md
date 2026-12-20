@@ -1,90 +1,52 @@
 # Create an agent
 
-The setup wizard saves an idle agent and its OpenRouter key. The terminal `init` command initializes an agent with an externally managed key.
+New dashboard agents use ChatGPT for text replies. The optional capped OpenAI API backup supports authorized work and automatic jobs. The terminal `init` command remains a legacy OpenRouter setup path.
 
 ## Sub-features
 
-- `setup-open` opens the six-step wizard from the home header, empty state, or Agents panel.
-- `setup-ideas` matches editable mission ideas to a planning budget without saving the budget or authorizing spending.
-- `setup-cancel` discards the draft before saving.
-- `setup-save` creates a local agent and puts it in the portfolio.
-- `setup-cli` initializes an agent in a terminal.
+- `setup-open` opens the shared guided setup from Home, Agents, or the Classic dashboard.
+- `setup-ideas` shows the Chief of Staff investment forecast or suggests editable Worker tasks.
+- `setup-cancel` exits or discards an unsaved agent draft. Banking and spending settings already saved on their own steps remain saved.
+- `setup-save` creates the agent in the fleet. With no API backup connected, the initial bounded job waits.
+- `setup-cli` initializes a legacy local agent with an externally managed key.
 
 ## How to get to it (user POV)
 
-Open `/` and select **Create agent**. The Agents panel has the same action. For terminal setup, run `node dist/index.js init` with an ID and instructions.
+Open `/agents/new`, or select **Set up an agent** on an empty fleet. Setup opens `/agents/new/chief-of-staff` for the first agent.
 
-## Driving it with Playwright and the CLI
+Enter the name, review the investment forecast, and save the banking and spending settings. Connect ChatGPT, skip or configure the shared tools, and review the setup before creating the Chief of Staff.
 
-Preconditions: Doctor passes on an empty fleet. The browser is open at `/`. Use the fake credentials below.
+For subsequent agents, choose a task and name, connect ChatGPT, and review before saving. Worker proposals open at `/inbox/worker-proposals/<job-id>`. Classic creation links use the same guided screens.
 
-- **Open and cancel.** Run `browse click '#add-agent'`, then `browse fill '#agent-name' 'Discard this draft'` and `browse click '#close-dialog'`. Confirm `cli list` still prints `[]`.
-- **Create.** Run this block and retain its output. For an entry point change, repeat the journey in a new fleet from each affected button.
+On first native launch, the launcher opens the official ChatGPT browser consent page if no connection is saved. Later launches reuse the saved connection. Use Settings to reconnect or configure the optional capped OpenAI API backup at `/settings#connections`.
 
-  ```bash
-  browse snapshot --filename=setup-before.yaml >>"$EVIDENCE/browser.log" 2>&1
-  browse run-code 'async page => {
-    await page.locator("#add-agent").click();
-    const wizard = page.getByRole("dialog", { name: "Create Chief of Staff" });
-    for (const [label, value] of [
-      ["Agent name", "Verify Research"],
-      ["How much do you want to invest?", "0"],
-      ["What should it do?", "Summarize approved fixture data."],
-      ["OpenRouter API key", "test-openrouter"],
-    ]) {
-      if (label === "OpenRouter API key") {
-        await wizard.getByRole("heading", { name: "Set up money", exact: true }).waitFor({ state: "visible" });
-        await wizard.getByRole("button", { name: "Continue", exact: true }).click();
-        await wizard.getByRole("heading", { name: "OpenRouter API key", exact: true }).waitFor({ state: "visible" });
-      }
-      await wizard.getByLabel(label, { exact: true }).fill(value);
-      await wizard.getByRole("button", { name: "Continue", exact: true }).click();
-    }
-    const id = await wizard.getByLabel("Local workspace ID", { exact: true }).inputValue();
-    if (id !== "chief-of-staff") throw new Error(`Unexpected workspace ID: ${id}`);
-    const response = page.waitForResponse(reply =>
-      reply.url().endsWith("/api/agents") && reply.request().method() === "POST");
-    await wizard.getByRole("button", { name: "Create agent", exact: true }).click();
-    if ((await response).status() !== 201) throw new Error("Agent creation did not return HTTP 201");
-    await page.locator("#home-announcement").filter({ hasText: "Verify Research is configured" }).waitFor({ state: "attached" });
-    await page.locator("#agent-list a[href=\"/agents?agent=chief-of-staff\"]").first().waitFor();
-    console.log("Created Verify Research via the dashboard: HTTP 201.");
-  }' >>"$EVIDENCE/browser.log" 2>&1
-  browse snapshot --filename=setup-after.yaml >>"$EVIDENCE/browser.log" 2>&1
-  browse screenshot --filename=setup-after.png >>"$EVIDENCE/browser.log" 2>&1
-  ```
+## Verify the dashboard without live providers
 
-- **Confirm persistence.** Reload `/`, reopen `Verify Research` from the fleet, and read the same agent independently:
+Run these commands from the repository root with Node.js 22. Each test or audit starts its own disposable fleet and dashboard. Do not supply actual provider credentials or authorize live consent.
 
-  ```bash
-  browse reload >>"$EVIDENCE/browser.log" 2>&1
-  browse click '#agent-list a[href="/agents?agent=chief-of-staff"]' >>"$EVIDENCE/browser.log" 2>&1
-  curl --noproxy '*' -fsS "$ORIGIN/api/agents/chief-of-staff" -o "$EVIDENCE/created-agent.json"
-  cli jobs chief-of-staff >"$EVIDENCE/created-agent-jobs.json"
-  node --input-type=module - "$EVIDENCE/created-agent.json" "$EVIDENCE/created-agent-jobs.json" "$RUN/fleet/agents/chief-of-staff" <<'JS' | tee "$EVIDENCE/setup-proof.log"
-  import assert from "node:assert/strict";
-  import { readFileSync, statSync } from "node:fs";
-  import { join } from "node:path";
-  const [detailFile, jobsFile, folder] = process.argv.slice(2);
-  const detail = JSON.parse(readFileSync(detailFile, "utf8"));
-  assert.equal(detail.name, "Verify Research");
-  assert.equal(detail.state, "idle");
-  assert.deepEqual(detail.providerChain, ["openrouter"]);
-  assert.deepEqual(JSON.parse(readFileSync(jobsFile, "utf8")), []);
-  const config = readFileSync(join(folder, "agent.json"), "utf8");
-  for (const provider of detail.providerChain) {
-    const credential = join(folder, "credentials", `${provider}.key`);
-    assert.equal(statSync(credential).mode & 0o777, 0o600);
-    assert.ok(!config.includes(`test-${provider}`));
-  }
-  console.log("Agent persisted idle with no jobs and private credential files.");
-  JS
-  ```
+```bash
+pnpm exec vitest run src/__tests__/chatgpt-plan.test.ts src/__tests__/setup-launcher.test.ts
+pnpm exec vitest run src/__tests__/dashboard-server.test.ts -t 'opens guided ChatGPT setup'
+PLAYWRIGHT_ENGINE=webkit pnpm exec vitest run src/__tests__/chatgpt-plan.test.ts
+PLAYWRIGHT_CHANNEL=chrome node --import tsx scripts/verify-dashboard-audit.mjs
+PLAYWRIGHT_ENGINE=webkit node --import tsx scripts/verify-dashboard-audit.mjs
+```
 
-- **Use the terminal.** Run `cli init verify-terminal 'Write only assigned fixtures.'`, then `cli inspect verify-terminal` and `cli jobs verify-terminal`. Expect the ID and no jobs. Supply the CLI agent's key separately before running it.
+- The ChatGPT plan test drives the real setup screens with a simulated consent callback and provider responses. Confirm the `chatgpt`, `openai` provider chain, a private saved account connection, and a queued initial review with no API attempt until a simulated backup connection is saved in Settings.
+- The Classic entry test opens each creation link and a recorded Worker proposal. Confirm the guided path is used and that real setup shows ChatGPT rather than an OpenRouter key field.
+- The dashboard audit uses an explicitly configured loopback OpenRouter fixture. Confirm the name and investment draft, cancellation, saved banking and limits, reload without persisted key text, and subsequent Worker creation. The fixture-only OpenRouter form is not the real setup flow.
 
-## Gotchas
+Retain test output, exit status, and the audit's printed evidence directory. A passing fixture does not verify live consent, account eligibility, or billing.
 
-- The first agent uses `chief-of-staff`. For later agents, the name populates the workspace ID until the operator edits it.
-- The wizard saves keys without testing them. Provider authentication and the paid key/model actions need separately approved credentials.
-- Use `#agent-list` when verifying the fleet row. The same agent may also be in the sidebar and workspace list.
+## Verify legacy terminal setup
+
+Use the isolated `cli` helper from [the verify skill](../SKILL.md). Do not run an inference job or supply a key.
+
+```bash
+cli init verify-terminal 'Write only assigned fixtures.'
+cli inspect verify-terminal
+cli jobs verify-terminal
+curl --noproxy '*' -fsS "$ORIGIN/api/agents/verify-terminal"
+```
+
+Expect an agent named `verify-terminal` with no jobs or provider attempts. The dashboard detail reports `providerChain: ["openrouter"]`. The CLI agent requires an externally managed key for real inference. This legacy initialization does not exercise the guided dashboard setup.

@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { ChatMessage, InferenceToolCall } from "../types.js";
 import { chatGptAccess, chatGptStatus } from "./chatgpt-session.js";
 import { OPENAI_MODEL, openAiKey, openAiStatus } from "./openai-session.js";
-import { InferenceStop, ProviderUnavailable, initializeUsage, assertUsageResolved, checkMonthlySpendingReservation, remainingMonthlyAllowance, type OpenRouterClient, type OpenRouterOptions, type MonthlyBudget } from "./openrouter.js";
+import { InferenceStop, ProviderUnavailable, type ProviderClient, type ProviderRequestContext } from "./client.js";
+import { ProviderUsageLedger, checkMonthlySpendingReservation, remainingMonthlyAllowance, type MonthlyBudget } from "../state/provider-usage.js";
 
 export class PrimaryUnavailable extends ProviderUnavailable {}
 
@@ -21,6 +22,12 @@ function count(value: unknown): number {
     throw new InferenceStop("usage", "ChatGPT did not report token usage.");
   }
   return value;
+}
+
+function optionalCount(value: unknown): number | string | null {
+  if (value == null) return null;
+  if (typeof value === "number" || typeof value === "string") return value;
+  throw new TypeError("Invalid reported token detail.");
 }
 
 function responseInput(messages: ChatMessage[]) {
@@ -73,25 +80,24 @@ async function completedResponse(response: Response, onText?: (delta: string) =>
   throw new InferenceStop("transport", "ChatGPT response ended before completion.");
 }
 
-type ResponseOptions = Pick<OpenRouterOptions, "db" | "jobId" | "jobBudget" | "signal" | "transport"> & {
+type ResponseOptions = ProviderRequestContext & {
   onText?: (delta: string) => void;
   requestedModel?: string;
 };
 
-export function createChatGpt(options: ResponseOptions, fallbackReason?: string): OpenRouterClient {
+export function createChatGpt(options: ResponseOptions, fallbackReason?: string): ProviderClient {
   return createResponses(options, undefined, fallbackReason);
 }
 
-export function createOpenAi(options: ResponseOptions, budget: MonthlyBudget): OpenRouterClient {
-  return createResponses(options, budget);
+export function createOpenAi(options: ResponseOptions, budget: MonthlyBudget, fallbackReason?: string): ProviderClient {
+  return createResponses(options, budget, fallbackReason);
 }
 
-function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbackReason?: string): OpenRouterClient {
+function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbackReason?: string): ProviderClient {
   const { db, jobBudget, jobId, signal, transport = fetch } = options;
   const provider = paid ? "openai" : "chatgpt";
   const label = paid ? "OpenAI API" : "ChatGPT";
-  initializeUsage(db);
-  const live = new Set<string>();
+  const ledger = new ProviderUsageLedger(db);
   return {
     getDefaultModel: () => paid ? OPENAI_MODEL : options.requestedModel ?? chatGptStatus().model ?? "ChatGPT",
     setLowComputeMode: () => {},
@@ -106,7 +112,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       reservation: "token-count",
     }) : undefined,
     async chat(messages, { tools, purpose = "agent_turn", maxTokens = 2048 } = {}) {
-      assertUsageResolved(db, live);
+      ledger.assertResolved();
       const credential = paid ? { accessToken: openAiKey(), model: OPENAI_MODEL } : await chatGptAccess(options.requestedModel, signal);
       if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
       const { accessToken, model } = credential;
@@ -136,7 +142,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
         if (!estimate.ok) {
           await estimate.body?.cancel();
           if ([401, 402, 403, 404, 429, 503].includes(estimate.status)) {
-            throw new PrimaryUnavailable("budget", `OpenAI API token count returned HTTP ${estimate.status}.`);
+            throw new PrimaryUnavailable("budget", `OpenAI API token count returned HTTP ${estimate.status}.`, estimate.status === 429 ? "definitive-throttle" : undefined);
           }
           throw new InferenceStop("transport", `OpenAI API token count returned HTTP ${estimate.status}.`);
         }
@@ -145,8 +151,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       }
       const attempt = randomUUID();
       if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
-      const { outputLimit, reserved } = db.transaction(() => {
-        assertUsageResolved(db, live);
+      const { outputLimit, reserved } = ledger.reserve(() => {
         const latest = jobBudget?.used();
         let outputLimit = Math.max(1, Math.min(2048, maxTokens));
         if (jobBudget && latest) {
@@ -161,19 +166,15 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
         const reserved = paid ? estimatedInput * inputNanos + outputLimit * outputNanos : null;
         if (paid && reserved !== null) {
           try {
-            checkMonthlySpendingReservation(db, { ...paid, maxRequestNanos: reserved });
+            checkMonthlySpendingReservation(db, paid, reserved);
           } catch (error) {
             if (error instanceof InferenceStop && error.kind === "budget") throw new PrimaryUnavailable("budget", error.message);
             throw error;
           }
         }
-        db.prepare(`INSERT INTO provider_usage (attempt_id, started_at, job_id, purpose, provider, model, requested_model, answered, status, reserved_cost_nanos, reserved_tokens, fallback_reason)
-          VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?, ?, ?)`).run(attempt, new Date().toISOString(), jobId ?? null, purpose, provider, model, model, reserved,
-            paid ? estimatedInput + outputLimit : null, fallbackReason ?? null);
-        return { outputLimit, reserved };
-      }).immediate();
-      if (paid) live.add(attempt);
-      const mark = db.prepare("UPDATE provider_usage SET status = ? WHERE attempt_id = ? AND status = 'pending'");
+        return { value: { outputLimit, reserved }, reservation: { id: attempt, startedAt: new Date().toISOString(), jobId, purpose, provider, model,
+          reservedCostNanos: reserved, reservedTokens: paid ? estimatedInput + outputLimit : null, fallbackReason } };
+      }, Boolean(paid));
       try {
         const timeout = AbortSignal.timeout(90_000);
         const response = await transport("https://api.openai.com/v1/responses", {
@@ -182,12 +183,12 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
         if (!response.ok) {
-          if ([400, 401, 402, 403, 404, 422, 429].includes(response.status)) mark.run("rejected", attempt);
+          if ([400, 401, 402, 403, 404, 422, 429].includes(response.status)) ledger.reject(attempt);
           await response.body?.cancel();
           const kind = response.status === 401 || response.status === 403 ? "auth" :
             response.status === 402 || response.status === 429 ? "budget" : "transport";
-          if (paid && [401, 402, 403, 404, 429].includes(response.status)) {
-            throw new PrimaryUnavailable(kind, `${label} returned HTTP ${response.status}.`);
+          if ([401, 402, 403, 404, 429].includes(response.status)) {
+            throw new PrimaryUnavailable(kind, `${label} returned HTTP ${response.status}.`, response.status === 429 ? "definitive-throttle" : undefined);
           }
           throw new InferenceStop(kind, `${label} returned HTTP ${response.status}.`);
         }
@@ -200,10 +201,10 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
           throw new InferenceStop("usage", "OpenAI API returned an unexpected model.");
         }
         const cost = paid ? inputTokens * inputNanos + output * outputNanos : null;
-        db.prepare(`UPDATE provider_usage SET status = 'actual', request_id = ?, reported_request_id = ?, model = ?, reported_model = ?,
-          input_tokens = ?, output_tokens = ?, cached_tokens = ?, reasoning_tokens = ?, reported_total_tokens = ?, cost_nanos = ? WHERE attempt_id = ?`)
-          .run(data.id, data.id, data.model, data.model, inputTokens, output,
-            record(usage.input_tokens_details).cached_tokens ?? null, record(usage.output_tokens_details).reasoning_tokens ?? null, inputTokens + output, cost, attempt);
+        ledger.record(attempt, { kind: "accounted", requestId: data.id, reportedModel: data.model,
+          inputTokens, outputTokens: output, costNanos: cost, totalTokens: inputTokens + output,
+          cachedTokens: optionalCount(record(usage.input_tokens_details).cached_tokens),
+          reasoningTokens: optionalCount(record(usage.output_tokens_details).reasoning_tokens) });
         if (paid && (cost === null || reserved === null || cost > reserved)) {
           throw new InferenceStop("usage", "OpenAI API exceeded its reservation or returned an unexpected model. Review billing before continuing.");
         }
@@ -223,17 +224,16 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
           }
         }
         if (!text.length && !calls.length || calls.length > 10) throw new InferenceStop("transport", "ChatGPT did not return a usable answer.");
-        db.prepare("UPDATE provider_usage SET answered = 1 WHERE attempt_id = ?").run(attempt);
+        ledger.answer(attempt);
         return { id: data.id, model: data.model, message: { role: "assistant", content: text.join("\n") },
           toolCalls: calls, usage: { promptTokens: inputTokens, completionTokens: output, totalTokens: inputTokens + output }, finishReason: "stop" };
       } catch (error) {
-        const unresolved = mark.run("unresolved", attempt).changes > 0;
         const message = error instanceof InferenceStop ? error.message : `${label} request failed.`;
-        db.prepare("UPDATE provider_usage SET failure_reason = ? WHERE attempt_id = ?").run(message, attempt);
+        const unresolved = ledger.fail(attempt, message);
         if (unresolved) throw new InferenceStop("usage", `${label} request outcome needs reconciliation.`);
         throw error instanceof InferenceStop ? error : new InferenceStop("transport", message);
       } finally {
-        live.delete(attempt);
+        ledger.release(attempt);
       }
     },
   };

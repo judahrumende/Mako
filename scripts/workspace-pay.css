@@ -1,0 +1,70 @@
+html.ac-scope body.ws-pay #main-content {width:min(100%,1030px);max-width:1030px;margin-inline:auto;padding:clamp(24px,5vw,66px) clamp(18px,5vw,64px) 64px}
+.pay-view {--p-line:color-mix(in srgb,var(--cloud-ink) 12%,transparent);--p-tint:color-mix(in srgb,var(--cloud-ink) 5%,transparent);color:var(--cloud-ink);font:400 15px/1.45 var(--ac-font);scroll-margin-top:26px}
+.pay-view :is(p,h1,h2){margin:0}
+.pay-view>header,.pay-recipient,.pay-amount,.pay-actions,.pay-quick,.pay-history button,.pay-label,.pay-confirm {display:flex;align-items:center;gap:10px}
+.pay-view>header{justify-content:space-between;flex-wrap:wrap;padding-bottom:24px;border-bottom:1px solid var(--p-line)}
+.pay-view>header span,.pay-view small,.pay-view .pay-label,.pay-stack p,.pay-history small {color:var(--cloud-dim);font-size:14px;line-height:1.55}
+.pay-view strong {color:var(--cloud-ink);font-weight:550;font-variant-numeric:tabular-nums}
+.pay-view>header strong{margin-left:6px}
+.pay-view h1{font-size:30px;font-weight:570;letter-spacing:-.04em}
+.pay-view h2{font-size:22px;font-weight:560;letter-spacing:-.035em}
+.pay-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(36px,7vw,100px);padding:42px 0;align-items:center}
+.pay-left,.pay-right{min-width:0}
+.pay-wallet,.pay-stack{display:flex;flex-direction:column;gap:17px}
+.pay-total{font-size:clamp(31px,4vw,46px);line-height:1.1;font-weight:550;letter-spacing:-.055em;overflow-wrap:anywhere;margin:-7px 0 9px}
+.pay-view .owner-checkout{width:100%;max-width:410px;margin:auto;background:transparent;padding:0;color:var(--cloud-ink)}
+.pay-wallet .owner-checkout{filter:drop-shadow(0 15px 14px #0b24451f);margin-bottom:8px}
+.pay-view .pay-plastic{background:radial-gradient(80% 130% at 96% 11%,#a1dbff85,transparent 74%),linear-gradient(136deg,#17244a 0%,#185399 46%,#0b91ef 110%);color:white}
+.pay-plastic:before,.pay-plastic:after{content:"";position:absolute;width:113%;height:140%;border-radius:50%;left:21%;top:22%;box-shadow:0 0 0 1px #e3f6ff24,0 0 0 8px #fff1,0 0 0 9px #fff2,0 0 0 18px #e3f6ff15;transform:rotate(-35deg);z-index:-1}
+.pay-plastic:after{top:39%;left:11%;background:#0b31622b}
+.pay-view .pay-emblem{width:11cqw;filter:brightness(0) invert(1)}
+.pay-view button{cursor:pointer}
+.pay-view button:disabled{opacity:.48;cursor:default}
+.pay-view button:focus-visible,.pay-view input:focus-visible{outline:2px solid var(--coast-blue);outline-offset:3px}
+.pay-actions button,.pay-quick button,.pay-right button,.pay-label button,.pay-history button,.pay-root>p>button{display:flex;align-items:center;justify-content:center;gap:7px;min-height:44px;padding:0 12px;border:0;background:var(--p-tint);color:var(--cloud-ink);font:520 14px/1.25 var(--ac-font);border-radius:24px;transition:background .14s,transform .14s}
+.pay-actions button,.pay-quick button{flex:1}
+.pay-view :is(.pay-right,.pay-wallet,.pay-history) button svg,.pay-recipient svg{width:18px;height:18px;flex:none;stroke-width:1.7}
+.pay-label button.pay-small,.pay-right .pay-back{padding:0;min-height:30px;align-self:flex-start;background:transparent;color:var(--cloud-dim)}
+.pay-label button.pay-small{width:32px}
+.pay-view .pay-primary,.pay-actions button:last-child,.pay-quick [aria-pressed=true]{background:var(--cloud-ink);color:var(--cloud-frame)}
+.pay-view .pay-primary{min-height:48px;font-size:15px}
+.pay-right .pay-check{width:32px;height:32px;color:var(--coast-blue)}
+.pay-stack>label,.pay-stack>small,.pay-recipient small{font-size:13px}
+.pay-stack>label {font-weight:500}
+.pay-stack label input:not([type=checkbox]),.pay-amount{width:100%;display:flex;min-width:0;min-height:48px;border-radius:14px;padding:10px 14px;background:var(--p-tint);border:1px solid transparent;box-shadow:none;color:var(--cloud-ink);font:inherit;font-size:16px}
+.pay-stack label input:not([type=checkbox]){margin-top:7px}
+.pay-stack .pay-amount{margin-top:-10px;font-size:28px;letter-spacing:-.03em}
+.pay-amount input{width:100%;border:0!important;box-shadow:none!important;outline:none!important;background:transparent;padding:0;min-width:0;color:inherit;font:inherit;letter-spacing:inherit}
+.pay-amount:focus-within{border-color:var(--coast-blue)}
+.pay-recipient{padding:4px 0 12px;border-bottom:1px solid var(--p-line);overflow-wrap:anywhere}
+.pay-recipient :last-child{margin-left:auto}
+.pay-recipient svg{color:var(--coast-blue)}
+.pay-quick{margin-top:-7px}
+.pay-quick button{min-height:38px}
+.pay-stack>small{margin-top:-8px}
+.pay-confirm input{width:17px;height:17px;flex:none;accent-color:var(--cloud-ink)}
+.pay-view [role=alert]{color:var(--ac-failed);margin-top:12px;overflow-wrap:anywhere}
+.pay-history{border-top:1px solid var(--p-line);padding-top:24px}
+.pay-history h2{font-size:18px;margin-bottom:12px}
+.pay-history button{width:100%;justify-content:flex-start;min-height:68px;background:transparent;border-radius:14px;text-align:left}
+.pay-history button span{min-width:0;overflow-wrap:anywhere}
+.pay-history button strong{margin-left:auto}
+.pay-history svg{color:var(--cloud-dim)}
+.pay-history small{display:block;font-size:12px;margin-top:3px}
+.pay-root .wallet-review button{border-radius:26px}
+.pay-root .wallet-review button:first-child{color:var(--cloud-ink);background:var(--p-tint);border:none}
+.pay-root .owner-checkout [class*="--card-w:18rem"]{--card-w:min(17rem,80cqw)}
+.pay-view .owner-checkout .printer-paper{color:#222}
+@media(hover:hover){.pay-history button:hover{background:var(--p-tint)}.pay-view :is(.pay-right,.pay-actions) button:enabled:hover{filter:brightness(.93)}}
+@media(prefers-reduced-motion:no-preference){.pay-view :is(.pay-actions,.pay-stack,.pay-history) button:enabled:active{transform:scale(.975)}}
+@media(max-width:850px){.pay-layout{grid-template-columns:1fr;padding:26px 0;gap:30px}.pay-view{max-width:420px;margin:auto}.pay-view>header{padding-bottom:14px}.pay-wallet{gap:10px}.pay-stack{gap:14px}.pay-total{font-size:34px}.pay-actions button{padding:0 6px}.pay-view .pay-recipient{font-size:14px}.pay-view>header span{font-size:12px}}
+@media print{
+html:has(.ws-pay .printer-paper),html.ac-scope body.ws-pay:has(.printer-paper){display:block!important;position:static!important;overflow:visible!important;height:auto!important;background:white!important;width:100%!important;margin:0!important}
+body.ws-pay:has(.printer-paper) :has(.printer-paper){display:contents!important}
+body.ws-pay:has(.printer-paper) :not(:has(.printer-paper),.printer-paper,.printer-paper *){display:none!important}
+body.ws-pay .printer-paper{display:block!important;background:white!important;color:black!important;max-width:320px!important;clip-path:none!important;box-shadow:none!important;transform:none!important}
+}
+.pay-root .pay-emblem{filter:grayscale(1) invert(1);mix-blend-mode:screen;opacity:.9}
+.pay-root .owner-receipt strong,.pay-root .printer-logo{color:white}
+.pay-root .printer-paper strong{color:black}
+.pay-help{display:block;text-align:center;margin-top:14px}

@@ -1,41 +1,24 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import Database from "better-sqlite3";
 import { chromium, webkit } from "playwright";
+import { createBrowserFixture, sendChatCompletion } from "./verification-fixture.mjs";
 
-const fleet = await mkdtemp(join(tmpdir(), "archipelago-worker-chat-"));
-process.env.ARCHIPELAGO_HOME = fleet;
-delete process.env.ARCHIPELAGO_ALLOW_PAID;
-const realFetch = globalThis.fetch;
-globalThis.fetch = (input, init) => {
-  const url = new URL(input instanceof Request ? input.url : String(input));
-  assert.equal(url.hostname, "127.0.0.1");
-  return realFetch(input, { ...init, redirect: "error" });
-};
-const servers = [];
-const listen = async server => {
-  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  servers.push(server);
-  return `http://127.0.0.1:${server.address().port}`;
-};
+const browserFixture = await createBrowserFixture({ prefix: "archipelago-worker-chat-", allowPaid: undefined });
 const requests = [];
-let browser;
 try {
-  process.env.ARCHIPELAGO_FIXTURE_URL = await listen(createServer(async (request, response) => {
+  await browserFixture.startProvider(createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
     requests.push(JSON.parse(body));
-    response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+    sendChatCompletion(response, {
       id: `worker-chat-${requests.length}`, model: "z-ai/glm-5.3-flash",
       usage: { prompt_tokens: 20, completion_tokens: 8, cost: 0.0000014 },
-      choices: [{ finish_reason: "stop", message: { content: "A real fixture reply." } }],
-    }));
+      message: { content: "A real fixture reply." },
+    });
   }));
   const { createDashboardServer } = await import("../src/dashboard/server.ts");
-  const origin = await listen(createDashboardServer());
+  const origin = await browserFixture.listen(createDashboardServer());
   for (const [id, name] of [["chief-of-staff", "Chief"], ["alpha", "Alpha"], ["beta", "Beta"]]) {
     const response = await fetch(`${origin}/api/agents`, {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
@@ -43,9 +26,8 @@ try {
     });
     assert.equal(response.status, 201);
   }
-  browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch({ headless: true });
-  const context = await browser.newContext({ viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
-  await context.route("**/*", route => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
+  await browserFixture.launchBrowser((process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium), { headless: true });
+  const context = await browserFixture.newContext(origin, { viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -73,6 +55,9 @@ try {
   assert.equal(retried.messages[0].id, pendingId);
   assert.equal(await editor.inputValue(), "");
   await editor.fill("An unsent follow-up.");
+  assert.equal(await page.locator(".agents-inspector").isVisible(), false);
+  await page.locator('.worker-chat-author img[src="/art/penguin.svg"]').first().waitFor();
+  await page.getByRole("button", { name: "Open agent context" }).click();
   await page.getByRole("tab", { name: "Chats" }).click();
   await page.locator(".agents-chat-row").getByText("Exact Alpha instructions.").waitFor();
   assert.match(await page.locator(".agents-chat-row").innerText(), /Owner/);
@@ -80,7 +65,13 @@ try {
   await page.reload();
   await editor.waitFor();
   await page.waitForFunction(() => document.querySelector('textarea[aria-label="Message Alpha"]').value === "An unsent follow-up.");
+  await page.getByRole("button", { name: "Expand sidebar" }).click();
   await page.getByRole("link", { name: "Beta", exact: false }).filter({ has: page.locator(".agents-bot-copy") }).click();
+  await page.getByRole("heading", { name: "Beta", exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("view"), "overview");
+  assert.equal(await page.getByRole("textbox", { name: "Message Beta" }).count(), 0);
+  assert.equal(await page.getByText("Exact Alpha instructions.", { exact: true }).count(), 0);
+  await page.goto(`${origin}/agents?bot=beta`);
   await page.getByRole("textbox", { name: "Message Beta" }).waitFor();
   assert.equal(await page.getByRole("textbox", { name: "Message Beta" }).inputValue(), "");
   assert.equal(await page.getByText("Exact Alpha instructions.", { exact: true }).count(), 0);
@@ -253,11 +244,5 @@ try {
   assert.deepEqual(errors, []);
   console.log("Worker conversation fixture, retry, reload, agent isolation, full transcript and chat pagination, keyboard and narrow drawer verified.");
 } finally {
-  await browser?.close();
-  for (const server of servers.reverse()) {
-    const closed = new Promise(resolve => server.close(resolve));
-    server.closeAllConnections();
-    await closed;
-  }
-  await rm(fleet, { recursive: true, force: true });
+  await browserFixture.dispose();
 }

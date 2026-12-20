@@ -170,6 +170,7 @@ it("records scoped page access and explicit references through authorized conver
       return route.continue();
     });
     await page.goto(`${origin}/agents?bot=alpha&chat=${first.chat}`);
+    await page.getByRole("button", { name: "Open agent context" }).click();
     await page.getByRole("tab", { name: "Sources" }).click();
     const panel = page.getByRole("tabpanel", { name: "Sources" });
     await panel.getByRole("button", { name: /Actual catalogue.*Access outcome unconfirmed/ }).waitFor();

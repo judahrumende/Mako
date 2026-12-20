@@ -1,7 +1,7 @@
 import { commercialPilot } from "../commercial-pilot.js";
 import { openPilotLedger } from "../commercial-pilot-storage.js";
 import { parsePilotEvent, parsePilotQuote, pilotApprovalRef, pilotOrderId } from "../commercial-pilot-input.js";
-import { compareSupplierExports } from "../skills/supplier-export.js";
+import { checkSupplierExportBounds, compareSupplierExports } from "../skills/supplier-export.js";
 
 const draftFields = ["buyer", "source", "mappingId", "scope", "price", "budget", "rail", "nextUpdateOn"];
 
@@ -12,12 +12,7 @@ function object(value: unknown): Record<string, unknown> {
 
 export function compareWorkFiles(before: unknown, after: unknown) {
   if (typeof before !== "string" || typeof after !== "string") throw new Error("Choose an old and a new CSV.");
-  for (const [name, text] of Object.entries({ "Old file": before, "New file": after })) {
-    const rowCount = text.trimEnd().split(/\r?\n/).length - 1;
-    if (Buffer.byteLength(text) > 256 * 1024 || rowCount < 1 || rowCount > 1000) {
-      throw new Error(`${name} must have 1 to 1,000 item rows and use no more than 256 KB.`);
-    }
-  }
+  checkSupplierExportBounds(before, after);
   return compareSupplierExports(before, after);
 }
 

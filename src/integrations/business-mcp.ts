@@ -128,7 +128,7 @@ async function withSession<T>(
   saved: Connection,
   run: (client: Client, tools: Map<BusinessMcpTool, Tool>) => Promise<T>,
 ): Promise<T> {
-  const client = new Client({ name: "Archipelago", version: "1.0.0" });
+  const client = new Client({ name: "Mako", version: "1.0.0" });
   const deadline = AbortSignal.timeout(timeout);
   const transport = new StreamableHTTPClientTransport(trustedUrl(saved.url), {
     requestInit: { headers: { "x-api-key": saved.key }, redirect: "error" },
@@ -147,7 +147,10 @@ async function withSession<T>(
   }
 }
 
-export async function connectBusinessMcp(key: string, expectedInbox?: string): Promise<void> {
+export async function connectBusinessMcp(key: string, verification?: {
+  expectedInbox: string;
+  accountRead: (chargeMills: number | null) => void;
+}): Promise<void> {
   try {
     if (!validKey(key)) throw new Error("Invalid business MCP credential.");
     const previous = connection();
@@ -182,9 +185,11 @@ export async function connectBusinessMcp(key: string, expectedInbox?: string): P
     if (!record(result) || !record(result.mcp)) throw new Error("Invalid business MCP session.");
     const saved: Connection = { key, userId, url: trustedUrl(result.mcp.url).href };
     await withSession(saved, async client => {
-      if (expectedInbox && previous?.key !== key) {
+      if (verification && previous?.key !== key) {
         const response = await client.callTool({ name: "AGENT_MAIL_LIST_POD_INBOXES", arguments: { limit: 100 } }, undefined, { timeout });
-        const { data } = providerData(response, saved);
+        const { data, chargeMills } = providerData(response, saved);
+        verification.accountRead(chargeMills);
+        const { expectedInbox } = verification;
         if (!record(data) || !Array.isArray(data.inboxes) ||
             !data.inboxes.some(inbox => record(inbox) && typeof inbox.inbox_id === "string" &&
               (inbox.inbox_id === expectedInbox || inbox.inbox_id.startsWith(`${expectedInbox}@composio.agentmail.to.`)))) {

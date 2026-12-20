@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#91bdeb">
-    <title>Archipelago · Agent fleet</title>
+    <title>Mako · Agent fleet</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
     <link rel="stylesheet" href="/dashboard.css">
     <script type="module" src="/home.js"></script>
@@ -13,17 +13,16 @@
     <div class="dashboard-shell">
       <a class="skip-link" href="#main-content">Skip to content</a>
       <header class="topbar home-topbar">
-        <a class="brand" href="/" aria-label="Archipelago home">
+        <a class="brand" href="/" aria-label="Mako home">
           <img class="brand-mark" src="/favicon.svg" alt="">
-          <span>Archipelago</span>
+          <span>Mako</span>
         </a>
-        <nav class="top-nav" aria-label="Main navigation">
+        <nav class="top-nav" aria-label="Classic dashboard">
           <a class="nav-link" href="/" aria-current="page"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#home"/></svg>Home</a>
           <a class="nav-link" href="#agents"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#agents"/></svg>Agents</a>
-          <a class="nav-link" href="/work">Work</a>
           <a class="nav-link" href="#revenue-goals" aria-label="Revenue goals">Goals</a>
         </nav>
-        <button class="button button-primary topbar-action" id="add-agent" data-action="setup" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#plus"/></svg>Create agent</button>
+        <a class="button button-primary topbar-action" id="add-agent" data-action="setup" href="/agents/new"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#plus"/></svg>Create agent</a>
       </header>
 
       <main class="home fleet-home" id="main-content" tabindex="-1">
@@ -33,7 +32,6 @@
         </section>
         <div id="portfolio-status" class="detail-loading" role="status">Loading local agents…</div>
         <p id="fleet-freshness" class="detail-loading finance-muted" role="status" hidden></p>
-        <p id="home-announcement" class="visually-hidden" role="status" aria-live="polite"></p>
         <div id="portfolio-content" class="fleet-board" hidden>
           <div class="fleet-lead">
             <section class="fleet-hero" aria-labelledby="fleet-title">
@@ -228,7 +226,7 @@
                 </div>
                 <p id="office-empty" class="office-empty" hidden>
                   <span>No agents in the office yet</span>
-                  <button class="button button-primary" data-action="setup" type="button">Create agent</button>
+                  <a class="button button-primary" data-action="setup" href="/agents/new">Create agent</a>
                 </p>
                 <nav id="office-pages" class="office-pages" aria-label="Office pages" hidden>
                   <button id="workspace-prev" class="office-page-button" type="button" aria-label="Previous office page"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#previous"/></svg></button>
@@ -273,18 +271,7 @@
 
           <section class="fleet-card revenue-goals" id="revenue-goals" aria-labelledby="revenue-goals-title">
             <h2 id="revenue-goals-title">Revenue goals</h2>
-            <section aria-labelledby="usd-goals-title">
-              <h3 id="usd-goals-title">Locked USD goals</h3>
-              <p>Count confirmed USD customer receipts less refunds and reversals. AUD bank receipts and checkout practice stay separate.</p>
-              <p id="usd-goal-status" role="status">Loading USD goals…</p>
-              <ol class="revenue-milestones" id="usd-goal-list"></ol>
-              <p id="usd-goal-pipeline" class="finance-muted"></p>
-              <form id="usd-goal-start" hidden>
-                <label><input type="checkbox" required> I’m ready to start the fixed deadlines. Starting the clock does not publish an offer or connect a bank.</label>
-                <button class="button button-primary" type="submit">Start USD revenue tracking</button>
-              </form>
-            </section>
-            <h3>AUD bank goals</h3>
+            <h3>AUD revenue timeline</h3>
             <p class="finance-muted" id="revenue-status" role="status">Loading revenue goals…</p>
             <ol id="revenue-milestones" class="revenue-milestones" hidden></ol>
             <p id="revenue-basis" class="finance-muted" hidden>Targets are in AUD and cumulative. Only bank deposits you confirm count toward revenue. Forecasts estimate receipts before costs.</p>
@@ -316,7 +303,7 @@
             <ul class="agent-list" id="agent-list"></ul>
             <section id="empty-state" class="fleet-empty" hidden>
               <h3>No agents yet</h3>
-              <button id="directory-create" class="button button-primary" data-action="setup" type="button">Create agent</button>
+              <a id="directory-create" class="button button-primary" data-action="setup" href="/agents/new">Create agent</a>
             </section>
           </section>
 
@@ -353,7 +340,7 @@
       </div>
       <div id="sidebar-status" class="finance-muted" role="status">Loading agents…</div>
       <ul id="sidebar-agents" class="sidebar-agents"></ul>
-      <button class="button button-primary" data-action="setup" type="button">Create agent</button>
+      <a class="button button-primary" data-action="setup" href="/agents/new">Create agent</a>
     </dialog>
     <button type="button" class="button button-quiet fleet-launcher" id="open-sidebar" aria-controls="agent-sidebar" aria-haspopup="dialog" aria-expanded="false">
       <svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#agents"/></svg> Agents
@@ -369,105 +356,6 @@
       <button id="office-task-retry" class="button button-quiet" type="button" hidden>Try again</button>
       <div id="office-task-save" class="agent-action" hidden><p id="office-task-save-status" role="status"></p><button id="office-task-check" class="button button-quiet" type="button">Check status</button></div>
       <a id="office-task-agent" class="agent-text-link">Open agent</a>
-    </dialog>
-
-    <dialog id="agent-dialog" class="agent-dialog cloud-scene" aria-labelledby="dialog-title">
-      <div class="setup-pane">
-        <header class="setup-header">
-          <span class="brand" id="dialog-title"><img class="brand-mark" src="/favicon.svg" alt=""><span id="setup-title">Create agent</span></span>
-          <button class="setup-quiet" id="close-dialog" type="button">Cancel</button>
-        </header>
-        <form id="agent-form" novalidate>
-          <section class="setup-page">
-            <h2><label for="agent-name">Agent name</label></h2>
-            <p id="name-hint">Choose a name for this workspace</p>
-            <input id="agent-name" name="name" maxlength="120" autocomplete="off" aria-describedby="name-hint" required autofocus>
-          </section>
-
-          <section class="setup-page" hidden>
-            <h2><label for="planning-budget">How much do you want to invest?</label></h2>
-            <p id="budget-hint">Enter a planning budget in USD, or enter 0 to start without spending. This only matches ideas. It doesn’t set spending limits or move money.</p>
-            <div class="setup-budget">
-              <span aria-hidden="true">$</span>
-              <input id="planning-budget" type="text" inputmode="decimal" pattern="(?:[0-9]+(?:[.][0-9]{1,2})?|[.][0-9]{1,2})" placeholder="0.00" autocomplete="off" aria-describedby="budget-hint" required>
-            </div>
-          </section>
-
-          <section class="setup-page setup-mission" hidden>
-            <h2 tabindex="-1"><label for="agent-instructions">What should it do?</label></h2>
-            <p id="instructions-hint">Describe its work and when it should ask you first</p>
-            <textarea id="agent-instructions" name="instructions" maxlength="8000" rows="4" aria-describedby="instructions-hint" required></textarea>
-            <div class="setup-ideas" role="group" aria-labelledby="ideas-heading">
-              <h3 id="ideas-heading">Supplier catalog ideas</h3>
-              <p id="ideas-hint"></p>
-              <div id="idea-chips" class="setup-idea-chips"></div>
-              <p id="idea-error" role="status" hidden></p>
-              <span id="idea-announcement" class="visually-hidden" role="status"></span>
-              <details id="idea-assumptions">
-                <summary>Cost allowances and test quotes</summary>
-                <ul id="idea-costs"></ul>
-                <p>Paid ideas assume 35% of one test quote for direct costs. These are planning figures, not measured costs or promised earnings.</p>
-              </details>
-            </div>
-            <section id="business-plan-review" class="business-plan-review" aria-labelledby="business-plan-heading" hidden>
-              <h3 id="business-plan-heading">Choose a business plan</h3>
-              <p id="business-plan-summary"></p>
-              <label for="business-plan-choice">Eligible plan</label>
-              <select id="business-plan-choice"></select>
-              <p id="business-plan-details" role="status"></p>
-              <ul id="business-plan-sources"></ul>
-              <fieldset>
-                <legend>Lessons from earlier agents using this method</legend>
-                <div id="business-plan-lessons"></div>
-              </fieldset>
-              <p>These are estimates, not guaranteed earnings. This choice does not queue work or authorize payments.</p>
-            </section>
-          </section>
-
-          <section class="setup-page setup-money" hidden>
-            <h2 tabindex="-1">Set up money</h2>
-            <div class="money-item">
-              <h3>Pay for the agent’s work</h3>
-              <p>Add credits to OpenRouter and create a key with a spending cap of 1 USD or less for this agent.</p>
-              <ul class="money-links">
-                <li><a href="https://openrouter.ai/settings/credits" target="_blank" rel="noopener noreferrer">OpenRouter credits</a></li>
-              </ul>
-            </div>
-            <div class="money-item">
-              <h3>Get paid by customers</h3>
-              <p>Create an AUD invoice in the agent’s Money section. Customers transfer to your Westpac account and you confirm the deposit.</p>
-            </div>
-            <p>Creating the agent does not charge you or move money.</p>
-          </section>
-
-          <section class="setup-page" hidden>
-            <h2><label for="openrouter-key">OpenRouter API key</label></h2>
-            <p id="openrouter-hint">Use a standard OpenRouter key capped at 1 USD or less. The agent uses GLM 5.3 Flash.</p>
-            <p class="money-links"><a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer">Create an OpenRouter key</a></p>
-            <input id="openrouter-key" name="openRouterKey" type="password" maxlength="4096" autocomplete="off" spellcheck="false" aria-describedby="openrouter-hint" required>
-          </section>
-
-          <section class="setup-page" hidden>
-            <h2 tabindex="-1">Review your agent</h2>
-            <p id="review-name"></p>
-            <p>GLM 5.3 Flash via OpenRouter</p>
-            <label class="setup-id-label" for="agent-id">Local workspace ID</label>
-            <input id="agent-id" name="id" maxlength="32" pattern="[a-z][a-z0-9\-]{0,31}" autocomplete="off" title="Start with a lowercase letter. Use lowercase letters, digits, and hyphens." required>
-            <p>Your key is saved in a private local file. Archipelago checks it when you test the connection or run a job with paid inference enabled.</p>
-          </section>
-
-          <div id="agent-form-error" role="alert" hidden></div>
-          <div class="setup-actions">
-            <button class="button button-primary" id="next-step" type="submit">Continue</button>
-            <button class="setup-quiet" id="previous-step" type="button" hidden>Back</button>
-          </div>
-          <p id="create-status" class="setup-status" role="status"></p>
-        </form>
-        <div class="setup-progress">
-          <p id="step-caption" aria-live="polite"></p>
-          <progress id="setup-progress" value="1" max="6" aria-label="Agent setup step"></progress>
-        </div>
-      </div>
     </dialog>
   </body>
 </html>

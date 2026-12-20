@@ -13,6 +13,7 @@ import { financeStore } from "../dist/manual-finance.js";
 import { withFleetLock } from "../dist/dispatch-lock.js";
 import { createDatabase } from "../dist/state/database.js";
 import { WorkingMemoryManager } from "../dist/memory/working.js";
+import { closeLoopback, listenLoopback, sendChatCompletion, toolCall } from "./verification-fixture.mjs";
 
 const exec = promisify(execFile);
 const home = mkdtempSync(join(tmpdir(), "archipelago-verify-"));
@@ -54,9 +55,7 @@ const server = createServer(async (request, response) => {
       response.writeHead(401).end();
       return;
     }
-    const tool = (name, args) => ({
-      id: `tool-${number}-${name}`, type: "function", function: { name, arguments: JSON.stringify(args) },
-    });
+    const tool = (name, args) => toolCall(name, args, `tool-${number}-${name}`);
     let calls;
     if (prompt.includes("request a purchase") && !payload.messages.some(message => message.role === "tool")) {
       assert.ok(payload.tools.some(tool => tool.function.name === "request_purchase"));
@@ -90,11 +89,10 @@ const server = createServer(async (request, response) => {
       } else await delay(25);
       earlyActive--;
     }
-    response.writeHead(200, { "Content-Type": "application/json" });
-    response.end(JSON.stringify({
+    sendChatCompletion(response, {
       id: `fixture-${number}`, model: payload.model, usage: { prompt_tokens: 91, completion_tokens: 10, cost: 0.000012345 },
-      choices: [{ finish_reason: calls ? "tool_calls" : "stop", message: calls ? { content: null, tool_calls: calls } : { content: "Done." } }],
-    }));
+      message: calls ? { content: null, tool_calls: calls } : { content: "Done." },
+    });
   } catch (error) {
     console.error(error);
     response.writeHead(400).end();
@@ -105,10 +103,8 @@ function respondedToCrash(prompt) {
   if (prompt.includes("uncertain action")) crashedRequest?.();
 }
 
-await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const env = {
   ARCHIPELAGO_HOME: home,
-  ARCHIPELAGO_FIXTURE_URL: `http://127.0.0.1:${server.address().port}`,
   NODE_OPTIONS: `--import ${guard}`,
 };
 const runCli = async (settings, ...args) => (await exec(process.execPath, [entry, ...args], {
@@ -119,6 +115,7 @@ const work = async id => JSON.parse(await cli("work", id)).state;
 const jobs = async id => JSON.parse(await cli("jobs", id));
 
 try {
+  env.ARCHIPELAGO_FIXTURE_URL = await listenLoopback(server);
   const legacyPath = join(home, "original.db");
   const legacy = createDatabase(legacyPath);
   legacy.setIdentity("automatonId", "imported-identity");
@@ -443,7 +440,9 @@ try {
     }
   }
 } finally {
-  server.closeAllConnections();
-  await new Promise(resolve => server.close(resolve));
-  rmSync(home, { recursive: true, force: true });
+  try {
+    await closeLoopback(server);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 }

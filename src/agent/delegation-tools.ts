@@ -1,7 +1,8 @@
 import type Database from "better-sqlite3";
-import { agentConversations, agentConversation } from "../dashboard/chief-service.js";
-import { authorizedDelegationOrigin, delegationUnderReview, delegateWork, reviseDelegatedWork } from "../dashboard/delegation-service.js";
-import { agentIds } from "../supervisor.js";
+import { agentConversations, agentConversation } from "../conversations/history.js";
+import { delegateWork, reviseDelegatedWork } from "../conversations/delegation-service.js";
+import { delegationContext } from "../conversations/delegation-records.js";
+import { agentIds } from "../fleet-paths.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
 import type { InferenceToolDefinition } from "../types.js";
 
@@ -36,8 +37,9 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
       catch (error) { return JSON.stringify({ error: error instanceof Error ? error.message : "Worker operation could not be confirmed." }); }
     } });
   }
-  const review = delegationUnderReview(db, scope);
-  if (review) {
+  const context = delegationContext(db, scope);
+  if (context.kind === "review") {
+    const review = context.outcome;
     register(definition("revise_delegated_work",
       "Request one bounded improvement to this actual recorded Worker outcome, in the same Work and Business. " +
       "Only use it if necessary within the original owner authority. Never use for report orders, outreach, purchases, external effects or to bypass owner review. " +
@@ -55,7 +57,7 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     });
     return entries;
   }
-  if (!authorizedDelegationOrigin(db, scope)) return entries;
+  if (context.kind !== "assignment") return entries;
   register(definition("delegate_work",
     "Assign an exact, ordinary local Business task to an existing authorized Worker. This queues real bounded work; results arrive asynchronously in this Chief conversation. " +
     "Never use it for commercial report orders, sales outreach, purchases, external effects other than explicitly owner-authorized ordinary Gmail sends, or to bypass an owner decision. " +
@@ -82,16 +84,33 @@ export function delegationTools(db: Database.Database, scope: FileWorkScope, bef
     return JSON.stringify({ conversations: rows, next: source.length > rows.length && last
       ? `${last.updatedAt}:${last.id}` : archive ? page.archivedConversationsNext : page.conversationsNext });
   });
-  register(definition("read_worker_conversation", "Read recorded messages and actual outcomes in a specific earlier Worker conversation. Results are bounded excerpts; use the earlier cursor to continue.",
+  register(definition("read_worker_conversation", "Read recorded messages, execution evidence and actual outcomes in a specific Worker conversation. Owner resolution is not a committed result. Provisional responses and unconfirmed execution are not completed work. Results are bounded excerpts; use the earlier cursor to continue.",
     ["workerId", "conversationId"], { workerId: worker, conversationId: conversation, before: cursor }), raw => {
     const value = argumentsFor(raw);
     if (!agentIds().includes(value.workerId)) throw new Error("Selected Worker is unavailable.");
     if (!("conversationId" in value) || typeof value.conversationId !== "string") throw new Error("Choose an exact Worker conversation.");
-    const page = agentConversation(value.workerId, value.conversationId, "before" in value && typeof value.before === "string" ? value.before : undefined);
-    const rows = page.messages.slice(-3).map(({ id, sender, text, state, output, error }) => ({
-      id, sender, text: text.slice(0, 300), state, output: output?.slice(0, 400), error: error?.slice(0, 200),
+    const page = agentConversation(value.workerId, value.conversationId, "before" in value && typeof value.before === "string" ? value.before : undefined, 3);
+    const rows = page.messages.map(message => ({
+      id: message.id, sender: message.sender, text: message.text.slice(0, 300),
+      jobId: message.jobId, jobExists: message.jobExists, state: message.state,
+      ownerResolved: message.ownerResolved, hasCommittedOutput: message.hasCommittedOutput,
+      output: message.hasCommittedOutput ? message.output?.slice(0, 400) : undefined,
+      provisionalResponse: message.partialOutput?.slice(0, 200), error: message.error?.slice(0, 200),
+      execution: message.execution, currentActivity: message.currentActivity,
+      checkedAt: message.checkedAt, startedAt: message.startedAt, finishedAt: message.finishedAt,
+      lastEventAt: message.lastEventAt, lastObservedAt: message.lastObservedAt,
+      evidenceAvailability: message.evidenceAvailability, partialEvidence: message.partialEvidence,
+      attempts: message.attempts.slice(-3).map(({ id, purpose, provider, requestedModel, reportedModel, recordedModel, status }) =>
+        ({ id, purpose, provider, requestedModel, reportedModel, recordedModel, status })),
+      subagents: message.subagents.slice(-3).map(({ id, title, status, result, error }) => ({
+        id, title: title.slice(0, 100), status, result: status === "succeeded" ? result?.slice(0, 200) : undefined,
+        error: error?.slice(0, 150),
+      })),
+      verifiedSources: message.sources.flatMap(source => source.attempts.filter(attempt => attempt.status === "read" || attempt.status === "cited")
+        .map(({ id, status, readId, subagentId }) => ({ sourceId: source.sourceId, title: source.title.slice(0, 120),
+          url: source.url, attemptId: id, status, readId, subagentId }))).slice(-3),
     }));
-    return JSON.stringify({ title: page.title, messages: rows, next: page.messages.length > rows.length ? rows[0]?.id : page.next });
+    return JSON.stringify({ workerId: value.workerId, conversationId: page.id, title: page.title, messages: rows, next: page.next });
   });
   return entries;
 }

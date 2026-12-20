@@ -1,5 +1,5 @@
 import type BetterSqlite3 from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   assignTask,
   completeTask,
@@ -12,7 +12,7 @@ import {
   type TaskResult,
 } from "../../orchestration/task-graph.js";
 import { getGoalById, getTaskById, getTasksByGoal } from "../../state/database.js";
-import { createInMemoryDb } from "../orchestration/test-db.js";
+import { testDatabase } from "../test-database.js";
 
 const SUCCESS_RESULT: TaskResult = {
   success: true,
@@ -44,12 +44,9 @@ describe("integration/multi-agent-coordination", () => {
   let db: BetterSqlite3.Database;
 
   beforeEach(() => {
-    db = createInMemoryDb();
+    db = testDatabase().raw;
   });
 
-  afterEach(() => {
-    db.close();
-  });
 
   // ---------------------------------------------------------------------------
   // 1. Parent assigns tasks to multiple children

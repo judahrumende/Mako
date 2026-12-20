@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
 import type BetterSqlite3 from "better-sqlite3";
-import { createInMemoryDb } from "../orchestration/test-db.js";
+import { testDatabase } from "../test-database.js";
 import {
   EnhancedRetriever,
   enhanceQuery,
@@ -56,14 +56,11 @@ describe("integration/memory-retrieval", () => {
   let retriever: EnhancedRetriever;
 
   beforeEach(() => {
-    db = createInMemoryDb();
+    db = testDatabase().raw;
     knowledgeStore = new KnowledgeStore(db);
     retriever = new EnhancedRetriever(db);
   });
 
-  afterEach(() => {
-    db.close();
-  });
 
   // ── Scored retrieval ─────────────────────────────────────────────────────────
 

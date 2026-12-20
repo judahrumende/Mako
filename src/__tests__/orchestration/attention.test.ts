@@ -1,19 +1,15 @@
 import type BetterSqlite3 from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { generateTodoMd, injectTodoContext } from "../../orchestration/attention.js";
 import { insertGoal, insertTask } from "../../state/database.js";
 import type { ChatMessage } from "../../types.js";
-import { createInMemoryDb } from "./test-db.js";
+import { testDatabase } from "../test-database.js";
 
 describe("orchestration/attention", () => {
   let db: BetterSqlite3.Database;
 
   beforeEach(() => {
-    db = createInMemoryDb();
-  });
-
-  afterEach(() => {
-    db.close();
+    db = testDatabase().raw;
   });
 
   function createGoalWithTasks(params: {

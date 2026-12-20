@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
+import { merchantVerificationMaxAge } from "./payment-evidence.js";
 
 export type CardRoute = {
   reference: string; agent: string; merchantReference: string; amountCents: number;
@@ -12,6 +13,18 @@ export type CardAdjustment = {
   statementId: string; reference: string; refundCents: number; feeCents: number;
   receivedAt: number; evidence: string; batchReference: string | null;
 };
+
+export function cardSettlementReads(db: Database.Database, sql = (query: string) => query) {
+  return {
+    route: (reference: string) => db.prepare<[string], CardRoute>(sql("SELECT * FROM bank_card_routes WHERE reference=?")).get(reference),
+    routes: (agent: string) => db.prepare<[string], CardRoute>(sql("SELECT * FROM bank_card_routes WHERE agent=?")).all(agent),
+    reversed: (agent: string, now: number) => db.prepare<[string, number], { reference: string }>(sql(`
+      SELECT a.reference FROM bank_card_allocations a JOIN bank_card_routes c USING(reference)
+      WHERE c.agent=? AND (a.active=0 OR a.verifiedAt<?
+        OR EXISTS(SELECT 1 FROM bank_reversals v WHERE v.reference=a.batchReference)
+        OR EXISTS(SELECT 1 FROM bank_card_adjustments v WHERE v.reference=a.reference))`)).all(agent, now - merchantVerificationMaxAge),
+  };
+}
 
 export function cardSettlement(db: Database.Database) {
   db.exec(`
@@ -29,6 +42,7 @@ export function cardSettlement(db: Database.Database) {
       refundCents INTEGER NOT NULL, feeCents INTEGER NOT NULL, receivedAt INTEGER NOT NULL, evidence TEXT NOT NULL,
       batchReference TEXT REFERENCES bank_receipts(reference)
     );
+    CREATE TABLE IF NOT EXISTS card_adjustment_times (statementId TEXT PRIMARY KEY, at INTEGER NOT NULL);
   `);
   if (!db.prepare<[], { name: string }>("PRAGMA table_info(bank_card_allocations)").all().some(column => column.name === "verifiedAt")) {
     db.exec("ALTER TABLE bank_card_allocations ADD COLUMN verifiedAt INTEGER NOT NULL DEFAULT 0");
@@ -36,10 +50,9 @@ export function cardSettlement(db: Database.Database) {
   if (!db.prepare<[], { name: string }>("PRAGMA table_info(bank_card_adjustments)").all().some(column => column.name === "batchReference")) {
     db.exec("ALTER TABLE bank_card_adjustments ADD COLUMN batchReference TEXT REFERENCES bank_receipts(reference)");
   }
-  const route = (reference: string) => db.prepare<[string], CardRoute>("SELECT * FROM bank_card_routes WHERE reference=?").get(reference);
+  const reads = cardSettlementReads(db);
   return {
-    route,
-    routes: (agent: string) => db.prepare<[string], CardRoute>("SELECT * FROM bank_card_routes WHERE agent=?").all(agent),
+    ...reads,
     releaseFailed(reference: string, merchantReference: string) {
       if (db.prepare("SELECT 1 FROM bank_card_allocations WHERE reference=?").get(reference)) throw new Error("A settled card route cannot be released.");
       db.prepare("DELETE FROM bank_card_routes WHERE reference=? AND merchantReference=?").run(reference, merchantReference);
@@ -47,25 +60,10 @@ export function cardSettlement(db: Database.Database) {
     bind(input: CardRoute) {
       if (db.prepare("SELECT 1 FROM bank_receipts WHERE reference=?").get(input.reference)) throw new Error("This order already has a bank payment.");
       db.prepare("INSERT OR IGNORE INTO bank_card_routes VALUES (@reference,@agent,@merchantReference,@amountCents)").run(input);
-      const saved = route(input.reference);
+      const saved = reads.route(input.reference);
       if (!saved || saved.agent !== input.agent || saved.amountCents !== input.amountCents ||
           saved.merchantReference !== input.merchantReference) throw new Error("This invoice already has a different payment route.");
       return saved;
-    },
-    active(agent: string) {
-      return db.prepare<[string, number], { reference: string; amountCents: number; receivedAt: number; feeCents: number }>(`
-        SELECT a.reference,a.grossCents AS amountCents,r.receivedAt,a.feeCents FROM bank_card_allocations a
-        JOIN bank_card_routes c ON c.reference=a.reference JOIN bank_receipts r ON r.reference=a.batchReference
-        WHERE c.agent=? AND a.active=1 AND a.grossCents=c.amountCents AND a.verifiedAt>=?
-        AND NOT EXISTS(SELECT 1 FROM bank_reversals v WHERE v.reference=r.reference)
-        AND NOT EXISTS(SELECT 1 FROM bank_card_adjustments v WHERE v.reference=a.reference)`).all(agent, Date.now() - 5 * 60_000);
-    },
-    reversed(agent: string) {
-      return db.prepare<[string, number], { reference: string }>(`
-        SELECT a.reference FROM bank_card_allocations a JOIN bank_card_routes c USING(reference)
-        WHERE c.agent=? AND (a.active=0 OR a.verifiedAt<?
-          OR EXISTS(SELECT 1 FROM bank_reversals v WHERE v.reference=a.batchReference)
-          OR EXISTS(SELECT 1 FROM bank_card_adjustments v WHERE v.reference=a.reference))`).all(agent, Date.now() - 5 * 60_000);
     },
     mark(merchantReference: string, active: boolean) {
       db.prepare(`UPDATE bank_card_allocations SET active=?,verifiedAt=CASE WHEN ?=1 THEN ? ELSE verifiedAt END
@@ -82,6 +80,7 @@ export function cardSettlement(db: Database.Database) {
       const refunded = db.prepare<[string], { cents: number }>("SELECT COALESCE(SUM(refundCents),0) AS cents FROM bank_card_adjustments WHERE reference=?").get(input.reference)?.cents ?? 0;
       if (!allocation || refunded + input.refundCents > allocation.grossCents) throw new Error("Adjustment exceeds the captured sale.");
       db.prepare("INSERT INTO bank_card_adjustments (statementId,reference,refundCents,feeCents,receivedAt,evidence,batchReference) VALUES (@statementId,@reference,@refundCents,@feeCents,@receivedAt,@evidence,@batchReference)").run(input);
+      db.prepare("INSERT INTO card_adjustment_times VALUES (?,?)").run(input.statementId, Date.now());
       db.prepare("UPDATE bank_card_allocations SET active=0 WHERE reference=?").run(input.reference);
     },
     batchReference(batchId: string) {
@@ -89,11 +88,11 @@ export function cardSettlement(db: Database.Database) {
     },
     allocate(batchReference: string, rows: CardAllocation[], adjustmentCount = 0) {
       const now = Date.now();
-      if (rows.some(row => !Number.isSafeInteger(row.verifiedAt) || row.verifiedAt > now || row.verifiedAt < now - 5 * 60_000)) {
+      if (rows.some(row => !Number.isSafeInteger(row.verifiedAt) || row.verifiedAt > now || row.verifiedAt < now - merchantVerificationMaxAge)) {
         throw new Error("Merchant verification is stale. Check the captured payments again.");
       }
       for (const row of rows) {
-        const bound = route(row.reference);
+        const bound = reads.route(row.reference);
         if (!bound || bound.merchantReference !== row.merchantReference || bound.amountCents !== row.grossCents ||
             row.feeCents < 0 || row.feeCents >= row.grossCents) throw new Error("Card settlement does not match the bound order.");
         const saved = db.prepare<[string], { batchReference: string; transactionId: string; grossCents: number; feeCents: number }>(

@@ -1,19 +1,21 @@
-import { aud, badge, button, el, get, link, localTime, primary, quiet } from "./workspace-ui.js";
+import { aud, el, get, link, localTime, primary } from "./workspace-ui.js";
+import { action, card, expandable, disclosure, field as inputField, grow, meta, metric, row, status } from "./workspace-library.js";
 
 const endpoint = "/api/onlinepay";
 const labels = {
-  creating: ["Link pending", "warn"],
+  creating: ["Link pending", "waiting"],
   awaiting: ["Unpaid", "neutral"],
   captured: ["Paid by card", "success"],
-  review: ["Needs review", "warn"],
-  held: ["On hold", "warn"],
-  failed: ["Link unavailable", "error"],
+  review: ["Needs review", "attention"],
+  held: ["On hold", "attention"],
+  failed: ["Link unavailable", "failed"],
 };
 
 function field(label, name, properties = {}) {
-  const input = el("input");
+  const wrapper = inputField(label, properties);
+  const input = wrapper.querySelector("input");
   Object.assign(input, { name, required: true, autocomplete: "off", ...properties });
-  return el("label", "", label, input);
+  return wrapper;
 }
 
 function external(label, href, className = "ws-link") {
@@ -58,8 +60,7 @@ export async function loadOnlinePay(root) {
     el("label", "payment-check", Object.assign(el("input"), { type: "checkbox", name: "approved", required: true }),
       "I confirm the business identity and invoice tax treatment."),
     el("button", primary, "Save invoice identity"));
-  const connectionDetails = el("details", "ws-panel ws-stack-small",
-    el("summary", "", "Payment settings"),
+  const connectionDetails = disclosure("Payment settings",
     el("div", "ws-stack-small",
       el("div", "ws-section-head", el("h3", "", "Westpac OnlinePay"), connectionStatus),
       el("p", "ws-meta", "Card payments and bank deposits are tracked separately."),
@@ -78,7 +79,7 @@ export async function loadOnlinePay(root) {
     field("Amount (AUD)", "amountAud", { inputMode: "decimal", pattern: "[0-9]{1,7}(\\.[0-9]{1,2})?", value: "1.00" }),
     el("p", "ws-meta", "Card · Apple Pay · Google Pay, where available."),
     approval, el("button", primary, "Create invoice"));
-  const issuePanel = el("details", "ws-panel ws-stack-small", el("summary", "", "New invoice"), issueForm);
+  const issuePanel = disclosure("New invoice", issueForm);
   const settlementCsv = el("textarea");
   settlementCsv.name = "csv";
   settlementCsv.required = true;
@@ -89,35 +90,36 @@ export async function loadOnlinePay(root) {
   adjustmentCsv.rows = 3;
   adjustmentCsv.placeholder = "reference,adjustmentId,refundAud,feeAud";
   const settleForm = el("form", "ws-form ws-stack-small",
-    el("p", "ws-meta", "Record one actual net bank deposit and its captured order-linked transactions."),
+    el("p", "ws-meta", "Match one net bank deposit to its captured order transactions."),
     field("Merchant batch identifier", "batchId", { maxLength: 128 }),
     field("Bank statement identifier", "statementId", { maxLength: 128 }),
     field("Actual bank deposit (AUD)", "amountAud", { inputMode: "decimal" }),
     field("Bank deposit date", "date", { type: "date" }),
     el("label", "", "Settlement rows (CSV)", settlementCsv),
-    el("details", "ws-stack-small", el("summary", "", "Refunds netted into this deposit"),
+    expandable("Refunds netted into this deposit",
       el("label", "", "Previously settled order adjustments (CSV)", adjustmentCsv),
       field("Merchant statement evidence", "adjustmentEvidence", { required: false, maxLength: 500 })),
     el("label", "payment-check", Object.assign(el("input"), { type: "checkbox", name: "approved", required: true }),
       "I verified these transactions and the actual bank deposit."),
     el("button", primary, "Confirm settlement"));
-  const settlement = el("details", "ws-panel ws-stack-small", el("summary", "", "Confirm bank settlement"), settleForm);
-  const emptyAction = button("Connect Westpac", () => {
+  const settlement = disclosure("Confirm bank settlement", settleForm);
+  const emptyAction = action("Connect Westpac", () => {
     connectionDetails.open = true;
     connectionDetails.querySelector("summary").focus();
-  }, primary);
+  }, "primary");
   const modeNote = el("p", "ws-meta");
-  const records = el("section", "ws-stack-small ws-billing-records",
-    el("div", "ws-section-head", el("h2", "", "Billing"), modeSelect),
+  const records = card(
+    row(grow(el("h2", "", "Billing")), modeSelect),
     modeNote,
-    el("p", "ws-meta", "A captured card payment is not a confirmed bank deposit."),
+    meta("Card capture does not confirm a bank deposit."),
     invoices, emptyAction);
+  records.classList.add("ws-billing-records");
   const scene = el("div", "ws-stack-small");
   scene.id = "onlinepay-walkthrough";
-  const example = el("details", "ws-stack-small",
-    el("summary", "", "Checkout preview"),
-    el("p", "ws-meta", "Example only. No payment."),
+  const example = disclosure("Checkout preview",
+    meta("Example only. No payment."),
     scene);
+  for (const panel of [issuePanel, settlement, connectionDetails, example]) panel.classList.add("cloud-glass");
   example.id = "checkout-example";
   example.addEventListener("toggle", async () => {
     if (!example.open || scene.dataset.loaded) return;
@@ -137,7 +139,8 @@ export async function loadOnlinePay(root) {
       delete scene.dataset.loaded;
     }
   });
-  root.replaceChildren(records, notice, issuePanel, settlement, connectionDetails, example);
+  const demo = link("Tap to pay demo", "/settings/owner-checkout?from=billing", "ar-link");
+  root.replaceChildren(records, notice, issuePanel, settlement, connectionDetails, example, demo);
   if (location.hash === "#checkout-example") example.open = true;
 
   function renderRecords() {
@@ -145,11 +148,11 @@ export async function loadOnlinePay(root) {
     const open = new Set([...invoices.querySelectorAll("details[open]")].map(item => item.dataset.reference));
     invoices.replaceChildren(...(rows.length ? rows.map(invoice => {
       const [label, tone] = invoice.orderReference && invoice.state === "captured"
-        ? invoice.settled ? ["Bank settled", "success"] : ["Card paid · awaiting settlement", "warn"]
+        ? invoice.settled ? ["Bank settled", "success"] : ["Card paid · awaiting settlement", "waiting"]
         : labels[invoice.state] ?? labels.review;
       const payable = invoice.state === "awaiting" && invoice.url;
-      const actions = el("div", "ws-actions",
-        payable ? button("Copy link", async () => {
+      const actions = row(
+        payable ? action("Copy link", async () => {
           try {
             await navigator.clipboard.writeText(invoice.url);
             notice.textContent = "Payment link copied.";
@@ -157,11 +160,11 @@ export async function loadOnlinePay(root) {
             notice.textContent = "Open the payment link to copy its address.";
           }
         }) : null,
-        !["held", "failed"].includes(invoice.state) ? button("Check payment", () => void act({ action: "check", reference: invoice.reference }, "Payment updated.")) : null);
-      const details = el("details", "ws-stack-small", el("summary", "", "Details"),
-        el("p", "ws-meta", invoice.message),
-        el("p", "ws-meta", `${invoice.reference} · Checked ${localTime(invoice.checkedAt)}`),
-        invoice.orderReference ? el("p", "ws-meta", `Order ${invoice.orderReference} · Transaction ${invoice.transactionId ?? "Pending"}`) : null,
+        !["held", "failed"].includes(invoice.state) ? action("Check payment", () => void act({ action: "check", reference: invoice.reference }, "Payment updated.")) : null);
+      const details = disclosure("Details",
+        meta(invoice.message),
+        meta(`${invoice.reference} · Checked ${localTime(invoice.checkedAt)}`),
+        invoice.orderReference ? meta(`Order ${invoice.orderReference} · Transaction ${invoice.transactionId ?? "Pending"}`) : null,
         actions);
       if (invoice.mode === "live" && invoice.orderReference && ["held", "review", "captured"].includes(invoice.state) && data.liveEnabled) {
         const adjust = el("form", "ws-form ws-stack-small",
@@ -188,17 +191,15 @@ export async function loadOnlinePay(root) {
       const pay = payable ? external("Pay", invoice.url, primary) : null;
       pay?.setAttribute("aria-label", `Pay ${invoice.description}, ${aud(invoice.amountCents)}`);
       return el("article", "ws-billing-row ws-stack-small",
-        el("div", "ws-section-head", el("h3", "", invoice.description), badge(label, tone)),
-        el("div", "ws-section-head ws-invoice-payment",
-          el("strong", "ws-billing-amount", aud(invoice.amountCents)),
-          pay),
+        row(grow(el("h3", "", invoice.description)), status(label, tone)),
+        row(grow(metric(aud(invoice.amountCents), mode === "test" ? "Test invoice" : "Live invoice")), pay),
         details);
     }) : [el("p", "ws-empty", "No invoices yet.")]));
   }
 
   function renderConnection() {
     const connected = data.connections.some(item => item.mode === mode);
-    connectionStatus.replaceChildren(badge(connected ? "API access checked" : "Not connected", connected ? "success" : "neutral"));
+    connectionStatus.replaceChildren(status(connected ? "API access checked" : "Not connected", connected ? "success" : "neutral"));
     emptyAction.hidden = connected || (mode === "live" && !data.liveEnabled);
     modeNote.textContent = mode === "test" ? "Test mode · No real charges." : !data.liveEnabled ? "Live mode · Invoicing is off." : "Live mode · Real card charges.";
     modeNote.dataset.mode = mode;
@@ -298,6 +299,6 @@ export async function loadOnlinePay(root) {
     } catch {
       notice.textContent = "Couldn’t refresh payment status. Check again when the dashboard is available.";
     }
-  }, 5000);
+  }, 2500);
   addEventListener("pagehide", () => clearInterval(refresh), { once: true });
 }

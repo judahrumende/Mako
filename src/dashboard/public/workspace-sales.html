@@ -1,13 +1,13 @@
 <header class="ws-heading">
-  <div><h1>Sales</h1><p>Find businesses, review conversations, and turn accepted offers into paid work.</p></div>
-  <div class="ws-actions"><a class="button button-quiet" href="/work">Supplier price audits</a><a class="button button-quiet" href="/finance?tab=growth">Growth plan</a></div>
+  <div><h1>Sales</h1></div>
+  <div class="ws-actions"><a class="button button-quiet" href="/jobs?orders=1">Orders</a><a class="button button-quiet" href="/finance?tab=growth">Growth plan</a></div>
 </header>
 <div id="sales-page" class="ws-stack" aria-busy="true">
   <p class="ws-meta" role="status" id="sales-status">Loading sales…</p>
   <div id="sales-overview"></div>
   <div id="sales-connections"></div>
-  <section id="sales-pipeline" class="ws-stack" aria-labelledby="sales-pipeline-title">
-    <div class="ws-section-head"><h2 id="sales-pipeline-title">Prospects</h2><button id="sales-reload" class="button button-quiet" type="button">Refresh</button></div>
+  <section id="sales-pipeline" class="ws-stack cloud-glass" aria-labelledby="sales-pipeline-title">
+    <div class="ws-section-head"><h2 id="sales-pipeline-title">Prospects</h2><ui-button pending-announcement="Checking"><button id="sales-reload" class="button button-quiet" type="button">Refresh</button></ui-button></div>
     <div id="sales-leads" class="ws-stack-small"></div>
     <details id="sales-add" class="ws-panel"><summary>Add a referral or known business</summary><div id="sales-add-form"></div></details>
   </section>

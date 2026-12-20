@@ -9,8 +9,10 @@ import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, setUnattended } from "../local-config.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { saveResearchAllowance, researchAllowance } from "../state/conversation-research.js";
-import { agentConversation, dispatchAgentMessage, submitAgentMessage, updateAgentConversation } from "../dashboard/chief-service.js";
-import { workspaceAgentWork } from "../dashboard/workspace-reads.js";
+import { agentConversation } from "../conversations/history.js";
+import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
+import { submitAgentMessage, updateAgentConversation } from "../conversations/conversation-admission.js";
+import { workspaceAgentWork } from "../jobs/workspace-reads.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import type { ChatMessage, InferenceToolDefinition } from "../types.js";
 

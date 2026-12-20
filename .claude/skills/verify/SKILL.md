@@ -73,9 +73,9 @@ Run this before the first action and whenever behavior looks off. Require the ac
   test "$(lsof -nP -t -a -p "$DASH_PID" -iTCP:"${ORIGIN##*:}" -sTCP:LISTEN)" = "$DASH_PID"
   test "$(cli --version)" = "Archipelago v$(node -p 'require("./package.json").version')"
   curl --noproxy '*' -fsS "$ORIGIN/" -o "$EVIDENCE/home.html"
-  grep -q 'id="agent-dialog"' "$EVIDENCE/home.html"
-  curl --noproxy '*' -fsS "$ORIGIN/home.js" -o "$EVIDENCE/home.js"
-  test -s "$EVIDENCE/home.js"
+  grep -q 'id="workspace-view"' "$EVIDENCE/home.html"
+  curl --noproxy '*' -fsS "$ORIGIN/workspace-pages.js" -o "$EVIDENCE/workspace-pages.js"
+  test -s "$EVIDENCE/workspace-pages.js"
   curl --noproxy '*' -fsS "$ORIGIN/api/agents" -o "$EVIDENCE/fleet-doctor.json"
   cli list >"$EVIDENCE/cli-fleet-doctor.json"
   node --input-type=module - "$EVIDENCE/fleet-doctor.json" "$EVIDENCE/cli-fleet-doctor.json" <<'JS'

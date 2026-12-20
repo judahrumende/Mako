@@ -2,18 +2,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 import { expect, it, vi } from "vitest";
-import { createDashboardServer } from "../dashboard/server.js";
+import { createDashboardServer, dashboardLaunchUrl } from "../dashboard/server.js";
 import { createDatabase } from "../state/database.js";
-import { JobStore } from "../state/jobs.js";
+import { work } from "../agent/worker.js";
 import { setUnattended } from "../local-config.js";
 
-it("starts Luna automatically and falls back to the authorized ChatGPT plan after an API rejection", async () => {
+it("launches approved Autopilot and falls back only to approved Luna after a definitive plan rejection", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-chatgpt-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
+  vi.stubEnv("ARCHIPELAGO_OPEN_BROWSER", "1");
   const server = createDashboardServer();
   const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const actualFetch = globalThis.fetch;
@@ -26,6 +27,8 @@ it("starts Luna automatically and falls back to the authorized ChatGPT plan afte
   const planModels: string[] = [];
   let finishStream!: () => void;
   const streamGate = new Promise<void>(resolve => { finishStream = resolve; });
+  let finishInitial!: () => void;
+  const initialGate = new Promise<void>(resolve => { finishInitial = resolve; });
   const provisionalPlan = `${Array.from({ length: 12 }, (_, i) => `Draft section ${i + 1}.`).join("\n\n")}\n\n[Checklist source](https://example.com/checklist) ${"Review the recorded work and check the next task. ".repeat(48)}`;
   const finalPlan = `${provisionalPlan}The Luna fixture plan`;
   const clientId = "oaiapp_fixture";
@@ -70,7 +73,7 @@ it("starts Luna automatically and falls back to the authorized ChatGPT plan afte
         primaryCalls++;
         const payload = JSON.parse(String(init?.body));
         expect(payload).toMatchObject({ model: "gpt-6-luna", store: false, stream: true, max_output_tokens: 2048 });
-        if (primaryCalls === 2) return new Response("Rate limit", { status: 429 });
+        if (primaryCalls === 1) await initialGate;
         if (primaryCalls === 4) throw new Error("Connection interrupted after dispatch");
         const finished = `data: ${JSON.stringify({ type: "response.completed", response: {
           id: `resp-luna-${primaryCalls}`, model: "gpt-6-luna", usage: { input_tokens: 40, output_tokens: 5 },
@@ -99,25 +102,15 @@ it("starts Luna automatically and falls back to the authorized ChatGPT plan afte
     if (url.href === "https://api.openai.com/v1/responses") {
       calls++;
       const payload = JSON.parse(String(init?.body));
-      expect(payload).toMatchObject({ model: calls <= 3 ? "gpt-6.2-sol" : "gpt-6-luna", store: false, stream: true });
+      expect(payload).toMatchObject({ model: calls <= 2 ? "gpt-6.2-sol" : "gpt-6-luna", store: false, stream: true });
       planModels.push(payload.model);
       expect(payload).not.toHaveProperty("max_output_tokens");
       expect(payload.input.some((item: { role: string }) => item.role === "developer")).toBe(true);
-      if (calls === 1) {
-        expect(payload.tools[0]).toMatchObject({ type: "namespace", name: "workspace" });
-        expect(payload.tools[0].tools.some((tool: { name: string }) => tool.name === "list_files")).toBe(true);
-      }
-      if (calls === 2) {
-        expect(payload.input).toEqual(expect.arrayContaining([
-          expect.objectContaining({ type: "function_call", call_id: "call_fixture", name: "list_files", namespace: "workspace" }),
-          expect.objectContaining({ type: "function_call_output", call_id: "call_fixture" }),
-        ]));
-      }
+      expect(payload).not.toHaveProperty("tools");
+      if (calls === 2 || calls === 4) return new Response("Rate limit", { status: 429 });
       return new Response(`data: ${JSON.stringify({ type: "response.completed", response: {
         id: `resp-fixture-${calls}`, model: payload.model, usage: { input_tokens: 40, output_tokens: 5 },
-        output: calls === 1 ? [{ type: "function_call", call_id: "call_fixture", namespace: "workspace",
-          name: "list_files", arguments: JSON.stringify({ path: "." }) }]
-          : [{ type: "message", content: [{ type: "output_text", text: "The plan fixture checklist" }] }],
+        output: [{ type: "message", content: [{ type: "output_text", text: "The plan fixture checklist" }] }],
       } })}\n\n`, { headers: { "Content-Type": "text/event-stream" } });
     }
     throw new Error(`Unexpected outbound request to ${url.hostname}`);
@@ -128,9 +121,11 @@ it("starts Luna automatically and falls back to the authorized ChatGPT plan afte
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Expected loopback listener.");
     const origin = `http://127.0.0.1:${address.port}`;
-    browser = await chromium.launch({ headless: true });
-    const page = await browser.newPage({ reducedMotion: "reduce" });
-    await page.route("**/*", route => {
+    const engine = process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium;
+    browser = await engine.launch({ headless: true });
+    const context = await browser.newContext({ reducedMotion: "reduce" });
+    let page = await context.newPage();
+    await context.route("**/*", route => {
       const url = new URL(route.request().url());
       if (url.origin === origin) return route.continue();
       if (url.origin === "https://auth.openai.com" && url.pathname === "/api/accounts/authorize") {
@@ -139,83 +134,107 @@ it("starts Luna automatically and falls back to the authorized ChatGPT plan afte
         expect(url.searchParams.get("scope")).toBe(scope);
         const callback = new URL(url.searchParams.get("redirect_uri")!);
         callback.search = new URLSearchParams({ code: "fixture-code", state: url.searchParams.get("state")!, client_id: clientId }).toString();
-        return route.fulfill({ status: 302, headers: { Location: callback.href } });
+        return route.fulfill({ status: 200, contentType: "text/html",
+          body: `<!doctype html><script>addEventListener("load", () => setTimeout(() => location.replace(${JSON.stringify(callback.href)}), 0));</script>` });
       }
       return route.abort();
     });
-    await page.goto(`${origin}/agents/new/chief-of-staff`);
-    await page.getByRole("button", { name: "Continue", exact: true }).click();
-    expect(await page.getByLabel("Starting investment (AUD)").inputValue()).toBe("20.00");
-    await page.getByRole("button", { name: "Continue with this amount" }).click();
-    await page.getByRole("button", { name: "Save and continue" }).click();
+    const launch = dashboardLaunchUrl(origin);
+    expect(new URL(launch).origin).toBe("https://auth.openai.com");
+    await page.goto(launch);
+    await page.waitForURL(`${origin}/agents/new/chief-of-staff`);
+    expect(dashboardLaunchUrl(origin)).toBe(origin);
+    await page.getByRole("heading", { name: "Connect your AI" }).waitFor();
+    await page.getByText("Connected as fixture@example.com · gpt-6.2-sol", { exact: false }).waitFor();
+    await page.setViewportSize({ width: 390, height: 789 });
+    await page.getByLabel("OpenAI API key").fill("fixture-api-key");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.getByRole("button", { name: "Check and save API key" }).click();
+    await page.getByText("GPT-6 Luna access checked.", { exact: false }).waitFor();
+    expect(await page.getByLabel("OpenAI API key").inputValue()).toBe("");
+    expect(await page.evaluate(() => JSON.stringify(sessionStorage).includes("fixture-api-key"))).toBe(false);
+    expect((await actualFetch(`${origin}/auth/callback?state=wrong&code=malformed`)).status).toBe(400);
+    await page.getByRole("button", { name: "Continue to invest" }).click();
     expect(await page.getByLabel("Starting funds (AUD)").inputValue()).toBe("20.00");
     await page.getByRole("button", { name: "Save and continue" }).click();
-    await page.getByRole("heading", { name: "Connect your AI providers" }).waitFor();
-    expect(await page.getByLabel("OpenRouter API key").isVisible()).toBe(false);
-    await page.getByLabel("OpenAI API key").fill("fixture-api-key");
-    await page.getByRole("button", { name: "Check and save API key" }).click();
-    await page.getByText("GPT-6 Luna access checked.").waitFor();
-    await page.getByRole("button", { name: "Continue with ChatGPT" }).click();
-    await page.getByText("Connected as fixture@example.com · gpt-6.2-sol").waitFor();
-    await page.getByRole("button", { name: "Continue to shared tools" }).click();
-    await page.getByRole("button", { name: "Skip for now" }).click();
-    await page.getByRole("button", { name: "Create Chief of Staff" }).click();
-    await page.getByRole("heading", { name: "What can I help with?", exact: true, level: 1 }).waitFor();
+    await page.getByRole("button", { name: "Continue with research only" }).click();
+    await page.getByRole("button", { name: "Launch Mako" }).click();
+    await page.waitForURL(`${origin}/chief?launch=1`);
+    const initialReview = page.getByRole("region", { name: "Initial business review" });
+    await expect.poll(() => initialReview.locator(".ws-run-label").textContent(), { timeout: 8_000 }).toMatch(/Working/);
     const directory = path.join(home, "agents/chief-of-staff");
     expect(fs.existsSync(path.join(directory, "credentials"))).toBe(false);
     expect(JSON.parse(fs.readFileSync(path.join(directory, "agent.json"), "utf8"))).toMatchObject({
-      providerChain: ["openai", "chatgpt"], monthlyLimitNanos: 10_000_000_000,
+      providerChain: ["chatgpt", "openai"], monthlyLimitNanos: 10_000_000_000,
     });
     expect(fs.statSync(path.join(home, "openai-connection.json")).mode & 0o777).toBe(0o600);
     expect(await (await actualFetch(`${origin}/api/openai`)).json()).not.toHaveProperty("key");
     expect(fs.statSync(path.join(home, "chatgpt-session.json")).mode & 0o777).toBe(0o600);
     expect(await (await actualFetch(`${origin}/api/chatgpt`)).json()).not.toHaveProperty("accessToken");
-    expect((await actualFetch(`${origin}/auth/callback?state=wrong&code=malformed`)).status).toBe(400);
     const detail = async () => (await actualFetch(`${origin}/api/agents/chief-of-staff`)).json();
-    await expect.poll(async () => (await detail()).jobs[0]?.state, { timeout: 8_000 }).toBe("succeeded");
-    const initial = await detail();
-    expect(initial.jobs[0]).toMatchObject({ output: "The Luna fixture plan", state: "succeeded" });
-    expect(initial.jobs[0].attempts[0]).toMatchObject({ provider: "openai", inputTokens: 40, outputTokens: 5, costNanos: 7500 });
-    expect(initial.unattended).toBe(true);
-    expect(primaryCalls).toBe(1);
-    expect(calls).toBe(0);
-    const sessionPath = path.join(home, "chatgpt-session.json");
-    const session = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
-    fs.writeFileSync(sessionPath, JSON.stringify({ ...session, expiresAt: 0 }));
-    const db = createDatabase(path.join(directory, "state.db"));
-    let jobId: string;
-    try {
-      jobId = new JobStore(db.raw).enqueue("List workspace files.");
-    } finally {
-      db.close();
-    }
-    await expect.poll(async () => (await detail()).jobs.find((job: { id: string }) => job.id === jobId)?.state, { timeout: 8_000 }).toBe("succeeded");
-    expect((await detail()).jobs.find((job: { id: string }) => job.id === jobId).attempts).toEqual([
-      expect.objectContaining({ provider: "openai", status: "rejected" }),
-      expect.objectContaining({ provider: "chatgpt", status: "actual", fallbackReason: "OpenAI API returned HTTP 429.", costNanos: null }),
-      expect.objectContaining({ provider: "chatgpt", status: "actual" }),
-    ]);
-    expect(refreshes).toBe(1);
-    expect(primaryCalls).toBe(2);
-    expect(calls).toBe(2);
-    expect(JSON.parse(fs.readFileSync(sessionPath, "utf8")).refreshToken).toBe("fixture-rotated");
-    const queue = (prompt: string) => {
-      const database = createDatabase(path.join(directory, "state.db"));
-      try { return new JobStore(database.raw).enqueue(prompt); }
-      finally { database.close(); }
-    };
+    expect((await detail()).jobs).toEqual([expect.objectContaining({ id: "initial-review", state: "running" })]);
     const waitForJob = async (id: string, state: string) => {
       await expect.poll(async () => (await detail()).jobs.find((job: { id: string }) => job.id === id)?.state,
         { timeout: 8_000 }).toBe(state);
       return (await detail()).jobs.find((job: { id: string }) => job.id === id);
     };
-    setUnattended(directory, { monthlyLimitNanos: 1_029_000, maxRequestNanos: 1_029_000 });
-    const budgetFallback = await waitForJob(queue("Draft another checklist."), "succeeded");
-    expect(budgetFallback.attempts).toEqual([expect.objectContaining({
-      provider: "chatgpt", fallbackReason: "OpenAI API monthly spending limit reached.",
-    })]);
+    await expect.poll(() => primaryCalls, { timeout: 8_000 }).toBe(1);
+    await page.close();
+    finishInitial();
+    const initial = await waitForJob("initial-review", "succeeded");
+    expect(initial).toMatchObject({ output: "The Luna fixture plan", state: "succeeded" });
+    expect(initial.attempts[0]).toMatchObject({ provider: "openai", inputTokens: 40, outputTokens: 5, costNanos: 7500, reservedCostNanos: 1_029_000 });
+    expect((await detail()).unattended).toBe(true);
+    page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(origin);
+    await page.getByRole("heading", { name: "Home", level: 1 }).waitFor();
+    await page.goto(`${origin}/chief?launch=1`);
+    await page.getByRole("region", { name: "Initial business review" }).getByText("The Luna fixture plan").waitFor();
+    expect(primaryCalls).toBe(1);
+    const sendText = async (prompt: string) => {
+      await page.goto(`${origin}/chief?new=1`);
+      await page.getByLabel("Message your Chief of Staff").fill(prompt);
+      await page.getByRole("button", { name: "Send message" }).click();
+    };
+    await sendText("Draft a checklist using the included plan.");
+    await page.locator("#chief-history .chief-answer").getByText("The plan fixture checklist").waitFor();
+    expect(await page.getByLabel("Conversation work mode").inputValue()).toBe("text");
+    expect(await page.locator('#chief-work-mode option[value="files"]').isDisabled()).toBe(false);
+    expect((await detail()).jobs.find((job: { id: string }) => job.id.startsWith("chief-chat-")).attempts)
+      .toEqual([expect.objectContaining({ provider: "chatgpt", status: "actual", costNanos: null })]);
+    expect(primaryCalls).toBe(1);
+    expect(calls).toBe(1);
+    await page.goto(`${origin}/chief?new=1`);
+    const workMode = page.getByLabel("Conversation work mode");
+    await expect.poll(() => workMode.inputValue()).toBe("text");
+    await expect.poll(() => page.locator('#chief-work-mode option[value="files"]').isDisabled()).toBe(false);
+    await workMode.selectOption("files");
+    await page.getByLabel("Message your Chief of Staff").fill("Keep this authorized work draft.");
+    await page.reload();
+    await expect.poll(() => workMode.inputValue()).toBe("files");
+    expect(await page.getByLabel("Message your Chief of Staff").inputValue()).toBe("Keep this authorized work draft.");
+    expect(await page.locator("#chief-model-trigger").getAttribute("aria-label")).toContain("OpenAI API");
+    await workMode.selectOption("text");
+    const sessionPath = path.join(home, "chatgpt-session.json");
+    const session = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
+    fs.writeFileSync(sessionPath, JSON.stringify({ ...session, expiresAt: 0 }));
+    await sendText("Draft another checklist when the plan rejects.");
+    await page.locator("#chief-history .chief-answer").getByText("The Luna fixture plan").waitFor();
+    const fallback = (await detail()).jobs.find((job: { id: string; attempts: { provider: string }[] }) => job.id.startsWith("chief-chat-") && job.attempts.length === 2);
+    expect(fallback.attempts).toEqual([
+      expect.objectContaining({ provider: "chatgpt", status: "rejected" }),
+      expect.objectContaining({ provider: "openai", status: "actual", fallbackReason: "ChatGPT returned HTTP 429.", costNanos: 7500, reservedCostNanos: 1_029_000 }),
+    ]);
+    expect(refreshes).toBe(1);
     expect(primaryCalls).toBe(2);
-    expect(calls).toBe(3);
+    expect(calls).toBe(2);
+    expect(JSON.parse(fs.readFileSync(sessionPath, "utf8")).refreshToken).toBe("fixture-rotated");
+    setUnattended(directory, { monthlyLimitNanos: 1_029_000, maxRequestNanos: 1_029_000 });
+    expect(await work("chief-of-staff", false, { requestId: "budget-check", prompt: "Draft another checklist." }))
+      .toMatchObject({ state: "failed", error: "OpenAI API monthly spending limit reached." });
+    expect(primaryCalls).toBe(2);
+    expect(calls).toBe(2);
     const lastMonth = new Date();
     lastMonth.setUTCDate(1);
     lastMonth.setUTCMonth(lastMonth.getUTCMonth() - 1);
@@ -227,6 +246,8 @@ it("starts Luna automatically and falls back to the authorized ChatGPT plan afte
       ledger.close();
     }
     await page.goto(`${origin}/chief?new=1`);
+    await page.locator("#chief-model-trigger").click();
+    await page.getByRole("radio", { name: "GPT-6 Luna · OpenAI API · None" }).click();
     await page.getByLabel("Message your Chief of Staff").fill("Draft next month's checklist.");
     await page.getByRole("button", { name: "Send message" }).click();
     const answer = page.locator("#chief-history .chief-answer");
@@ -247,10 +268,10 @@ it("starts Luna automatically and falls back to the authorized ChatGPT plan afte
     expect(await answerNode?.evaluate(node => node === document.querySelector("#chief-history .chief-answer"))).toBe(true);
     expect(await source.evaluate(node => document.activeElement === node)).toBe(true);
     expect(Math.abs(await source.evaluate(node => node.getBoundingClientRect().top) - sourceTop)).toBeLessThan(3);
-    const renewed = (await detail()).jobs.find((job: { id: string }) => job.id.startsWith("chief-chat-"));
+    const renewed = (await detail()).jobs.find((job: { output: string }) => job.output === finalPlan);
     expect(renewed.attempts).toEqual([expect.objectContaining({ provider: "openai", status: "actual" })]);
     expect(primaryCalls).toBe(3);
-    expect(calls).toBe(3);
+    expect(calls).toBe(2);
     // The disconnected composer uses the existing account sign-in and restores
     // the draft on return. The API and plan can offer the same model separately.
     fs.renameSync(sessionPath, `${sessionPath}.fixture-backup`);
@@ -260,27 +281,36 @@ it("starts Luna automatically and falls back to the authorized ChatGPT plan afte
     const picker = page.locator("#chief-model-trigger");
     await picker.click();
     const pickerDialog = page.getByRole("dialog", { name: "Choose model" });
+    await pickerDialog.getByRole("button", { name: "Use configured default" }).click();
+    await expect.poll(() => picker.getAttribute("aria-label"), { timeout: 8000 }).toContain("OpenAI API · GPT-6 Luna");
+    await picker.click();
+    const returned = page.waitForEvent("framenavigated", {
+      predicate: frame => frame === page.mainFrame() && new URL(frame.url()).pathname === "/agents",
+    });
     await pickerDialog.getByRole("button", { name: "Connect ChatGPT" }).click();
+    await returned;
     await pickerDialog.waitFor();
-    expect(await composer.inputValue()).toBe("Review the model selection.");
+    await expect.poll(() => composer.inputValue(), { timeout: 8000 }).toBe("Review the model selection.");
     const alternate = pickerDialog.getByRole("radio", { name: "GPT-6 Luna · ChatGPT · Default" });
     await alternate.waitFor();
-    expect(await pickerDialog.getByRole("radio", { name: "GPT-6 Luna · OpenAI API · None" }).getAttribute("aria-checked")).toBe("true");
+    expect(await pickerDialog.getByRole("radio", { name: "GPT-6.2 Sol · ChatGPT · Default" }).getAttribute("aria-checked")).toBe("true");
     expect(await pickerDialog.getByText(/hidden-fixture/).count()).toBe(0);
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => document.activeElement?.id === "chief-model-trigger");
     await picker.click();
     await alternate.click();
-    await expect.poll(() => picker.getAttribute("aria-label")).toContain("ChatGPT · GPT-6 Luna");
+    await expect.poll(() => picker.getAttribute("aria-label"), { timeout: 8000 }).toContain("ChatGPT · GPT-6 Luna");
+    const openContext = page.getByRole("button", { name: "Open agent context" });
+    if (await openContext.isVisible()) await openContext.click();
     await page.getByRole("tab", { name: "Sources", exact: true }).click();
     await page.getByRole("tab", { name: "Home", exact: true }).click();
-    expect(await composer.inputValue()).toBe("Review the model selection.");
+    await expect.poll(() => composer.inputValue(), { timeout: 8000 }).toBe("Review the model selection.");
     await picker.click();
     expect(await alternate.getAttribute("aria-checked")).toBe("true");
     await page.keyboard.press("Escape");
     await page.reload();
-    await expect.poll(() => picker.getAttribute("aria-label")).toContain("ChatGPT · GPT-6 Luna");
-    expect(await composer.inputValue()).toBe("Review the model selection.");
+    await expect.poll(() => picker.getAttribute("aria-label"), { timeout: 8000 }).toContain("ChatGPT · GPT-6 Luna");
+    await expect.poll(() => composer.inputValue(), { timeout: 8000 }).toBe("Review the model selection.");
     await page.getByRole("button", { name: "Send message" }).click();
     await page.locator("#chief-history .chief-answer").getByText("The plan fixture checklist").waitFor();
     const chosen = (await detail()).jobs.find((job: { output: string; attempts: { requestedModel: string }[] }) => job.output === "The plan fixture checklist" &&
@@ -288,7 +318,7 @@ it("starts Luna automatically and falls back to the authorized ChatGPT plan afte
     expect(chosen.attempts).toEqual([expect.objectContaining({ provider: "chatgpt", requestedModel: "gpt-6-luna", reportedModel: "gpt-6-luna", costNanos: null })]);
     expect((await detail()).jobs.find((job: { id: string }) => job.id === renewed.id).attempts).toEqual(renewed.attempts);
     expect(primaryCalls).toBe(3);
-    expect(planModels).toEqual(["gpt-6.2-sol", "gpt-6.2-sol", "gpt-6.2-sol", "gpt-6-luna"]);
+    expect(planModels).toEqual(["gpt-6.2-sol", "gpt-6.2-sol", "gpt-6-luna"]);
     const conversationId = new URL(page.url()).searchParams.get("chat");
     const send = (id: string, model: string) => actualFetch(`${origin}/api/chief/conversations/${conversationId}/messages`, {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
@@ -297,6 +327,10 @@ it("starts Luna automatically and falls back to the authorized ChatGPT plan afte
     const messageId = chosen.id.replace(/^chief-chat-/, "");
     expect((await send(messageId, "gpt-6-luna")).status).toBe(202);
     expect((await send(messageId, "gpt-6.2-sol")).status).toBe(400);
+    await composer.fill("Check exact selection after plan rejection.");
+    await page.getByRole("button", { name: "Send message" }).click();
+    await page.getByText("ChatGPT returned HTTP 429.", { exact: true }).waitFor();
+    expect(primaryCalls).toBe(3);
     alternateAvailable = false;
     await composer.fill("Check that a removed model cannot run.");
     await page.getByRole("button", { name: "Send message" }).click();
@@ -306,17 +340,19 @@ it("starts Luna automatically and falls back to the authorized ChatGPT plan afte
     await composer.fill("Keep this draft.");
     expect(await page.getByRole("button", { name: "Send message" }).isDisabled()).toBe(true);
     await picker.click();
-    expect(await pickerDialog.getByText("Your saved selection is unavailable. Choose an available model.").isVisible()).toBe(true);
+    await pickerDialog.getByText("Your saved selection is unavailable. Choose an available model.").waitFor();
     expect(await alternate.count()).toBe(0);
     await page.keyboard.press("Escape");
     expect((await send(messageId, "gpt-6-luna")).status).toBe(202);
     expect(calls).toBe(4);
     setUnattended(directory, { monthlyLimitNanos: 10_000_000_000, maxRequestNanos: 20_000_000 });
-    const uncertain = await waitForJob(queue("Draft a final checklist."), "needs_review");
+    const uncertainResult = await work("chief-of-staff", false, { requestId: "ambiguous-api", prompt: "Draft a final checklist." });
+    const uncertain = await waitForJob(uncertainResult.jobId!, "needs_review");
     expect(uncertain.attempts).toEqual([expect.objectContaining({ provider: "openai", status: "unresolved" })]);
     expect(primaryCalls).toBe(4);
     expect(calls).toBe(4);
   } finally {
+    finishInitial();
     finishStream();
     await browser?.close();
     await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });

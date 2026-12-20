@@ -1,14 +1,14 @@
 <link rel="stylesheet" href="/workspace-finance.css">
 <div class="ws-finance">
-<header class="ws-heading"><div><h1>Finance</h1><p>Track money received, spending and obligations.</p></div></header>
-<nav id="finance-tabs" class="ws-finance-nav" aria-label="Finance views"></nav>
+<header class="ws-heading"><h1>Finance</h1><a href="/finance/live">Mako Live</a></header>
+<div id="finance-tabs" class="ws-finance-nav cloud-glass" role="group" aria-label="Finance views"></div>
 <div id="finance-controls"></div>
-<p id="finance-load-status" role="status">Loading finance…</p>
+<p id="finance-load-status" data-screen-starting role="status">Loading finance…</p>
 <div id="finance-overview" class="ws-stack" hidden></div>
 <div id="finance-onlinepay" class="ws-stack" hidden></div>
-<div id="finance-model-costs" class="ws-stack" hidden></div>
+<div id="finance-model-costs" class="ws-stack cloud-glass" hidden></div>
 <div id="finance-payments-panel" hidden>
-<div id="manual-payments" class="manual-payments">
+<div id="manual-payments" class="manual-payments cloud-glass">
               <p id="payment-status" role="status">Loading payment records…</p>
               <section class="payment-group" aria-labelledby="purchase-title">
                 <h3 id="purchase-title">Purchase requests</h3>
@@ -27,7 +27,7 @@
               </details>
               <section class="payment-group" aria-labelledby="invoice-title">
                 <h3 id="invoice-title">Invoices</h3>
-                <p>Customers transfer AUD to Westpac. Confirm each deposit here after checking your bank.</p>
+                <p>Verify each AUD deposit in Westpac before confirming it here.</p>
                 <div id="invoice-rows"></div>
                 <details>
                   <summary>Create an invoice</summary>
@@ -42,7 +42,7 @@
               </section>
               <details class="payment-group">
                 <summary>Westpac deposit details</summary>
-                <p>Enter only the details a customer needs to transfer money.</p>
+                <p>Enter only what customers need for a transfer.</p>
                 <form id="payment-bank-form">
                   <label>Account name<input name="name" maxlength="120" required></label>
                   <label>BSB<input name="bsb" inputmode="numeric" maxlength="7" pattern="[0-9]{3}-?[0-9]{3}" required></label>
@@ -55,22 +55,11 @@
 <div id="finance-goals" hidden>
 <section class="revenue-goals" id="revenue-goals" aria-labelledby="revenue-goals-title">
             <h2 id="revenue-goals-title">Revenue goals</h2>
-            <section class="ws-goal-group" aria-labelledby="usd-goals-title">
-              <h3 id="usd-goals-title">Locked USD goals</h3>
-              <p>Count confirmed USD customer receipts less refunds and reversals. AUD bank receipts and checkout practice stay separate.</p>
-              <p id="usd-goal-status" role="status">Loading USD goals…</p>
-              <ol class="revenue-milestones" id="usd-goal-list"></ol>
-              <p id="usd-goal-pipeline" class="finance-muted"></p>
-              <form id="usd-goal-start" hidden>
-                <label><input type="checkbox" required> I’m ready to start the fixed deadlines. Starting the clock does not publish an offer or connect a bank.</label>
-                <button class="button button-primary" type="submit">Start USD revenue tracking</button>
-              </form>
-            </section>
-            <section class="ws-goal-group" aria-labelledby="aud-goals-title">
-            <h3 id="aud-goals-title">AUD bank goals</h3>
+            <section class="ws-goal-group ar-card" aria-labelledby="aud-goals-title">
+            <h3 id="aud-goals-title">AUD revenue timeline</h3>
             <p class="finance-muted" id="revenue-status" role="status">Loading revenue goals…</p>
             <ol id="revenue-milestones" class="revenue-milestones" hidden></ol>
-             <p id="revenue-basis" class="finance-muted" hidden>Only confirmed bank deposits count toward these cumulative targets. Forecasts estimate receipts before costs. A tick marks each target.</p>
+             <p id="revenue-basis" class="finance-muted" hidden>Only confirmed AUD deposits count toward cumulative targets. Forecasts exclude costs.</p>
             <details id="revenue-settings" hidden>
               <summary>Revenue goal settings</summary>
               <form id="revenue-settings-form">
@@ -89,35 +78,5 @@
             </details>
             </section>
           </section>
-</div>
-<div id="finance-calendar" hidden>
-<section class="ws-panel finance-calendar-card" id="calendar" aria-labelledby="finance-calendar-title">
-            <div class="fleet-card-heading">
-              <h2 id="finance-calendar-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#calendar"/></svg>Calendar</h2>
-              <div class="fleet-month-controls">
-                <button class="fleet-icon-button" id="finance-prev" type="button" aria-label="Previous month"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#previous"/></svg></button>
-                <button class="fleet-icon-button" id="finance-next" type="button" aria-label="Next month"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#next"/></svg></button>
-              </div>
-            </div>
-            <p id="finance-month" class="finance-muted" aria-live="polite"></p>
-            <div class="calendar-body">
-              <div>
-                <div class="finance-weekdays" aria-hidden="true">
-                  <span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span>
-                </div>
-                <div class="finance-calendar-days" id="finance-calendar-days"></div>
-              </div>
-              <div class="ws-calendar-legend">
-                <p><span class="ws-calendar-deposit"></span> Confirmed deposit</p>
-                <p><span class="ws-calendar-purchase"></span> Purchase request</p>
-                <p id="finance-calendar-status" role="status">Loading dated records…</p>
-              </div>
-            </div>
-            <div class="ws-section-head ws-calendar-selection">
-              <h3 id="finance-calendar-selection" aria-live="polite"></h3>
-              <button id="finance-calendar-clear" class="button button-quiet" type="button" hidden>Show whole month</button>
-            </div>
-            <div id="finance-calendar-records"></div>
-</section>
 </div>
 </div>

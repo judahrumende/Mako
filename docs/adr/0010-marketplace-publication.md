@@ -1,0 +1,5 @@
+# Authorise one seller-directed edition
+
+Extend ADR 0009 for one explicitly reviewed Etsy publication. The adult seller owns the shop, contributes the design, writes the listing and supervises the account. A local fingerprint binds the seller, commercial revision, shop, listing, quantity, fee allowance, projections and file hashes. Finance approval and explicit enablement precede dispatch. Reserve for all approved units. Etsy handles checkout and instant downloads. The Chief observes aggregate receipts without storing customer details. Marketplace receipts confer no authority to release direct orders, record bank deposits or count Owner payouts.
+
+Persist each uncertain write before dispatch under the fleet lock. Never replay an unknown outcome. The connection and persistent switch stay outside fleet backups. Keep Amazon submission with the adult using Bookshelf until there is a verified provider integration. Public discovery metadata only describes eligible offers on the isolated buyer listener.

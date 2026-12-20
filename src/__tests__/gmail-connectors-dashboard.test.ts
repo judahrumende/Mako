@@ -147,6 +147,7 @@ it.each(["skip", "authorize"])("shares one Gmail authorization across the fleet 
     await page.getByRole("button", { name: "Create Chief of Staff" }).click();
     await page.getByRole("heading", { name: "What can I help with?", exact: true, level: 1 }).waitFor();
     await page.goto(`${origin}/agents?bot=chief-of-staff`);
+    await page.getByRole("button", { name: "Open agent context" }).click();
     await page.getByRole("tab", { name: "Connectors" }).click();
     const shared = page.locator('[data-agents-key="gmail-connection"]');
     await shared.getByText(setup === "skip" ? "Disconnected" : "Connected", { exact: true }).waitFor();

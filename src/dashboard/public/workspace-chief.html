@@ -1,5 +1,5 @@
 <link rel="stylesheet" href="/workspace-chief.css">
-<div class="chief-layout" id="chief-layout">
+<div class="chief-layout" id="chief-layout" data-screen-starting>
   <header class="chief-header">
     <div class="chief-header-actions chief-nav-actions" id="chief-nav-actions">
       <button type="button" class="chief-control chief-icon-control" id="chief-conversations-open" aria-label="Chats" title="Chats" aria-haspopup="dialog"><svg aria-hidden="true"><use href="/workspace-icons.svg#sidebar"/></svg></button>
@@ -7,26 +7,26 @@
       <button type="button" class="chief-control chief-icon-control chief-history-nav" id="chief-next" aria-label="Next conversation" title="Next conversation" disabled><svg aria-hidden="true"><use href="/workspace-icons.svg#next"/></svg></button>
       <button type="button" class="chief-control chief-icon-control" id="chief-new-open" aria-label="New chat" title="New chat"><svg aria-hidden="true"><use href="/workspace-icons.svg#compose"/></svg></button>
     </div>
-    <button type="button" class="chief-identity chief-control" id="chief-profile-open" aria-haspopup="dialog" disabled>
+    <a class="chief-identity chief-control" data-profile-key="header" title="View profile">
       <span class="chief-avatar" id="chief-header-avatar" aria-hidden="true">C</span>
       <span class="chief-identity-text">
         <strong id="chief-name">Chief of Staff</strong>
         <span class="chief-identity-meta"><span id="chief-status">Checking status…</span><span id="chief-header-conversation" hidden></span></span>
       </span>
-      <span class="chief-chevron" aria-hidden="true"></span>
-    </button>
+    </a>
     <div class="chief-mode"></div>
     <div class="chief-header-actions chief-right-actions">
       <details class="chief-menu" id="chief-conversation-menu">
         <summary class="chief-control chief-icon-control" role="button" aria-expanded="false" aria-controls="chief-conversation-actions" aria-label="Conversation actions" title="Conversation actions"><svg aria-hidden="true"><use href="/workspace-icons.svg#more"/></svg></summary>
         <div class="chief-menu-items" id="chief-conversation-actions">
+          <button type="button" class="chief-control" id="chief-profile-open" aria-haspopup="dialog" disabled><span>Edit profile</span></button>
           <button type="button" class="chief-control" id="chief-rename-open">Rename</button>
           <button type="button" class="chief-control" id="chief-archive-open">Archive</button>
           <button type="button" class="chief-control" id="chief-unarchive" hidden>Restore chat</button>
         </div>
       </details>
       <button type="button" class="chief-control chief-icon-control" id="chief-activity-open" aria-label="Team activity" title="Team activity" aria-controls="chief-activity-dialog" aria-expanded="false"><svg aria-hidden="true"><use href="/workspace-icons.svg#activity"/></svg><span id="chief-activity-count" class="chief-count" hidden></span></button>
-      <button type="button" class="chief-control chief-icon-control" id="chief-card-open" aria-label="Chief profile" title="Chief profile" aria-controls="chief-card" aria-expanded="false"><svg aria-hidden="true"><use href="/workspace-icons.svg#panel-right"/></svg></button>
+      <button type="button" class="chief-control chief-icon-control" id="chief-card-open" aria-label="Chief profile" title="Show profile" aria-controls="chief-card" aria-expanded="false"><svg aria-hidden="true"><use href="/workspace-icons.svg#panel-right"/></svg><span>Profile</span></button>
     </div>
   </header>
 <section class="chief-page" aria-label="Chief of Staff">
@@ -38,14 +38,15 @@
     <div class="chief-scroll" id="chief-scroll" tabindex="0" aria-label="Conversation">
       <div class="chief-column chief-thread">
         <section class="chief-welcome" id="chief-welcome">
-          <div class="chief-avatar chief-avatar-large" id="chief-welcome-avatar" aria-hidden="true">C</div>
+          <a class="chief-avatar chief-avatar-large" id="chief-welcome-avatar" data-profile-key="welcome" aria-label="View Chief profile">C</a>
           <h1 id="chief-welcome-title">Checking your workspace…</h1>
           <p id="chief-welcome-description"></p>
           <a class="button button-primary" id="chief-setup" href="/agents/new" hidden>Set up your Chief of Staff</a>
+          <a id="chief-connect" class="ac-button chat-connect" href="/agents/chief-of-staff?tab=settings#providers" hidden>Connect AI</a>
           <div class="chief-prompts" id="chief-prompts" hidden>
-            <button type="button" class="chief-control" data-prompt="What should we focus on today?">Today’s priorities <span aria-hidden="true">↗</span></button>
-            <button type="button" class="chief-control" data-prompt="What needs my approval?">What needs my approval? <span aria-hidden="true">↗</span></button>
-            <button type="button" class="chief-control" data-prompt="What has the team accomplished recently?">Team progress <span aria-hidden="true">↗</span></button>
+            <button type="button" class="chief-control" data-prompt="What should we focus on today?">Priorities <span aria-hidden="true">↗</span></button>
+            <button type="button" class="chief-control" data-prompt="What needs my approval?">Approvals <span aria-hidden="true">↗</span></button>
+            <button type="button" class="chief-control" data-prompt="What has the team accomplished recently?">Progress <span aria-hidden="true">↗</span></button>
           </div>
         </section>
         <header class="chief-thread-heading" id="chief-thread-heading" hidden>
@@ -70,45 +71,42 @@
       </div>
       <p id="chief-send-error" class="chief-error" role="alert" hidden></p>
       <form id="chief-composer" class="chief-composer">
-        <label class="visually-hidden" for="chief-message">Message your Chief of Staff</label>
-        <textarea id="chief-message" rows="1" maxlength="4000" placeholder="Send a message" disabled></textarea>
+        <textarea id="chief-message" aria-label="Message your Chief of Staff" rows="1" maxlength="4000" placeholder="Message Chief of Staff" disabled></textarea>
         <div class="chief-composer-tools">
         <details class="chief-menu chief-prompt-menu" id="chief-prompt-menu">
-          <summary class="chief-control chief-prompt-trigger" role="button" aria-expanded="false" aria-controls="chief-prompt-actions" aria-label="Insert a prompt" title="Insert a prompt"><svg aria-hidden="true"><use href="/workspace-icons.svg#plus"/></svg>Prompts</summary>
+          <summary class="chief-control chief-prompt-trigger" role="button" aria-expanded="false" aria-controls="chief-prompt-actions" aria-label="Insert a prompt" title="Insert a prompt"><svg aria-hidden="true"><use href="/workspace-icons.svg#plus"/></svg></summary>
           <div class="chief-menu-items" id="chief-prompt-actions">
             <button type="button" class="chief-control" data-prompt="What should we focus on today?">Today's priorities</button>
             <button type="button" class="chief-control" data-prompt="What needs my approval?">What needs my approval?</button>
             <button type="button" class="chief-control" data-prompt="What has the team accomplished recently?">Team progress</button>
           </div>
         </details>
-          <button type="button" class="chief-control chief-model-trigger" id="chief-model-trigger" aria-haspopup="dialog" aria-controls="chief-model-dialog" aria-expanded="false" disabled>Checking model…</button>
            <select class="chief-control chief-work-mode" id="chief-work-mode" aria-label="Conversation work mode" title="Use workspace files, enabled public research, shared Gmail and routine Worker assignments within approved limits.">
              <option value="files">Authorized work</option>
              <option value="text">Text reply</option>
           </select>
-          <button type="submit" class="chief-send" id="chief-send" aria-label="Send message" disabled>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
-          </button>
         </div>
       </form>
+      <a id="chief-connect-footer" class="ws-link chat-connect-link" href="/agents/chief-of-staff?tab=settings#providers" hidden>Connect AI to send messages</a>
       <p class="chief-composer-hint" id="chief-composer-hint" hidden role="status"></p>
     </div>
   </footer>
   <div class="visually-hidden" id="chief-announcement" role="status" aria-live="polite" aria-atomic="true"></div>
 </section>
 
-<aside class="chief-card" id="chief-card" aria-label="Chief profile and results" hidden>
+<aside class="chief-card cloud-glass" id="chief-card" aria-label="Chief profile and results" hidden>
   <header class="chief-pane-header"><h2>Profile</h2><button type="button" class="chief-control chief-icon-control" id="chief-card-close" aria-label="Close profile" title="Close profile"><svg aria-hidden="true"><use href="/workspace-icons.svg#close"/></svg></button></header>
   <div class="chief-card-content">
-  <div class="chief-card-identity">
+  <a class="chief-card-identity" data-profile-key="card" title="View profile">
     <span class="chief-avatar chief-card-avatar" id="chief-card-avatar" aria-hidden="true">C</span>
     <div class="chief-card-name">
-      <button type="button" class="chief-control chief-card-name-button" id="chief-card-edit" aria-label="Edit Chief profile"><strong id="chief-card-name">Chief of Staff</strong></button>
+      <strong id="chief-card-name">Chief of Staff</strong>
       <p id="chief-presence" class="chief-meta">Checking status…</p>
       <p id="chief-last-active" class="chief-meta" hidden></p>
       <p class="chief-profile-scope">Chief of Staff · Local workspace</p>
     </div>
-  </div>
+  </a>
+  <button type="button" class="chief-control" id="chief-card-edit" aria-label="Edit Chief profile">Edit profile</button>
   <div class="chief-card-actions">
     <a class="chief-card-primary" href="/agents"><svg aria-hidden="true"><use href="/workspace-icons.svg#agents"/></svg>View team</a>
     <button type="button" class="chief-card-primary chief-control" id="chief-recent-open"><svg aria-hidden="true"><use href="/workspace-icons.svg#activity"/></svg>Recent activity</button>
@@ -134,16 +132,6 @@
   <div class="chief-dialog-body" id="chief-activity-body"></div>
 </dialog>
 </div>
-
-<dialog class="chief-model-dialog" id="chief-model-dialog" aria-labelledby="chief-model-title">
-  <header class="chief-model-header">
-    <h2 id="chief-model-title">Choose model</h2>
-    <button type="button" class="chief-control chief-model-close" data-model-close aria-label="Close model picker"><svg aria-hidden="true"><use href="/workspace-icons.svg#close"/></svg></button>
-  </header>
-  <p class="chief-model-caption">For the next request. Effort follows the provider’s supported setting.</p>
-  <div class="chief-model-options" role="radiogroup" aria-label="Inference models"></div>
-  <p class="chief-model-notice" role="status"></p>
-</dialog>
 
 <dialog class="chief-dialog chief-card-dialog" id="chief-card-dialog" aria-label="Chief profile and results">
   <header class="chief-dialog-header"><h2>Chief of Staff</h2><button type="button" class="chief-control" data-chief-close>Close</button></header>

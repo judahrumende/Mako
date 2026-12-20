@@ -1,0 +1,57 @@
+@media (width < 48em) {
+  :root:has(.workspace-ui) { --ws-gutter: var(--space-4); }
+  .workspace-ui :is(input:not([type="checkbox"],[type="radio"]), textarea, select) { font-size: 1rem; }
+}
+@media (width < 320px) {
+  :root:has(.workspace-ui) { --ws-gutter: var(--space-3); }
+  .ws-sidebar-drawer { width: 100%; inset-inline-start: 0; }
+}
+@media (pointer: coarse), (width < 48em) {
+  .workspace-ui :is(.button, .ws-icon-control, .ws-navigation a, input:not([type="checkbox"],[type="radio"]), select) { min-height: 44px; }
+  .workspace-ui .ws-icon-control { min-width: 44px; }
+}
+.workspace-ui .button:not(.button-primary,.button-quiet):hover:not(:disabled,[aria-disabled="true"]) { background: var(--hover); }
+.workspace-ui .button:not(:disabled,[aria-disabled="true"]):active { transition-duration: var(--motion-press); }
+.ws-icon-control:active:not(:disabled,:focus-visible) svg { transform: scale(.96); transition: transform var(--motion-press) var(--ease-standard); }
+.ws-icon-control svg { transition: transform var(--motion-fast) var(--ease-out); }
+.ws-icon-control[aria-expanded="true"], .ws-icon-control[aria-pressed="true"] { background: var(--selected); color: var(--icon-active); }
+dialog[data-edge] {
+  touch-action: pan-y pinch-zoom;
+  overscroll-behavior: contain;
+  --panel-direction: 1;
+}
+dialog[data-edge="left"] { --panel-direction: -1; }
+dialog[data-edge]::backdrop { opacity: var(--swipe-scrim, 1); }
+dialog[data-edge]:not([open]), dialog[data-edge]:not([open])::backdrop { pointer-events: none; interactivity: inert; }
+@media (prefers-reduced-motion: no-preference) {
+  [data-panel-motion] dialog[data-edge]:not([data-swiping]) {
+    transition: opacity var(--motion-ui) var(--ease-out), transform var(--motion-panel) var(--ease-drawer),
+      display var(--motion-ui) allow-discrete, overlay var(--motion-ui) allow-discrete;
+  }
+  [data-panel-motion] dialog[data-edge]:not([data-swiping])::backdrop {
+    transition: opacity var(--motion-ui) var(--ease-out), display var(--motion-ui) allow-discrete, overlay var(--motion-ui) allow-discrete;
+  }
+  [data-panel-motion] dialog[data-edge]:not([open]) {
+    opacity: 0;
+    transform: translateX(calc(var(--panel-direction) * 12px));
+    transition-duration: var(--motion-ui);
+  }
+  [data-panel-motion] dialog[data-edge][data-swiped]:not([open]) {
+    transform: translateX(calc(var(--panel-direction) * (100% + 16px)));
+  }
+  [data-panel-motion] dialog[data-edge]:not([open])::backdrop { opacity: 0; }
+  [data-panel-motion] #ws-sidebar-slot > .ws-sidebar { transition: opacity var(--motion-result) var(--ease-out); }
+  .ws-rail-tooltip:not([data-instant]) { transition: opacity var(--motion-fast) var(--ease-out); }
+  @starting-style {
+    [data-panel-motion] dialog[data-edge][open] {
+      opacity: 0;
+      transform: translateX(calc(var(--panel-direction) * var(--travel-panel)));
+    }
+    [data-panel-motion] dialog[data-edge][open]::backdrop,
+    [data-panel-motion] #ws-sidebar-slot > .ws-sidebar,
+    .ws-rail-tooltip:not([data-instant]) { opacity: 0; }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ws-icon-control:active:not(:disabled) svg { transform: none; }
+}

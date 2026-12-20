@@ -1,0 +1,206 @@
+import {afterEach,beforeEach,expect,it,vi} from "vitest";
+import {mkdtempSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {withFinance} from "../manual-finance.js";
+import {withSales} from "../sales-store.js";
+import {demandStore} from "../sales-demand.js";
+import {selectServices,catalogueRevision} from "../commerce/service-mandate.js";
+import {recordProposalCapacity,proposalFloor} from "../commerce/service-proposals.js";
+
+let home:string;
+beforeEach(()=>{
+  vi.spyOn(mandate,"commercialEnabled").mockReturnValue(true);
+  home=mkdtempSync(join(tmpdir(),"proposal-test-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  selectServices(["csv-cleanup"],0,catalogueRevision,true);
+  withFinance(f=>f.saveBusinessIdentity({name:"Fixture",abn:"51824753556",contact:"seller@example.invalid",gst:"registered-taxable",approved:true}));
+});
+afterEach(()=>{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});});
+
+it("prices the floor from evidenced delivery time, all-in costs and GST",()=>{
+  expect(()=>proposalFloor("csv-cleanup")).toThrow();
+  recordProposalCapacity({serviceId:"csv-cleanup",minutes:20,hourlyCents:6000,otherCents:200,
+    availableMinutes:40,turnaroundHours:48,validUntil:Date.now()+86400000,
+    evidence:"Measured fixture run and available delivery hours",approved:true});
+  expect(proposalFloor("csv-cleanup")).toMatchObject({floorCents:2420,availableSlots:2});
+  expect(()=>recordProposalCapacity({serviceId:"csv-cleanup",minutes:1,hourlyCents:6000,otherCents:200,
+    availableMinutes:40,turnaroundHours:48,validUntil:Date.now()+86400000,evidence:"fixture",approved:true})).toThrow();
+});
+
+import * as mandate from "../commerce/commercial-mandate.js";
+import {serviceQuoteSchema,serviceQuote} from "../commerce/service-quotes.js";
+import {initializeProposal,latestProposal,reviseServiceProposal,acceptedProposalFor,checkProposal} from "../commerce/service-proposals.js";
+import {issueServiceOrder} from "../commerce/service-orders.js";
+
+function draft(){
+  withFinance(f=>f.saveBank({name:"Fixture",bsb:"032001",accountNumber:"123456"}));
+  recordProposalCapacity({serviceId:"csv-cleanup",minutes:20,hourlyCents:6000,otherCents:200,
+    availableMinutes:40,turnaroundHours:48,validUntil:Date.now()+30*86400000,evidence:"Measured fixture",approved:true});
+  withSales(db=>db.transaction(()=>{
+    demandStore(db);serviceQuoteSchema(db);
+    const now=Date.now(),expiry=now+86400000;
+    db.prepare("INSERT INTO demand_experiments(id,hypothesis,market,channel,startedAt,timeLimitMinutes,automatic,serviceId) VALUES (2,'test','AU','inbound',?,60,1,'csv-cleanup')").run(now-9000);
+    db.prepare("INSERT INTO sales_leads(id,organization,sourceUrl,evidence,discoveredAt,stage,email,consentAt) VALUES ('buyer','test','https://example.invalid','evidence',?,'qualified','buyer@example.invalid',?)").run(now-9000,now-8000);
+    db.prepare("INSERT INTO demand_parallel_leads VALUES ('buyer',2)").run();
+    const quote=serviceQuote("csv-cleanup",expiry);
+    db.prepare("INSERT INTO sales_messages(id,leadId,subject,body,state,createdAt,kind) VALUES ('draft','buyer',?,?,'draft',?,'quote')").run(quote.subject,quote.body,now-7000);
+    db.prepare("INSERT INTO service_quotes VALUES ('draft',2,'csv-cleanup',?,?)").run(quote.priceCents,expiry);
+    initializeProposal(db,"draft","buyer",2,"csv-cleanup",expiry);
+  })());
+}
+it("revises within the floor, records exceptions and accepts only the exact sent revision once",()=>{
+  draft();
+  const first=withSales(db=>latestProposal(db,"draft")!);
+  expect(first.body).toContain("Scope:");
+  expect(first.body).toContain("Exclusions:");
+  expect(reviseServiceProposal({messageId:"draft",priceCents:2000,turnaroundHours:48,approved:true})).toMatchObject({blocked:true});
+  expect(reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true,claims:"Guaranteed savings"})).toMatchObject({blocked:true});
+  const result=reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:72,approved:true});
+  if(result.blocked)throw Error(result.reason);
+  const p=result.proposal;
+  expect(p.revision).toBe(2);
+  expect(p.acceptance).toContain("AUD $30.00 proposal 2");
+  withSales(db=>{
+    checkProposal(db,"draft",p.body,2,"csv-cleanup");
+    db.prepare("UPDATE sales_messages SET state='sent',sentAt=? WHERE id='draft'").run(Date.now()-3000);
+    db.prepare("INSERT INTO sales_replies VALUES ('reply','buyer','buyer@example.invalid',?,?)").run(p.acceptance,Date.now()-1000);
+  });
+  const req={leadId:"buyer",replyId:"reply",experimentId:2,serviceId:"csv-cleanup",approved:true,inputApproved:true,input:"city,total\nPerth,10"};
+  expect(mandate.commercialEnabled()).toBe(true);
+  const order=issueServiceOrder(req);
+  expect(order.priceCents).toBe(3000);
+  expect(issueServiceOrder(req)).toEqual(order);
+  expect(acceptedProposalFor(order.reference)).toMatchObject({replyId:"reply",proposal:{revision:2,currency:"AUD",priceCents:3000,seller:{name:"Fixture"}}});
+  expect(()=>issueServiceOrder({...req,input:"city,total\nSydney,20"})).toThrow();
+});
+it("rejects superseded and expired acceptance and changed capacity",()=>{
+  draft();
+  const p=withSales(db=>latestProposal(db,"draft")!);
+  withSales(db=>{
+    db.prepare("UPDATE sales_messages SET state='sent',sentAt=? WHERE id='draft'").run(Date.now()-3000);
+    db.prepare("INSERT INTO sales_replies VALUES ('reply','buyer','buyer@example.invalid',?,?)").run(p.acceptance,Date.now()-1000);
+    db.prepare("INSERT INTO sales_messages(id,leadId,subject,body,state,createdAt,kind) VALUES ('new','buyer','new','new','sent',?,'quote')").run(Date.now());
+  });
+  const req={leadId:"buyer",replyId:"reply",experimentId:2,serviceId:"csv-cleanup",approved:true,inputApproved:true,input:"city,total\nPerth,10"};
+  expect(()=>issueServiceOrder(req)).toThrow();
+  withSales(db=>db.prepare("DELETE FROM sales_messages WHERE id='new'").run());
+  const clock=vi.spyOn(Date,"now").mockReturnValue(p.expiresAt+1);
+  try{expect(()=>issueServiceOrder(req)).toThrow();}finally{clock.mockRestore();}
+  expect(proposalFloor("csv-cleanup").availableSlots).toBe(1);
+  recordProposalCapacity({serviceId:"csv-cleanup",minutes:20,hourlyCents:30000,otherCents:200,
+    availableMinutes:40,turnaroundHours:48,validUntil:Date.now()+86400000,evidence:"Revised fixture cost",approved:true});
+  expect(()=>issueServiceOrder(req)).toThrow();
+});
+
+import {copySchema} from "../commerce/business-copies.js";
+import {bindBusinessInbox} from "../commerce/business-sellers.js";
+import {decideCommunication} from "../commerce/communication-mandate.js";
+import {decideCommunicationChannel} from "../commerce/communication-channel.js";
+import {queueApprovedProposal,resolveProposalDispatch} from "../commerce/proposal-delivery.js";
+import {dispatchCommunicationEffect} from "../commerce/communication-effects.js";
+import {withSalesLock} from "../dispatch-lock.js";
+import * as tools from "../integrations/business-sales.js";
+
+it("requires a claimed exact proposal and rechecks standing authority before a scoped send",async()=>{
+  draft();
+  withFinance(f=>f.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200}));
+  withSales(db=>{
+    copySchema(db);
+    db.prepare("INSERT INTO business_copies(id,template,brand,identity,snapshot,experimentId) VALUES ('copy','csv-cleanup','Fixture','fixture','{}',2)").run();
+    bindBusinessInbox(db,"copy","seller@example.invalid");
+  });
+  const expiresAt=Date.now()+86400000;
+  decideCommunication({businessId:"copy",seller:"seller@example.invalid",offerId:"csv-cleanup",channel:"email",
+    recipients:["buyer@example.invalid"],classes:["introduction","reply"],maxPerRecipient:5,windowHours:24,maxPerWindow:10,expiresAt},0,true);
+  decideCommunicationChannel({businessId:"copy",seller:"seller@example.invalid",offerId:"csv-cleanup",revision:1,
+    lawfulBasis:"Fixture jurisdiction and consent",platformBasis:"Fixture mailbox rules",expiresAt,approved:true});
+  vi.spyOn(tools,"businessSalesStatus").mockReturnValue({mailboxActive:true,email:"seller@example.invalid",pending:false,
+    reservedMills:0,allowanceMills:100,costs:{send:1}} as unknown as ReturnType<typeof tools.businessSalesStatus>);
+  const revision=reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true});
+  expect(revision.blocked).toBe(false);
+  const effect=queueApprovedProposal("draft","seller@example.invalid")!;
+  await withSalesLock(home,async lease=>{
+    let sends=0;
+    await expect(dispatchCommunicationEffect(lease,effect.id,resolveProposalDispatch,async()=>{
+      sends++;return {id:"fixture",threadId:"thread"};
+    })).rejects.toThrow();
+    expect(sends).toBe(0);
+  });
+  // A blocked effect can be requeued after the owner claims the exact message.
+  withSales(db=>db.prepare("UPDATE sales_messages SET state='sending',account=? WHERE id='draft'").run("seller@example.invalid"));
+  const retried=queueApprovedProposal("draft","seller@example.invalid")!;
+  await withSalesLock(home,async lease=>{
+    const sent=await dispatchCommunicationEffect(lease,retried.id,resolveProposalDispatch,async()=>({id:"fixture",threadId:"thread"}));
+    expect(sent.receipt).toEqual({id:"fixture",threadId:"thread"});
+    await expect(dispatchCommunicationEffect(lease,retried.id,resolveProposalDispatch,async()=>({id:"duplicate",threadId:"thread"}))).rejects.toThrow();
+  });
+});
+
+import {exceptionInbox,decideDealException} from "../commerce/deal-exceptions.js";
+
+import {copySchema} from "../commerce/business-copies.js";
+function business(){
+  withSales(db=>{
+    copySchema(db);
+    db.prepare("INSERT INTO business_copies(id,template,brand,identity,snapshot,experimentId) VALUES ('business-a','csv-cleanup','Fixture Brand','fixture brand','{}',2)").run();
+  });
+}
+it("shows a specific out-of-catalogue price for owner review and applies it once",()=>{
+  draft(); business();
+  const result=reviseServiceProposal({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
+  expect(result).toMatchObject({blocked:true});
+  const [item]=exceptionInbox();
+  expect(item).toMatchObject({messageId:"draft",buyer:"test",recipient:"buyer@example.invalid",
+    requested:{priceCents:5900,turnaroundHours:48},state:"pending"});
+  expect(item.sample).toContain("/api/commercial-operation/example/csv-cleanup");
+  expect(item.callBrief).toBeTruthy();
+  expect(item.consequence).toBeTruthy();
+  const approved=decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true});
+  expect(approved).toMatchObject({state:"approved"});
+  expect(exceptionInbox()).toHaveLength(0);
+  const p=withSales(db=>latestProposal(db,"draft")!);
+  expect(p.priceCents).toBe(5900);
+  withSales(db=>expect(checkProposal(db,"draft",p.body,2,"csv-cleanup").priceCents).toBe(5900));
+  expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true})).toThrow();
+});
+
+it("rejects stale exception decisions after permission or terms change",()=>{
+  draft(); business();
+  reviseServiceProposal({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
+  const [item]=exceptionInbox();
+  withSales(db=>db.prepare("UPDATE sales_leads SET consentAt=NULL WHERE id='buyer'").run());
+  expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true})).toThrow();
+  expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"decline",confirmed:true})).toThrow();
+});
+
+it("holds the old draft while a decision is pending and revises only within the normal limits",()=>{
+  draft(); business();
+  reviseServiceProposal({messageId:"draft",priceCents:4900,turnaroundHours:48,approved:true});
+  const original=withSales(db=>latestProposal(db,"draft")!);
+  reviseServiceProposal({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
+  const [item]=exceptionInbox();
+  expect(()=>withSales(db=>checkProposal(db,"draft",original.body,2,"csv-cleanup"))).toThrow();
+  expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"revise",confirmed:true,
+    terms:{priceCents:1000,turnaroundHours:48,currency:"AUD"}})).toThrow();
+  expect(decideDealException({id:item.id,revision:item.revision,decision:"revise",confirmed:true,
+    terms:{priceCents:4000,turnaroundHours:72,currency:"AUD"}})).toMatchObject({state:"revised"});
+  const p=withSales(db=>latestProposal(db,"draft")!);
+  withSales(db=>expect(checkProposal(db,"draft",p.body,2,"csv-cleanup").priceCents).toBe(4000));
+  expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true})).toThrow();
+});
+
+it("honours the exact approved exceptional quote on buyer acceptance",()=>{
+  draft(); business();
+  reviseServiceProposal({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
+  const [item]=exceptionInbox();
+  decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true});
+  const p=withSales(db=>latestProposal(db,"draft")!);
+  withSales(db=>{
+    db.prepare("UPDATE sales_messages SET state='sent',sentAt=? WHERE id='draft'").run(Date.now()-3000);
+    db.prepare("INSERT INTO sales_replies VALUES ('reply','buyer','buyer@example.invalid',?,?)").run(p.acceptance,Date.now()-1000);
+  });
+  const order=issueServiceOrder({leadId:"buyer",replyId:"reply",experimentId:2,serviceId:"csv-cleanup",
+    approved:true,inputApproved:true,input:"city,total\nPerth,10"});
+  expect(order.priceCents).toBe(5900);
+});

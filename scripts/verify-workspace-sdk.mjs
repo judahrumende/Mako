@@ -1,0 +1,80 @@
+import assert from "node:assert/strict";
+import { chromium, webkit } from "playwright";
+import { createBrowserFixture } from "./verification-fixture.mjs";
+
+const fixture = await createBrowserFixture({ prefix: "workspace-sdk-", allowPaid: "0" });
+try {
+  const { createDashboardServer } = await import("../src/dashboard/server.ts");
+  const { createConfiguredAgent } = await import("../src/local-config.ts");
+  const origin = await fixture.listen(createDashboardServer());
+  await createConfiguredAgent({ id:"chief-of-staff", name:"Coral", instructions:"Review supplier records.", openRouterKey:"fixture" });
+  for (const engine of [chromium, webkit]) {
+    const browser = await fixture.launchBrowser(engine);
+    const context = await fixture.newContext(origin, { viewport: { width:1280, height:800 }, reducedMotion:"reduce" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(12000);
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    const visit = async route => {
+      console.log(engine.name(), route);
+      await page.goto(origin+route, { waitUntil:"domcontentloaded" });
+    };
+    await visit("/settings?theme=light");
+    const dark = page.getByRole("radio", {name:"Dark",exact:true});
+    await dark.click();
+    assert.equal(await dark.getAttribute("aria-checked"), "true");
+    await dark.press("ArrowLeft");
+    assert.equal(await page.locator("html").getAttribute("data-theme"), "light");
+    const home = page.locator("#ws-sidebar .ws-navigation a").first();
+    await home.press("f");
+    assert.equal(await page.locator(":focus").textContent().then(s=>s.trim()),"Finance");
+    await visit("/jobs?title=Quarterly");
+    const input = page.getByRole("searchbox", { name:"Search jobs" });
+    await input.waitFor();
+    assert.equal(await input.inputValue(),"Quarterly");
+    await page.getByRole("button",{name:"Clear search jobs"}).click();
+    assert.equal(await input.inputValue(),"");
+    await input.fill("supplier");
+    await input.press("Enter");
+    await page.waitForURL(/title=supplier/);
+    await page.waitForLoadState("networkidle");
+    await visit("/agents/chief-of-staff/profile");
+    const weekly = page.getByRole("radio", { name: "Weekly" });
+    await weekly.click();
+    assert.equal(await weekly.getAttribute("aria-checked"), "true");
+    await weekly.press("ArrowRight");
+    assert.equal(await page.getByRole("radio", { name: "Cumulative" }).getAttribute("aria-checked"), "true");
+    await visit("/help#runtime");
+    const topic = page.locator("#runtime button");
+    await topic.waitFor();
+    assert.equal(await topic.getAttribute("aria-expanded"),"true");
+    await topic.press("Space");
+    assert.equal(await topic.getAttribute("aria-expanded"),"false");
+    await visit("/workspace");
+    const costs = page.getByRole("button",{name:"Cost details"});
+    await costs.click();
+    assert.equal(await costs.getAttribute("aria-expanded"),"true");
+    await visit("/finance");
+    const links = page.locator("#finance-tabs .ar-link");
+    await links.first().press("ArrowRight");
+    assert.ok(await links.nth(1).evaluate(el => el === document.activeElement));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator(".finance-picker button").click();
+    await links.nth(1).click();
+    await page.waitForURL(/tab=invoices/);
+    await page.waitForLoadState("networkidle");
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await links.first().waitFor();
+    await visit("/jobs/sales");
+    const refresh = page.locator("#sales-reload");
+    await page.locator("#sales-leads").getByText("Record permission before contacting anyone.").waitFor();
+    const request = page.waitForRequest(req => req.url().includes("/api/sales?"));
+    await refresh.click();
+    await request;
+    await page.locator("#sales-reload:not([data-pending]):enabled").waitFor();
+    assert.deepEqual(errors, []);
+    await browser.close();
+  }
+} finally {
+  await fixture.dispose();
+}

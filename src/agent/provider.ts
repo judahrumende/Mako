@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import type { AgentConfig } from "../local-config.js";
 import { readProviderCredential } from "../local-config.js";
-import { InferenceStop, type OpenRouterOptions } from "../inference/openrouter.js";
+import { type OpenRouterOptions } from "../inference/openrouter.js";
+import { InferenceStop } from "../inference/client.js";
 
 export function providerOptions(config: AgentConfig, directory?: string): Pick<OpenRouterOptions, "apiKey" | "transport" | "verifyCap"> {
   const fixture = process.env.ARCHIPELAGO_FIXTURE_URL;

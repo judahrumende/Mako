@@ -4,10 +4,10 @@
  * Model-aware context assembly with token-budget enforcement.
  */
 
-import { getEncoding, type Tiktoken } from "js-tiktoken";
+import type { TokenCounter } from "./token-counter.js";
+export { createTokenCounter, type TokenCounter } from "./token-counter.js";
 import type { ChatMessage } from "../types.js";
 
-const MAX_TOKEN_CACHE_SIZE = 10_000;
 const DEFAULT_RESERVE_TOKENS = 4_096;
 const COMPRESSION_HEADROOM_RATIO = 0.1;
 const MAX_EVENT_CONTENT_CHARS = 220;
@@ -22,12 +22,6 @@ export interface ContextBudget {
   eventTokens: number;
   turnTokens: number;
   compressionHeadroom: number;
-}
-
-export interface TokenCounter {
-  countTokens(text: string, model?: string): number;
-  cache: Map<string, number>;
-  countBatch(texts: string[]): number[];
 }
 
 export interface ContextUtilization {
@@ -114,65 +108,6 @@ interface RenderedBundle {
 
 interface RenderedTurn extends RenderedBundle {
   turnIndex: number;
-}
-
-function enforceLruLimit(cache: Map<string, number>): void {
-  if (cache.size <= MAX_TOKEN_CACHE_SIZE) return;
-  const oldestKey = cache.keys().next().value;
-  if (oldestKey !== undefined) {
-    cache.delete(oldestKey);
-  }
-}
-
-function formatCacheKey(text: string, model?: string): string {
-  return `${model ?? "default"}::${text}`;
-}
-
-export function createTokenCounter(): TokenCounter {
-  const cache = new Map<string, number>();
-  let encoder: Tiktoken | null = null;
-
-  try {
-    encoder = getEncoding("cl100k_base");
-  } catch {
-    encoder = null;
-  }
-
-  const countTokens = (text: string, model?: string): number => {
-    const normalizedText = text ?? "";
-    const key = formatCacheKey(normalizedText, model);
-
-    const cached = cache.get(key);
-    if (cached !== undefined) {
-      cache.delete(key);
-      cache.set(key, cached);
-      return cached;
-    }
-
-    let count: number;
-    if (encoder) {
-      try {
-        count = encoder.encode(normalizedText).length;
-      } catch {
-        count = Math.ceil(normalizedText.length / 3.5);
-      }
-    } else {
-      count = Math.ceil(normalizedText.length / 3.5);
-    }
-
-    cache.set(key, count);
-    enforceLruLimit(cache);
-    return count;
-  };
-
-  const countBatch = (texts: string[]): number[] =>
-    texts.map((text) => countTokens(text));
-
-  return {
-    countTokens,
-    cache,
-    countBatch,
-  };
 }
 
 export class ContextManager {

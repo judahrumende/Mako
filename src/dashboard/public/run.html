@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Run a job · Archipelago</title>
+  <title>Run a job · Mako</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/dashboard.css">
   <script type="module" src="/run.js"></script>
@@ -12,7 +12,7 @@
   <div class="dashboard-shell">
     <a class="skip-link" href="#main-content">Skip to content</a>
     <header class="topbar home-topbar">
-      <a class="brand" href="/" aria-label="Archipelago home"><img class="brand-mark" src="/favicon.svg" alt="">Archipelago</a>
+      <a class="brand" href="/" aria-label="Mako home"><img class="brand-mark" src="/favicon.svg" alt="">Mako</a>
       <nav class="top-nav" aria-label="Main navigation">
         <a class="nav-link" href="/"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#home"/></svg>Home</a>
         <a class="nav-link" href="/#agents"><svg class="icon" aria-hidden="true" focusable="false"><use href="/workspace-icons.svg#agents"/></svg>Agents</a>
@@ -26,7 +26,7 @@
           <p class="ws-meta" id="run-step-caption" hidden></p>
           <p id="run-mode-hint" class="finance-muted" role="status">Checking job availability…</p>
           <div class="agent-action" id="run-readiness-actions" hidden>
-            <button id="run-reload" class="button button-quiet" type="button" hidden>Check again</button>
+            <ui-button pending-announcement="Checking"><button id="run-reload" class="button button-quiet" type="button" hidden>Check again</button></ui-button>
             <a id="run-create" class="button button-primary" href="/agents/new" hidden>Set up an agent</a>
             <a id="run-enable" class="ws-link" href="/help#runtime" hidden>How to enable real jobs</a>
           </div>

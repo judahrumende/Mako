@@ -1,0 +1,46 @@
+mako-sticker {
+  display:inline-block;
+  position:relative;
+  width:1.32em;
+  height:1.32em;
+  flex:none;
+  margin-block:-.1em;
+  vertical-align:middle;
+  cursor:pointer;
+  border-radius:35%;
+  touch-action:manipulation;
+  user-select:none;
+}
+mako-sticker:is(:focus-visible,.reacting) {z-index:1}
+mako-sticker:focus-visible {outline:2px solid currentColor;outline-offset:3px}
+.mako-cutout {
+  display:block;
+  width:100%;
+  height:100%;
+  pointer-events:none;
+  background:url(art/mako-stickers.png) no-repeat;
+  background-size:559.82142857%;
+  filter:drop-shadow(0 1px 1px #17171724);
+}
+mako-sticker[kind=bot] .mako-cutout {background:none}
+.mako-cutout svg {display:block;width:100%;height:100%}
+.mako-grin {opacity:0;transform:scale(.55);transform-origin:center}
+.mako-grin,.mako-calm {transition:opacity 90ms,transform 190ms cubic-bezier(.18,1.7,.3,1)}
+mako-sticker:is(.reacting,:focus-visible) .mako-grin {opacity:1;transform:scale(1)}
+mako-sticker:is(.reacting,:focus-visible) .mako-calm {opacity:0}
+@media (hover:hover) {
+  mako-sticker:hover .mako-grin {opacity:1;transform:scale(1)}
+  mako-sticker:hover .mako-calm {opacity:0}
+}
+mako-collection {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(58px,1fr));
+  gap:14px 8px;
+  justify-items:center;
+  padding:18px 4px;
+}
+mako-collection mako-sticker {width:54px;height:54px;margin:0}
+@media(prefers-reduced-motion:reduce){
+  .mako-grin,.mako-calm {transition:none}
+  mako-sticker.reacting {background:var(--cloud-field,#e8e8e6)}
+}

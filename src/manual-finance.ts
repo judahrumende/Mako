@@ -2,9 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { fleetDirectory } from "./fleet-paths.js";
-import { growthAccounting } from "./growth-accounting.js";
+import { growthAccounting, growthAccountingReads } from "./growth-accounting.js";
 import { growthCostFingerprint } from "./growth-cost-sources.js";
-import { cardSettlement, type CardAdjustment, type CardAllocation, type CardRoute } from "./card-settlement.js";
+import { cardSettlement, cardSettlementReads, type CardAdjustment, type CardAllocation, type CardRoute } from "./card-settlement.js";
+import { activePayments, exactPayment } from "./payment-evidence.js";
+import { financeReadSchema } from "./finance-read-schema.js";
 
 const maxCents = 100_000_000;
 
@@ -52,23 +54,205 @@ export function withFinance<T>(action: (finance: ReturnType<typeof financeStore>
   return withFinanceDatabase((_db, finance) => action(finance));
 }
 
-export function withFinanceDatabase<T>(action: (db: Database.Database, finance: ReturnType<typeof financeStore>) => T): T {
-  const root = fleetDirectory();
-  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  const file = path.join(root, "manual-finance.db");
-  const fd = fs.openSync(file, fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | fs.constants.O_RDONLY, 0o600);
+function financeFile() { return path.join(fleetDirectory(), "manual-finance.db"); }
+
+function checkFinanceFile(file: string, flags: number) {
+  const fd = fs.openSync(file, flags | fs.constants.O_NOFOLLOW | fs.constants.O_RDONLY, 0o600);
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1) throw new Error("Use a dedicated finance database file.");
   } finally {
     fs.closeSync(fd);
   }
+}
+
+export function readFinanceDatabase<T>(action: (db: Database.Database) => T): T | undefined {
+  const file = financeFile();
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })) return undefined;
+  checkFinanceFile(file, 0);
+  const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
+  try {
+    return db.transaction(() => action(db))();
+  } finally {
+    db.close();
+  }
+}
+
+export function withFinanceDatabase<T>(action: (db: Database.Database, finance: ReturnType<typeof financeStore>) => T): T {
+  const root = fleetDirectory();
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  const file = financeFile();
+  checkFinanceFile(file, fs.constants.O_CREAT);
   const db = new Database(file);
   try {
     return action(db, financeStore(db, checkRevenueExpansion, true));
   } finally {
     db.close();
   }
+}
+
+function financePaymentReads(db: Database.Database, sql = (query: string) => query, evidenceAvailable = true) {
+  const cards = cardSettlementReads(db, sql);
+  const reversed = (agent: string) => new Set(db.prepare<[string], { reference: string }>(sql(`
+    SELECT bank_reversals.reference FROM bank_reversals JOIN bank_receipts USING (reference)
+    WHERE agent = ?`)).all(agent).map(row => row.reference));
+  return {
+    cardRoute: cards.route,
+    cardRoutes: cards.routes,
+    orderPayments: (agent: string, now = Date.now()) => evidenceAvailable ? activePayments(db, now, { agent }, sql) : [],
+    exactPayment: (terms: Parameters<typeof exactPayment>[1], now = Date.now()) =>
+      evidenceAvailable ? exactPayment(activePayments(db, now, terms, sql), terms) : undefined,
+    orderReversals: (agent: string, now = Date.now()) => new Set([...reversed(agent), ...cards.reversed(agent, now).map(row => row.reference)]),
+    reversed,
+  };
+}
+
+export function readFinancePayments<T>(action: (finance: ReturnType<typeof financePaymentReads>) => T) {
+  return readFinanceDatabase(db => {
+    const schema = financeReadSchema(db);
+    return action(financePaymentReads(db, schema.sql, schema.paymentEvidenceAvailable));
+  });
+}
+
+function baseBudget(db?: Database.Database, sql = (query: string) => query, receiptsAvailable = true) {
+  const saved = db?.prepare<[], Budget>(sql("SELECT seedCents, reserveCents, reinvestPercent, minimumReturnPercent FROM purchase_budget")).get();
+  const policy = saved ?? { seedCents: 0, reserveCents: 1_000, reinvestPercent: 25, minimumReturnPercent: 200 };
+  const paid = receiptsAvailable ? db?.prepare<[], { revenue: number }>(sql(`SELECT COALESCE(SUM(amountCents), 0) AS revenue FROM bank_receipts
+    WHERE reference NOT IN (SELECT reference FROM bank_reversals)`)).get() : undefined;
+  const spent = db?.prepare<[], { committed: number; paid: number }>(sql(`SELECT
+    COALESCE(SUM(CASE WHEN status = 'approved' THEN amountCents ELSE actualCents END), 0) AS committed,
+    COALESCE(SUM(actualCents), 0) AS paid FROM purchase_requests`)).get();
+  const cardDebitsCents = db?.prepare<[], { cents: number }>(sql("SELECT COALESCE(SUM(refundCents+feeCents),0) AS cents FROM bank_card_adjustments WHERE batchReference IS NULL")).get()?.cents ?? 0;
+  const revenueCents = (paid?.revenue ?? 0) - cardDebitsCents;
+  const committedCents = spent?.committed ?? 0;
+  return {
+    ...policy, configured: Boolean(saved), revenueCents, cardDebitsCents, committedCents, spentCents: spent?.paid ?? 0,
+    reserveShortfallCents: Math.max(0, policy.reserveCents + committedCents - policy.seedCents - revenueCents),
+    availableCents: Math.max(0, Math.min(
+      policy.seedCents + revenueCents - policy.reserveCents,
+      policy.seedCents + Math.floor(revenueCents * policy.reinvestPercent / 100),
+    ) - committedCents),
+  };
+}
+
+function financeRecords(db: Database.Database, sql = (query: string) => query, receiptsAvailable = true) {
+  function receiptQuery(query: string) {
+    if (!receiptsAvailable) throw new Error("Payment records are incomplete.");
+    return sql(query);
+  }
+  return {
+    purchases: () => db.prepare<[], Purchase>(sql("SELECT * FROM purchase_requests ORDER BY createdAt DESC, id")).all(),
+    receipts: (agent: string) => db.prepare<[string], Receipt>(receiptQuery(`SELECT * FROM bank_receipts WHERE agent = ?
+      AND reference NOT IN (SELECT reference FROM bank_reversals) ORDER BY receivedAt`)).all(agent),
+    receiptTrend: (startDay: number, endDay: number) => db.prepare<[{ startDay: number; endDay: number }], {
+      day: number; cents: number;
+    }>(receiptQuery(`
+      SELECT receivedAt / 86400000 AS day, SUM(amountCents) AS cents
+      FROM bank_receipts
+      WHERE receivedAt >= @startDay * 86400000 AND receivedAt < @endDay * 86400000
+        AND reference NOT IN (SELECT reference FROM bank_reversals)
+      GROUP BY day
+      ORDER BY day
+    `)).all({ startDay, endDay }),
+    calendar: (start: number, end: number) => db.prepare<[{ start: number; end: number }], {
+      date: number; amountCents: number; agent: string; kind: "deposit" | "purchase";
+    }>(receiptQuery(`
+      SELECT receivedAt AS date, amountCents, agent, 'deposit' AS kind FROM bank_receipts
+        WHERE receivedAt >= @start AND receivedAt < @end
+          AND reference NOT IN (SELECT reference FROM bank_reversals)
+      UNION ALL
+      SELECT createdAt AS date, amountCents, agent, 'purchase' AS kind FROM purchase_requests
+        WHERE createdAt >= @start AND createdAt < @end
+      ORDER BY date, agent, kind
+      LIMIT 301
+    `)).all({ start, end }),
+  };
+}
+
+export function readFinanceRecords<T>(action: (records: ReturnType<typeof financeRecords>) => T, read = readFinanceDatabase) {
+  return read(db => {
+    const schema = financeReadSchema(db);
+    return action(financeRecords(db, schema.sql, schema.paymentEvidenceAvailable));
+  });
+}
+
+function financeOverview(db: Database.Database, growth: Pick<ReturnType<typeof growthAccountingReads>, "capital">, sql = (query: string) => query) {
+  return {
+    baseBudget: () => baseBudget(db, sql),
+    cashCapital(sourceFingerprint = growthCostFingerprint(), now = Date.now()) {
+      const base = baseBudget(db, sql);
+      const capital = growth.capital(base, sourceFingerprint, now);
+      return { budget: { ...base, availableCents: capital.availableCents, reserveShortfallCents: capital.reserveShortfallCents }, capital };
+    },
+    bank: () => db.prepare<[], BankDetails>(sql("SELECT name, bsb, accountNumber FROM bank_details")).get(),
+    businessIdentity: () => db.prepare<[], BusinessIdentity>(sql("SELECT name,abn,contact,gst FROM business_identity")).get(),
+  };
+}
+
+function financeProjection(db: Database.Database) {
+  const schema=financeReadSchema(db);
+  const growth=growthAccountingReads(db,schema.sql,schema.paymentEvidenceAvailable);
+  return {
+    ...financeOverview(db,growth,schema.sql),
+    ...financePaymentReads(db,schema.sql,schema.paymentEvidenceAvailable),
+    growth,
+    cardAdjustmentHistory:()=>db.prepare<[],{reference:string;refundCents:number}>(
+      schema.sql("SELECT reference,refundCents FROM bank_card_adjustments ORDER BY receivedAt")).all(),
+    cardFeeHistory:()=>db.prepare<[],{reference:string;feeCents:number}>(schema.sql(`
+      SELECT reference,SUM(feeCents) AS feeCents FROM (
+        SELECT reference,feeCents FROM bank_card_allocations UNION ALL
+        SELECT reference,feeCents FROM bank_card_adjustments
+      ) GROUP BY reference`)).all(),
+  };
+}
+
+export function readFinanceProjection<T>(action:(db:Database.Database,finance:ReturnType<typeof financeProjection>)=>T):T {
+  const result=readFinanceDatabase(db=>({value:action(db,financeProjection(db))}));
+  if(result!==undefined)return result.value;
+  // An absent ledger has the same defaults as a new ledger, without creating a file.
+  const empty=new Database(":memory:");
+  try {
+    financeStore(empty);
+    return empty.transaction(()=>action(empty,financeProjection(empty)))();
+  } finally { empty.close(); }
+}
+
+export function readFinanceOverview(agent: string | null) {
+  return readFinanceDatabase(db => {
+    const schema = financeReadSchema(db);
+    const finance = financeOverview(db, growthAccountingReads(db, schema.sql, schema.paymentEvidenceAvailable), schema.sql);
+    const budget = schema.paymentEvidenceAvailable ? finance.cashCapital().budget : {
+      ...baseBudget(db, schema.sql, false), revenueCents: null, availableCents: 0, reserveShortfallCents: null,
+    };
+    return {
+      bank: finance.bank() ?? null,
+      budget,
+      purchases: financeRecords(db, schema.sql).purchases().filter(request => agent === null || request.agent === agent),
+    };
+  }) ?? { bank: null, budget: baseBudget(), purchases: [] };
+}
+
+function initializeCapitalHistory(db: Database.Database) {
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='capital_changes'").get()) return;
+  db.transaction(() => {
+    db.exec(`CREATE TABLE IF NOT EXISTS capital_changes (
+      id INTEGER PRIMARY KEY, at INTEGER NOT NULL, amountCents INTEGER NOT NULL, priorCosts INTEGER NOT NULL DEFAULT 0
+    )`);
+    const { sql } = financeReadSchema(db);
+    db.prepare(sql(`INSERT INTO capital_changes(at,amountCents,priorCosts)
+      SELECT ?,seedCents,
+        (SELECT COALESCE(SUM(actualCents),0) FROM purchase_requests WHERE status='paid') +
+        (SELECT COALESCE(SUM(actualCents),0) FROM growth_worker_commitments)
+      FROM purchase_budget WHERE NOT EXISTS (SELECT 1 FROM capital_changes)`)).run(Date.now());
+  }).immediate();
+}
+
+export function upgradeFinanceHistory() {
+  const file = financeFile();
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })) return;
+  checkFinanceFile(file, 0);
+  const db = new Database(file, { fileMustExist: true, timeout: 100 });
+  try { initializeCapitalHistory(db); } finally { db.close(); }
 }
 
 export function financeStore(db: Database.Database, beforeApproval?: () => void, cashFirst = false) {
@@ -79,6 +263,7 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
       abn TEXT NOT NULL, contact TEXT NOT NULL, gst TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS purchase_budget (id INTEGER PRIMARY KEY CHECK (id = 1), seedCents INTEGER NOT NULL,
       reserveCents INTEGER NOT NULL, reinvestPercent INTEGER NOT NULL, minimumReturnPercent INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS purchase_payments (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS bank_receipts (reference TEXT PRIMARY KEY, agent TEXT NOT NULL,
       statementId TEXT UNIQUE NOT NULL, amountCents INTEGER NOT NULL, receivedAt INTEGER NOT NULL, confirmedAt INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS bank_reversals (reference TEXT PRIMARY KEY REFERENCES bank_receipts(reference),
@@ -92,41 +277,15 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
   const cards = cardSettlement(db);
   const purchase = db.prepare<[string], Purchase>("SELECT * FROM purchase_requests WHERE id = ?");
   const growth = growthAccounting(db);
-
-  function baseBudget() {
-    const saved = db.prepare<[], Budget>("SELECT seedCents, reserveCents, reinvestPercent, minimumReturnPercent FROM purchase_budget").get();
-    const policy = saved ?? { seedCents: 0, reserveCents: 1_000, reinvestPercent: 25, minimumReturnPercent: 200 };
-    const paid = db.prepare<[], { revenue: number }>(`SELECT COALESCE(SUM(amountCents), 0) AS revenue FROM bank_receipts
-      WHERE reference NOT IN (SELECT reference FROM bank_reversals)`).get();
-    const spent = db.prepare<[], { committed: number; paid: number }>(`SELECT
-      COALESCE(SUM(CASE WHEN status = 'approved' THEN amountCents ELSE actualCents END), 0) AS committed,
-      COALESCE(SUM(actualCents), 0) AS paid FROM purchase_requests`).get();
-    const cardDebitsCents = db.prepare<[], { cents: number }>("SELECT COALESCE(SUM(refundCents+feeCents),0) AS cents FROM bank_card_adjustments WHERE batchReference IS NULL").get()?.cents ?? 0;
-    const revenueCents = (paid?.revenue ?? 0) - cardDebitsCents;
-    const committedCents = spent?.committed ?? 0;
-    return {
-      ...policy, configured: Boolean(saved), revenueCents, cardDebitsCents, committedCents, spentCents: spent?.paid ?? 0,
-      reserveShortfallCents: Math.max(0, policy.reserveCents + committedCents - policy.seedCents - revenueCents),
-      availableCents: Math.max(0, Math.min(
-        policy.seedCents + revenueCents - policy.reserveCents,
-        policy.seedCents + Math.floor(revenueCents * policy.reinvestPercent / 100),
-      ) - committedCents),
-    };
-  }
-
-  function cashCapital() {
-    const base = baseBudget();
-    const capital = growth.capital(base, growthCostFingerprint());
-    return { budget: { ...base, availableCents: capital.availableCents, reserveShortfallCents: capital.reserveShortfallCents }, capital };
-  }
+  initializeCapitalHistory(db);
+  const { baseBudget, bank, businessIdentity, cashCapital } = financeOverview(db, growth);
 
   function budget() {
     return cashFirst ? cashCapital().budget : baseBudget();
   }
 
   const finance = {
-    bank: () => db.prepare<[], BankDetails>("SELECT name, bsb, accountNumber FROM bank_details").get(),
-    businessIdentity: () => db.prepare<[], BusinessIdentity>("SELECT name,abn,contact,gst FROM business_identity").get(),
+    bank, businessIdentity,
     saveBusinessIdentity(input: Record<string, unknown>) {
       if (input.approved !== true) throw new Error("Confirm the business identity and invoice tax treatment.");
       const name = text(input.name, "legal business name", 120);
@@ -148,17 +307,10 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
       db.prepare("INSERT OR REPLACE INTO bank_details VALUES (1, ?, ?, ?)").run(name, bsb, accountNumber);
     },
     budget, cashCapital,
-    cardRoute: cards.route,
-    cardRoutes: cards.routes,
+    ...financePaymentReads(db),
     bindCardRoute: db.transaction((route: CardRoute) => cards.bind(route)).immediate,
     releaseFailedCardRoute: db.transaction((reference: string, merchantReference: string) => cards.releaseFailed(reference, merchantReference)).immediate,
     markCardPayment: (merchantReference: string, active: boolean) => cards.mark(merchantReference, active),
-    orderPayments(agent: string): { reference: string; amountCents: number; receivedAt: number; feeCents?: number }[] {
-      return [...finance.receipts(agent).filter(row => !row.reference.startsWith("CARD-")), ...cards.active(agent)];
-    },
-    orderReversals(agent: string): Set<string> {
-      return new Set([...finance.reversed(agent), ...cards.reversed(agent).map(row => row.reference)]);
-    },
     settleCardBatch: db.transaction((input: { batchId: string; statementId: string; amountCents: number; receivedAt: number; rows: CardAllocation[];
       adjustments?: Omit<CardAdjustment, "batchReference" | "receivedAt">[] }): string => {
       const reference = cards.batchReference(text(input.batchId, "merchant settlement batch ID", 128));
@@ -208,35 +360,13 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
           throw new Error("This budget would leave existing growth commitments or the protected reserve unfunded.");
         }
       }
+      const delta = seed - previous.seedCents;
+      if (!previous.configured || delta) {
+        db.prepare("INSERT INTO capital_changes(at,amountCents) VALUES (?,?)").run(Date.now(), delta);
+      }
       db.prepare("INSERT OR REPLACE INTO purchase_budget VALUES (1, ?, ?, ?, ?)").run(seed, reserve, reinvest, minimumReturn);
     }).immediate,
-    receipts: (agent: string) => db.prepare<[string], Receipt>(`SELECT * FROM bank_receipts WHERE agent = ?
-      AND reference NOT IN (SELECT reference FROM bank_reversals) ORDER BY receivedAt`).all(agent),
-    receiptTrend: (startDay: number, endDay: number) => db.prepare<[{ startDay: number; endDay: number }], {
-      day: number; cents: number;
-    }>(`
-      SELECT receivedAt / 86400000 AS day, SUM(amountCents) AS cents
-      FROM bank_receipts
-      WHERE receivedAt >= @startDay * 86400000 AND receivedAt < @endDay * 86400000
-        AND reference NOT IN (SELECT reference FROM bank_reversals)
-      GROUP BY day
-      ORDER BY day
-    `).all({ startDay, endDay }),
-    calendar: (start: number, end: number) => db.prepare<[{ start: number; end: number }], {
-      date: number; amountCents: number; agent: string; kind: "deposit" | "purchase";
-    }>(`
-      SELECT receivedAt AS date, amountCents, agent, 'deposit' AS kind FROM bank_receipts
-        WHERE receivedAt >= @start AND receivedAt < @end
-          AND reference NOT IN (SELECT reference FROM bank_reversals)
-      UNION ALL
-      SELECT createdAt AS date, amountCents, agent, 'purchase' AS kind FROM purchase_requests
-        WHERE createdAt >= @start AND createdAt < @end
-      ORDER BY date, agent, kind
-      LIMIT 301
-    `).all({ start, end }),
-    reversed: (agent: string) => new Set(db.prepare<[string], { reference: string }>(`
-      SELECT bank_reversals.reference FROM bank_reversals JOIN bank_receipts USING (reference)
-      WHERE agent = ?`).all(agent).map(row => row.reference)),
+    ...financeRecords(db),
     reverse: db.transaction((reference: string, agent: string, reason: unknown) => {
       if (cards.route(reference)) throw new Error("Review the card reversal through the merchant settlement records.");
       if (reference.startsWith("CARD-")) throw new Error("Record the actual merchant adjustment instead of reversing a batch.");
@@ -270,7 +400,6 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
       db.prepare("INSERT INTO bank_receipts VALUES (@reference, @agent, @statementId, @amountCents, @receivedAt, @confirmedAt)").run(row);
       return row;
     }).immediate,
-    purchases: () => db.prepare<[], Purchase>("SELECT * FROM purchase_requests ORDER BY createdAt DESC, id").all(),
     propose: db.transaction((input: Pick<Purchase, "id" | "agent"> & Record<string, unknown>) => {
       const merchant = text(input.merchant, "merchant", 120);
       let checkout: URL;
@@ -318,6 +447,7 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
         }
       }
       db.prepare("UPDATE purchase_requests SET status = ?, actualCents = ? WHERE id = ?").run(status, actual, id);
+      if (status === "paid") db.prepare("INSERT INTO purchase_payments VALUES (?,?)").run(id, Date.now());
       return { ...row, status, actualCents: actual };
     }).immediate,
   };

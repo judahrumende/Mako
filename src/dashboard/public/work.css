@@ -30,91 +30,8 @@
 .work-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.8rem; margin: 1rem 0 1.5rem; max-width: 37rem; }
 .work-form label { display: flex; flex-direction: column; gap: 0.35rem; font-weight: 550; }
 .work-form label:has([type="checkbox"]) { flex-direction: row-reverse; align-items: baseline; justify-content: flex-end; }
-.work-form input:not([type="checkbox"]), .work-form select {
-  min-width: 0;
-  min-height: 44px;
-  font: inherit;
-  padding: 0.45rem 0.7rem;
-  border-radius: 12px;
-  border: 1px solid var(--control-edge);
-  color: inherit;
-  background: var(--surface);
-}
+.work-form .ar-input { min-width: 0; min-height: 44px; }
 .work-form > .button { justify-self: start; }
-#work-list { list-style: none; padding: 0; margin-bottom: 1rem; }
-
-.work-overview {
-  display: grid;
-  gap: clamp(1.75rem, 4.2vw, 3.5rem);
-  max-width: 56rem;
-  margin-inline: auto;
-}
-.work-overview .work-intro > p { margin-top: .625rem; color: var(--ws-muted, var(--secondary)); }
-.work-overview .work-intro .work-actions { gap: .625rem; margin: 1.5rem 0 0; }
-.work-overview #orders-heading { margin: 0 0 .75rem; }
-.work-order-panel {
-  display: grid;
-  gap: .875rem;
-  padding: clamp(1rem, 3vw, 1.5rem);
-  border: 1px solid var(--ws-line, var(--line));
-  border-radius: var(--radius-cards, 20px);
-  background: var(--surface);
-}
-.work-order-panel #work-totals { color: var(--ws-muted, var(--secondary)); }
-.work-order-panel :is(#work-list, .work-followups) {
-  display: grid;
-  gap: .375rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.work-order-panel .button { max-width: 100%; overflow-wrap: anywhere; }
-.work-order-panel .work-order-next {
-  display: grid;
-  justify-items: start;
-  gap: .4rem;
-  padding: 1rem;
-  margin-bottom: .5rem;
-  border-radius: var(--radius-inputs, 12px);
-  background: var(--ws-chart-surface, var(--raised));
-}
-.work-order-panel .work-order-next p { font-size: .875rem; color: var(--ws-muted, var(--secondary)); }
-.work-resources {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
-  align-items: start;
-  gap: .625rem;
-}
-.work-resources > :is(a, details) {
-  border-radius: var(--radius-inputs, 12px);
-  background: var(--ws-chart-surface, var(--raised));
-  text-decoration: none;
-}
-.work-resources :is(.work-resource-link, summary) {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: .75rem;
-  min-height: 44px;
-  padding: .75rem 1rem;
-  border-radius: var(--radius-inputs, 12px);
-  font-weight: 500;
-}
-.work-resources summary::-webkit-details-marker { display: none; }
-.work-resources :is(a, summary)::after {
-  content: "";
-  width: .45rem;
-  height: .45rem;
-  flex: none;
-  border: solid var(--ws-muted, var(--secondary));
-  border-width: 1.5px 1.5px 0 0;
-  transform: rotate(45deg);
-}
-.work-resources summary::after { transform: rotate(135deg); }
-.work-resources details[open] summary::after { transform: rotate(-45deg); }
-.work-resources :is(.work-resource-link, summary):hover { background: var(--ws-control-fill, var(--control)); }
-.work-resources details > p { padding: 0 1rem 1rem; color: var(--ws-muted, var(--secondary)); }
-
 .work-field-group, #sales-page .sales-field-group {
   min-width: 0;
   margin: 0;
@@ -139,14 +56,9 @@
 .work-draft-summary {
   position: sticky;
   top: calc(var(--ws-toolbar-height, 3.5rem) + 1rem);
-  padding: 1rem;
   margin-block: 1rem;
-  border-radius: var(--radius-cards, 20px);
-  background: var(--ws-chart-surface, var(--raised));
-  overflow-wrap: anywhere;
 }
 .work-draft-summary h2 { margin-top: 0; }
-.work-draft-summary p:last-child { font-size: .875rem; color: var(--ws-muted, var(--secondary)); }
 @media (max-width: 60em) {
   .work-draft-layout { display: flex; flex-direction: column-reverse; gap: 0; }
   .work-draft-summary { position: static; margin-bottom: 0; width: 100%; max-width: 37rem; }
@@ -155,35 +67,22 @@
 #work-live .work-review {
   max-width: 37rem;
   margin-block: 1.5rem;
-  padding: var(--space-4, 16px);
-  border-radius: var(--radius-cards, 20px);
-  background: var(--ws-chart-surface, var(--raised));
 }
 #work-live .work-review h2 { margin-top: 0; }
-#work-live .work-review .work-actions { margin-bottom: 0; }
 .work-field-group details { font-size: .875rem; }
 .work-field-group input[type="file"], #sales-page input[type="file"] { max-width: 100%; }
 
-#sales-page .sales-pipeline-summary {
-  gap: .875rem;
-}
-#sales-page .sales-pipeline-summary .sales-counts {
+#sales-page .sales-counts {
   padding: .25rem 0 .75rem;
   border-bottom: 1px solid var(--ws-line);
 }
-#sales-page .sales-pipeline-summary .sales-counts strong {
-  font-size: clamp(1.5rem, 3vw, 2rem);
-  letter-spacing: -.025em;
-}
+#sales-page .sales-counts .ar-row { flex-direction: column; align-items: flex-start; }
 #sales-page .sales-next {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  padding: clamp(1rem, 3vw, 1.5rem);
-  border-radius: var(--radius-cards);
-  background: var(--ws-chart-surface);
 }
 #sales-page .sales-next > div {
   flex: 1 1 24rem;
@@ -199,13 +98,16 @@
   padding-top: 1.25rem;
 }
 #sales-page .sales-field-group { margin-top: .5rem; }
-#sales-page .sales-lead { padding-block: .625rem; }
+#sales-page .sales-lead { padding-block: .625rem; border-bottom: 1px solid var(--ws-line); }
+#sales-page .ar-details, #work-live .ar-details { color: var(--ac-ink); font-size: var(--ac-ui); }
+#sales-page .ar-details > summary, #work-live .ar-details > summary { font-weight: 550; }
+#sales-page .sales-lead > summary > .ar-status { margin-left: auto; }
 #sales-page .sales-lead > summary { min-height: 44px; gap: .5rem 1rem; }
 #sales-page .sales-lead-body { padding-bottom: .875rem; }
 #sales-page .sales-invoice form { margin-top: .875rem; }
-#sales-page .sales-offer-summary { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }
-#sales-page :is(.sales-lead > summary, .sales-offer-summary) > span:first-child { flex: 1 1 auto; min-width: 0; }
-#sales-page :is(.sales-lead > summary, .sales-offer-summary)::after {
+#sales-offer > summary { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }
+#sales-page :is(.sales-lead, #sales-offer) > summary > span:first-child { flex: 1 1 auto; min-width: 0; }
+#sales-page :is(.sales-lead, #sales-offer) > summary::after {
   content: "";
   flex: none;
   width: .5rem;
@@ -215,7 +117,7 @@
   transform: rotate(45deg);
   margin-inline: .25rem;
 }
-#sales-page details[open] > :is(.sales-lead > summary, .sales-offer-summary)::after { transform: rotate(225deg); }
+#sales-page :is(.sales-lead, #sales-offer)[open] > summary::after { transform: rotate(225deg); }
 #sales-page .sales-lead > summary:focus-visible { outline-offset: 4px; }
 #sales-page #sales-status:empty { display: none; }
 #sales-page :is(summary, h2, h3) { scroll-margin-top: calc(var(--ws-toolbar-height, 3.5rem) + 1rem); }

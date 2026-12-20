@@ -146,7 +146,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
       return route.abort();
     });
     await page.goto(`${origin}/work?view=sales`);
-    await page.getByText("No prospects yet.", { exact: false }).waitFor();
+    await page.getByText("Record permission before contacting anyone.", { exact: true }).waitFor();
     await page.getByText("Existing Brave and Gmail connections", { exact: true }).click();
     await page.getByLabel("Brave Search API key").fill("fixture-search-key");
     await page.getByLabel("I approve one connection-check request, which may be billed by Brave.").check();

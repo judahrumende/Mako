@@ -1,3 +1,5 @@
+import { get, liveInterval, lastConfirmedJob, retainUnavailableJobs } from "./workspace-ui.js";
+
 export function confirmedRunning(job) {
   return job.state === "running" && job.fresh === true;
 }
@@ -35,4 +37,112 @@ export function dispatchLabel(dispatcher) {
     case "paused": return "Dispatcher paused";
     default: return "Dispatcher status unknown";
   }
+}
+
+const overviewConsumers = new Map();
+let observation;
+let reading;
+let followUp;
+let timer;
+let suspended = false;
+
+function retainOverview(previous, current) {
+  if (!previous) return current;
+  const retained = { ...current };
+  if (current.searchUnavailable) {
+    retained.sources = previous.sources;
+    retained.searchStatus = previous.searchStatus;
+  }
+  if (current.conversationsUnavailable) {
+    retained.profile = previous.profile;
+    for (const field of ["conversations", "archivedConversations", "conversationsNext", "archivedConversationsNext"]) retained[field] = previous[field];
+  }
+  if (current.chiefPresence?.state === "unavailable" && previous.chiefPresence) {
+    retained.chiefPresence = { ...previous.chiefPresence, state: "unavailable", partial: true };
+    retained.chiefOutputs = previous.chiefOutputs;
+  }
+  for (const field of ["active", "recent", "scheduled"]) {
+    retained[field] = retainUnavailableJobs(previous[field], current[field], current.partialAgents);
+  }
+  return retained;
+}
+
+function scheduleOverview() {
+  clearTimeout(timer);
+  if (document.hidden || suspended || reading || !overviewConsumers.size) return;
+  const delay = Math.min(liveInterval, ...[...overviewConsumers.values()].map(interval => interval(observation)));
+  timer = setTimeout(refreshChiefOverview, delay);
+}
+
+export function refreshChiefOverview({ afterCurrent = false } = {}) {
+  clearTimeout(timer);
+  if (reading) {
+    if (!afterCurrent) return reading;
+    return followUp ??= reading.then(() => {
+      followUp = undefined;
+      return refreshChiefOverview();
+    });
+  }
+  reading = (async () => {
+    try {
+      const current = await get("/api/chief/overview");
+      if (!observation || current.checkedAt >= observation.checkedAt) observation = retainOverview(observation, current);
+    } catch {
+      observation = observation ? { ...observation, stale: true, partial: true, searchUnavailable: true,
+        summary: observation.summary && { ...observation.summary, complete: false },
+        active: observation.active.map(lastConfirmedJob), recent: observation.recent.map(lastConfirmedJob),
+        scheduled: observation.scheduled.map(lastConfirmedJob),
+        chiefPresence: { ...observation.chiefPresence, state: "unconfirmed" } } : null;
+    }
+    return observation;
+  })().then(data => {
+    for (const listener of overviewConsumers.keys()) listener(data);
+    return data;
+  }).finally(() => { reading = undefined; scheduleOverview(); });
+  return reading;
+}
+
+export function currentChiefOverview() {
+  return reading ?? (observation === undefined ? refreshChiefOverview() : Promise.resolve(observation));
+}
+
+export function observeChiefOverview(listener, interval) {
+  overviewConsumers.set(listener, interval);
+  if (observation !== undefined) listener(observation);
+  else void currentChiefOverview();
+  scheduleOverview();
+}
+
+export function workingAgents(data, now = Date.now()) {
+  return !data || data.stale ? [] : data.working.filter(job => job.expiresAt > now);
+}
+
+export const workingLabel = count => `${count} agent${count === 1 ? "" : "s"} working`;
+
+export function observeWorking(listener) {
+  let deadline;
+  function update(data) {
+    clearTimeout(deadline);
+    const now = Date.now();
+    const agents = workingAgents(data, now);
+    if (agents.length) {
+      const expiresAt = Math.min(...agents.map(job => job.expiresAt));
+      deadline = setTimeout(() => update(data), expiresAt - now);
+    }
+    listener(agents, data);
+  }
+  observeChiefOverview(update, data => data?.working.length ? 1500 : 5000);
+}
+
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) clearTimeout(timer);
+    else if (overviewConsumers.size) void refreshChiefOverview();
+  });
+  window.addEventListener("focus", () => { if (!document.hidden && overviewConsumers.size) void refreshChiefOverview(); });
+  window.addEventListener("pagehide", () => { suspended = true; clearTimeout(timer); });
+  window.addEventListener("pageshow", event => {
+    suspended = false;
+    if (event.persisted && overviewConsumers.size) void refreshChiefOverview({ afterCurrent: true });
+  });
 }

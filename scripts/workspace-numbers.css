@@ -1,0 +1,26 @@
+.ws-number {
+  position: relative;
+  display: inline-block;
+  max-inline-size: 100%;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  vertical-align: baseline;
+}
+.ws-roll { display: none }
+@media (prefers-reduced-motion: no-preference) {
+  .ws-rolling > .ws-number-text { opacity: 0 }
+  .ws-number > .ws-roll {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; pointer-events: none;
+    white-space: pre; font: inherit;
+  }
+  .ws-digit {
+    display: inline-block; flex: none; position: relative;
+    height: 1.25em; line-height: 1.25; overflow: hidden;
+    mask-image: linear-gradient(transparent, #000 12%, #000 88%, transparent);
+  }
+  .ws-digit::before { content: attr(data-face) }
+  .ws-digit:has(.ws-wheel)::before { visibility: hidden }
+  .ws-wheel { position: absolute; inset: 0 0 auto; display: block; line-height: inherit }
+  .ws-wheel::before { content: attr(data-faces); white-space: pre }
+}

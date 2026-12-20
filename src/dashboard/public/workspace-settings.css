@@ -1,0 +1,17 @@
+.ws-settings-layout { display: grid; grid-template-columns: minmax(0, 200px) minmax(0, 680px); gap: var(--space-6); align-items: start; }
+.ws-settings-nav { position: sticky; top: calc(var(--ws-toolbar-height) + var(--space-4)); display: grid; gap: var(--space-1); }
+.ws-settings-nav a { padding: 8px 10px; min-height: 36px; border-radius: var(--radius-control); }
+.ws-settings-nav a:hover { background: var(--hover); }
+.ws-settings-content { display: grid; gap: var(--space-3); }
+.ws-settings-section { display: grid; gap: var(--space-2); scroll-margin-top: calc(var(--ws-toolbar-height) + var(--space-4)); }
+.ws-settings-section:target { border-color: var(--focus); }
+.ws-settings-section .ws-agent-empty { padding: 0; border: 0; }
+.ws-theme-options { display: flex; flex-wrap: wrap; gap: var(--space-2); min-width: 0; margin: 0; padding: 0; border: 0; }
+.ws-theme-options legend { margin-bottom: var(--space-2); font-weight: 600; }
+.ws-theme-options label { display: flex; flex: 1 1 100px; gap: var(--space-2); align-items: center; padding: var(--space-3); border: 1px solid var(--control-border); border-radius: var(--radius-control); cursor: pointer; }
+.ws-theme-options label:has(input:checked) { background: var(--selected); border-color: var(--accent); font-weight: 600; }
+.ws-theme-options input { margin: 0; width: 18px; height: 18px; }
+@media (max-width: 900px) {
+  .ws-settings-layout { grid-template-columns: minmax(0,1fr); gap: var(--space-3); }
+  .ws-settings-nav { display: flex; flex-wrap: wrap; position: static; }
+}

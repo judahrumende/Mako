@@ -1,6 +1,6 @@
 # Conversation routing
 
-The Chief of Staff and Workers use the same session decision in `src/dashboard/work-sessions.ts`. A Conversation owns its messages. Its Work session has a distinct persistent ID, an optional earlier related session, and a grouping reason. Jobs remain linked to their own messages.
+The Chief of Staff and Workers use the same session decision in `src/conversations/work-sessions.ts`. A Conversation owns its messages. Its Work session has a distinct persistent ID, an optional earlier related session, and a grouping reason. Jobs remain linked to their own messages.
 
 An ordinary agent entry opens automatic mode. The current transcript is context, not an instruction to append every message. `POST /api/chief/conversations/messages` and `POST /api/agents/:id/conversations/messages` accept a message ID, text, and optional `contextConversationId`. The response contains the resolved `conversationId`. A request ID retains its original routing and accepted conversation even if the dashboard retry happens in a different time window. Opening a specific chat or deliberately selecting New chat uses the existing explicitly selected conversation endpoint instead.
 

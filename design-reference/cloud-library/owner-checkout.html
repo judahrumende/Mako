@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Owner checkout · Archipelago Cloud</title>
+    <link rel="stylesheet" href="../../src/dashboard/public/workspace-checkout.css">
+    <style>
+      @font-face {
+        font-family: Geist;
+        src: url("../../src/dashboard/public/design-system/assets/geist-variable.woff2") format("woff2");
+        font-weight: 100 900;
+        font-display: swap;
+      }
+
+      html { font-size: clamp(13px, 1.72vh, 16px); }
+      .checkout-preview {
+        --ac-font: Geist, system-ui, sans-serif;
+        --ac-mono: var(--font-mono);
+        --wall: url("../backgrounds/halftone-clouds.png");
+        --inset: 4px;
+        --corner: 30px;
+        --shade: #ffffff21;
+        --glass: #fcfcfcd9;
+        color-scheme: light;
+        color: #101819;
+        background: #030303;
+        font: 14px/1.5 var(--ac-font);
+        margin: 0;
+        padding: var(--inset);
+      }
+
+      [data-theme="dark"] .checkout-preview {
+        --shade: transparent;
+        --glass: #171c20c9;
+        color-scheme: dark;
+        color: #101819;
+      }
+      @media (max-width: 800px) {
+        .checkout-preview { --inset: 3px; --corner: 22px; }
+      }
+      @media (max-width: 650px) {
+        .checkout-preview { --inset: 2px; --corner: 18px; }
+      }
+      [data-theme="dark"] :is(header a, header button, .wallet > p) { color: white; }
+
+      .checkout-preview main {
+        box-sizing: border-box;
+        min-height: calc(100dvh - 2 * var(--inset));
+        display: grid;
+        grid-template-rows: auto 1fr;
+        grid-template-columns: minmax(0, 1fr);
+        width: 100%;
+        border-radius: var(--corner);
+        background: linear-gradient(var(--shade), var(--shade)), var(--wall) center / cover;
+        box-shadow: 0 18px 55px #14212a3b;
+      }
+
+      .checkout-preview main > header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        padding: clamp(10px, 2vw, 22px);
+      }
+
+      .checkout-preview header h1 {
+        margin: 0 auto 0 0;
+        font-size: clamp(14px, 3.8vw, 17px);
+        font-weight: 600;
+        letter-spacing: -.03em;
+      }
+
+      .checkout-preview header :is(a, button) {
+        display: inline-grid;
+        place-items: center;
+        height: 40px;
+        padding: 0 clamp(8px, 2vw, 15px);
+        border: 0;
+        border-radius: 22px;
+        background: var(--glass);
+        color: inherit;
+        font: 500 13px var(--ac-font);
+        text-decoration: none;
+        cursor: pointer;
+      }
+
+      .checkout-preview header button { width: 40px; padding: 0; }
+      .checkout-preview header :is(a, button):hover { background: Canvas; }
+      .checkout-preview :is(a, button):focus-visible { outline: 3px solid #4986ff; outline-offset: 2px; }
+      [data-theme="dark"] .checkout-preview .moon,
+      [data-theme="light"] .checkout-preview .sun { display: none; }
+
+      .checkout-preview .wallet {
+        width: min(100% - 16px, 500px);
+        margin: auto;
+        position: relative;
+        padding-block: 0 12px;
+        border-radius: 26px;
+      }
+
+      .checkout-preview .owner-checkout {
+        border-radius: inherit;
+        background: #fcfcfc9c;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        box-shadow: 0 16px 40px -10px #08161c47;
+      }
+      [data-theme="dark"] .owner-checkout { background: rgba(97,101,93,.52); }
+      .checkout-preview .owner-checkout > .small-shadow > div { padding-bottom: 22px; }
+
+      .checkout-preview .owner-checkout > .small-shadow,
+      .checkout-preview .owner-checkout > .small-shadow > div {
+        border-radius: inherit;
+        border: none;
+        background: transparent;
+        box-shadow: none;
+      }
+
+      .checkout-preview .wallet > p {
+        position: absolute;
+        top: 12px;
+        left: 12px;
+        margin: 0;
+        max-width: calc(100% - 88px);
+        width: fit-content;
+        padding: 6px 13px;
+        border-radius: 16px;
+        text-align: center;
+        text-wrap: balance;
+        font-size: 12px;
+        background: var(--glass);
+      }
+    </style>
+  </head>
+  <body class="checkout-preview">
+    <main>
+      <header>
+        <h1>Owner checkout</h1>
+        <a href="tour.html">Workspace tour</a>
+        <button type="button" aria-label="Toggle dark theme" aria-pressed="true" title="Toggle dark theme">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+            <g class="sun">
+              <circle cx="12" cy="12" r="4"/>
+              <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>
+            </g>
+            <path class="moon" d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
+          </svg>
+        </button>
+      </header>
+      <div class="wallet">
+        <div class="owner-checkout"></div>
+        <p>Demo · No charge or subscription</p>
+      </div>
+    </main>
+    <script>
+      document.querySelector("header button").addEventListener("click", event => {
+        const root = document.documentElement;
+        const dark = root.dataset.theme !== "dark";
+        root.dataset.theme = dark ? "dark" : "light";
+        event.currentTarget.setAttribute("aria-pressed", String(dark));
+      });
+    </script>
+    <script src="../../src/dashboard/public/workspace-checkout.js"></script>
+  </body>
+</html>

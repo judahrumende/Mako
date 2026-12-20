@@ -32,8 +32,8 @@ async function snapshotDatabase(source, target) {
 
 const manifestName = "backup-manifest.json";
 const fleetFiles = [
-  "automation.paused", "commercial-pilot.db", "key-assignments.db",
-  "manual-finance.db", "onlinepay.db", "revenue-goals.db", "skill-roles.json", "sales.db", "research.db", "ordinary-mail.db",
+  "automation.paused", "commercial-operation.db", "commercial-pilot.db", "key-assignments.db",
+  "manual-finance.db", "onlinepay.db", "revenue-goals.db", "skill-roles.json", "sales.db", "research.db", "ordinary-mail.db", "doop-allocations.db",
 ];
 const agentFiles = ["agent.json", "state.db", "bank-orders.db", "report-offer.json"];
 
@@ -118,6 +118,13 @@ async function copyFleet(command, source, target) {
         fs.mkdirSync(output, { mode: 0o700 });
       } else if (entry.kind === "sqlite" && !restoring) {
         await snapshotDatabase(input, output);
+        if (entry.path === "commercial-operation.db") {
+          // Carry the original timeline across restores, never active permission.
+          const operation = new Database(output, { fileMustExist: true });
+          try {
+            operation.exec("UPDATE operation SET enabled=0,binding='',report=NULL; UPDATE decisions SET binding=''");
+          } finally { operation.close(); }
+        }
       } else {
         fs.copyFileSync(input, output, fs.constants.COPYFILE_EXCL);
         fs.chmodSync(output, 0o600);

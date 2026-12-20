@@ -1,0 +1,90 @@
+import { mkdtempSync,rmSync,readFileSync,writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { expect,it,vi } from "vitest";
+import { createConfiguredAgent } from "../local-config.js";
+import { withFinanceDatabase } from "../manual-finance.js";
+import { reconcileVentures } from "../commerce/ventures.js";
+import { reconcileCustomerFinders, managerProspects, managerProspectHistory, pauseCustomerFinder } from "../commerce/customer-finder.js";
+import { runDiscoverySchedules, discoveryScheduleStatus, type DiscoverySource } from "../commerce/discovery-scheduler.js";
+
+vi.mock("../commerce/commercial-launch-clock.js",()=>({startCommercialClockIfReady:()=>{}}));
+vi.mock("../commerce/growth-service.js",async original=>({...await original<typeof import("../commerce/growth-service.js")>(),growthWorkerActive:()=>true}));
+vi.mock("../commerce/commercial-mandate.js",async original=>({...await original<typeof import("../commerce/commercial-mandate.js")>(),commercialEnabled:()=>true}));
+
+async function fixture(){
+  for (const [i,id] of ["mira","sol"].entries()){
+    const assignment={method:i+1,plan:1,revision:"v1",procedure:"Manage",lessons:[],workerCapUsdCents:100};
+    const dir=await createConfiguredAgent({id,name:id,instructions:"Manage",openRouterKey:"fixture",businessAssignment:assignment,proposalJobId:"approved-"+id});
+    const file=join(dir,"agent.json");
+    writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file,"utf8")),providerChain:["chatgpt","openai"],unattended:{maxRequestNanos:10000000}}));
+    withFinanceDatabase(db=>{
+      db.exec(`CREATE TABLE IF NOT EXISTS worker_approvals(jobId TEXT PRIMARY KEY,agentId TEXT,request TEXT,assignment TEXT,reference TEXT,reserved INTEGER,confirmedAt INTEGER,retiredAt INTEGER);
+        CREATE TABLE IF NOT EXISTS growth_worker_commitments(jobId TEXT,agentId TEXT,reference TEXT,amountCents INTEGER,actualCents INTEGER,evidence TEXT,closedAt INTEGER)`);
+      const job="approved-"+id;
+      const request={id,name:id,instructions:"Manage",provider:"openai",approval:{jobId:job,fingerprint:"abc",lessonIds:[],method:i+1,plan:1}};
+      db.prepare("INSERT INTO worker_approvals VALUES(?,?,?,?,?,1,?,NULL)").run(job,id,JSON.stringify(request),JSON.stringify(assignment),id,i+1);
+      db.prepare("INSERT INTO growth_worker_commitments VALUES(?,?,?,100,0,NULL,NULL)").run(job,id,id);
+    });
+  }
+  const now=Date.now();
+  reconcileVentures(["mira","sol"].map((managerId,i)=>({key:"method-"+(i+1)+"-plan-1-v1",name:managerId,brief:"Offer",managerId,startedAt:now-1000,
+    exposure:0,netCents:null,pending:true,completed:false,priority:1,evidence:"Evidence"})),now);
+  return {now,finders:reconcileCustomerFinders()};
+}
+
+
+import { withSales } from "../sales-store.js";
+import { demandStore } from "../sales-demand.js";
+import { copySchema } from "../commerce/business-copies.js";
+import { configureBusinessInbox } from "../commerce/business-sellers.js";
+import { selectServices,catalogueRevision } from "../commerce/service-mandate.js";
+import { decideCommunication } from "../commerce/communication-mandate.js";
+import { bindIntroductionSeller } from "../commerce/scoped-introductions.js";
+import { recordBusinessInbound } from "../sales.js";
+import { discoverySources } from "../commerce/discovery-sources.js";
+
+it("discovers only original scoped enquiries and never grants contact authority",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"inbound-discovery-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture();
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    withSales(db=>{
+      demandStore(db);
+      copySchema(db);
+      db.prepare("INSERT INTO business_copies(id,template,brand,identity,snapshot) VALUES('copy','csv-cleanup','North','north','{}')").run();
+    });
+    configureBusinessInbox("copy","seller@example.com",true);
+    decideCommunication({businessId:finders[0].businessId,seller:"seller@example.com",offerId:"csv-cleanup",
+      recipients:["buyer@example.net"],channel:"email",classes:["reply"],maxPerRecipient:5,windowHours:24,maxPerWindow:10,expiresAt:now+86400000},0,true);
+    bindIntroductionSeller({businessId:finders[0].businessId,copyId:"copy",confirmed:true});
+    const msg={id:"original",threadId:"thread",from:"buyer@example.net",subject:"[North] CSV cleanup",text:"We need CSV cleanup",receivedAt:now-1000};
+    recordBusinessInbound("seller@example.com",msg);
+    recordBusinessInbound("seller@example.com",msg);
+    recordBusinessInbound("seller@example.com",{...msg,id:"forward",threadId:"forward",subject:"Fwd: [North] CSV cleanup"});
+    recordBusinessInbound("seller@example.com",{...msg,id:"other",threadId:"other",subject:"[Other] CSV cleanup"});
+    let interrupted=true;
+    const sources=discoverySources().map(source=>source.id!=="recorded-inbound"?source:{
+      ...source,async read(request:Parameters<typeof source.read>[0]){
+        if(interrupted)throw Error("Interrupted before reading the inbox.");
+        return source.read(request);
+      }
+    });
+    await runDiscoverySchedules(now,sources);
+    expect(managerProspects(finders[0].businessId,finders[0].managerId)).toHaveLength(0);
+    interrupted=false;
+    await runDiscoverySchedules(now+3000,sources);
+    const rows=managerProspects(finders[0].businessId,finders[0].managerId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({sourceKind:"inbound",contact:"unknown"});
+    expect(rows[0].permission).toContain("thread thread");
+    await runDiscoverySchedules(now+6000,discoverySources());
+    expect(managerProspectHistory(finders[0].businessId,finders[0].managerId)).toHaveLength(1);
+    recordBusinessInbound("seller@example.com",{...msg,id:"stop",text:"Unsubscribe",receivedAt:Date.now()});
+    expect(managerProspects(finders[0].businessId,finders[0].managerId)[0]).toMatchObject({
+      contact:"denied",disposition:"withdrawn",qualification:{state:"rejected"}
+    });
+    expect(managerProspects(finders[1].businessId,finders[1].managerId)).toHaveLength(0);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});

@@ -1,5 +1,6 @@
 import { setupNotice } from "./fix-guide.js";
-import { agentPath, aud, button, el, get, jobPath, link } from "./workspace-ui.js";
+import { agentPath, aud, el, get, jobPath, link } from "./workspace-ui.js";
+import { action, meta, status } from "./workspace-library.js";
 import { amountCents, chiefMission, investmentForecast, recommendedFunds } from "./chief-forecast.js";
 import { braveConnectionPanel, braveStatusLabel, gmailConnectionPanel, gmailReturnNotice, gmailStatusLabel } from "./workspace-connectors.js";
 
@@ -45,10 +46,12 @@ let idEdited = chief;
 let saving = false;
 let uncertainId;
 let activeBusinessReview;
+let recordedApproval;
 let savedFinance;
 let renderForecast;
 let loadingForecast;
 let legacyConnection = false;
+let legacyProposal = false;
 let planOnly = false;
 let chatGptConnection = { connected: false };
 let openAiConnection = { connected: false };
@@ -106,9 +109,8 @@ function renderBusinessReview(review) {
   function updatePlan() {
     const [method, plan] = select.value.split(":").map(Number);
     const selected = review.plans.find(item => item.method === method && item.plan === plan);
-    details.replaceChildren();
     if (!selected) {
-      details.textContent = "The proposal needs current buyer evidence, reconciled costs, or an approved budget before a worker can be assigned.";
+      details.replaceChildren(status("The proposal needs current buyer evidence, reconciled costs, or an approved budget before a worker can be assigned.", "attention"));
       lessons.replaceChildren();
       sourceList.replaceChildren();
       return;
@@ -174,7 +176,7 @@ function clearDraft() {
 }
 
 function saveDraft() {
-  if (!defaults) return;
+  if (!defaults || recordedApproval) return;
   const values = Object.fromEntries(Object.entries(draftFields).map(([field, input]) => [field, input.value]));
   if (!uncertainId && current === flow()[0] && selectedTask === "prices" &&
       form.elements.task.value === "prices" && Object.entries(values).every(([field, value]) => defaults[field] === value)) {
@@ -189,6 +191,7 @@ function saveDraft() {
 }
 
 function flow() {
+  if (recordedApproval) return ["connection", "review"];
   if (chief) return ["name", "investment", "bank", "spending", "connection", "optional-connections", "review"];
   if (proposalId) return ["proposal", "name", "connection", "review"];
   return ["task", ...(selectedTask === "custom" ? ["instructions"] : []), "name", "connection", "review"];
@@ -229,9 +232,34 @@ async function loadOptionalConnections() {
     if (request !== sharedToolsRead) return;
     braveConnection = undefined;
     gmailConnection = undefined;
-    panel.replaceChildren(el("p", "ws-meta", "Shared connection status unavailable."),
-      button("Try again", loadOptionalConnections));
+    panel.replaceChildren(status("Shared connection status unavailable.", "failed"),
+      action("Try again", loadOptionalConnections));
   }
+}
+
+const stageLabels = {
+  connect: "Connect", invest: "Invest", enable: "Enable", launch: "Launch",
+  task: "Choose a task", instructions: "Instructions", name: "Name", proposal: "Suggested plan",
+  investment: "Investment", bank: "Banking", spending: "Spending limits",
+  connection: "Connect", "optional-connections": "Shared tools", review: "Review",
+};
+
+function showPlan(path, step, completed) {
+  $("setup-stages").replaceChildren(...path.map((key, index) => {
+    const marker = $("setup-marker").content.firstElementChild.cloneNode(true);
+    const item = el("li", "", marker, stageLabels[key]);
+    const glyph = marker.querySelector("path");
+    if (key === step) {
+      item.setAttribute("aria-current", "step");
+      glyph.setAttribute("d", "M4 20v-8m5 8V5m6 15V9m5 11V3");
+    } else if (index < completed) {
+      glyph.setAttribute("d", "m5 12 4 4 10-10");
+      item.dataset.completed = "true";
+      marker.setAttribute("role", "img");
+      marker.setAttribute("aria-label", "Completed");
+    } else glyph.setAttribute("d", "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0");
+    return item;
+  }));
 }
 
 function selectStep(step, focus = true) {
@@ -243,12 +271,14 @@ function selectStep(step, focus = true) {
   const path = flow();
   const position = path.indexOf(step);
   const completed = returnToReview || position < 0 ? path.length - 1 : position;
+  showPlan(position < 0 ? [...path.slice(0, -1), step, "review"] : path, step, completed);
   $("step-caption").textContent = returnToReview ? "Editing setup · Return to review"
     : `Step ${position + 1} of ${path.length} · ${completed} done`;
   $("setup-progress").max = path.length;
   $("setup-progress").value = completed;
   back.hidden = position === 0 && !returnToReview;
-  next.textContent = returnToReview ? "Save and return to review" : nextLabels[step];
+  next.textContent = returnToReview ? "Save and return to review"
+    : recordedApproval && step === "review" ? "Resume approved setup" : nextLabels[step];
   if (step === "optional-connections") void loadOptionalConnections();
   if (step === "investment") {
     refreshForecast();
@@ -287,9 +317,9 @@ function selectStep(step, focus = true) {
     $("review-instructions").textContent = mission;
     $("review-full-instructions").hidden = chief || mission.length <= 240;
     $("review-connection").textContent = legacyConnection ? "OpenRouter key entered" : planOnly
-      ? `ChatGPT connected · ${chatGptConnection.email ?? ""}` : "GPT-6 Luna primary · ChatGPT plan backup";
+      ? `ChatGPT connected · ${chatGptConnection.email ?? ""} · No paid API authority` : `ChatGPT preferred · GPT-6 Luna backup ${openAiConnection.connected ? "connected" : "not connected"} · Up to US$10/month and US$0.02/request${proposalId ? " within the approved business-plan ceiling" : ""}`;
     $("review-start").textContent = legacyConnection || planOnly ? "Creating the agent saves its setup. You choose when its first job starts."
-      : "Creating the agent saves its setup and queues its first job to start automatically. Purchases and external actions still require your approval.";
+      : `${openAiConnection.connected ? "Its first bounded job will start automatically." : "Its first bounded job waits until you connect the OpenAI API backup in Settings. Text replies are ready now."} Purchases and external actions still require your approval.`;
     if (chief) {
       const estimate = investmentForecast(savedFinance.budget.seedCents, savedFinance.budget.reserveCents);
       $("review-investment").textContent = `${aud(savedFinance.budget.seedCents)} starting investment · up to ${aud(estimate.receipts)} illustrative 90-day receipts`;
@@ -300,7 +330,7 @@ function selectStep(step, focus = true) {
   }
   if (focus) {
     steps.get(step).querySelector("h2").focus({ preventScroll: true });
-    window.scrollTo(0, 0);
+    document.body.scrollTop = 0;
   }
 }
 
@@ -336,6 +366,15 @@ function showIssue(code, fieldId) {
       target.focus();
     } : undefined,
     onCheck: uncertainId ? async () => {
+      if (proposalId) {
+        const record = await get(`/api/playbook-proposals/${encodeURIComponent(proposalId)}`);
+        if (record.kind === "creation" && record.state === "created") {
+          clearDraft();
+          return agentPath(record.id);
+        }
+        location.reload();
+        return null;
+      }
       try {
         const found = await get(`/api/agents/${encodeURIComponent(uncertainId)}`);
         if (found.id === uncertainId) {
@@ -365,9 +404,7 @@ function applyIdeas() {
     .sort((a, b) => (b.quote - b.allowance) - (a.quote - a.allowance))[0];
   $("ideas-hint").textContent = top.quote ? "The highlighted idea fits the planning budget." : "A catalog comparison fits this budget.";
   $("idea-chips").replaceChildren(...[top, ...missionIdeas.filter(idea => idea !== top)].map(idea => {
-    const button = el("button", "button button-quiet", idea.label);
-    button.type = "button";
-    button.addEventListener("click", () => {
+    return action(idea.label, () => {
       const nextDraft = instructions.value.trim() ? instructions.value.trim() + "\n\n" + idea.prompt : idea.prompt;
       $("idea-error").hidden = nextDraft.length <= instructions.maxLength;
       $("idea-error").textContent = "Shorten the instructions to make room for this idea.";
@@ -376,8 +413,7 @@ function applyIdeas() {
         saveDraft();
         $("idea-announcement").textContent = "Idea added to instructions.";
       }
-    });
-    return button;
+    }, idea === top ? "secondary" : "quiet");
   }));
 }
 
@@ -398,11 +434,6 @@ function validateKey(showEmpty = false) {
 function checkFields(step) {
   if (step === "optional-connections") return true;
   if (step === "connection" && !legacyConnection) {
-    if (!planOnly && !openAiConnection.connected) {
-      $("openai-connection-status").textContent = "Check and save your OpenAI API key before continuing.";
-      $("openai-key").focus();
-      return false;
-    }
     if (chatGptConnection.connected) return true;
     $("chatgpt-connection-status").textContent = "Connect your ChatGPT account before continuing.";
     $("chatgpt-sign-in").focus();
@@ -544,7 +575,7 @@ async function submit(event) {
   for (const step of ["instructions", "name", "connection"]) {
     const usable = step === "instructions" ? instructions.value.trim()
       : step === "name" ? name.value.trim() : legacyConnection ? validateKey()
-        : chatGptConnection.connected && (planOnly || openAiConnection.connected);
+        : chatGptConnection.connected;
     if (usable) continue;
     returnToReview = true;
     selectStep(step);
@@ -557,7 +588,10 @@ async function submit(event) {
     delete payload.openRouterKey;
     payload.provider = planOnly ? "chatgpt" : "openai";
   }
-  if (activeBusinessReview) {
+  if (recordedApproval) {
+    payload.proposalApproval = recordedApproval.approval;
+    payload.provider = recordedApproval.provider;
+  } else if (activeBusinessReview) {
     const [method, plan] = $("business-plan-choice").value.split(":").map(Number);
     payload.proposalApproval = {
       jobId: activeBusinessReview.jobId, fingerprint: activeBusinessReview.fingerprint, method, plan,
@@ -617,23 +651,12 @@ async function submit(event) {
   }
 }
 
-async function init() {
-  try {
-    [chatGptConnection, openAiConnection] = await Promise.all([get("/api/chatgpt"), get("/api/openai")]);
-    legacyConnection = chatGptConnection.fixture;
-    if (proposalId) {
-      const chiefAgent = await get("/api/agents/chief-of-staff");
-      legacyConnection = chiefAgent.providerChain[0] === "openrouter";
-      planOnly = chiefAgent.providerChain[0] === "chatgpt";
-    }
-  } catch {
-    $("chatgpt-connection-status").textContent = "Couldn’t check your connection. Reload this page to try again.";
-  }
+function renderSetupConnection() {
   $("legacy-connection").hidden = !legacyConnection;
   $("openai-connection").hidden = legacyConnection || planOnly;
   $("chatgpt-connection").hidden = legacyConnection;
   key.disabled = !legacyConnection;
-  $("connection-title").textContent = legacyConnection ? "Connect OpenRouter" : planOnly ? "Connect ChatGPT" : "Connect your AI providers";
+  $("connection-title").textContent = legacyConnection ? "Connect OpenRouter" : "Connect ChatGPT";
   if (openAiConnection.connected) $("openai-connection-status").textContent = "GPT-6 Luna access checked.";
   $("review-edit-key").textContent = legacyConnection ? "Edit key" : "Edit connection";
   if (chatGptConnection.connected) {
@@ -642,6 +665,63 @@ async function init() {
   } else if (!legacyConnection) {
     $("chatgpt-connection-status").textContent = "Not connected";
   }
+}
+
+function retirementControl(onError) {
+  const retire = action("Retire unpublished approval", async () => {
+    if (!confirm("Confirm no Worker was published. Retire this approval and release its unused reservation?")) return;
+    retire.disabled = true;
+    try {
+      await get(`/api/playbook-proposals/${encodeURIComponent(proposalId)}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "retire", approved: true }),
+      });
+      location.reload();
+    } catch (error) {
+      onError(error.message);
+    } finally { retire.disabled = false; }
+  }, "danger");
+  return retire;
+}
+
+function showApprovalReview(message, canRetire, legacy) {
+  const loading = $("setup-loading");
+  loading.replaceChildren(message, " ", link("Open originating job", jobPath("chief-of-staff", proposalId)));
+  if (canRetire) {
+    loading.append(el("br"), meta(legacy
+      ? "Retire the unused reservation, then ask the Chief of Staff for a new proposal if you still need this Worker."
+      : "If you decide not to resume this unpublished setup, you can retire its saved approval."),
+      el("br"), retirementControl(message => loading.append(el("br"), el("span", "", message))));
+  } else if (legacy) {
+    loading.append(el("br"), link("Review funding in Finance", "/finance?tab=growth"));
+  }
+}
+
+async function init() {
+  try {
+    [chatGptConnection, openAiConnection] = await Promise.all([get("/api/chatgpt"), get("/api/openai")]);
+    legacyConnection = chatGptConnection.fixture;
+    if (proposalId) {
+      const chiefAgent = await get("/api/agents/chief-of-staff");
+      legacyProposal = chiefAgent.providerChain.includes("openrouter") && !chatGptConnection.fixture;
+      legacyConnection = chatGptConnection.fixture && chiefAgent.providerChain.includes("openrouter");
+      planOnly = chiefAgent.providerChain.includes("chatgpt") && !chiefAgent.providerChain.includes("openai");
+    }
+  } catch {
+    $("chatgpt-connection-status").textContent = "Couldn’t check your connection. Reload this page to try again.";
+  }
+  if (chief && !legacyConnection) {
+    try {
+      const { mountOwnerSetup } = await import("./workspace-owner-setup.js");
+      await mountOwnerSetup({ gmailNotice, showPlan });
+    } catch {
+      $("setup-layout").hidden = true;
+      $("setup-loading").hidden = false;
+      $("setup-loading").replaceChildren("Couldn’t load Chief of Staff setup. ", link("Try again", location.pathname));
+    }
+    return;
+  }
+  renderSetupConnection();
   if (!chief && !proposalId) {
     $("setup-layout").hidden = true;
     $("setup-loading").hidden = false;
@@ -684,9 +764,9 @@ async function init() {
     $("setup-layout").hidden = false;
   }
   $("setup-back-link").textContent = "Exit setup";
-  const practice = new URLSearchParams({ view: "sample", from: chief ? "chief" : proposalId ? "proposal" : "setup" });
+  const practice = new URLSearchParams({ from: chief ? "chief" : proposalId ? "proposal" : "setup" });
   if (proposalId) practice.set("job", proposalId);
-  for (const link of document.querySelectorAll("[data-setup-practice]")) link.href = `/work?${practice}`;
+  for (const link of document.querySelectorAll("[data-setup-practice]")) link.href = `/jobs/practice?${practice}`;
   if (proposalId) {
     $("setup-title").textContent = "Review suggested agent";
     $("proposal-task").textContent = "The Chief of Staff suggested this agent. Review the plan before setup.";
@@ -697,6 +777,54 @@ async function init() {
     $("setup-loading").textContent = "Loading proposal…";
     try {
       const proposal = await get(`/api/playbook-proposals/${encodeURIComponent(proposalId)}`);
+      if (proposal.kind === "creation") {
+        clearDraft();
+        if (proposal.state === "created") {
+          $("setup-loading").replaceChildren("This agent was already created. ", link("Open agent", agentPath(proposal.id)));
+          return;
+        }
+        if (proposal.state === "retired") {
+          $("setup-loading").replaceChildren("This Worker approval was retired. ",
+            link("Open originating job", jobPath("chief-of-staff", proposalId)), " ",
+            link("Return to Inbox", "/inbox?group=proposals"));
+          return;
+        }
+        if (proposal.state === "needs_review") {
+          const legacy = proposal.reason === "legacy_commitment";
+          showApprovalReview(legacy
+            ? `This older approval is missing the exact setup and can’t be resumed.${proposal.canRetire
+              ? "" : " Check the originating job and the Worker’s funding before taking further action."}`
+            : "The recorded Worker approval needs your review before setup can continue.", proposal.canRetire, legacy);
+          return;
+        }
+        recordedApproval = proposal.request;
+        if (recordedApproval.provider === "openrouter" && !chatGptConnection.fixture) {
+          showApprovalReview("This recorded approval uses a legacy provider. Review a plan under the current spending policy.", proposal.canRetire);
+          return;
+        }
+        legacyConnection = recordedApproval.provider === "openrouter" && chatGptConnection.fixture;
+        planOnly = recordedApproval.provider === "chatgpt";
+        renderSetupConnection();
+        name.value = recordedApproval.name;
+        id.value = recordedApproval.id;
+        instructions.value = recordedApproval.instructions;
+        name.readOnly = id.readOnly = instructions.readOnly = true;
+        $("review-edit-instructions").hidden = $("review-edit-name").hidden = true;
+        $("setup-title").textContent = "Resume approved agent setup";
+        $("setup-layout").hidden = false;
+        $("setup-loading").hidden = true;
+        if (proposal.canRetire) discard.before(retirementControl(message => {
+          issue.textContent = message;
+          issue.hidden = false;
+        }));
+        selectStep("connection", false);
+        return;
+      }
+      if (proposal.kind === "business" && legacyProposal) {
+        $("setup-loading").replaceChildren("This plan used a legacy provider. New workers need a plan reviewed under the current spending policy. ",
+          link("Open the originating job", jobPath("chief-of-staff", proposalId)));
+        return;
+      }
       name.value = proposal.name;
       instructions.value = proposal.instructions;
       updateId();
@@ -738,7 +866,7 @@ async function init() {
   saveDraft();
 }
 
-document.title = `${chief ? "Set up Chief of Staff" : proposalId ? "Review suggested agent" : "Create agent"} · Archipelago`;
+document.title = `${chief ? "Set up Chief of Staff" : proposalId ? "Review suggested agent" : "Create agent"} · Mako`;
 $("idea-costs").append(...missionIdeas.filter(item => item.quote).map(item => el("li", "",
   `${item.label}: ${dollars.format(item.allowance / 100)} allowance, ${dollars.format(item.quote / 100)} example quote.`)));
 budget.addEventListener("input", applyIdeas);
@@ -825,26 +953,8 @@ $("chatgpt-sign-in").addEventListener("click", async () => {
     button.disabled = false;
   }
 });
-$("openai-save-key").addEventListener("click", async () => {
-  const input = $("openai-key");
-  const button = $("openai-save-key");
-  const status = $("openai-connection-status");
-  if (!input.value.trim()) { input.focus(); return; }
-  button.disabled = true;
-  status.textContent = "Checking GPT-6 Luna access…";
-  try {
-    openAiConnection = await get("/api/openai", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ key: input.value }) });
-    input.value = "";
-    status.textContent = "GPT-6 Luna access checked.";
-  } catch (error) {
-    status.textContent = error.message;
-  } finally {
-    button.disabled = false;
-  }
-});
 addEventListener("pagehide", () => {
-  key.value = ""; $("openai-key").value = "";
+  key.value = "";
   for (const input of form.querySelectorAll("[data-connector-secret]")) input.value = "";
 });
 addEventListener("pageshow", event => {

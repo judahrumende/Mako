@@ -9,13 +9,16 @@ type ReadEvidence = {
   status: "read" | "missing" | "restricted" | "too-large" | "unavailable";
 };
 
-export function recordDelegatedFileRead(db: Database.Database, jobId: string, evidence: ReadEvidence) {
+export function initializeDelegatedFileReads(db: Database.Database) {
   db.exec(`CREATE TABLE IF NOT EXISTS chief_delegated_file_reads (
     id INTEGER PRIMARY KEY, jobId TEXT NOT NULL REFERENCES agent_jobs(id), delegationId TEXT NOT NULL,
     workerId TEXT NOT NULL, workerJobId TEXT NOT NULL, path TEXT NOT NULL,
     status TEXT NOT NULL, at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS chief_delegated_file_reads_job ON chief_delegated_file_reads(jobId,id);`);
+}
+
+export function recordDelegatedFileRead(db: Database.Database, jobId: string, evidence: ReadEvidence) {
   db.prepare("INSERT INTO chief_delegated_file_reads(jobId,delegationId,workerId,workerJobId,path,status,at) VALUES (?,?,?,?,?,?,?)")
     .run(jobId, evidence.delegationId, evidence.workerId, evidence.workerJobId, evidence.path, evidence.status, Date.now());
 }

@@ -1,0 +1,807 @@
+{
+  "source": "https://api.tenders.gov.au/ocds/findByDates/contractPublished/2026-12-15T00:00:00Z/2026-12-16T00:00:00Z",
+  "publisher": "Australian Department of Finance",
+  "licence": "https://creativecommons.org/licenses/by/3.0/au/",
+  "rows": [
+    {
+      "notice": "739a76680801eeb75a6b",
+      "buyer": "9cfa75ede49652a09adc",
+      "date": "2026-12-15T23:54:38Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "ff9dcb80bf8cc6951662",
+      "buyer": "9cfa75ede49652a09adc",
+      "date": "2026-12-15T23:54:37Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "8637c95c59227c2d9717",
+      "buyer": "9cfa75ede49652a09adc",
+      "date": "2026-12-15T23:54:37Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "d95e127149e95e901b5c",
+      "buyer": "ef03456278362d0c324e",
+      "date": "2026-12-15T23:52:42Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "78ace0b30175b6d5e484",
+      "buyer": "ef03456278362d0c324e",
+      "date": "2026-12-15T23:35:41Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "b0538b8b8a008b1c5eb1",
+      "buyer": "1bd3a4adc3105af1b3cc",
+      "date": "2026-12-15T23:27:47Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "76b3ae68e661c4714b9c",
+      "buyer": "1bd3a4adc3105af1b3cc",
+      "date": "2026-12-15T23:27:47Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "dec8c848de9d6417bf72",
+      "buyer": "29ddbe3e94eba3d4fcdd",
+      "date": "2026-12-15T23:25:57Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "9b354a3d1b9607db8dee",
+      "buyer": "29ddbe3e94eba3d4fcdd",
+      "date": "2026-12-15T23:25:57Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "cedf76d57d505c676488",
+      "buyer": "29ddbe3e94eba3d4fcdd",
+      "date": "2026-12-15T23:25:57Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "a985b60cf829a4749b69",
+      "buyer": "29ddbe3e94eba3d4fcdd",
+      "date": "2026-12-15T23:25:56Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "5fc45a36d2462ff07655",
+      "buyer": "29ddbe3e94eba3d4fcdd",
+      "date": "2026-12-15T23:25:56Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "034224bde2e2984b273b",
+      "buyer": "29ddbe3e94eba3d4fcdd",
+      "date": "2026-12-15T23:25:56Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "ec73f22dbd0aab46400d",
+      "buyer": "29ddbe3e94eba3d4fcdd",
+      "date": "2026-12-15T23:25:56Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "bd649e4b756eccb21d9e",
+      "buyer": "29ddbe3e94eba3d4fcdd",
+      "date": "2026-12-15T23:25:55Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "8057b2995acd2cd72700",
+      "buyer": "dd12a2f12a74a2bd8066",
+      "date": "2026-12-15T22:57:28Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "e68ce7e17feba74cfeab",
+      "buyer": "302d3587547699219a9c",
+      "date": "2026-12-15T22:52:46Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "f47867780f2491e7f53d",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:39Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "9d68fa04de59ba8615a2",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:39Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "2d2e3dd5c2a21269878d",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:38Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "f244d6fe76c76e41b232",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:38Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "126b64d56f601d65bf70",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:38Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "484086e153edd54c16ba",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:37Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "9b0ea575163f0e2c17b2",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:37Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "2754d009174cc72a5371",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:36Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "4f58d14efe6404fbdda0",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:36Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "bf717a3b70abdd2effcd",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:36Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "2351d392d856f30a4ee4",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:35Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "e4220447cdba21127838",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:35Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "31b0d968b1d6de474bdc",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:34Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "b6777b5243bdd10bd534",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:34Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "e050b24e0712df8fdbbf",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:33Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "ba83a90132f9a206ef67",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:33Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "85903da0d3292b2de154",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:33Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "68e352fe49513d0da016",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:32Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "b7e901b3b7d12ef4991b",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:32Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "073d0b6c85f34cb88bab",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:31Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "b9a2b588ccab292f5604",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:31Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "198b138674f11616fab3",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:30Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "703749aceda8c479d069",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:30Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "b40a54c1ad75bc897591",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:30Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "7ca024c83017ab34e52c",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:29Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "aa3185226a211c6961be",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:29Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "9a54b5883d3861cc59c3",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:29Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "2008b9bfaae5b0573f5d",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:28Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "382e5431ff79790509cf",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:28Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "c4f03215b8e06db05579",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:28Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "8e3ca725783318b3c948",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:27Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "610a9956d8503d8a5eb0",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:27Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "3eee98f4544aa48e07b7",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:27Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "38acbb8dc778a0888aec",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:26Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "dbf79aca46e1c935209f",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:26Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "ce7279ef0347bfa97f0f",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:25Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "6557a77c9979d5d6e6d2",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:25Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "6f331fe6113212ad680a",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:25Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "996cbb0d6ffec1e70b97",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:24Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "a5a884f12548fd75fedf",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:24Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "92ce6b313f92c76592d9",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:24Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "75f20c228cea3309b3e3",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:23Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "dce4bfa09afe42c3bbf0",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:23Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "9de796bb70d8ddb44ead",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:23Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "cfa07c245238161641c0",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:22Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "1e87e91f5a043d2ee3bd",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:22Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "93fc35858aee169c5cd8",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:22Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "235015a11bb0adde41a6",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:22Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "c229b7d0108a616740b3",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:21Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "3adf738a42c3ed3674ec",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:21Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "e9f95c11ac0c22403f77",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:21Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "a824c75d717f41661765",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:20Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "81ae89d3c6dac3a0e55f",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:20Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "61ab754c7f35db4970f9",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:20Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "82dea3d5adf3e9e1671d",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:20Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "21f74f91571087abd154",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:19Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "11388b52f62344a6aa90",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:19Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "a74a45619674f2ca4d14",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:19Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "57f147d13438514b61f4",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:19Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "22e5f8070e67b2b133c3",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:18Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "d275b3e918dc5868ff31",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:18Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "bf33d7af6b315d866c50",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:18Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "2819d658aa2f9cfea5c1",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:17Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "56c609385c57326468f5",
+      "buyer": "463b14b3d70cdc41986f",
+      "date": "2026-12-15T22:41:17Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "e8de67dc5eb38d8b5741",
+      "buyer": "93bef8fb5de2fd5044dc",
+      "date": "2026-12-15T22:14:56Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "2e82a8183d0b168a4878",
+      "buyer": "ee47f6108e27e5f38509",
+      "date": "2026-12-15T22:13:33Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "ff6b5f2d8841023b22b1",
+      "buyer": "5bb14101140df38ce06a",
+      "date": "2026-12-15T07:47:14Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "139942f701e4af6f43fe",
+      "buyer": "5bb14101140df38ce06a",
+      "date": "2026-12-15T07:44:31Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "189991197ad2ae9afa41",
+      "buyer": "5bb14101140df38ce06a",
+      "date": "2026-12-15T07:36:46Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "53fd38436f312869a8fd",
+      "buyer": "5bb14101140df38ce06a",
+      "date": "2026-12-15T07:26:19Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "305a0ea1aee57057989a",
+      "buyer": "168cc46e597d3ec4f86b",
+      "date": "2026-12-15T05:02:44Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "b4e717c2b96f699b1c41",
+      "buyer": "168cc46e597d3ec4f86b",
+      "date": "2026-12-15T05:02:43Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "40edf791ea7408be2e9c",
+      "buyer": "168cc46e597d3ec4f86b",
+      "date": "2026-12-15T05:02:43Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "9fae2b98a1b2b6a1491c",
+      "buyer": "cd52f1eacd8213dc9b5b",
+      "date": "2026-12-15T04:57:02Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "a330fbe7fd5dcccb77fd",
+      "buyer": "cd52f1eacd8213dc9b5b",
+      "date": "2026-12-15T04:57:01Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "f4e0c836b2213802caa5",
+      "buyer": "cd52f1eacd8213dc9b5b",
+      "date": "2026-12-15T04:57:01Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "6abb8d49d0a8738005a9",
+      "buyer": "cd52f1eacd8213dc9b5b",
+      "date": "2026-12-15T04:57:00Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "149d29c56b717dd6c900",
+      "buyer": "cd52f1eacd8213dc9b5b",
+      "date": "2026-12-15T04:57:00Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "15ace69df607fe729eb2",
+      "buyer": "cd52f1eacd8213dc9b5b",
+      "date": "2026-12-15T04:57:00Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "7e5c9dee3000f147efd3",
+      "buyer": "cd52f1eacd8213dc9b5b",
+      "date": "2026-12-15T04:57:00Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "41a52cf8b6be131ae4fa",
+      "buyer": "cd52f1eacd8213dc9b5b",
+      "date": "2026-12-15T04:56:59Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "3242f214f392c5fd08cd",
+      "buyer": "cd52f1eacd8213dc9b5b",
+      "date": "2026-12-15T04:56:59Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    },
+    {
+      "notice": "f1a9c8140c35e09b1cbf",
+      "buyer": "cd52f1eacd8213dc9b5b",
+      "date": "2026-12-15T04:56:59Z",
+      "priceListMention": false,
+      "explicitRequest": false,
+      "contactPermission": false
+    }
+  ]
+}

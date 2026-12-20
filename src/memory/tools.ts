@@ -6,11 +6,11 @@
  */
 
 import type BetterSqlite3 from "better-sqlite3";
-import { WorkingMemoryManager } from "./working.js";
-import { EpisodicMemoryManager } from "./episodic.js";
-import { SemanticMemoryManager } from "./semantic.js";
-import { ProceduralMemoryManager } from "./procedural.js";
-import { RelationshipMemoryManager } from "./relationship.js";
+import { WorkingMemoryManager, deleteWorkingById } from "./working.js";
+import { EpisodicMemoryManager, deleteEpisodicById } from "./episodic.js";
+import { SemanticMemoryManager, forgetSemanticById } from "./semantic.js";
+import { ProceduralMemoryManager, deleteProceduralById } from "./procedural.js";
+import { RelationshipMemoryManager, deleteRelationshipById } from "./relationship.js";
 import type { SemanticCategory, ProceduralStep } from "../types.js";
 
 type Database = BetterSqlite3.Database;
@@ -259,31 +259,21 @@ export function forget(
   args: { id: string; memoryType: string },
 ): string {
   try {
-    const typeToTable: Record<string, string> = {
-      working: "working_memory",
-      episodic: "episodic_memory",
-      semantic: "semantic_memory",
-      procedural: "procedural_memory",
-      relationship: "relationship_memory",
+    const remove = {
+      working: deleteWorkingById,
+      episodic: deleteEpisodicById,
+      semantic: forgetSemanticById,
+      procedural: deleteProceduralById,
+      relationship: deleteRelationshipById,
     };
-
-    const table = typeToTable[args.memoryType];
-    if (!table) {
+    const removeEntry = Object.entries(remove).find(([type]) => type === args.memoryType)?.[1];
+    if (!removeEntry) {
       return `Unknown memory type: ${args.memoryType}. Use: working, episodic, semantic, procedural, relationship.`;
     }
 
-    // Check for creator-protected entries (semantic category "creator")
-    if (args.memoryType === "semantic") {
-      const row = db.prepare(
-        "SELECT category FROM semantic_memory WHERE id = ?",
-      ).get(args.id) as { category: string } | undefined;
-      if (row?.category === "creator") {
-        return "Cannot forget creator-level memories. These are protected.";
-      }
-    }
-
-    const result = db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(args.id);
-    if (result.changes === 0) {
+    const removed = removeEntry(db, args.id);
+    if (removed === "protected") return "Cannot forget creator-level memories. These are protected.";
+    if (removed === 0) {
       return `Memory entry not found: ${args.id}`;
     }
     return `Memory entry forgotten: ${args.id} (${args.memoryType})`;

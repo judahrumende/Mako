@@ -5,9 +5,9 @@ import Database from "better-sqlite3";
 import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, stateFile } from "./local-config.js";
 import { withFleetLock } from "./dispatch-lock.js";
 import { createDatabase } from "./state/database.js";
-import { JobStore } from "./state/jobs.js";
-import { audCents, withFinance } from "./manual-finance.js";
-import { createOrderStore, type ReportDelivery, type ReportOrderInput } from "./orders.js";
+import { JobStore, type Job } from "./state/jobs.js";
+import { audCents, readFinancePayments } from "./manual-finance.js";
+import { createOrderStore, readOrderStore, type ReportDelivery, type ReportOrderInput } from "./orders.js";
 import { catalogInputs } from "./skills/catalog-report.js";
 import { openWorkspace } from "./agent/workspace.js";
 
@@ -84,29 +84,31 @@ function readTerms(filename: string, directory: string, incomingId?: string): Re
 }
 
 export async function runOrders(agent: string, args: string[]): Promise<unknown> {
-  if (args[0] === "tick" || args[0] === "retry") {
-    const result = await withFleetLock(fleetDirectory(), "reports", () => orderCommand(agent, args));
-    if (result === undefined && args[0] !== "tick") {
-      throw new Error("Another report delivery check is running. Try again.");
-    }
-    return result;
+  const [command, id, value, amount, date] = args;
+  if (args.length > (command === "confirm-payment" ? 5 : 3)) throw new Error(`Use ${ordersUsage}.`);
+  const orders = orderOperations(agent);
+  if (command === "list" && !id) return orders.list();
+  if (command === "issue" && id && !value) return orders.issue(readTerms(id, agentDirectory(agent)));
+  if (command === "accept" && id && !value) {
+    const directory = agentDirectory(agent);
+    return orders.issue(readTerms(path.join(directory, "report-offer.json"), directory, id));
   }
-  return orderCommand(agent, args);
+  if (command === "invoice" && id && !value) return orders.invoice(id);
+  if (command === "show" && id && !value) return orders.show(id);
+  if (command === "confirm-payment" && id && value && amount && date) return orders.settle(id, bankPayment(value, amount, date));
+  if (command === "reverse-payment" && id && value) return orders.reverse(id, value);
+  if (command === "prepare-delivery" && id && !value) return orders.prepareDelivery(id);
+  if (command === "record-delivery" && id && value) return orders.recordDelivery(id, value);
+  if (command === "retry" && id && !value) return orders.retry(id);
+  if (command === "tick" && !id) return orders.tick();
+  throw new Error(`Use ${ordersUsage}.`);
 }
 
 export function issueDashboardOrder(agent: string, fields: Record<string, unknown>) {
   const { id, optedIn, recipient, amountAud, prompt } = fields;
   if (typeof id !== "string" || optedIn !== true || typeof recipient !== "string" ||
       typeof amountAud !== "string" || typeof prompt !== "string") throw new Error("Fill in all invoice fields and confirm the customer agreed.");
-  return orderCommand(agent, ["draft"], { id, optedIn, recipient, amountAud, prompt });
-}
-
-export async function issueCatalogOrder(agent: string, input: ReportOrderInput & { catalog: NonNullable<ReportOrderInput["catalog"]> }) {
-  const order = await orderCommand(agent, ["draft"], input);
-  if (!order || !("state" in order) || !("invoiceId" in order) || !("recipient" in order)) {
-    throw new Error("The report order could not be confirmed.");
-  }
-  return order;
+  return orderOperations(agent).issue({ id, optedIn, recipient, amountAud, prompt });
 }
 
 export function bankPayment(statementId: string, amount: unknown, date: unknown) {
@@ -122,34 +124,79 @@ export function bankPayment(statementId: string, amount: unknown, date: unknown)
 export function reportJobPaymentActive(agent: string, jobId: string) {
   if (!/^AP[0-9A-F]{14}$/.test(jobId)) return true;
   const file = path.join(agentDirectory(agent), "bank-orders.db");
-  if (!fs.existsSync(file)) return false;
-  const db = new Database(file, { readonly: true, fileMustExist: true });
-  try {
+  return readOrdersDb(file, db => {
+    if (!hasTable(db, "bank_report_orders")) return false;
     const order = db.prepare<[string], { amountCents: number }>("SELECT amountCents FROM bank_report_orders WHERE invoiceId=?").get(jobId);
-    return Boolean(order && withFinance(finance => finance.orderPayments(agent).some(payment =>
-      payment.reference === jobId && payment.amountCents === order.amountCents)));
-  } finally { db.close(); }
+    return Boolean(order && readFinancePayments(finance => finance.exactPayment({ agent, reference: jobId, amountCents: order.amountCents })));
+  }) ?? false;
 }
 
-async function orderCommand(agent: string, args: string[], draft?: ReportOrderInput) {
-  const [command, id, value, amount, date] = args;
-  if (args.length > (command === "confirm-payment" ? 5 : 3)) throw new Error(`Use ${ordersUsage}.`);
+function hasTable(db: Database.Database, name: string) {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
+}
+
+export function invoiceJobReferences(agent: string) {
+  const file = path.join(agentDirectory(agent), "bank-orders.db");
+  return readOrdersDb(file, db => hasTable(db, "bank_report_orders")
+    ? db.prepare<[], { invoiceId: string; jobId: string | null }>("SELECT invoiceId, jobId FROM bank_report_orders").all()
+    : []) ?? [];
+}
+
+function checkOrderFile(file: string, flags: number) {
+  const fd = fs.openSync(file, flags | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK | fs.constants.O_RDONLY, 0o600);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1) throw new Error("Use a dedicated orders database file.");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function readOrdersDb<T>(file: string, read: (db: Database.Database) => T) {
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })) return undefined;
+  checkOrderFile(file, 0);
+  return readLocalDb(file, read);
+}
+
+function readLocalDb<T>(file: string, read: (db: Database.Database) => T) {
+  const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
+  try {
+    return db.transaction(() => read(db))();
+  } finally {
+    db.close();
+  }
+}
+
+function readJobDetails(directory: string, jobId: string) {
+  const file = stateFile(directory);
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })) return { usage: null };
+  return readLocalDb(file, db => {
+    const job = hasTable(db, "agent_jobs") ? db.prepare<[string], Pick<Job, "state">>("SELECT state FROM agent_jobs WHERE id=?").get(jobId) : undefined;
+    const usage = job && hasTable(db, "provider_usage")
+      ? db.prepare<[string], { requests: number; knownCostNanos: number; unknownCosts: number }>(`SELECT COUNT(*) AS requests,
+          COALESCE(SUM(cost_nanos), 0) AS knownCostNanos, COALESCE(SUM(cost_nanos IS NULL), 0) AS unknownCosts
+          FROM provider_usage WHERE job_id = ? AND status <> 'rejected'`).get(jobId) : null;
+    return { jobState: job?.state, usage };
+  });
+}
+
+type OrderWriteContext = {
+  orders: ReturnType<typeof createOrderStore>;
+  jobs: JobStore;
+  revenue: Database.Database;
+  config: ReturnType<typeof loadAgent>;
+};
+
+async function writeOrders<T>(agent: string, action: (context: OrderWriteContext) => T | Promise<T>): Promise<T> {
   const directory = agentDirectory(agent);
   const config = loadAgent(directory);
   const orderFile = path.join(directory, "bank-orders.db");
-  if (command === "tick" && !fs.existsSync(orderFile)) return null;
   const state = createDatabase(stateFile(directory));
   let revenue: Database.Database | undefined;
   try {
-    const fd = fs.openSync(orderFile, fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | fs.constants.O_RDONLY, 0o600);
-    try {
-      const stat = fs.fstatSync(fd);
-      if (!stat.isFile() || stat.nlink !== 1) throw new Error("Use a dedicated orders database file.");
-    } finally {
-      fs.closeSync(fd);
-    }
+    checkOrderFile(orderFile, fs.constants.O_CREAT);
     revenue = new Database(orderFile);
-    const jobs = new JobStore(state.raw);
+    const jobs = new JobStore(state.raw, false);
     const orders = createOrderStore(revenue, agent, {
       enqueue: (key, prompt, verifiedOutput) => jobs.enqueueOnce(key, prompt, verifiedOutput),
       get: key => jobs.get(key),
@@ -157,70 +204,90 @@ async function orderCommand(agent: string, args: string[], draft?: ReportOrderIn
     revenue.exec(`CREATE TABLE IF NOT EXISTS report_delivery_retries (
       order_id TEXT PRIMARY KEY REFERENCES bank_report_orders(id), checks INTEGER NOT NULL, next_check INTEGER NOT NULL
     );`);
-    if (draft) return orders.create(draft);
-    if (command === "list" && !id) return orders.list();
-    if (command === "issue" && id && !value) return orders.create(readTerms(id, directory));
-    if (command === "accept" && id && !value) {
-      return orders.create(readTerms(path.join(directory, "report-offer.json"), directory, id));
-    }
-    if (command === "invoice" && id && !value) {
-      const order = orders.get(id);
-      if (!order) throw new Error("Issue the order before sharing its invoice.");
-      return { orderId: id, reference: order.invoiceId, currency: "AUD", amountCents: order.amountCents,
-        ...(order.cardReference ? { cardReference: order.cardReference } : { bank: order.bank }) };
-    }
-    if (command === "confirm-payment" && id && value && amount && date) {
-      return orders.settle(id, bankPayment(value, amount, date));
-    }
-    if (command === "reverse-payment" && id && value) return orders.reverse(id, value);
-    if (command === "prepare-delivery" && id && !value) return orders.prepareManualDelivery(id);
-    if (command === "record-delivery" && id && value) return orders.recordManualDelivery(id, value);
-    if (command === "show" && id && !value) {
-      const order = orders.get(id);
-      if (!order) throw new Error("Report order not found.");
-      const job = "jobId" in order ? jobs.get(order.jobId) : undefined;
-      const attempts = job ? state.raw.prepare(`SELECT COUNT(*) AS requests,
-        COALESCE(SUM(cost_nanos), 0) AS knownCostNanos,
-        COALESCE(SUM(cost_nanos IS NULL), 0) AS unknownCosts
-        FROM provider_usage WHERE job_id = ? AND status <> 'rejected'`).get(job.id) : null;
-      return { ...order, jobState: job?.state, usage: attempts,
-        deliveryStatus: revenue.prepare("SELECT checks, next_check AS nextCheck FROM report_delivery_retries WHERE order_id = ?").get(id) };
-    }
-    if (command === "retry" && id && !value) {
-      const order = orders.get(id);
-      if (order && "jobId" in order) jobs.retryThrottled(order.jobId);
-      if (order?.state === "paid") orders.enqueue(id);
-      revenue.prepare("DELETE FROM report_delivery_retries WHERE order_id = ?").run(id);
-      return { retried: true };
-    }
-    if (command !== "tick" || id) throw new Error(`Use ${ordersUsage}.`);
-    if (jobs.pauseReason() || !canRunUnattended(config)) return null;
-    for (const order of orders.list().filter(order => order.state === "paid")) orders.enqueue(order.id);
-    const delivery = connector();
-    if (!delivery) return null;
-    for (const order of orders.awaitingDelivery()) {
-      if (order.state !== "queued" && order.state !== "delivering") continue;
-      const job = jobs.get(order.jobId);
-      if (job?.state !== "succeeded") continue;
-      const retry = revenue.prepare(`SELECT checks, next_check AS nextCheck FROM report_delivery_retries WHERE order_id = ?`)
-        .get(order.id) as { checks: number; nextCheck: number } | undefined;
-      if (retry && (retry.checks >= 5 || retry.nextCheck > Date.now())) continue;
-      try {
-        const delivered = await orders.deliver(order.id, delivery);
-        revenue.prepare("DELETE FROM report_delivery_retries WHERE order_id = ?").run(order.id);
-        return delivered;
-      } catch {
-        const checks = (retry?.checks ?? 0) + 1;
-        revenue.prepare(`INSERT INTO report_delivery_retries VALUES (?, ?, ?)
-          ON CONFLICT(order_id) DO UPDATE SET checks = excluded.checks, next_check = excluded.next_check`)
-          .run(order.id, checks, Date.now() + 15_000 * 2 ** checks);
-        if (checks === 5) console.error(`Delivery for report order ${order.id} needs review.`);
-      }
-      return null;
-    }
-    return null;
+    return await action({ orders, jobs, revenue, config });
   } finally {
     state.close();
     revenue?.close();
   }
+}
+
+export function orderOperations(agent: string) {
+  const write = <T>(action: (context: OrderWriteContext) => T | Promise<T>) => writeOrders(agent, action);
+  const read = async <T>(action: (orders: ReturnType<typeof readOrderStore>, db: Database.Database, directory: string) => T) => {
+    const directory = agentDirectory(agent);
+    loadAgent(directory);
+    return readOrdersDb(path.join(directory, "bank-orders.db"), db => action(readOrderStore(db, agent), db, directory));
+  };
+  return {
+    issue: (input: ReportOrderInput) => write(({ orders }) => orders.create(input)),
+    list: async () => await read(orders => orders.list()) ?? [],
+    async invoice(id: string) {
+      const order = await read(orders => orders.get(id));
+      if (!order) throw new Error("Issue the order before sharing its invoice.");
+      return { orderId: id, reference: order.invoiceId, currency: "AUD", amountCents: order.amountCents,
+        ...(order.cardReference ? { cardReference: order.cardReference } : { bank: order.bank }) };
+    },
+    settle: (id: string, payment: ReturnType<typeof bankPayment>) => write(({ orders }) => orders.settle(id, payment)),
+    reverse: (id: string, reason: string) => write(({ orders }) => orders.reverse(id, reason)),
+    prepareDelivery: (id: string) => write(({ orders }) => orders.prepareManualDelivery(id)),
+    recordDelivery: (id: string, receipt: string) => write(({ orders }) => orders.recordManualDelivery(id, receipt)),
+    async show(id: string) {
+      const result = await read((orders, db, directory) => {
+        const order = orders.get(id);
+        if (!order) return undefined;
+        const job = "jobId" in order ? readJobDetails(directory, order.jobId) : { usage: null };
+        const deliveryStatus = hasTable(db, "report_delivery_retries")
+          ? db.prepare<[string], { checks: number; nextCheck: number }>("SELECT checks, next_check AS nextCheck FROM report_delivery_retries WHERE order_id = ?").get(id)
+          : undefined;
+        return { ...order, ...job, deliveryStatus };
+      });
+      if (!result) throw new Error("Report order not found.");
+      return result;
+    },
+    async retry(id: string) {
+      const result = await withFleetLock(fleetDirectory(), "reports", () => write(({ orders, jobs, revenue }) => {
+        const order = orders.get(id);
+        if (order && "jobId" in order) jobs.retryThrottled(order.jobId);
+        if (order?.state === "paid") orders.enqueue(id);
+        revenue.prepare("DELETE FROM report_delivery_retries WHERE order_id = ?").run(id);
+        return { retried: true };
+      }));
+      if (result === undefined) throw new Error("Another report delivery check is running. Try again.");
+      return result;
+    },
+    tick: () => withFleetLock(fleetDirectory(), "reports", () => {
+      const directory = agentDirectory(agent);
+      loadAgent(directory);
+      if (!fs.existsSync(path.join(directory, "bank-orders.db"))) return Promise.resolve(null);
+      return write(tickReports);
+    }),
+  };
+}
+
+async function tickReports({ orders, jobs, revenue, config }: OrderWriteContext) {
+  if (jobs.pauseReason() || !canRunUnattended(config)) return null;
+  for (const order of orders.list().filter(order => order.state === "paid")) orders.enqueue(order.id);
+  const delivery = connector();
+  if (!delivery) return null;
+  for (const order of orders.awaitingDelivery()) {
+    if (order.state !== "queued" && order.state !== "delivering") continue;
+    const job = jobs.get(order.jobId);
+    if (job?.state !== "succeeded") continue;
+    const retry = revenue.prepare<[string], { checks: number; nextCheck: number }>(`SELECT checks, next_check AS nextCheck FROM report_delivery_retries WHERE order_id = ?`)
+      .get(order.id);
+    if (retry && (retry.checks >= 5 || retry.nextCheck > Date.now())) continue;
+    try {
+      const delivered = await orders.deliver(order.id, delivery);
+      revenue.prepare("DELETE FROM report_delivery_retries WHERE order_id = ?").run(order.id);
+      return delivered;
+    } catch {
+      const checks = (retry?.checks ?? 0) + 1;
+      revenue.prepare(`INSERT INTO report_delivery_retries VALUES (?, ?, ?)
+        ON CONFLICT(order_id) DO UPDATE SET checks = excluded.checks, next_check = excluded.next_check`)
+        .run(order.id, checks, Date.now() + 15_000 * 2 ** checks);
+      if (checks === 5) console.error(`Delivery for report order ${order.id} needs review.`);
+    }
+    return null;
+  }
+  return null;
 }

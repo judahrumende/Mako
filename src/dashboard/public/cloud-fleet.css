@@ -1,0 +1,247 @@
+.workspace-ui .owner-home {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+}
+
+.owner-home .owner-home-grid { gap: 20px; }
+.owner-home :is(.owner-home-panel, .owner-home-finance) { min-width: 0; }
+.owner-home .owner-home-panel-body { grid-template-columns: minmax(0, 1fr); }
+.owner-home .owner-home-metric dt { font-size: 12px; }
+.owner-home .owner-home-panel-head h2 { letter-spacing: -.025em; }
+
+.workspace-ui :is(#live-layout, #profile-body) > .cloud-glass {
+  padding: clamp(15px, 2vw, 21px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ws-live .ws-heading { flex-wrap: wrap; }
+.ws-live #live-layout:not([hidden]) { gap: 20px; }
+.ws-live #portfolio { --capital-blue: var(--ac-series-0); }
+.ws-live .live-readout { background: #191b1e; color: white; }
+.ws-live .live-inspection { padding-inline: 0; }
+.ws-live .live-business { padding-inline: 4px; }
+.ws-live :is(.live-agent, .live-business, .live-event) { border-radius: 10px; }
+.ws-live #feed > .ar-row { flex-wrap: wrap; }
+.ws-live #feed-filters { max-width: 100%; }
+.ws-live #working { align-self: start; }
+.ws-live #live-layout .ar-segments { background: var(--cloud-inset); border-radius: 13px; }
+.ws-live #live-layout .ar-segments .ar-action {
+  background: transparent;
+  padding-inline: 8px;
+  box-shadow: none;
+}
+.ws-live #live-layout .ar-segments .ar-action:hover { background: var(--ac-hover); }
+.ws-live #live-layout .ar-segments .ar-action[aria-pressed=true] {
+  background: white;
+  color: var(--cloud-ink);
+}
+.ws-live #live-layout .live-markers .ar-action { padding: 0; min-height: 0; }
+
+html[data-spectator] body.workspace-ui.ws-live {
+  inset: 0;
+  height: 100dvh;
+  width: 100%;
+  margin: 0;
+  border-radius: 0;
+}
+
+[data-spectator] .ws-live #main-content { max-width: none; }
+[data-spectator] .ws-live #live-layout:not([hidden]) { gap: 12px; }
+[data-spectator] .ws-live #live-fullscreen { background: #090a0b; color: white; }
+[data-spectator=idle] .ws-live #live-layout .ar-segments { background: transparent; }
+[data-spectator=idle] .ws-live #live-layout .ar-segments .ar-action[aria-pressed=true] {
+  color: white;
+  background: transparent;
+}
+
+.workspace-ui.ws-agents-workspace {
+  display: flex;
+  flex-direction: column;
+  height: var(--cloud-height);
+  overflow: hidden;
+}
+
+.workspace-ui.ws-agents-workspace #main-content {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+  max-width: none;
+  padding: 0;
+}
+
+.ws-agents-workspace .agents-center {
+  background: transparent;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.ws-agents-workspace .agents-work-header {
+  background: transparent;
+  border: none;
+  padding: 12px 16px 4px;
+  align-items: center;
+  gap: 4px;
+}
+
+.ws-agents-workspace .agents-work-tabs { gap: 4px; }
+.agents-work-header .agents-work-tab {
+  min-height: 36px;
+  min-width: 0;
+  border: none;
+  padding-inline: 12px;
+  border-radius: 20px;
+  flex: none;
+}
+
+.agents-work-header .agents-work-tab[aria-selected=true] {
+  background: #090a0b;
+  color: white;
+}
+
+.agents-work-header .agents-work-tab[aria-selected=true]::after { display: none; }
+.agents-work-header .agents-work-tab:focus-visible { outline-offset: -2px; }
+
+.ws-agents-workspace .agents-statusbar {
+  position: static;
+  background: var(--cloud-inset);
+  color: white;
+  text-shadow: var(--cloud-text-shadow);
+  border: none;
+  min-width: 0;
+  padding-inline: 20px;
+}
+
+.ws-agents-workspace .agents-run-scroll { max-width: 748px; }
+.ws-agents-workspace .agents-observation { padding-block: 16px; }
+.agents-observation > * { flex: none; min-width: 0; }
+.agents-observation .agents-observation-team { padding: 12px; }
+.agents-observation .agents-observation-member {
+  border: none;
+  border-radius: 12px;
+  color: inherit;
+}
+
+.agents-observation .agents-observation-member:hover { background: #ffffff1a; }
+.agents-observation .agents-observation-member[aria-current] {
+  background: var(--cloud-inset);
+  font-weight: 550;
+}
+
+.agents-observation-workers { align-items: start; }
+.agents-observation .agents-observation-card {
+  grid-template-columns: minmax(0, 1fr);
+  padding: 19px 21px;
+}
+
+.agents-observation-card p { margin: 0; }
+.agents-observation-card .agents-empty { padding: 0; }
+.agents-observation-card .agents-metric { min-width: 0; }
+.agents-observation .agents-observation-header { gap: 12px; }
+.agents-observation .agents-observation-header h2 { letter-spacing: -.035em; }
+.agents-observation .agents-observation-header .ac-button {
+  background: #090a0b;
+  border: none;
+  border-radius: 20px;
+  color: white;
+  padding: 9px 14px;
+}
+.agents-observation .agents-observation-header .ac-button:hover { background: #232629; }
+.agents-layout > .agents-inspector { margin: 12px 12px 0 0; padding-block: 8px; }
+.agents-inspector .agents-context-tabs { gap: 4px; flex-wrap: wrap; flex-shrink: 0; }
+.agents-inspector .agents-context-tabs .ac-tab[aria-selected=true] {
+  background: #090a0b;
+  color: white;
+  font-weight: 600;
+}
+.agents-inspector .agents-file-preview {
+  background: var(--cloud-inset);
+  color: white;
+  border: none;
+  border-radius: 10px;
+}
+
+.agents-inspector .agents-context-body { overflow-wrap: anywhere; }
+.agents-inspector .agents-context-identity > * { min-width: 0; }
+.agents-inspector .agents-context-body .agents-group > summary { font-size: 13px; }
+body.workspace-ui.ws-agents-workspace dialog.agents-context-drawer {
+  --ac-ink: white;
+  --text: white;
+  --ws-ink: white;
+  background: #191b1e;
+  color: white;
+  border-radius: 20px 0 0 20px;
+}
+.agents-context-drawer .agents-drawer-head strong { color: white; }
+.agents-context-drawer .agents-inspector.cloud-glass {
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+#ws-agent-tree .agents-bot-row[aria-current] { border-color: transparent; background: #ffffff1a; }
+#ws-agent-tree .agents-filter-fields { max-width: calc(100vw - 48px); background: #191b1e; }
+#ws-agent-tree .agents-tree-heading { flex-wrap: wrap; }
+#ws-agent-tree .agents-worker { border-color: #ffffff26; }
+
+.workspace-ui #agent-content .ws-agent-profile {
+  max-inline-size: none;
+  min-width: 0;
+}
+
+#agent-content .ws-agent-profile-identity { background: transparent; padding: 0; }
+#agent-content .ws-agent-profile-identity h1 { overflow-wrap: anywhere; }
+#agent-content .ws-agent-profile-meta { overflow-wrap: anywhere; }
+.agent-profile #profile-body:not([hidden]) { gap: 20px; }
+.agent-profile #profile-identity { padding-block: 12px; }
+.agent-profile .profile-actions { margin-inline: 0; }
+.agent-profile #profile-body :is(.profile-summary, .pu-stats) { border: none; padding-block: 0; }
+.agent-profile .pu-view[aria-pressed=true] { background: var(--cloud-inset); border-radius: 10px; }
+.agent-profile .pu-view { padding-inline: 10px; }
+
+@media (max-width: 650px) {
+  .owner-home .owner-home-grid, .workspace-ui .owner-home,
+  .ws-live #live-layout:not([hidden]), .agent-profile #profile-body:not([hidden]) { gap: 15px; }
+  .ws-agents-workspace .agents-work-header { padding: 4px 8px; gap: 0; }
+  .agents-work-header .agents-work-tab { padding-inline: 8px; }
+  .ws-agents-workspace .agents-statusbar { padding-inline: 12px; }
+  .agents-observation .agents-observation-card { padding: 15px; }
+  .ws-live #feed-filters .ar-segments { flex-wrap: wrap; }
+  .ws-live #working .live-agent { gap: 4px; }
+}
+
+@media (max-width: 375px) {
+  .agents-inspector .agents-context-tabs { gap: 0; justify-content: space-between; }
+  .agents-inspector .agents-context-tabs .ac-tab { padding-inline: 5px; }
+  .agents-inspector .agents-context-tabs .ac-tab .ph { display: none; }
+}
+
+html.ac-scope[data-theme] body.workspace-ui #workspace-view .agents-layout .agents-observation {
+  & .agents-observation-card.cloud-glass,
+  & .agents-observation-team.cloud-glass {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+    padding: 8px 0;
+  }
+  & .agents-observation-card.cloud-glass {
+    border-top: 1px solid var(--ac-line);
+    padding-block: 20px 6px;
+  }
+  & .agents-observation-member[aria-current] { background: var(--cloud-field); }
+}
+@media (min-width: 1200px) {
+  .workspace-ui .agents-layout:not(.context-collapsed):has(> .agents-inspector) .agents-observation-header:has(.agents-observation-identity) {
+    display: none;
+  }
+}
+html.ac-scope[data-theme] body.workspace-ui #workspace-view .agents-layout .agents-observation-team .coast-banner {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  min-height: 0;
+}
+.workspace-ui.ws-agents-workspace .agents-statusbar { color: var(--cloud-dim); text-shadow: none; }

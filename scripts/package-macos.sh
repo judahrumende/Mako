@@ -30,7 +30,7 @@ export PATH
 (cd "$root" && pnpm build)
 
 image="$staging/image"
-contents="$image/Archipelago.app/Contents"
+contents="$image/Mako.app/Contents"
 resources="$contents/Resources"
 mkdir -p "$contents/MacOS" "$resources/src/dashboard"
 cp "$runtime/bin/node" "$contents/MacOS/node"
@@ -39,18 +39,18 @@ cp "$root/LICENSE" "$resources/LICENSE.txt"
 cp "$root/package.json" "$root/pnpm-lock.yaml" "$resources/"
 cp -R "$root/dist" "$resources/dist"
 cp -R "$root/src/dashboard/public" "$resources/src/dashboard/public"
-cp "$root/scripts/macos/launch.sh" "$contents/MacOS/Archipelago"
+cp "$root/scripts/macos/launch.sh" "$contents/MacOS/Mako"
 cp "$root/scripts/macos/Setup Help.html" "$resources/Setup Help.html"
-chmod +x "$contents/MacOS/Archipelago"
+chmod +x "$contents/MacOS/Mako"
 
 version=$(node -p "require(process.argv[1]).version" "$root/package.json")
 cat >"$contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleExecutable</key><string>Archipelago</string>
+  <key>CFBundleExecutable</key><string>Mako</string>
   <key>CFBundleIdentifier</key><string>app.archipelago.local</string>
-  <key>CFBundleName</key><string>Archipelago</string>
+  <key>CFBundleName</key><string>Mako</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
@@ -59,9 +59,9 @@ cat >"$contents/Info.plist" <<EOF
 EOF
 plutil -lint "$contents/Info.plist"
 (cd "$resources" && pnpm install --prod --frozen-lockfile --ignore-workspace)
-"$contents/MacOS/Archipelago" --check
+"$contents/MacOS/Mako" --check
 
 ln -s /Applications "$image/Applications"
-hdiutil create -quiet -volname "Archipelago Local Build" -srcfolder "$image" -format UDZO "$output/Archipelago-local-arm64.dmg"
-(cd "$output" && shasum -a 256 Archipelago-local-arm64.dmg > SHA256SUMS)
-printf 'Built an unsigned local test image: %s/Archipelago-local-arm64.dmg\n' "$output"
+hdiutil create -quiet -volname "Mako Local Build" -srcfolder "$image" -format UDZO "$output/Mako-local-arm64.dmg"
+(cd "$output" && shasum -a 256 Mako-local-arm64.dmg > SHA256SUMS)
+printf 'Built an unsigned local test image: %s/Mako-local-arm64.dmg\n' "$output"

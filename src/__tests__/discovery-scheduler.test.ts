@@ -1,0 +1,203 @@
+import { mkdtempSync,rmSync,readFileSync,writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { expect,it,vi } from "vitest";
+import { createConfiguredAgent } from "../local-config.js";
+import { withFinanceDatabase } from "../manual-finance.js";
+import { reconcileVentures } from "../commerce/ventures.js";
+import { reconcileCustomerFinders, managerProspects, pauseCustomerFinder } from "../commerce/customer-finder.js";
+import { runDiscoverySchedules, discoveryScheduleStatus, type DiscoverySource } from "../commerce/discovery-scheduler.js";
+
+vi.mock("../commerce/commercial-launch-clock.js",()=>({startCommercialClockIfReady:()=>{}}));
+vi.mock("../commerce/growth-service.js",async original=>({...await original<typeof import("../commerce/growth-service.js")>(),growthWorkerActive:()=>true}));
+vi.mock("../commerce/commercial-mandate.js",async original=>({...await original<typeof import("../commerce/commercial-mandate.js")>(),commercialEnabled:()=>true}));
+
+async function fixture(){
+  for (const [i,id] of ["mira","sol"].entries()){
+    const assignment={method:i+1,plan:1,revision:"v1",procedure:"Manage",lessons:[],workerCapUsdCents:100};
+    const dir=await createConfiguredAgent({id,name:id,instructions:"Manage",openRouterKey:"fixture",businessAssignment:assignment,proposalJobId:"approved-"+id});
+    const file=join(dir,"agent.json");
+    writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file,"utf8")),providerChain:["chatgpt","openai"],unattended:{maxRequestNanos:10000000}}));
+    withFinanceDatabase(db=>{
+      db.exec(`CREATE TABLE IF NOT EXISTS worker_approvals(jobId TEXT PRIMARY KEY,agentId TEXT,request TEXT,assignment TEXT,reference TEXT,reserved INTEGER,confirmedAt INTEGER,retiredAt INTEGER);
+        CREATE TABLE IF NOT EXISTS growth_worker_commitments(jobId TEXT,agentId TEXT,reference TEXT,amountCents INTEGER,actualCents INTEGER,evidence TEXT,closedAt INTEGER)`);
+      const job="approved-"+id;
+      const request={id,name:id,instructions:"Manage",provider:"openai",approval:{jobId:job,fingerprint:"abc",lessonIds:[],method:i+1,plan:1}};
+      db.prepare("INSERT INTO worker_approvals VALUES(?,?,?,?,?,1,?,NULL)").run(job,id,JSON.stringify(request),JSON.stringify(assignment),id,i+1);
+      db.prepare("INSERT INTO growth_worker_commitments VALUES(?,?,?,100,0,NULL,NULL)").run(job,id,id);
+    });
+  }
+  const now=Date.now();
+  reconcileVentures(["mira","sol"].map((managerId,i)=>({key:"method-"+(i+1)+"-plan-1-v1",name:managerId,brief:"Offer",managerId,startedAt:now-1000,
+    exposure:0,netCents:null,pending:true,completed:false,priority:1,evidence:"Evidence"})),now);
+  return {now,finders:reconcileCustomerFinders()};
+}
+
+it("runs independent Business source pages and resumes without duplicate handoffs",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"discovery-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture();
+    const calls:string[]=[];
+    const source:DiscoverySource={
+      id:"isolated",kind:"requests",
+      inventory:()=>({key:"approved",permission:"Recorded public requests",dailyPages:2,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      async read({businessId,cursor}){
+        calls.push(businessId+":"+cursor);
+        return {nextCursor:cursor?null:"page-2",costCents:0,prospects:[{identity:businessId+"-"+(cursor??"first"),
+          source:"public-"+(cursor??"first"),observedAt:now-100,fit:"Matches offer",need:"Public request",contact:"unknown"}]};
+      }
+    };
+    await runDiscoverySchedules(now,[source]);
+    expect(calls).toHaveLength(2);
+    expect(managerProspects(finders[0].businessId,finders[0].managerId)).toHaveLength(1);
+    expect(discoveryScheduleStatus(finders[0].businessId,finders[0].managerId,now,[source])).toMatchObject({
+      sources:[{cursor:"page-2",pagesToday:1,nextRun:now+1000}]
+    });
+    await runDiscoverySchedules(now+1000,[source]);
+    await runDiscoverySchedules(now+2000,[source]);
+    expect(calls).toHaveLength(4);
+    expect(managerProspects(finders[0].businessId,finders[0].managerId)).toHaveLength(2);
+    expect(()=>discoveryScheduleStatus(finders[0].businessId,finders[1].managerId,now)).toThrow();
+    pauseCustomerFinder(finders[0].businessId,true);
+    await runDiscoverySchedules(now+86400000,[source]);
+    expect(calls).toHaveLength(5);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("holds uncertain paid requests until reconciled and preserves the reservation through UTC rollover",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"discovery-paid-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture();
+    let reads=0, reconciled=false;
+    const source:DiscoverySource={
+      id:"paid",kind:"signals",
+      inventory:()=>({key:"approved",permission:"Approved search",dailyPages:1,dailyCostCents:2,pageCostCents:2,intervalMs:1000}),
+      async read(){reads++;throw Error("Timeout after dispatch");},
+      async reconcile({businessId}){
+        if(!reconciled)throw Error("Provider unavailable");
+        return {nextCursor:null,costCents:2,prospects:[{identity:businessId,source:"search",observedAt:now-1,
+          fit:"Matches",need:"Request",contact:"unknown"}]};
+      }
+    };
+    await runDiscoverySchedules(now,[source]);
+    expect(reads).toBe(2);
+    await runDiscoverySchedules(now+86400000,[source]);
+    expect(reads).toBe(2);
+    expect(discoveryScheduleStatus(finders[0].businessId,finders[0].managerId,now,[source]).sources[0])
+      .toMatchObject({state:"review",pagesToday:1,costTodayCents:2});
+    reconciled=true;
+    await runDiscoverySchedules(now+86430001,[source]);
+    expect(managerProspects(finders[0].businessId,finders[0].managerId)).toHaveLength(1);
+    expect(reads).toBe(2);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("respects a provider-wide limit while keeping Business checkpoints independent",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"discovery-fleet-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture();
+    const seen:string[]=[];
+    const source:DiscoverySource={
+      id:"limited",kind:"directory",
+      inventory:()=>({key:"v1",permission:"Approved registry",dailyPages:2,dailyCostCents:0,pageCostCents:0,
+        fleetDailyPages:1,intervalMs:1000}),
+      async read({businessId}){seen.push(businessId);return {nextCursor:"next",costCents:0,prospects:[]};}
+    };
+    await runDiscoverySchedules(now,[source]);
+    await runDiscoverySchedules(now+1000,[source]);
+    expect(seen).toHaveLength(1);
+    expect(discoveryScheduleStatus(finders.find(f=>f.businessId!==seen[0])!.businessId,
+      finders.find(f=>f.businessId!==seen[0])!.managerId,now,[source]).sources[0].reason).toMatch(/allowance/);
+    await runDiscoverySchedules((Math.floor(now/86400000)+1)*86400000,[source]);
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).not.toBe(seen[0]);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("backs off a failed free page and resumes the same cursor after restart",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"discovery-retry-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture();
+    let fail=true;
+    const cursors:(string|null)[]=[];
+    const source:DiscoverySource={
+      id:"free",kind:"requests",
+      inventory:()=>({key:"v1",permission:"Public request",dailyPages:5,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      async read({cursor}){cursors.push(cursor);if(cursor && fail)throw Error("Timeout");
+        return {nextCursor:cursor?null:"page-2",costCents:0,prospects:[]};}
+    };
+    await runDiscoverySchedules(now,[source]);
+    await runDiscoverySchedules(now+1000,[source]);
+    await runDiscoverySchedules(now+1001,[source]);
+    expect(cursors).toHaveLength(4);
+    expect(discoveryScheduleStatus(finders[0].businessId,finders[0].managerId,now,[source]).sources[0])
+      .toMatchObject({cursor:"page-2",state:"ready",reason:expect.stringContaining("backoff")});
+    fail=false;
+    await runDiscoverySchedules(now+3000,[source]);
+    expect(cursors.slice(4)).toEqual(["page-2","page-2"]);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("binds recorded approved trials to one Business and rejects stale or mismatched requests",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"discovery-recorded-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture();
+    const {withSales}=await import("../sales-store.js");
+    const {demandStore}=await import("../sales-demand.js");
+    const {selectServices,catalogueRevision}=await import("../commerce/service-mandate.js");
+    const {bindRecordedRequests}=await import("../commerce/discovery-recorded-requests.js");
+    const {discoverySources}=await import("../commerce/discovery-sources.js");
+    selectServices(["csv-cleanup","sitemap"],0,catalogueRevision,true);
+    withSales(db=>{
+      demandStore(db);
+      const add=db.prepare("INSERT INTO demand_experiments(hypothesis,market,channel,startedAt,timeLimitMinutes,serviceId,automatic) VALUES('test','AU','buyer-requests',?,60,?,1)");
+      add.run(now-1000,"csv-cleanup");add.run(now-1000,"sitemap");
+      const lead=db.prepare("INSERT INTO sales_leads(id,organization,sourceUrl,evidence,discoveredAt,stage) VALUES(?,?,?,?,?,'found')");
+      const obs=db.prepare("INSERT INTO demand_observations(id,experimentId,kind,leadId,sourceUrl,evidence,recordedAt,details) VALUES(?,?,'buyer-request',?,?,?,?,?)");
+      for(const [id,trial,content,at] of [["a",1,"Need CSV cleanup",now-100],["b",2,"Need XML sitemap",now-100],
+        ["old",1,"Need CSV cleanup",now-31*86400000],["wrong",1,"Need XML sitemap",now-100]] as const){
+        lead.run(id,"Org "+id,"https://example.org/"+id,content,at);
+        obs.run(id,trial,id,"https://example.org/"+id,content,at,JSON.stringify({fit:"supported",responseRoute:"Public portal"}));
+      }
+    });
+    bindRecordedRequests(finders[0].businessId,1,true);
+    expect(()=>bindRecordedRequests(finders[1].businessId,1,true)).toThrow();
+    bindRecordedRequests(finders[1].businessId,2,true);
+    await runDiscoverySchedules(now,discoverySources());
+    expect(managerProspects(finders[0].businessId,finders[0].managerId).map(p=>p.identity)).toEqual(["a"]);
+    expect(managerProspects(finders[1].businessId,finders[1].managerId).map(p=>p.identity)).toEqual(["b"]);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("does not hand off after a pause or repeat an in-flight request",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"discovery-interrupt-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture();
+    let release!:()=>void;
+    const waiting=new Promise<void>(resolve=>{release=resolve;});
+    let reads=0;
+    const source:DiscoverySource={
+      id:"interrupt",kind:"requests",
+      inventory:()=>({key:"v1",permission:"Public requests",dailyPages:2,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      async read({businessId}){reads++;await waiting;return {nextCursor:null,costCents:0,
+        prospects:[{identity:businessId,source:"request",observedAt:now-1,fit:"Matches",need:"Request",contact:"unknown"}]};}
+    };
+    const running=runDiscoverySchedules(now,[source]);
+    pauseCustomerFinder(finders[0].businessId,true);
+    await runDiscoverySchedules(now,[source]);
+    expect(reads).toBe(2);
+    release();
+    await running;
+    expect(managerProspects(finders[0].businessId,finders[0].managerId)).toHaveLength(0);
+    pauseCustomerFinder(finders[0].businessId,false);
+    await runDiscoverySchedules(now+1000,[source]);
+    expect(managerProspects(finders[0].businessId,finders[0].managerId)).toHaveLength(1);
+    expect(reads).toBe(2);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});

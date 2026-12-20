@@ -30,7 +30,7 @@ if [ -z "${ARCHIPELAGO_NODE:-}" ] && ! is_node22 "$node_bin"; then
 fi
 if ! is_node22 "$node_bin"; then
   if version=$("${node_bin:-node}" --version 2>/dev/null); then
-    fail node-version "Archipelago needs Node.js 22. Terminal found $version." "Switch this project to Node.js 22, then reopen the launcher."
+    fail node-version "Mako needs Node.js 22. Terminal found $version." "Switch this project to Node.js 22, then reopen the launcher."
   fi
   fail node-missing "Node.js was not found." "Install Node.js 22, then reopen the launcher."
 fi
@@ -39,7 +39,7 @@ export PATH
 node() { "$node_bin" "$@"; }
 
 [ -r package.json ] && [ -r pnpm-lock.yaml ] && [ -r src/dashboard/public/home.html ] ||
-  fail project "This Archipelago project is incomplete." "Open the full project folder and run its launcher."
+  fail project "This Mako project is incomplete." "Open the full project folder and run its launcher."
 package_manager=$(node -p 'require("./package.json").packageManager')
 run_pnpm() {
   if command -v pnpm >/dev/null 2>&1 && [ "$(pnpm --version 2>/dev/null)" = "${package_manager#pnpm@}" ]; then
@@ -56,7 +56,7 @@ install_dependencies() {
   case "$result" in
     0) return ;;
     127) fail manager "The project package manager could not start." "Install the pinned pnpm version or repair npm." ;;
-    *) fail install "Archipelago could not install its dependencies." "Check your internet connection and free disk space, then try again." ;;
+    *) fail install "Mako could not install its dependencies." "Check your internet connection and free disk space, then try again." ;;
   esac
 }
 
@@ -69,7 +69,7 @@ if [ "${1:-}" = dashboard ] || [ "${1:-}" = doctor ]; then
     fail port-invalid "The dashboard port is invalid." "Set PORT to a number from 1 to 65535, or remove it."
   fi
   if [ ! -e node_modules/tsx/package.json ] || [ ! -e node_modules/better-sqlite3/package.json ]; then
-    if [ "$1" = doctor ]; then fail dependencies "Archipelago's dependencies are missing." "Run Start Archipelago.command to install them."; fi
+    if [ "$1" = doctor ]; then fail dependencies "Mako's dependencies are missing." "Run Start Mako.command to install them."; fi
     install_dependencies
   fi
   PORT=$port
@@ -78,35 +78,35 @@ if [ "${1:-}" = dashboard ] || [ "${1:-}" = doctor ]; then
   node scripts/setup-check.mjs "$1" || result=$?
   case "$result" in
     0) ;;
-    20) fail database "Archipelago's local database could not start." "Rebuild better-sqlite3 with the same Node.js 22 used to launch Archipelago." ;;
-    21) fail storage "Archipelago cannot write to its data folder." "Check that the disk has free space and the current Mac user can write to the folder." ;;
-    23) fail port-busy "The dashboard port is already in use." "Check for an existing Archipelago tab, or launch with PORT=4174." ;;
-    22) fail storage "Archipelago's data path is not a real folder." "Choose a private folder on this Mac. Leave existing data in place." ;;
-    *) fail startup "Archipelago could not finish its setup check." "Rerun the launcher. If it stops again, share the short error code, not API keys." ;;
+    20) fail database "Mako's local database could not start." "Rebuild better-sqlite3 with the same Node.js 22 used to launch Mako." ;;
+    21) fail storage "Mako cannot write to its data folder." "Check that the disk has free space and the current Mac user can write to the folder." ;;
+    23) fail port-busy "The dashboard port is already in use." "Check for an existing Mako tab, or launch with PORT=4174." ;;
+    22) fail storage "Mako's data path is not a real folder." "Choose a private folder on this Mac. Leave existing data in place." ;;
+    *) fail startup "Mako could not finish its setup check." "Rerun the launcher. If it stops again, share the short error code, not API keys." ;;
   esac
   if [ "$1" = doctor ]; then
-    printf 'Setup checks passed. Run: ./scripts/archipelago.sh dashboard\n'
+    printf 'Setup checks passed. Run: ./scripts/mako.sh dashboard\n'
     exit 0
   fi
   result=0
   node --import tsx src/dashboard/server.ts || result=$?
   case "$result" in
     0|130|143) exit "$result" ;;
-    98) fail port-busy "The dashboard port is already in use." "Check for an existing Archipelago tab, or launch with PORT=4174." ;;
+    98) fail port-busy "The dashboard port is already in use." "Check for an existing Mako tab, or launch with PORT=4174." ;;
     *) fail startup "The dashboard did not start." "Run the setup check before starting it again." ;;
   esac
 fi
 
 if [ "${1:-}" = repair-database ]; then
   run_pnpm rebuild better-sqlite3 ||
-    fail database "Archipelago could not rebuild its database dependency." "If the build asks for macOS command line tools, install them and retry."
-  exec "$PWD/scripts/archipelago.sh" doctor
+    fail database "Mako could not rebuild its database dependency." "If the build asks for macOS command line tools, install them and retry."
+  exec "$PWD/scripts/mako.sh" doctor
 fi
 
 install_dependencies
-run_pnpm build || fail build "Archipelago could not finish building." "Run the setup check, then retry the build with Node.js 22."
+run_pnpm build || fail build "Mako could not finish building." "Run the setup check, then retry the build with Node.js 22."
 
 if [ "$#" -gt 0 ]; then
   exec "$node_bin" dist/index.js "$@"
 fi
-echo "Archipelago built. Run: node dist/index.js --help"
+echo "Mako built. Run: node dist/index.js --help"

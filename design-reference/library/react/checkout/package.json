@@ -1,0 +1,11 @@
+{
+  "name": "archipelago-owner-checkout",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@phosphor-icons/react": "2.1.10",
+    "clsx": "2.1.1",
+    "motion": "15.0.2",
+    "tailwind-merge": "3.7.3"
+  }
+}

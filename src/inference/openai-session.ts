@@ -3,10 +3,7 @@ import { withProviderAccount } from "../dispatch-lock.js";
 import { fleetDirectory } from "../fleet-paths.js";
 
 export const OPENAI_MODEL = "gpt-6-luna";
-export const openAiLimits = {
-  monthlyLimitNanos: 10_000_000_000,
-  maxRequestNanos: 20_000_000,
-};
+export { openAiLimits } from "./approved-model-spending.js";
 
 function connection(): { key: string; checkedAt: number } | undefined {
   const value = privateRead("openai-connection.json");

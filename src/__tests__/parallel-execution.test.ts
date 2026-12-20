@@ -180,21 +180,19 @@ it("automatically dispatches independent opted-in workers with separate paid res
       ]));
       expect(beta.jobs).toEqual(expect.arrayContaining([
         expect.objectContaining({ id: "initial-review", state: "succeeded" }),
-        expect.objectContaining({ prompt: "Another task.", state: "succeeded" }),
+        expect.objectContaining({ prompt: "Another task.", state: "queued", error: "OpenAI API monthly spending limit reached." }),
       ]));
     }, { timeout: 6000 });
     expect(entered).toBe(2);
-    expect(fallbackCalls).toBe(1);
-    for (const [index, directory] of directories.entries()) {
+    expect(fallbackCalls).toBe(0);
+    for (const directory of directories) {
       const db = createDatabase(stateFile(directory));
       try {
         expect(db.raw.prepare("SELECT job_id, status, cost_nanos FROM provider_usage WHERE provider='openai'").all()).toEqual([
           { job_id: "initial-review", status: "actual", cost_nanos: 7500 },
         ]);
         const fallback = db.raw.prepare("SELECT fallback_reason, cost_nanos FROM provider_usage WHERE provider='chatgpt'").all();
-        expect(fallback).toEqual(index === 0 ? [] : [
-          { fallback_reason: "OpenAI API monthly spending limit reached.", cost_nanos: null },
-        ]);
+        expect(fallback).toEqual([]);
       } finally { db.close(); }
     }
   } finally {

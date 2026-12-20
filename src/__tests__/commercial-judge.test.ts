@@ -1,0 +1,19 @@
+import {it,expect} from "vitest";
+import {judgeTrials} from "../commerce/commercial-judge.js";
+
+it("compares only like-for-like outcomes and abstains on weak or unresolved evidence",()=>{
+  const now=48*3600_000;
+  const trials=[1,2].map(id=>({id,startedAt:0,closedAt:null,offers:2,minutes:60,pending:0}));
+  const results={reconciled:true,unallocatedCash:0,unallocatedLabor:0,unallocatedPurchases:0,missingTax:[],
+    experimentEconomics:[1,2].map(id=>({id,hypothesis:"trial",customers:1,acquisitionCents:0,
+      ownerMinutes:60,acquisitionCostPerCustomerCents:0,contributionBeforeSharedCostsCents:id*100}))};
+  expect(judgeTrials(results,trials,now).winner).toBe(2);
+  expect(judgeTrials(results,trials,now-1).winner).toBeNull();
+  expect(judgeTrials({...results,reconciled:false},trials,now).winner).toBeNull();
+  expect(judgeTrials({...results,unallocatedCash:1},trials,now).winner).toBeNull();
+  for(const change of [{minutes:5},{pending:1},{offers:3}]){
+    expect(judgeTrials(results,[trials[0],{...trials[1],...change}],now).winner).toBeNull();
+  }
+  results.experimentEconomics[1].contributionBeforeSharedCostsCents=100;
+  expect(judgeTrials(results,trials,now).winner).toBeNull();
+});

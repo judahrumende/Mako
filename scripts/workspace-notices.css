@@ -1,0 +1,87 @@
+[data-sonner-toaster][data-sonner-theme] {
+  --normal-bg: var(--ac-surface);
+  --normal-text: var(--ac-ink);
+  --normal-border: var(--ac-line);
+  font-family: inherit;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled="true"] {
+  max-width: 320px;
+  padding: 12px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+
+[data-sonner-toast] a {
+  margin-inline-start: auto;
+  color: inherit;
+  text-decoration: underline;
+}
+
+@media (pointer: coarse) {
+  [data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-close-button],
+  [data-sonner-toast] a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  [data-sonner-toaster] [data-sonner-toast][data-styled="true"] {
+    padding-inline-start: 48px;
+    --toast-close-button-transform: translate(0, 0);
+  }
+}
+
+.ws-notice-payment .ws-number {
+  color: var(--ac-success);
+  font-size: 1.125rem;
+}
+
+.ws-notice-milestone [data-icon] {
+  color: var(--ac-attention);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-sonner-toaster] [data-sonner-toast]:not([data-swiping=true]) {
+    transition: transform 230ms var(--ease-out), opacity 150ms;
+  }
+}
+
+.workspace-ui .ws-bell {
+  position: relative;
+  font-size: 1.25rem;
+}
+
+.ws-bell-count:not(:empty) {
+  position: absolute;
+  inset: 0 0 auto auto;
+  padding: 0 .25rem;
+  border-radius: 1rem;
+  background: var(--ac-ink);
+  color: var(--ac-surface);
+  font: 600 .6875rem/1rem var(--ac-font);
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-notification-list {
+  max-height: 52dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: .25rem;
+}
+
+.ws-notification-list h3 {
+  font-size: var(--ac-ui);
+  margin: 0;
+}
+
+.ws-notification-list article {
+  padding-block: .75rem;
+  border-bottom: 1px solid var(--ac-line);
+  overflow-wrap: anywhere;
+}
+
+.ws-notification-list .ar-row {
+  flex-wrap: wrap;
+}

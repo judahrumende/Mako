@@ -1,5 +1,7 @@
+import { metricText } from "./workspace-dom.js";
 import { agentIdFromLocation } from "./workspace-agent-id.js";
-import { jobPath, proposalPath } from "./workspace-ui.js";
+import { watchVisible, get, jobPath, jobStatus, jobTime, proposalPath } from "./workspace-ui.js";
+import { executionPresentation } from "./workspace-run-activity.js";
 import { copyJob, downloadJob, renderJobDraft, workerProposal } from "./job-export.js";
 import { fixNotice, readDashboardAction, setupNotice } from "./fix-guide.js";
 
@@ -12,7 +14,6 @@ const billingLinks = {
   openai: "https://platform.openai.com/usage",
   chatgpt: "https://chatgpt.com/settings/usage",
 };
-const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const id = agentIdFromLocation();
 const api = `/api/agents/${encodeURIComponent(id ?? "")}`;
 let workspacePath = ".";
@@ -88,7 +89,7 @@ async function operation(action, body) {
     if (!response.ok) throw new Error(result.error ?? "This action failed.");
     return result;
   } catch (error) {
-    if (signal?.aborted) throw new Error("The key test timed out. Check that Archipelago is running, then try again.");
+    if (signal?.aborted) throw new Error("The key test timed out. Check that Mako is running, then try again.");
     throw error;
   }
 }
@@ -178,9 +179,9 @@ function renderProviders(agent) {
     const item = element("li", undefined, "agent-setting");
     const identity = element("div");
     identity.append(element("h3", providerLabels[provider] ?? provider),
-      element("p", provider === "chatgpt" ? "Uses your shared ChatGPT plan allowance" : provider === "openai" ? "GPT-6 Luna · primary" : "GLM 5.3 Flash"));
+      element("p", provider === "chatgpt" ? "Preferred for text replies · Shared ChatGPT plan" : provider === "openai" ? "GPT-6 Luna · capped backup for bounded work" : "GLM 5.3 Flash"));
     if (provider === "openai" && Number.isFinite(agent.monthlyLimitNanos)) {
-      identity.append(element("p", `US$${(agent.monthlyLimitNanos / 1_000_000_000).toFixed(2)} per calendar month (UTC)`));
+      identity.append(element("p", `US$${(agent.monthlyLimitNanos / 1_000_000_000).toFixed(2)} per calendar month (UTC) · US$${(agent.maxRequestNanos / 1_000_000_000).toFixed(4)} per request`));
       if (Number.isFinite(agent.approvedPlanLimitNanos)) {
         identity.append(element("p", `Approved business-plan ceiling: US$${(agent.approvedPlanLimitNanos / 1_000_000_000).toFixed(2)}`));
       }
@@ -191,7 +192,18 @@ function renderProviders(agent) {
     return item;
   }));
 
+  renderUsage(agent);
+}
+
+let usageSignature;
+function renderUsage(agent) {
+  metricText(number.format(agent.monthTokens), $("#month-tokens"));
+  metricText(number.format(agent.todayTokens), $("#today-tokens"));
+  metricText(number.format(agent.providers.reduce((sum, p) => sum + p.calls, 0)), $("#month-calls"));
   const usage = $("#provider-usage");
+  const signature = JSON.stringify(agent.providers);
+  if (signature === usageSignature) return;
+  usageSignature = signature;
   usage.hidden = agent.providers.length === 0;
   usage.replaceChildren(...agent.providers.map(provider => {
     const row = document.createElement("div");
@@ -199,10 +211,10 @@ function renderProviders(agent) {
     const label = document.createElement("strong");
     label.textContent = providerLabels[provider.provider] ?? provider.provider;
     const tokens = document.createElement("span");
-    tokens.textContent = `${number.format(provider.inputTokens + provider.outputTokens)} tokens`;
+    tokens.append(metricText(number.format(provider.inputTokens + provider.outputTokens)), " tokens");
     const cost = document.createElement("span");
     cost.className = "finance-muted";
-    cost.textContent = provider.costNanos === null ? "Provider cost unavailable" : `${provider.provider === "openai" ? "Estimated up to " : ""}${(provider.costNanos / 1_000_000_000).toFixed(4)} USD`;
+    cost.textContent = provider.costNanos === null ? provider.provider === "chatgpt" ? "Plan usage · cash charge unconfirmed" : "Provider cost unavailable" : `${provider.provider === "openai" ? "Estimated up to " : ""}${(provider.costNanos / 1_000_000_000).toFixed(4)} USD`;
     row.append(label, tokens, cost);
     return row;
   }));
@@ -229,94 +241,96 @@ function attemptDetails(attempts) {
   return details;
 }
 
+function jobEntry(job, agent) {
+  const item = document.createElement("li");
+  item.className = "job-entry";
+  const heading = document.createElement("div");
+  heading.className = "job-entry-heading";
+  const title = document.createElement("strong");
+  title.textContent = job.prompt;
+  item.dataset.jobKey = `${agent.id}/${job.id}`;
+  const state = jobStatus(job);
+  const open = element("a", "Open job", "ws-link");
+  open.href = jobPath(agent.id, job.id);
+  heading.append(title, state, open);
+  const meta = document.createElement("p");
+  meta.className = "finance-muted";
+  meta.textContent = jobTime(job);
+  item.append(heading, meta);
+  if (job.error) item.append(fixNotice({ error: job.error, agent }));
+  if (executionPresentation(job).result.kind === "committed") {
+    const details = element("details");
+    const draft = element("div", undefined, "workspace-preview job-draft");
+    draft.tabIndex = 0;
+    draft.setAttribute("aria-label", "Draft text");
+    renderJobDraft(draft, job.output);
+    details.append(element("summary", "View result"), draft);
+    const actions = element("div", undefined, "agent-action");
+    const copyStatus = element("span", "", "finance-muted");
+    copyStatus.setAttribute("role", "status");
+    actions.append(button("Copy result", async () => { copyStatus.textContent = await copyJob(job.output); }),
+      button("Download Markdown", () => downloadJob(job.output)), copyStatus);
+    if (agent.id === "chief-of-staff" && job.state === "succeeded" && workerProposal(job.output)) {
+      const review = element("a", "Review worker setup", "button button-quiet");
+      review.href = proposalPath(job.id);
+      actions.prepend(review);
+    }
+    details.append(actions);
+    item.append(details);
+  }
+  if (job.id.startsWith("dashboard-") && job.state === "failed") {
+    const link = element("a", "Set up a new run", "agent-text-link");
+    link.href = `/jobs/new?agent=${encodeURIComponent(agent.id)}`;
+    item.append(link);
+  }
+  if (job.attempts.length) item.append(attemptDetails(job.attempts));
+  return item;
+}
+
+const jobEntrySignatures = new WeakMap();
 function renderJobs(jobs, agent) {
+  const list = $("#job-list");
   $("#no-jobs").hidden = jobs.length > 0;
-  $("#job-list").hidden = jobs.length === 0;
-  $("#job-list").replaceChildren(...jobs.map(job => {
-    const item = document.createElement("li");
-    item.className = "job-entry";
-    const heading = document.createElement("div");
-    heading.className = "job-entry-heading";
-    const title = document.createElement("strong");
-    title.textContent = job.prompt;
-    const state = document.createElement("span");
-    state.className = "job-state";
-    state.dataset.state = job.state;
-    state.textContent = job.state.replaceAll("_", " ");
-    const open = element("a", "Open job", "ws-link");
-    open.href = jobPath(agent.id, job.id);
-    heading.append(title, state, open);
-    const meta = document.createElement("p");
-    meta.className = "finance-muted";
-    meta.textContent = dateTime.format(new Date(job.dueAt));
-    item.append(heading, meta);
-    if (job.error) item.append(fixNotice({ error: job.error, agent }));
-    if (job.output) {
-      const details = element("details");
-      const draft = element("div", undefined, "workspace-preview job-draft");
-      draft.tabIndex = 0;
-      draft.setAttribute("aria-label", "Draft text");
-      renderJobDraft(draft, job.output);
-      details.append(element("summary", "View result"), draft);
-      const actions = element("div", undefined, "agent-action");
-      const copyStatus = element("span", "", "finance-muted");
-      copyStatus.setAttribute("role", "status");
-      actions.append(button("Copy result", async () => { copyStatus.textContent = await copyJob(job.output); }),
-        button("Download Markdown", () => downloadJob(job.output)), copyStatus);
-      if (agent.id === "chief-of-staff" && job.state === "succeeded" && workerProposal(job.output)) {
-        const review = element("a", "Review worker setup", "button button-quiet");
-        review.href = proposalPath(job.id);
-        actions.prepend(review);
+  list.hidden = jobs.length === 0;
+  const existing = new Map([...list.children].map(item => [item.dataset.jobKey, item]));
+  const focused = list.contains(document.activeElement) ? document.activeElement : null;
+  let focusTarget = focused;
+  for (const [index, job] of jobs.entries()) {
+    const key = `${agent.id}/${job.id}`;
+    const { checkedAt, ...record } = job;
+    const signature = JSON.stringify([record, jobStatus(job).textContent, jobTime(job), agent.providerChain, agent.credentials]);
+    let item = existing.get(key);
+    existing.delete(key);
+    if (!item) item = jobEntry(job, agent);
+    else if (jobEntrySignatures.get(item) !== signature) {
+      const expanded = new Set([...item.querySelectorAll("details[open]")].map(detail => detail.className));
+      const next = jobEntry(job, agent);
+      if (focused && item.contains(focused)) {
+        focusTarget = [...next.querySelectorAll("a, button, summary, [tabindex]")].find(control =>
+          control.tagName === focused.tagName && control.textContent === focused.textContent && control.href === focused.href)
+          ?? next.querySelector(".job-entry-heading a");
       }
-      details.append(actions);
-      item.append(details);
+      item.replaceChildren(...next.childNodes);
+      for (const detail of item.querySelectorAll("details")) detail.open = expanded.has(detail.className);
     }
-    if (job.id.startsWith("dashboard-") && job.state === "failed") {
-      const link = element("a", "Set up a new run", "agent-text-link");
-      link.href = `/jobs/new?agent=${encodeURIComponent(agent.id)}`;
-      item.append(link);
-    }
-    if (job.attempts.length) item.append(attemptDetails(job.attempts));
-    return item;
-  }));
+    jobEntrySignatures.set(item, signature);
+    if (list.children[index] !== item) list.insertBefore(item, list.children[index] ?? null);
+  }
+  for (const item of existing.values()) item.remove();
+  if (focusTarget?.isConnected && document.activeElement !== focusTarget) focusTarget.focus({ preventScroll: true });
 }
 
 function providerSettings({ provider, source, configured }) {
-  if (provider === "openai") {
-    return button(configured ? "Replace OpenAI API key" : "Connect OpenAI API", () => openQuickInput({
-      title: "Connect OpenAI API",
-      hint: "The shared workspace key is checked for GPT-6 Luna access. Your agent's monthly budget remains in effect.",
-      label: "OpenAI API key", submit: "Check and save", type: "password", required: true,
-      action: async input => {
-        const response = await fetch("/api/openai", { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ key: input.value }) });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error);
-        input.value = "";
-        quickDialog.close();
-        await loadAgent();
-        return "";
-      },
-    }));
-  }
-  if (provider === "chatgpt") {
-    return button(configured ? "Reconnect ChatGPT" : "Continue with ChatGPT", async () => {
-      try {
-        const response = await fetch("/api/chatgpt/sign-in", { method: "POST",
-          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ returnPath: `/agents/${id}` }) });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error);
-        location.assign(result.url);
-      } catch {
-        $("#review-status").textContent = "Couldn’t start ChatGPT sign-in. Please try again.";
-      }
-    });
+  if (provider === "openai" || provider === "chatgpt") {
+    const action = element("a", configured ? "Manage connection" : `Connect ${providerLabels[provider]}`, "agent-text-link");
+    action.href = "/settings#connections";
+    return action;
   }
   const keyAction = (action, title) => {
     const saving = action === "replace-key";
     return button(title, () => openQuickInput({
       title: saving ? `${title} · ${providerLabels[provider]}` : title,
-      hint: saving ? "OpenRouter checks the key’s spending cap before Archipelago saves it."
+      hint: saving ? "OpenRouter checks the key’s spending cap before Mako saves it."
         : action === "test-model" ? "This test may incur a charge." : "Leave blank to test the saved key.",
       label: saving ? "API key" : "API key (optional)",
       submit: saving ? "Save key" : title,
@@ -421,7 +435,7 @@ function renderReviews(agent) {
   if (!list.childNodes.length) list.append(element("p", "No reviews pending", "agent-empty"));
 }
 
-function renderSkills(skills) {
+function renderSkills(skills, roleLearning = []) {
   $("#agent-skills").replaceChildren(...skills.map(skill => {
     const item = element("details");
     const active = !skill.disabled && skill.version === skill.activeVersion;
@@ -432,7 +446,15 @@ function renderSkills(skills) {
         () => changeAgent("skill", { task: skill.task, version: active ? null : skill.version })));
     return item;
   }));
-  if (!skills.length) $("#agent-skills").append(element("p", "No workflows yet", "agent-empty"));
+  for (const lesson of roleLearning) {
+    const item = element("details");
+    item.append(element("summary", `Role guidance · v${lesson.version} · ${lesson.status}`),
+      element("p", lesson.context ?? "Role guidance"),
+      element("pre", lesson.correction, "workspace-preview"),
+      element("pre", JSON.stringify(lesson, null, 2), "workspace-preview"));
+    $("#agent-skills").append(item);
+  }
+  if (!skills.length && !roleLearning.length) $("#agent-skills").append(element("p", "No workflows yet", "agent-empty"));
 }
 
 let agentLoaded = false;
@@ -464,22 +486,19 @@ async function loadAgent(checking = false) {
     }
     if (!response.ok) throw new Error("Could not load this agent.");
     const agent = await response.json();
-    document.title = `${agent.name} · Archipelago`;
+    document.title = `${agent.name} · Mako`;
     $("#page-title").textContent = agent.name;
     renderMoney(agent);
     const state = $("#agent-state");
     state.dataset.state = agent.state;
     state.textContent = stateLabels[agent.state] ?? "Unavailable";
-    $("#month-tokens").textContent = number.format(agent.monthTokens);
-    $("#today-tokens").textContent = number.format(agent.todayTokens);
-    $("#month-calls").textContent = number.format(agent.providers.reduce((sum, provider) => sum + provider.calls, 0));
+
     $("#usage-warning").hidden = agent.usageReviews.length === 0;
     $("#usage-warning").href = `/agents?agent=${encodeURIComponent(agent.id)}&tab=jobs#reviews`;
     renderProviders(agent);
-    $("#agent-run-link").href = `/jobs/new?agent=${encodeURIComponent(agent.id)}`;
     renderJobs(agent.jobs, agent);
     renderReviews(agent);
-    renderSkills(agent.skills);
+    renderSkills(agent.skills, agent.roleLearning ?? []);
     document.dispatchEvent(new CustomEvent("workspace:agent", { detail: agent }));
     $("#agent-content").hidden = false;
     $("#agent-pause").hidden = false;
@@ -508,3 +527,14 @@ async function loadAgent(checking = false) {
 }
 
 void loadAgent();
+watchVisible(async () => {
+  if (!agentLoaded) return;
+  try {
+    const latest = await get(api);
+    renderUsage(latest);
+  } catch {
+    for (const id of ["#month-tokens","#today-tokens","#month-calls"]) $(id).textContent = "—";
+    usageSignature = undefined;
+    $("#provider-usage").textContent = "Usage unavailable.";
+  }
+});

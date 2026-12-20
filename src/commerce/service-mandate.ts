@@ -1,0 +1,60 @@
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { fleetDirectory } from "../fleet-paths.js";
+import { withFinanceDatabase } from "../manual-finance.js";
+import { operationStore } from "./commercial-mandate.js";
+import { services as original, allServices as services } from "./service-catalog.js";
+
+const originalRevision=createHash("sha256").update(JSON.stringify(original)).digest("hex");
+export const catalogueRevision = createHash("sha256").update(JSON.stringify(services)).digest("hex");
+const present=()=>existsSync(join(fleetDirectory(),"commercial-operation.db"));
+
+export function serviceMandate(){
+  const empty={ids:[] as string[],version:0};
+  if(!present())return empty;
+  return operationStore(false,db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='service_decisions'").get())return empty;
+    const row=db.prepare<[],{version:number;catalogue:string;ids:string}>(
+      "SELECT * FROM service_decisions ORDER BY version DESC LIMIT 1").get();
+    if(!row)return empty;
+    const catalogue=row.catalogue===catalogueRevision?services:row.catalogue===originalRevision?original:[];
+    const ids=JSON.parse(row.ids);
+    return {version:row.version,ids:catalogue.filter(s=>Array.isArray(ids)&&ids.includes(s.id)).map(s=>s.id)};
+  });
+}
+export const approvedServiceIds=()=>serviceMandate().ids;
+
+export function selectServices(ids:string[],version:number,catalogue:string,confirmed:boolean){
+  if(confirmed!==true || !Array.isArray(ids) || new Set(ids).size!==ids.length ||
+     ids.some(id=>!services.some(s=>s.id===id)) || catalogue!==catalogueRevision)
+    throw Error("Review the current services and prices.");
+  operationStore(true,db=>db.transaction(()=>{
+    db.exec("CREATE TABLE IF NOT EXISTS service_decisions(version INTEGER PRIMARY KEY,catalogue TEXT,ids TEXT,at INTEGER)");
+    if(db.prepare("SELECT COALESCE(MAX(version),0) FROM service_decisions").pluck().get()!==version)
+      throw Error("Service choices changed. Refresh before saving.");
+    db.prepare("INSERT INTO service_decisions VALUES(?,?,?,?)").run(version+1,catalogue,JSON.stringify(ids),Date.now());
+  }).immediate());
+}
+
+// Owner-entered costs are analysis inputs only. They confer no spending or payout authority.
+export function recordServiceCost(reference:string,cents:number,evidence:string){
+  if(!Number.isSafeInteger(cents)||cents<0||typeof evidence!=="string"||!evidence.trim()||evidence.length>500)
+    throw Error("Record all verified costs and a supporting reference.");
+  // Use the same finance lock as acceptance so no later edit can race its cost snapshot.
+  withFinanceDatabase(fd=>fd.transaction(()=>{
+    if(fd.prepare("SELECT 1 FROM growth_acceptances WHERE reference=?").get(reference))
+      throw Error("Delivery costs are pinned to the accepted sale.");
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE IF NOT EXISTS service_costs(id INTEGER PRIMARY KEY,reference TEXT,cents INTEGER,evidence TEXT,at INTEGER)");
+      db.prepare("INSERT INTO service_costs(reference,cents,evidence,at) VALUES(?,?,?,?)").run(reference,cents,evidence,Date.now());
+    });
+  }).immediate());
+}
+export function serviceCosts():Map<string,number>{
+  if(!present())return new Map();
+  return operationStore(false,db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='service_costs'").get())return new Map();
+    return new Map(db.prepare<[],{reference:string;cents:number}>("SELECT reference,cents FROM service_costs ORDER BY id").all().map(r=>[r.reference,r.cents]));
+  });
+}

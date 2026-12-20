@@ -1,8 +1,11 @@
+import { paymentReader, receiptPrinter } from "./workspace-library.js";
 import { supplierComparison } from "./workspace-ui.js";
 
 const byId = id => document.getElementById(id);
 const form = byId("sandbox-form");
 const id = crypto.randomUUID();
+const accept = byId("sandbox-pay");
+const ticket = { description: "Supplier audit", environment: "Practice only", amount: "" };
 
 async function post(action) {
   const response = await fetch("/api/sandbox-checkout", {
@@ -38,7 +41,8 @@ async function click(button, work) {
 
 async function upload(before, after) {
   const result = await post({ action: "open", before, after, approved: true });
-  byId("sandbox-amount").textContent = `Practice charge: USD $${(result.priceCents / 100).toFixed(2)}. No money moves.`;
+  ticket.amount = "USD $" + (result.priceCents / 100).toFixed(2);
+  accept.replaceWith(paymentReader({ ...ticket, accept }));
   display("sandbox-upload", "sandbox-payment");
 }
 
@@ -58,8 +62,18 @@ form.addEventListener("submit", event => {
 byId("sandbox-example").addEventListener("click", event => void click(event.currentTarget, () =>
   upload("sku,unit_price\nABC-1,10.00\nOLD,4.00", "sku,unit_price\nABC-1,12.50\nNEW,9.00")));
 
-byId("sandbox-pay").addEventListener("click", event => void click(event.currentTarget, async () => {
-  const { report } = await post({ action: "pay" });
+accept.addEventListener("click", event => void click(event.currentTarget, async () => {
+  const back = accept.nextElementSibling;
+  back.disabled = true;
+  let report;
+  try {
+    ({ report } = await post({ action: "pay" }));
+  } finally {
+    back.disabled = false;
+  }
+  byId("sandbox-receipt").replaceChildren(receiptPrinter({
+    ...ticket, reference: "Practice " + id.slice(0, 8), settlement: "No money was charged.",
+  }));
   byId("sandbox-summary").replaceChildren(supplierComparison(report.changes));
   display("sandbox-payment", "sandbox-delivered");
 }));
@@ -73,3 +87,5 @@ byId("sandbox-download").addEventListener("click", event => void click(event.cur
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }));
+
+byId("sandbox-print").addEventListener("click", () => window.print());
