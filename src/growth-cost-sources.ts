@@ -20,15 +20,15 @@ export function growthCostSources() {
           db.close();
         }
       });
-    const { reservedMills, reportedMills, unreportedCalls, pending } = businessSalesStatus();
-    return { usage, reservedMills, reportedMills, unreportedCalls, pending };
+    const { reservedMills, reportedMills, unreportedCalls, unreportedReadCalls, pending } = businessSalesStatus();
+    return { usage, reservedMills, reportedMills, unreportedCalls, unreportedReadCalls, pending };
 }
 
 export function growthCostFingerprint(source?: ReturnType<typeof growthCostSources>): string | null {
   try {
-    const { usage, reservedMills, reportedMills, unreportedCalls, pending } = source ?? growthCostSources();
-    if (pending || usage.some(agent => agent.charges.some(charge =>
-      charge.status === "pending" || charge.status === "unresolved"))) return null;
+    const { usage, reservedMills, reportedMills, unreportedCalls, unreportedReadCalls, pending } = source ?? growthCostSources();
+    if (pending || unreportedCalls || unreportedReadCalls || usage.some(agent => agent.charges.some(charge =>
+      charge.status !== "actual" || !Number.isSafeInteger(charge.costNanos) || charge.costNanos! < 0))) return null;
     const hash = createHash("sha256").update(JSON.stringify({ usage, reservedMills, reportedMills, unreportedCalls, pending })).digest("hex");
     return `${reservedMills || usage.some(agent => agent.charges.length) ? "activity" : "empty"}:${hash}`;
   } catch {

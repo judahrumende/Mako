@@ -1,4 +1,6 @@
 import type Database from "better-sqlite3";
+import { allocateSurplus } from "./commerce/allocation-policy.js";
+import { livePayoutRequirement } from "./commerce/live-allocation.js";
 import { activePaymentParameters, activePaymentRelation, activePayments } from "./payment-evidence.js";
 
 export type GrowthAcceptance = {
@@ -153,9 +155,27 @@ export function growthAccountingReads(db: Database.Database, sql = (query: strin
     const reconciled = Boolean(!missingTax.length && review && sourceFingerprint !== null &&
       (sourceFingerprint === undefined || sourceFingerprint === review.sourceFingerprint) &&
       sales.every(sale => sale.acceptedAt <= review.reconciledAt));
-    const growthAllocationCents = reconciled
+    const legacyGrowthCeiling = reconciled
       ? Math.floor(Math.max(0, contributionCents - holdsCents) * policy.reinvestPercent / 100)
       : 0;
+    let growthAllocationCents = legacyGrowthCeiling;
+    if (reconciled) {
+      try {
+        const clock = livePayoutRequirement(db,now);
+        if (clock) {
+          // Count only earnings after obligations and any reserve not covered
+          // by saved capital. Retain the existing saved growth ceiling.
+          const netCents = Math.max(0,contributionCents-holdsCents-otherCommitmentsCents-
+            Math.max(0,policy.reserveCents-policy.seedCents));
+          growthAllocationCents = allocateSurplus({netCents,paidCents:clock.paidCents,
+            targetCents:clock.targetCents,remainingMinimumCents:clock.remainingCents,
+            growthPercent:policy.reinvestPercent,growthCeilingCents:legacyGrowthCeiling}).growthCents;
+        }
+      } catch {
+        // Missing or inconsistent payout evidence cannot authorize growth.
+        growthAllocationCents = 0;
+      }
+    }
     const seedAfterOperatingCostsCents = Math.max(0, seedRiskCents - operatingExpenseCents);
     const discretionaryCommittedCents = policy.committedCents + workerPaidCents + workerReservedCents;
     const unusedSeedCents = Math.max(0, seedAfterOperatingCostsCents - discretionaryCommittedCents);

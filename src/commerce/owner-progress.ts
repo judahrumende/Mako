@@ -5,6 +5,7 @@ import { growthCostFingerprint, growthCostSources } from "../growth-cost-sources
 import { verifiedGrowthProfit } from "./verified-growth-profit.js";
 import { activePayments } from "../payment-evidence.js";
 import { launchDeadline, ownerClock, type OwnerReceipt } from "./owner-clock.js";
+import { allocateSurplus } from "./allocation-policy.js";
 
 type Confirmation = { reference: string; statementId: string; cents: number; confirmed: boolean };
 type Row = OwnerReceipt & { reference: string; deposit: string; currentDeposit: string; reversal: number | null };
@@ -48,8 +49,11 @@ function project(db: Database.Database, launch: number | null, now: number) {
     ? Math.max(0, Math.min(capital.unrestrictedCashCents,
         profitCents - pending.approved - workerHold - review.holdsCents - review.otherCommitmentsCents))
     : 0;
-  const distributable = Math.min(net - capital.growthAllocationCents,
-    Math.min(net,clock.targetCents) + Math.floor(Math.max(0,net-clock.targetCents)/2));
+  // The legacy budget saves a growth percentage only. No additional Owner
+  // share has been approved, so the remaining surplus stays protected.
+  const allocation = allocateSurplus({netCents:net,paidCents:clock.paidCents,targetCents:clock.targetCents,
+    remainingMinimumCents:clock.remainingCents,growthPercent:policy?.reinvestPercent ?? 0,
+    growthCeilingCents:Math.max(0,capital.growthAllocationCents)});
   // A card batch, pre-launch sale or pending customer payment is never a
   // candidate for this direct-credit workflow, even if it improved cash flow.
   const direct = new Set(payments.filter(payment=>payment.rail==="bank" &&
@@ -59,9 +63,9 @@ function project(db: Database.Database, launch: number | null, now: number) {
     const prior = history.filter(row=>row.reference===sale.reference).reduce((n,row)=>n+row.cents,0);
     return sum + Math.max(0,sale.amountCents - sale.deliveryCostCents - (sale.gstCents ?? 0) - prior);
   },0);
-  const payableCents = Math.max(0,Math.min(attributable,distributable-clock.paidCents));
+  const payableCents = Math.max(0,Math.min(attributable,allocation.payableCents));
   if (![payableCents,profitCents ?? 0].every(Number.isSafeInteger)) throw Error("Invalid accounts");
-  return {clock, revenueCents, profitCents, payableCents, history, capital, fingerprint};
+  return {clock, revenueCents, profitCents, payableCents, history, capital, fingerprint, allocation};
 }
 
 export function ownerProgress(launch: number | null, now = Date.now()) {
@@ -77,7 +81,8 @@ export function ownerProgress(launch: number | null, now = Date.now()) {
   const { clock, revenueCents, profitCents, payableCents } = state ?? fallback;
   return { clock, revenueCents, profitCents, payableCents, paidCents:clock.paidCents, available:!!state,
     recovery:!!state && (clock.status==="recovery" || clock.status==="missed"),
-    profitDeadline, profitTargetCents:10_000_000 };
+    profitDeadline, profitTargetCents:10_000_000, allocationPolicy:"saved-growth-share" as const,
+    allocation:state?.allocation ?? null };
 }
 
 // Owner-only confirmation of earnings already accessible via a direct deposit.
