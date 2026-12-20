@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import Database from "better-sqlite3";
 import { chromium, webkit, type Page } from "playwright";
 import { expect, it, vi } from "vitest";
@@ -85,7 +86,11 @@ it("keeps worker response links focused while streaming and preserves saved conv
       await source.waitFor();
       expect(await page.getByText("Provisional response · No committed result", { exact: true }).isVisible()).toBe(true);
       await source.focus();
-      advance?.();
+      // JobActivity persists draft updates at most once per 120 ms. The first
+      // visible draft may have just been written when the next delta arrives.
+      await delay(150);
+      expect(advance).toBeTypeOf("function");
+      advance!();
       await expect.poll(() => answer.textContent(), { timeout: 10000 }).toContain(more);
       expect(await source.evaluate(node => document.activeElement === node)).toBe(true);
       expect(await page.getByText("Provisional response · No committed result", { exact: true }).isVisible()).toBe(true);
