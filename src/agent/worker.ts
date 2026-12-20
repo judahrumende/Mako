@@ -1,4 +1,5 @@
 import { commercialJobAllowed } from "../commerce/team-dispatch.js";
+import {partitionJobPolicy,partitionJobAllowed} from "../commerce/business-partitions.js";
 import { businessWorkAllowed, startBusinessWork, renewBusinessWork, completeBusinessWork, type WorkClaim } from "../commerce/work-claims.js";
 import path from "node:path";
 import Database from "better-sqlite3";
@@ -141,6 +142,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       const active = () => {
         if (businessWork) {
           const now=Date.now();
+          if (!partitionJobAllowed(id,job.id)) throw new InferenceStop("limit","Partition authority or settlement changed.");
           if (!businessWorkAllowed(id,job.id,now)) throw new InferenceStop("limit","Business work ownership or authority changed.");
           if (workClaim && now-renewedAt>=30_000) {
             renewBusinessWork(workClaim,now);
@@ -204,7 +206,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         } catch {
           throw new InferenceStop("auth", "The job's approved skills or catalog inputs could not be verified. Restore them or resolve the job before continuing.");
         }
-        const jobBudget = { maxCalls: config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
+        const jobBudget = { maxCalls: businessWork && partitionJobPolicy(id,job.id)==="partition" ? 1 : config.maxTurns, maxTokens: config.maxJobTokens, used: () => jobs.usage(job.id) };
         const fileWork = dispatch.kind === "chief-chat" || dispatch.kind === "worker-chat" ? fileWorkScope(db.raw, job.id) : undefined;
         if (fileWork && fileWork.agentId !== id) throw new InferenceStop("auth", "Conversation workspace does not belong to this agent.");
         delegatedTask = dispatch.kind === "worker-chat" ? delegatedWorkerTask(db.raw, job.id) : undefined;
