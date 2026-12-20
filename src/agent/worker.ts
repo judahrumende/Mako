@@ -19,6 +19,7 @@ import { openWorkspace } from "./workspace.js";
 import { activeSharedLearning, recordSharedOutcome, sharedLearningCommand } from "../skills/shared-learning.js";
 import { resolveJobSkillRole, roleForAgent, markJobSkillViewed } from "../skills/role-skills.js";
 import { assertBusinessStackPins, businessStackAssignment } from "../skills/business-stack.js";
+import {caseJobRole} from "../commerce/universal-dispatch.js";
 import { activeRoleLearning, recordCatalogLearning, roleLearningList, roleLearningReview, roleLearningTargets, unsafeLearnedDraft } from "../skills/role-learning.js";
 import { catalogInputs, catalogReport, catalogReportFile } from "../skills/catalog-report.js";
 import { reportJobPaymentActive } from "../order-operations.js";
@@ -165,12 +166,13 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const fleet = fleetDirectory();
         let baseAssignment: ReturnType<typeof roleForAgent>;
         try {
-          stackAssignment = businessStackAssignment(id);
+          stackAssignment = caseJobRole(id,job.id) ?? businessStackAssignment(id);
           baseAssignment = stackAssignment ?? roleForAgent(fleet, id);
         } catch {
           throw new InferenceStop("auth", "The Business Stack assignment requires review.");
         }
-        const learned = activeSharedLearning(baseAssignment) ?? activeRoleLearning(db.raw, baseAssignment);
+        const scopedCase=job.id.startsWith("commercial-team-case-");
+        const learned = scopedCase ? undefined : activeSharedLearning(baseAssignment) ?? activeRoleLearning(db.raw, baseAssignment);
         const assignment = learned && baseAssignment
           ? { ...baseAssignment, skills: [...baseAssignment.skills, learned.item] } : baseAssignment;
         const report = schedule && assignment?.catalogReportSchedule === schedule
@@ -227,12 +229,13 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         let invalidReport = false;
         await execute({
           ...config,
-          instructions: [
-            config.instructions,
-            constitution,
-            id === "chief-of-staff" ? chiefPlaybookInstructions(policy.monetary?.provider ?? policy.preferred) : "",
-            config.businessAssignment ? formatBusinessAssignment(config.businessAssignment, policy.monetary?.provider ?? policy.preferred) : "",
-          ].filter(Boolean).join("\n\n"),
+          instructions: scopedCase
+            ? Object.values(skillSnapshot.contents).map(files=>files["SKILL.md"]??"").join("\n")
+            : [
+              config.instructions,constitution,
+              id === "chief-of-staff" ? chiefPlaybookInstructions(policy.monetary?.provider ?? policy.preferred) : "",
+              config.businessAssignment ? formatBusinessAssignment(config.businessAssignment, policy.monetary?.provider ?? policy.preferred) : "",
+            ].filter(Boolean).join("\n\n"),
           db, inference, prompt: job.prompt, workspace, skillTask,
           chiefLearning: mode.kind === "queue" && id === "chief-of-staff" ? command => sharedLearningCommand(id, command) : undefined,
           managerLearning: mode.kind === "queue" && assignment?.role === "manager" ? {
@@ -244,6 +247,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             fleet, assignment: skillSnapshot.role, snapshot: skillSnapshot,
             onViewed: name => markJobSkillViewed(db.raw, job.id, name),
           } : undefined, catalogReport: !!report,
+          scopedCase,
           purchaseContext: { agent: id, jobId: job.id },
           activity: jobActivity.recordBestEffort,
           active, beforeEffect: () => { if (commercial) active(); jobs.markEffect(job); }, checkpoint: jobs.checkpoint(job.id),

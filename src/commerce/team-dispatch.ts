@@ -21,6 +21,8 @@ import { openAiStatus } from "../inference/openai-session.js";
 import { ventureJobActive, ventureTeamAllowed } from "./ventures.js";
 import { commercialEnabled } from "./commercial-mandate.js";
 import { growthWorkerActive } from "./growth-service.js";
+import {currentCaseBinding} from "./universal-case-authority.js";
+import {businessStackAssignment} from "../skills/business-stack.js";
 
 const chief = "chief-of-staff";
 type Member = { id:string; since:number; proposal:string };
@@ -131,6 +133,15 @@ export function commercialJobAllowed(id:string,jobId:string) {
   try {
     if (!commercialEnabled() || fleetPaused() || !openAiStatus().connected) return false;
     checkAgent(chief);
+    if (jobId.startsWith("commercial-team-case-") && !jobId.endsWith("-case-report")) {
+      const b=currentCaseBinding(jobId);
+      if(!b || b.managerId!==id || businessStackAssignment(b.agentId)?.role!==b.role)return false;
+      const manager=roster().find(t=>t.managerId===id);
+      if(!manager || !ventureTeamAllowed(manager.businessId))return false;
+      checkAgent(id,manager.members[0]);
+      withCommercialJobs(chief,()=>true,true);
+      return withCommercialJobs(id,()=>true,true);
+    }
     if (jobId.startsWith("commercial-venture-")) return id===chief && ventureJobActive(jobId);
     if (jobId.startsWith("commercial-chief-")) return id===chief;
     const team=roster().find(t=>t.members.some(m=>m.id===id && cycle(m,t.members[0]).jobId===jobId));
