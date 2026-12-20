@@ -284,8 +284,10 @@ try {
       } else {
         await page.keyboard.press(tabToLink);
       }
+      await page.waitForFunction(() => document.activeElement === document.querySelector(".skip-link"));
       assert.equal(await skip.evaluate(el => el === document.activeElement), true, `${route} @ ${size} skip link`);
       await page.keyboard.press("Enter");
+      await page.waitForFunction(() => document.activeElement === document.querySelector("main"));
       assert.equal(await page.locator("main").evaluate(el => el === document.activeElement), true, `${route} @ ${size} main focus`);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${route} @ ${size} overflow`);
       await page.evaluate(() => { document.activeElement.blur(); scrollTo(0, 0); });
