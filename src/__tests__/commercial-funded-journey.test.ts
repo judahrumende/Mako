@@ -247,12 +247,12 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     await salesTick();
     const afterSend=await Promise.all(finders.map((f:{businessId:string})=>actualFetch(origin+"/api/commercial-operation/finders?businessId="+f.businessId).then(r=>r.json())));
     expect(fixture.sends,JSON.stringify(afterSend.map(v=>v.introductions.effects))).toBe(beforeStop+permissions.length);
-    const snapshot=async(token?:string)=>{
+    const snapshot=async(token?:string,overrides:NodeJS.ProcessEnv={})=>{
       const counts=[fixture.sends,fixture.checkouts,fixture.providerCalls,fixture.searches];
       const {stdout}=await promisify(execFile)(process.execPath,["--import","tsx",
         "src/__tests__/fixtures/commercial-process-snapshot.ts",...(token?[token]:[])],
         {env:{...process.env,...clockEnv(),SNAPSHOT_BUSINESS:finders[0].businessId,ARCHIPELAGO_OPENAI_KEY:undefined,
-          ARCHIPELAGO_BUSINESS_MCP_KEY:undefined},timeout:15000,maxBuffer:4*1024*1024});
+          ARCHIPELAGO_BUSINESS_MCP_KEY:undefined,...overrides},timeout:15000,maxBuffer:4*1024*1024});
       const line=stdout.split("\n").find(x=>x.startsWith("SNAPSHOT "));
       if(!line)throw Error("No process snapshot.");
       expect([fixture.sends,fixture.checkouts,fixture.providerCalls,fixture.searches]).toEqual(counts);
@@ -491,7 +491,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     let reused=false;
     for(let i=0;i<4 && !reused;i++){
       const {stdout}=await promisify(execFile)(process.execPath,["--import","tsx",
-        "src/__tests__/fixtures/commercial-process-dispatch.ts"],{env:{...process.env,
+        "src/__tests__/fixtures/commercial-process-dispatch.ts"],{env:{...process.env,...clockEnv(),
         ARCHIPELAGO_OPENAI_KEY:undefined,ARCHIPELAGO_BUSINESS_MCP_KEY:undefined},timeout:15000});
       const queued=JSON.parse(stdout.trim());
       const db=new Database(stateFile(agentDirectory(finders[0].managerId)),{readonly:true});
@@ -549,13 +549,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     expect(month.buyer.availability).toBe("suspended");
     const controlHome=mkdtempSync(join(tmpdir(),"mako-proof-control-"));
     try{
-      const {stdout}=await promisify(execFile)(process.execPath,["--import","tsx",
-        "src/__tests__/fixtures/commercial-process-snapshot.ts"],{env:{...process.env,
-        ARCHIPELAGO_HOME:controlHome,FIXTURE_NOW:undefined,SNAPSHOT_BUSINESS:undefined,
-        ARCHIPELAGO_OPENAI_KEY:undefined,ARCHIPELAGO_BUSINESS_MCP_KEY:undefined},timeout:15000});
-      const line=stdout.split("\n").find(x=>x.startsWith("SNAPSHOT "));
-      if(!line)throw Error("No control snapshot.");
-      const control=JSON.parse(line.slice(9));
+      const control=await snapshot(undefined,{ARCHIPELAGO_HOME:controlHome,FIXTURE_NOW:undefined,SNAPSHOT_BUSINESS:undefined});
       expect(control.scoreboard).toMatchObject({launch:null,customer:{netCents:null,refundedCents:null}});
       expect(control.live.orders).toEqual([]);
     }finally{rmSync(controlHome,{recursive:true,force:true});}
