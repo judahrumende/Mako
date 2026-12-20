@@ -1,3 +1,4 @@
+import {currentFinderGrant,issueFinderGrant,finderContributions,finderGrantSchema} from "./finder-grants.js";
 import {preferredDiscoverySources} from "./discovery-selection.js";
 import {sourceInventory} from "./discovery-scope.js";
 export {readDiscoveryAccess} from "./discovery-access.js";
@@ -15,6 +16,7 @@ export type SourceScope = {
 export type SourcePage = {nextCursor:string|null; prospects:ProspectHandoff[]; costCents:number};
 export type SourceRequest = {
   businessId:string; scope:SourceScope; cursor:string|null; requestId:string; signal:AbortSignal;
+  finder?:{finderId:string;agentId:string;grantId:string};
 };
 export type DiscoverySource = {
   id:string; kind:DiscoveryKind;
@@ -125,7 +127,7 @@ function storePage(b:string,s:string,id:string,scope:SourceScope,page:SourcePage
 }
 // The page is saved before handoff. Repeating the handoff after a crash uses
 // the same evidence identities and observation times.
-function deliver(b:string,source:DiscoverySource,scope:SourceScope,now:number){
+function deliver(b:string,source:DiscoverySource,scope:SourceScope,now:number,expectedGrant?:string){
   const s=source.id;
   if(inventory(source,b,Date.now())?.key!==scope.key)return;
   const finder=finderAssignment(b);
@@ -133,7 +135,25 @@ function deliver(b:string,source:DiscoverySource,scope:SourceScope,now:number){
   const job=operationStore(false,db=>getJob(db,b,s));
   if(!job || job.state!=="received" || !job.page || job.scopeKey!==scope.key)return;
   const page=JSON.parse(job.page) as SourcePage;
-  if(page.prospects.length) handoffProspects(b,finder.id,page.prospects,{sourceId:source.id});
+  // A page returned under an obsolete grant is retained for reconciliation.
+  // Only a later scheduling pass may authorize its admission under current scope.
+  const grantId=operationStore(true,db=>db.transaction(()=>{
+    const current=getJob(db,b,s);
+    if(!current || current.requestId!==job.requestId || current.state!=="received" || !current.requestId)return;
+    finderGrantSchema(db);
+    if(expectedGrant)return currentFinderGrant(db,expectedGrant,b,finder.id)?.id;
+    const existing=db.prepare<[string],{id:string}>(`
+      SELECT id FROM finder_peer_grants WHERE requestId=? AND active=1`).get(current.requestId);
+    if(existing && currentFinderGrant(db,existing.id,b,finder.id))return existing.id;
+    const row=db.prepare<[string],{id:string;paused:number}>(
+      "SELECT id,paused FROM customer_finders WHERE businessId=?").get(b);
+    if(!row || row.paused || row.id!==finder.id)return;
+    db.prepare("UPDATE discovery_jobs SET finderId=? WHERE businessId=? AND sourceId=?").run(finder.id,b,s);
+    return issueFinderGrant(db,{businessId:b,finderId:finder.id,sourceId:s,scopeKey:scope.key,
+      cursor:current.cursor,requestId:current.requestId,at:now}).id;
+  }).immediate());
+  if(!grantId)return;
+  handoffProspects(b,finder.id,page.prospects,{sourceId:source.id,grantId});
   operationStore(true,db=>{
     schema(db);
     db.transaction(()=>{
@@ -241,20 +261,26 @@ async function runOne(b:string,source:DiscoverySource,scope:SourceScope,now:numb
           .run("Daily source or fleet allowance exhausted.",nextDay(now),b,s);
         return;
       }
+      const currentFinder=db.prepare<[string],{id:string;paused:number}>(
+        "SELECT id,paused FROM customer_finders WHERE businessId=?").get(b);
+      if(!currentFinder || currentFinder.id!==finder.id || currentFinder.paused)return;
       const id=randomUUID();
+      const grant=issueFinderGrant(db,{businessId:b,finderId:finder.id,sourceId:s,scopeKey:scope.key,
+        cursor:j.cursor,requestId:id,at:now});
       db.prepare(`INSERT INTO discovery_attempts
         (id,businessId,sourceId,scopeKey,day,reserved,state,createdAt,scope,cursor)
         VALUES(?,?,?,?,?,?,'running',?,?,?)`)
         .run(id,b,s,scope.key,day(now),scope.pageCostCents,now,JSON.stringify(scope),j.cursor);
       db.prepare(`UPDATE discovery_jobs SET state='running',reason=NULL,requestId=?,leaseUntil=?,finderId=?,lastClaim=?
         WHERE businessId=? AND sourceId=?`).run(id,now+leaseMs,finder.id,now,b,s);
-      return {id,cursor:j.cursor};
+      return {id,cursor:j.cursor,grantId:grant.id,agentId:grant.agentId};
     }).immediate();
   });
   if(!claim)return;
   try{
-    const page=await withDeadline(signal=>source.read({businessId:b,scope,cursor:claim.cursor,requestId:claim.id,signal}));
-    if(storePage(b,s,claim.id,scope,page))deliver(b,source,scope,now);
+    const page=await withDeadline(signal=>source.read({businessId:b,scope,cursor:claim.cursor,requestId:claim.id,signal,
+      finder:{finderId:finder.id,agentId:claim.agentId,grantId:claim.grantId}}));
+    if(storePage(b,s,claim.id,scope,page))deliver(b,source,scope,now,claim.grantId);
   }catch{recordFailure(b,s,claim.id,now,scope.pageCostCents>0);}
 }
 
@@ -309,7 +335,7 @@ export function discoveryScheduleStatus(businessId:string,managerId:string,now=D
   if(!finder || finder.managerId!==managerId)throw Error("Manager scope denied.");
   return operationStore(true,db=>{
     schema(db);
-    return {sources:sources.map(source=>{
+    return {contributions:finderContributions(db,businessId),sources:sources.map(source=>{
       const scope=inventory(source,businessId,now);
       const j=getJob(db,businessId,source.id);
       const u=usage(db,businessId,source.id,now);

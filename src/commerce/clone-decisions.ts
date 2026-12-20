@@ -1,3 +1,4 @@
+import {finderAssignment} from "./customer-finder.js";
 import type Database from "better-sqlite3";
 import {agentDirectory} from "../fleet-paths.js";
 import {loadAgent} from "../local-config.js";
@@ -31,16 +32,28 @@ function currentAuthority(request:CloneRequest,db:Database.Database,now:number):
   if(!role)missing.push("A reviewed role revision is required from the Manager.");
   if(["business-manager","chief-of-staff"].includes(request.role))
     missing.push("Only specialist roles may be cloned.");
-  if(!businessWorkMember(request.businessId,request.requesterId))
+  // Baseline roles without a linked Agent run on the Manager's scoped
+  // workspace. Their stable role identity is sufficient for a staffing
+  // request only while the current Manager and baseline remain authorized.
+  const baseline=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='baseline_assignments'").get()
+    ? db.prepare<[string,string,string,string]>(`SELECT 1 FROM baseline_assignments
+      WHERE businessId=? AND managerId=? AND agentId=? AND role=?
+        AND linkedAgentId IS NULL AND paused=0 AND resolution IS NULL`)
+      .get(request.businessId,team?.managerId??"",request.requesterId,request.role) : undefined;
+  const logicalBaseline=!!baseline && !!team && businessWorkMember(request.businessId,team.managerId) &&
+    (request.role!=="customer-finder" || finderAssignment(request.businessId)?.status==="active");
+  if(!logicalBaseline && !businessWorkMember(request.businessId,request.requesterId))
     missing.push("The source must be an independently eligible Agent of this Business.");
   if(role && request.roleFingerprint!==role.revision+":"+role.digest)
     missing.push("The Manager must review the current source role revision.");
-  if(role && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='business_stack_bindings'").get()){
-    const binding=db.prepare("SELECT role,revision,digest FROM business_stack_bindings WHERE agent=?")
-      .get(request.requesterId) as {role:string;revision:string;digest:string}|undefined;
-    if(!binding || binding.role!==role.role || binding.revision!==role.revision || binding.digest!==role.digest)
-      missing.push("The Manager must reconcile the Agent's reviewed role binding.");
-  }else if(role)missing.push("The Manager must bind the reviewed source role.");
+  if(!logicalBaseline){
+    if(role && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='business_stack_bindings'").get()){
+      const binding=db.prepare("SELECT role,revision,digest FROM business_stack_bindings WHERE agent=?")
+        .get(request.requesterId) as {role:string;revision:string;digest:string}|undefined;
+      if(!binding || binding.role!==role.role || binding.revision!==role.revision || binding.digest!==role.digest)
+        missing.push("The Manager must reconcile the Agent's reviewed role binding.");
+    }else if(role)missing.push("The Manager must bind the reviewed source role.");
+  }
   const outstanding=(db.prepare("SELECT body FROM clone_requests WHERE id<>? AND state IN ('approved','provisioning','blocked')")
     .all(request.id) as {body:string}[]).map(p=>JSON.parse(p.body) as CloneRequest);
   const sameRole=outstanding.filter(r=>r.businessId===request.businessId&&r.role===request.role).length;

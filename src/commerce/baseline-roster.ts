@@ -1,3 +1,4 @@
+import {revokeFinderGrants} from "./finder-grants.js";
 import {createHash} from "node:crypto";
 import {existsSync} from "node:fs";
 import {join} from "node:path";
@@ -169,6 +170,7 @@ export function setBaselinePaused(businessId:string,role:UniversalRole,paused:bo
     db.transaction(()=>{
       const result=db.prepare("UPDATE baseline_assignments SET paused=? WHERE businessId=? AND role=?").run(+paused,businessId,role);
       if(!result.changes)throw Error("Baseline assignment not found.");
+      if(role==="customer-finder" && paused)revokeFinderGrants(db,businessId);
       if(role==="customer-finder" && has(db,"customer_finders"))
         db.prepare("UPDATE customer_finders SET paused=? WHERE businessId=?").run(+paused,businessId);
     }).immediate();
