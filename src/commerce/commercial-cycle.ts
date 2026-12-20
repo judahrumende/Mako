@@ -2,6 +2,7 @@ import {withFleetLock} from "../dispatch-lock.js";
 import {fleetDirectory} from "../fleet-paths.js";
 import {refreshSubscriptions} from "./subscriptions.js";
 import {reconcileCustomerRepeats} from "./customer-retention.js";
+import {reconcileBaselineTeams} from "./baseline-roster.js";
 import {reconcileCustomerFinders} from "./customer-finder.js";
 import {runCommercialDecisions} from "./commercial-decisions.js";
 import {runDiscoverySchedules} from "./discovery-scheduler.js";
@@ -87,6 +88,7 @@ async function executeCommercialCycle(now:number){
     const reviewedEvidence=readReviewed();
     reconcileVentures(reviewedEvidence.fresh,now,ventureJobPending,revision);
     reconcileCustomerFinders(false);
+    reconcileBaselineTeams(now);
     await runDiscoverySchedules(now);
     if(!hasAuthority(revision)) return;
     // Discovery may have changed obligations or financial evidence while it
