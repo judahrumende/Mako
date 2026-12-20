@@ -33,6 +33,11 @@ export type FunnelCohort={
   conversionObservedAt:number|null;
   priceEvidenceState?:"current"|"unknown"|"stale"|"currency-mismatched"|"conflicting";
   effort:{minutes:number|null;ownerMinutes:number|null;elapsedMinutes:number|null};
+  financial:{
+    currency:"AUD";acquisitionCents:number|null;orderCostCents:number|null;feeCents:number|null;
+    taxCents:number|null;contributionBeforeSharedCents:number|null;
+    settlement:{observations:number;minMs:number|null;maxMs:number|null};
+  };
   costs:{currency:"AUD";attributableCents:number|null};
   receipts:{currency:"AUD";netCents:number|null};
   bottleneck:{stage:string;reason:string;nextTest:string};
@@ -309,15 +314,17 @@ function snapshot(db:DB,scope:Scope,now:number,read:FunnelRead,selected?:readonl
     counts.quotes=quoted.size;
     const accepted=new Set<string>(),paid=new Set<string>(),pending=new Set<string>(),delivered=new Set<string>(),refunded=new Set<string>();
     const paidCounts=new Map<string,number>();
-    let net=0,hasPayment=false,otherCurrency=false,profitUnknown=false,orderCost=0,costUnknown=false;
+    let net=0,hasPayment=false,otherCurrency=false,profitUnknown=false,totalPaidCost=0,costUnknown=false;
     const converted=new Set<string>();
     let conversionUnknown=false;
     const contributions=new Map<string,number>();
+    let direct=0,fees=0,tax=0,financialKnown=true,orderKnown=true,feeKnown=true,taxKnown=true;
+    const settlementTimes:number[]=[];
     const prices:{value:number|null;observedAt:number}[]=[];
     let stalePrice=false,otherPriceCurrency=false;
     const sourceAttempts=attempts.filter(a=>a.sourceId===g.source);
     const singleSource=[...groups.values()].filter(x=>x.source===g.source).length===1;
-    const sourceCost=singleSource && sourceAttempts.length && sourceAttempts.every(a=>a.cost!==null && a.state!=="review")
+    const sourceCost=singleSource && sourceAttempts.length && sourceAttempts.every(a=>Number.isSafeInteger(a.cost) && a.cost!>=0 && ["received","complete","failed","superseded"].includes(a.state))
       ?sourceAttempts.reduce((n,a)=>n+a.cost!,0):null;
     for(const o of ev.orders){
       if(g.trialId!==scope.trialId)continue;
@@ -325,6 +332,11 @@ function snapshot(db:DB,scope:Scope,now:number,read:FunnelRead,selected?:readonl
       const buyer=buyerFor(p.recipient);
       if(!buyer || !buyers.has(buyer))continue;
       accepted.add(buyer);
+      const orderCost=costs.get(o.reference);
+      const validCost=Number.isSafeInteger(orderCost) && orderCost!>=0;
+      if(!validCost){financialKnown=false;orderKnown=false;}
+      else direct+=orderCost!;
+
       if(p.currency!=="USD")otherPriceCurrency=true;
       if(now-o.acceptedAt>=30*86400000)stalePrice=true;
       if(o.acceptedAt<=now && now-o.acceptedAt<30*86400000)prices.push({
@@ -333,20 +345,33 @@ function snapshot(db:DB,scope:Scope,now:number,read:FunnelRead,selected?:readonl
       const payment=ledger.payments.find(x=>x.reference===o.reference && x.cohort===String(scope.trialId) &&
         x.business===p.brand && x.currency===p.currency && x.amountCents===p.priceCents);
       if(payment && ["held","partial","unverified"].includes(payment.state))pending.add(buyer);
-      if(!payment || payment.independentAt===null || payment.independentAt>now)continue;
+      if(!payment || payment.independentAt===null || payment.independentAt>now){
+        financialKnown=false;feeKnown=false;taxKnown=false;
+        continue;
+      }
+      if(payment.currency!=="AUD" || payment.feeCents===null || !Number.isSafeInteger(payment.feeCents) ||
+        payment.feeCents<0){financialKnown=false;feeKnown=false;}
+      else fees+=payment.feeCents;
       if(payment.refundedCents>0 || payment.reversedCents>0)refunded.add(buyer);
-      if(!["settled","refunded"].includes(payment.state) || payment.netCents<=0)continue;
+      if(!["settled","refunded","reversed"].includes(payment.state)){financialKnown=false;continue;}
+      if(payment.netCents<=0)continue;
       const contactAt=exposureAt.get(buyer);
       if(contactAt!==undefined){
         if(payment.timePrecision!=="instant")conversionUnknown=true;
-        else if(payment.paidAt>=contactAt)converted.add(buyer);
+        else if(payment.paidAt>=contactAt){
+          converted.add(buyer);
+          settlementTimes.push(payment.paidAt-contactAt);
+        }
       }
       paid.add(buyer);paidCounts.set(buyer,(paidCounts.get(buyer)??0)+1);
       if(payment.currency!=="AUD"){profitUnknown=true;costUnknown=true;otherCurrency=true;continue;}
       hasPayment=true;net+=payment.netCents;
+      if(payment.refundedCents || payment.reversedCents || !Number.isSafeInteger(o.gstCents) ||
+        o.gstCents<0 || o.gstCents>o.priceCents){financialKnown=false;taxKnown=false;}
+      else tax+=o.gstCents;
       const cost=costs.get(o.reference);
       if(cost===undefined || payment.feeCents===null){costUnknown=true;profitUnknown=true;}
-      else orderCost+=cost+payment.feeCents;
+      else totalPaidCost+=cost+payment.feeCents;
       // Transmission is a transport event. Separate acceptance is required.
       const acceptedDelivery=!!read.sales && has(read.sales,"service_delivery_acceptances") &&
         !!read.sales.prepare("SELECT 1 FROM service_delivery_acceptances WHERE reference=? AND acceptedAt<=?")
@@ -358,15 +383,20 @@ function snapshot(db:DB,scope:Scope,now:number,read:FunnelRead,selected?:readonl
         delivered.add(buyer);
         if(cost!==undefined && payment.feeCents!==null)
           contributions.set(buyer,(contributions.get(buyer)??0)+payment.netCents-cost-payment.feeCents-o.gstCents);
-      }
+      }else financialKnown=false;
     }
     counts["accepted quote"]=accepted.size;counts.payment=paid.size;counts.delivery=delivered.size;
     counts["pending payment"]=pending.size;
     counts.repeat=[...paidCounts.values()].filter(n=>n>1).length;counts.refunds=refunded.size;
     // Allocate known source costs evenly across delivered buyers. Until all
     // relevant costs are recorded, positive contribution remains unknown.
-    counts.profitability=profitUnknown || (paid.size>0 && sourceCost===null)?null:
-      [...contributions.values()].filter(n=>n-(sourceCost??0)/Math.max(1,contributions.size)>0).length;
+    const contribution=financialKnown && !otherCurrency && sourceCost!==null &&
+      [net,direct,fees,tax,sourceCost].every(Number.isSafeInteger)
+      ?net-direct-fees-tax-sourceCost:null;
+    const deliveredContribution=[...contributions.values()].reduce((n,v)=>n+v,0);
+    const overhead=contribution===null?null:deliveredContribution-contribution;
+    counts.profitability=profitUnknown || overhead===null?null:
+      [...contributions.values()].filter(n=>n-overhead/Math.max(1,contributions.size)>0).length;
     const since=g.rows.length?g.rows.reduce((n,r)=>Math.min(n,r.at),now):null;
     const priceUsdCents=prices.length && prices[0].value!==null && new Set(prices.map(p=>p.value)).size===1?{
       value:prices[0].value!,observedAt:Math.max(...prices.map(p=>p.observedAt)),
@@ -380,7 +410,12 @@ function snapshot(db:DB,scope:Scope,now:number,read:FunnelRead,selected?:readonl
         otherPriceCurrency?"currency-mismatched":prices.length>1?"conflicting":stalePrice?"stale":"unknown",
       effort:{minutes:groups.size===1 && g.trialId!==null?time??null:null,ownerMinutes:null,
         elapsedMinutes:since===null?null:Math.floor((now-since)/60000)},
-      costs:{currency:"AUD" as const,attributableCents:sourceCost===null||costUnknown?null:sourceCost+orderCost},
+      financial:{currency:"AUD" as const,acquisitionCents:sourceCost,
+        orderCostCents:orderKnown?direct:null,feeCents:feeKnown?fees:null,
+        taxCents:taxKnown?tax:null,contributionBeforeSharedCents:contribution,
+        settlement:{observations:settlementTimes.length,minMs:settlementTimes.length?Math.min(...settlementTimes):null,
+          maxMs:settlementTimes.length?Math.max(...settlementTimes):null}},
+      costs:{currency:"AUD" as const,attributableCents:sourceCost===null||costUnknown?null:sourceCost+totalPaidCost},
       receipts:{currency:"AUD" as const,netCents:otherCurrency?null:hasPayment?net:g.trialId===null?null:0},
       bottleneck:diagnosis(counts)};
   });
@@ -463,8 +498,8 @@ export function managerCommercialFunnelContext(managerId:string){
 export function chiefCommercialFunnel(now=Date.now()){
   const result=readCommercialFunnel(now);
   return {availability:result.availability,totalCohorts:result.cohorts.length,
-    cohorts:result.cohorts.slice(0,20).map(({businessId,trialId,source,stages,evidenceStrength,conversion,costs,receipts,bottleneck})=>
-      ({businessId,trialId,source,stages,evidenceStrength,conversion,costs,receipts,bottleneck}))};
+    cohorts:result.cohorts.slice(0,20).map(({businessId,trialId,source,stages,evidenceStrength,conversion,costs,receipts,financial,bottleneck})=>
+      ({businessId,trialId,source,stages,evidenceStrength,conversion,costs,receipts,financial,bottleneck}))};
 }
 
 // References are returned only after the same Business, seller copy, trial and

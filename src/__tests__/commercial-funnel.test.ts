@@ -145,6 +145,16 @@ it("separates an accepted unpaid quote from a paid order with failed delivery",a
       db.prepare("INSERT INTO service_delivery_acceptances VALUES('order',?)").run(now-10);
     });
     expect(count("delivery")).toBe(1);
+    operationStore(true,db=>{
+      db.exec(`CREATE TABLE service_costs(id INTEGER PRIMARY KEY,reference TEXT,cents INTEGER,evidence TEXT,at INTEGER);
+        INSERT INTO service_costs VALUES(1,'order',700,'fixture',${now});
+        CREATE TABLE discovery_attempts(sourceId TEXT,cost INTEGER,state TEXT,businessId TEXT,createdAt INTEGER);
+        INSERT INTO discovery_attempts VALUES('requests',300,'failed','b1',${now-1000});`);
+    });
+    const financial=managerCommercialFunnel("b1","m1",Date.now())[0].financial;
+    expect(financial).toMatchObject({currency:"AUD",acquisitionCents:300,orderCostCents:700,
+      feeCents:100,taxCents:0,contributionBeforeSharedCents:3800});
+    expect(financial.settlement).toMatchObject({observations:1,minMs:400,maxMs:400});
     await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({
       terms,source:{reference:"order",sellerAbn:terms.sellerAbn,currency:"AUD",amountCents:4900},
       paymentId:"payment",eventId:"refund",revision:3,paidAt:now-100,mode:"live",independent:true,
@@ -153,6 +163,9 @@ it("separates an accepted unpaid quote from a paid order with failed delivery",a
     expect(count("payment")).toBe(0);
     expect(count("refunds")).toBe(1);
     expect(managerCommercialFunnel("b1","m1",Date.now())[0].receipts.netCents).toBe(0);
+    expect(managerCommercialFunnel("b1","m1",Date.now())[0].financial).toMatchObject({
+      acquisitionCents:300,orderCostCents:700,feeCents:100,contributionBeforeSharedCents:-1100,
+      settlement:{observations:0,minMs:null,maxMs:null}});
   }finally{rmSync(home,{recursive:true,force:true});}
 });
 

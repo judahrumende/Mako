@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import {businessSalesStatus} from "../integrations/business-sales.js";
 import { readFinanceProjection } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { evaluateGrowth } from "../growth-policy.js";
@@ -100,7 +101,25 @@ function inspectGrowth(db: Database.Database, finance: Finance, growth: ReturnTy
     demandBlocker: demand?.blocker, demandNextAction,
     customerCorrections: corrections.length, dueFollowUps: dueFollowUps.length,
   }, now);
-  return { ...policy, configured: budget.configured, reserveCents: budget.reserveCents,
+  // The reconciliation covers total expenses. Allocations identify which costs
+  // belong to orders and trials without treating the remainder as free.
+  const orderReferences=new Set(orders.map(order=>order.invoiceId));
+  const attributed=(target:(id:string)=>boolean)=>costAllocations.filter(row=>target(row.target))
+    .reduce((sum,row)=>sum+row.amountCents,0);
+  const status=businessSalesStatus();
+  const verifiedCosts=!!source && !source.pending && !source.unreportedCalls && !status.unreportedReadCalls &&
+    source.usage.every(agent=>agent.charges.every(charge=>charge.status==="actual" && charge.costNanos!==null));
+  const financial={
+    currency:"AUD" as const,
+    orderAllocationsCents:attributed(id=>orderReferences.has(id)),
+    acquisitionAllocationsCents:attributed(id=>/^test:[1-9]\d*$/.test(id)),
+    sharedOrUnallocatedCents:capital.review?unallocatedCash+unallocatedLabor:null,
+    taxCents:capital.missingTax.length?null:capital.gstCents,
+    feeCents:capital.cardFeesCents,
+    verifiedProfitCents:capital.reconciled && verifiedCosts && capital.review && capital.review.reconciledAt<=now
+      ?capital.contributionCents:null,
+  };
+  return { ...policy, financial, configured: budget.configured, reserveCents: budget.reserveCents,
     revenueCents: budget.revenueCents, acceptedCents: capital.acceptedCents,
     contributionCents: capital.contributionCents, availableCents: capital.availableCents, gstCents: capital.gstCents, cardFeesCents: capital.cardFeesCents,
     growthCommittedCents: capital.growthCommittedCents, reserveShortfallCents: capital.reserveShortfallCents,
