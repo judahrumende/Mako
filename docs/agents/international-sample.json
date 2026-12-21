@@ -1,0 +1,65 @@
+{
+  "inputs": {
+    "world": 281,
+    "europe": 3986,
+    "americas": 218,
+    "canada": 401,
+    "brazil": 177,
+    "france": 500
+  },
+  "observed": {
+    "notices": 5281,
+    "buyerKeys": 3678,
+    "countries": 96,
+    "titleMatches": 1
+  },
+  "byFeed": [
+    {
+      "feed": "americas",
+      "notices": 218,
+      "buyerKeys": 142
+    },
+    {
+      "feed": "brazil",
+      "notices": 177,
+      "buyerKeys": 132
+    },
+    {
+      "feed": "canada",
+      "notices": 169,
+      "buyerKeys": 12
+    },
+    {
+      "feed": "europe",
+      "notices": 3986,
+      "buyerKeys": 2827
+    },
+    {
+      "feed": "france",
+      "notices": 500,
+      "buyerKeys": 434
+    },
+    {
+      "feed": "world",
+      "notices": 231,
+      "buyerKeys": 131
+    }
+  ],
+  "workers": 4,
+  "storedBytes": 2519040,
+  "ingestMs": 423,
+  "routingMs": 30,
+  "readMs": 5,
+  "replayChanges": 0,
+  "simulatedBusinesses": 3000,
+  "distinctOffers": 56,
+  "businessesWithTitleCandidates": 1,
+  "minBuyerKeys": 0,
+  "maxBuyerKeys": 1,
+  "totalCandidatePairs": 1,
+  "firstRelevant": 0,
+  "distinctTestProfiles": 3000,
+  "startedUTC": "2026-12-20T13:04:28.472Z",
+  "measurement": "One public snapshot, simulated offer and country assignments, no operating fleet",
+  "target": 300000000
+}

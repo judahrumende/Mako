@@ -154,7 +154,7 @@ export function ventureTrials(now: number) {
             THEN 1 ELSE 0 END) pending
         FROM quote_facts GROUP BY experimentId
       ), effort AS (SELECT experimentId,SUM(minutes) AS minutes FROM demand_time GROUP BY experimentId)
-      SELECT bc.snapshot,bc.brand,t.serviceId,t.automatic, (t.automatic=1 AND t.parentId IS NOT ?) withdrawn,
+      SELECT bc.snapshot,bc.brand,t.serviceId,t.automatic, (t.automatic=1 AND (t.parentId IS NOT ? OR t.automaticStop=1)) withdrawn,
         CASE WHEN t.automatic=0 THEN ''
           WHEN t.hypothesis LIKE 'Validate SKU matching %' THEN 'SKU matching'
           WHEN t.hypothesis LIKE 'Validate inventory reconciliation %' THEN 'Inventory reconciliation'

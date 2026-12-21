@@ -25,7 +25,7 @@ type ConnectionObservation = {
 };
 
 const storage = "sales-search.json";
-const defaultMarket = "Australia";
+const defaultMarket = "Worldwide";
 const validKey = (key: unknown): key is string => typeof key === "string" && /^[\x21-\x7e]{1,512}$/.test(key);
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 

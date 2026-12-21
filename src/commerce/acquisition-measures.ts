@@ -10,7 +10,7 @@ import {qualifyProspect,type ProspectEvidence} from "./prospect-qualification.js
 import {approvedServiceIds} from "./service-mandate.js";
 import {readCustomerPaymentLedger} from "./customer-payment-ledger.js";
 
-const DAY=86400000, TARGET=10000;
+const DAY=86400000, TARGET=100_000;
 const has=(db:Database.Database,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
 const emailKey=(email:string)=>createHash("sha256").update("email:"+email.trim().toLowerCase()).digest("hex");
 function dayBounds(now:number){

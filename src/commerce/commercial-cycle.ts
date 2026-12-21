@@ -9,6 +9,7 @@ import {reconcileBusinessStaffing,latestStaffingLifecycles} from "./team-staffin
 import {reconcileCustomerFinders} from "./customer-finder.js";
 import {runCommercialDecisions} from "./commercial-decisions.js";
 import {runDiscoverySchedules} from "./discovery-scheduler.js";
+import {discoverySources} from "./discovery-sources.js";
 import {nextEditionBrief,publishEditions} from "./edition-publication.js";
 import {advanceBusinessPartitions} from "./business-partitions.js";
 import {fulfilServiceOrders} from "./service-orders.js";
@@ -41,8 +42,14 @@ import {dispatchBusinessCases} from "./universal-dispatch.js";
 
 // The lock is shared by processes using this fleet directory. A busy tick
 // leaves the current review in charge; the next scheduled tick can retry.
-export async function commercialTick(now=Date.now()){
-  await withFleetLock(fleetDirectory(),"commercial-cycle",()=>executeCommercialCycle(now));
+// Bulk local intake has its own fleet lock so a slow commercial review
+// cannot delay it. SQLite discovery leases still enforce the shared slot limit.
+export async function discoveryTick(now=Date.now()){
+  await withFleetLock(fleetDirectory(),"commercial-discovery",()=>runDiscoverySchedules(now,undefined,"bulk"));
+}
+
+export async function commercialTick(now=Date.now(),separateBulk=false){
+  await withFleetLock(fleetDirectory(),"commercial-cycle",()=>executeCommercialCycle(now,separateBulk));
 }
 
 function hasAuthority(revision:number){
@@ -55,7 +62,7 @@ function financialProgress(launch:number,now:number){
   return progress;
 }
 
-async function executeCommercialCycle(now:number){
+async function executeCommercialCycle(now:number,separateBulk:boolean){
   // Existing subscriptions need read-only reconciliation even when new work is paused.
   try{await refreshSubscriptions(1);}catch{console.warn("Subscription review unavailable.");}
   const mandate=commercialMandate();
@@ -100,7 +107,7 @@ async function executeCommercialCycle(now:number){
     reconcileCustomerFinders(false);
     reconcileBaselineTeams(now);
     reconcileBusinessStaffing(now);
-    await runDiscoverySchedules(now);
+    await runDiscoverySchedules(now,discoverySources(),separateBulk?"standard":"all");
     if(!hasAuthority(revision)) return;
     // Discovery may have changed obligations or financial evidence while it
     // awaited a connector. Reconcile again before selecting further work.
@@ -128,7 +135,7 @@ async function executeCommercialCycle(now:number){
     const preferred=ranks.find(r=>r.score>=0);
     const service=services.find(s=>s.id===preferred?.serviceId);
     const focus=service && preferred ? {template:service.id,name:service.name,scope:service.scope,reason:preferred.reason} : undefined;
-    const chief=runChiefCycle(now,{growthPlan,decision:decision?{warnings:decision.warnings,pivot:decision.strongestPivot,ownerDecision:decision.ownerDecision,
+    const chief=runChiefCycle(now,{publicDemand:intake.opportunities,growthPlan,decision:decision?{warnings:decision.warnings,pivot:decision.strongestPivot,ownerDecision:decision.ownerDecision,
       review:{focus:decision.focus,deadline:decision.deadline,netCents:decision.netCents,gapCents:decision.gapCents,
         backlog:decision.backlog,refundCents:decision.refundCents,reversedCents:decision.reversedCents,
         bank:decision.bank,unknowns:decision.unknowns,

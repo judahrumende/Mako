@@ -1,3 +1,4 @@
+import {ventureCapacity} from "./venture-capacity.js";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { demandStore } from "../sales-demand.js";
@@ -17,7 +18,6 @@ export type Venture = Omit<VentureInput,"managerId"|"pending"|"completed"> & {
   predecessor:string|null; successor:string|null; lesson:string|null; generation:number;
   jobId:string|null; eligible:number; checked:number; retiredAt:number|null;
 };
-const capacity=3000;
 const hour=3600000;
 const digest=(key:string)=>createHash("sha256").update(key).digest("hex").slice(0,24);
 type Store=Database.Database;
@@ -46,7 +46,7 @@ function summary(db:Store){
     SELECT count(*) FILTER(WHERE state!='retired') active,
     count(*) FILTER(WHERE state='profitable') profitable,
     count(*) FILTER(WHERE state='retired') retired FROM ventures`).get()!;
-  return {...counts,capacity};
+  return {...counts,capacity:ventureCapacity()};
 }
 export function venturePage(view="active",offset=0){
   if(!["active","retired"].includes(view)||!Number.isSafeInteger(offset)||offset<0) throw Error("Invalid page");
@@ -132,7 +132,7 @@ export function reconcileVentures(inputs:VentureInput[],now:number,
           retiredAt:retired?now:null,lesson:retired?lesson:v.lesson};
         if(Object.entries(row).some(([k,x])=>k in v && v[k as keyof Venture]!==x))update.run(row);
       }
-      let room=capacity-summary(db).active;
+      let room=Math.max(0,ventureCapacity()-summary(db).active);
       const openings=db.prepare<[number],Pick<Venture,"id"|"lesson"|"generation">>(
         "SELECT id,lesson,generation FROM ventures WHERE state='retired' AND successor IS NULL ORDER BY retiredAt,id LIMIT ?").all(room);
       const observed=db.prepare("INSERT OR IGNORE INTO venture_observed VALUES(?)");
@@ -198,7 +198,7 @@ export function markVentureAdmitted(jobId:string){
 
 export function proposeSuccessor(now:number,jobId:(v:Venture)=>string,revision:number){
   return operationStore(true,db=>db.transaction(()=>{
-    if(summary(db).active>=capacity)return;
+    if(summary(db).active>=ventureCapacity())return;
     // Only one pending proposal per vacancy. Do not spend on imported history.
     const prior=db.prepare<[number],Venture>(`SELECT v.* FROM ventures v JOIN operation o ON o.id=1
       WHERE v.state='retired' AND v.successor IS NULL AND v.key LIKE 'demand:%'

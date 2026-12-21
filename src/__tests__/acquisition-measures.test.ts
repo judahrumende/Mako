@@ -53,8 +53,8 @@ it("credits distinct relevant buyers once per UTC day and unions overlapping Bus
     handoffProspect(a.businessId,a.id,{...p,source:"request-2",intentKey:"new",observedAt:time});
     handoffProspect(a.businessId,a.id,{...p,identity:"other",source:"irrelevant",fitEvidence:"unsuitable"});
     const m=managerAcquisition(a.businessId,a.managerId,time);
-    expect(m).toMatchObject({raw:3,distinctRelevant:1,qualified:1,contactable:0,contacted:0,paying:0,duplicates:1,target:10000});
-    expect(portfolioAcquisition(time)).toMatchObject({distinctRelevant:1,target:20000});
+    expect(m).toMatchObject({raw:3,distinctRelevant:1,qualified:1,contactable:0,contacted:0,paying:0,duplicates:1,target:100000});
+    expect(portfolioAcquisition(time)).toMatchObject({distinctRelevant:1,target:200000});
     expect(()=>managerAcquisition(a.businessId,b.managerId,time)).toThrow();
     time=midnight+day+1000;
     handoffProspect(a.businessId,a.id,{...p,source:"request-3",intentKey:"third",observedAt:time});
@@ -80,8 +80,8 @@ it("reports low inventory and exhausted allowance without borrowing tomorrow's b
     await runDiscoverySchedules(now,[source]);
     const measuredAt=Date.now();
     const m=managerAcquisition(a.businessId,a.managerId,measuredAt,[source]);
-    expect(m).toMatchObject({distinctRelevant:1,contactable:0,contacted:0,paying:0,shortfall:9999,
-      expectedShortfall:9999,limitingSource:"isolated"});
+    expect(m).toMatchObject({distinctRelevant:1,contactable:0,contacted:0,paying:0,shortfall:99999,
+      expectedShortfall:99999,limitingSource:"isolated"});
     expect(m.sources[0]).toMatchObject({remaining:1,usablePages:0,costTodayCents:2,
       reason:expect.stringContaining("allowance")});
     expect(portfolioAcquisition(measuredAt).paying).toBe(0);

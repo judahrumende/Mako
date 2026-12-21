@@ -82,6 +82,10 @@ it("discovers only original scoped enquiries and never grants contact authority"
     recordBusinessInbound("seller@example.com",msg);
     recordBusinessInbound("seller@example.com",{...msg,id:"forward",threadId:"forward",subject:"Fwd: [North] CSV cleanup"});
     recordBusinessInbound("seller@example.com",{...msg,id:"other",threadId:"other",subject:"[Other] CSV cleanup"});
+    const shared={...msg,id:"site",threadId:"site",from:"interested@example.net",subject:"CSV cleanup enquiry",
+      text:"Please send me a quote for csv cleanup. You may reply about this enquiry only.\n[source:buyer-share:en:csv-cleanup]"};
+    recordBusinessInbound("seller@example.com",shared);
+    recordBusinessInbound("seller@example.com",{...shared,id:"fake",threadId:"fake",text:"No thanks.\n[source:buyer-share:en:csv-cleanup]"});
     let interrupted=true;
     const sources=discoverySources().map(source=>source.id!=="recorded-inbound"?source:{
       ...source,async read(request:Parameters<typeof source.read>[0]){
@@ -94,13 +98,20 @@ it("discovers only original scoped enquiries and never grants contact authority"
     interrupted=false;
     await runDiscoverySchedules(now+3000,sources);
     const rows=managerProspects(finders[0].businessId,finders[0].managerId);
-    expect(rows).toHaveLength(1);
+    expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({sourceKind:"inbound",contact:"unknown"});
-    expect(rows[0].permission).toContain("thread thread");
+    expect(rows.find(r=>r.sourceKind==="inbound" && r.permission?.includes("thread thread"))).toBeDefined();
+    expect(rows.find(r=>r.fit.includes("buyer share"))?.contact).toBe("unknown");
     await runDiscoverySchedules(now+6000,discoverySources());
-    expect(managerProspectHistory(finders[0].businessId,finders[0].managerId)).toHaveLength(1);
+    expect(managerProspectHistory(finders[0].businessId,finders[0].managerId)).toHaveLength(2);
+    const {operationStore}=await import("../commerce/commercial-mandate.js");
+    operationStore(true,db=>{
+      for(const enabled of [1,0])db.prepare("INSERT INTO introduction_sellers(businessId,body) VALUES(?,?)")
+        .run(ids[1],JSON.stringify({businessId:ids[1],seller:"seller@example.com",offerId:"csv-cleanup",enabled}));
+    });
+    expect(managerProspects(ids[0],finders[0].managerId).find(r=>r.fit.includes("buyer share"))?.disposition).toBe("withdrawn");
     recordBusinessInbound("seller@example.com",{...msg,id:"stop",text:"Unsubscribe",receivedAt:Date.now()});
-    expect(managerProspects(finders[0].businessId,finders[0].managerId)[0]).toMatchObject({
+    expect(managerProspects(finders[0].businessId,finders[0].managerId).find(r=>r.permission?.includes("thread thread"))).toMatchObject({
       contact:"denied",disposition:"withdrawn",qualification:{state:"rejected"}
     });
     expect(managerProspects(finders[1].businessId,finders[1].managerId)).toHaveLength(0);

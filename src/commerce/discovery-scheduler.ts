@@ -1,9 +1,9 @@
 import {currentFinderGrant,issueFinderGrant,finderContributions,finderGrantSchema} from "./finder-grants.js";
 import {preferredDiscoverySources} from "./discovery-selection.js";
-import {sourceInventory} from "./discovery-scope.js";
+import {sourceInventory, sourceInventoryBatch} from "./discovery-scope.js";
 export {readDiscoveryAccess} from "./discovery-access.js";
 import { randomUUID } from "node:crypto";
-import { finderAssignment, handoffProspects, type ProspectHandoff } from "./customer-finder.js";
+import { finderAssignment, finderAssignmentsBatch, handoffProspects, type ProspectHandoff } from "./customer-finder.js";
 import { commercialEnabled, operationStore } from "./commercial-mandate.js";
 import { discoverySources } from "./discovery-sources.js";
 import type Database from "better-sqlite3";
@@ -13,7 +13,8 @@ export type SourceScope = {
   key:string; permission:string; dailyPages:number; dailyCostCents:number;
   pageCostCents:number; intervalMs:number; fleetDailyPages?:number; fleetDailyCostCents?:number;
 };
-export type SourcePage = {nextCursor:string|null; prospects:ProspectHandoff[]; costCents:number};
+// Append-only local sources can finish the day while retaining a high-water mark.
+export type SourcePage = {exhausted?:boolean; nextCursor:string|null; prospects:ProspectHandoff[]; costCents:number};
 export type SourceRequest = {
   businessId:string; scope:SourceScope; cursor:string|null; requestId:string; signal:AbortSignal;
   finder?:{finderId:string;agentId:string;grantId:string};
@@ -28,6 +29,9 @@ export type DiscoverySource = {
   // scope or an adapter error cannot establish withdrawal.
   withdrawnCandidates?:(businessIds:readonly string[],now:number)=>ReadonlySet<string>;
   replacesLegacySearch?:boolean;
+  // Only already-local, zero-cost pages may be drained without the provider interval.
+  localBulk?:boolean;
+  retainCursor?:(oldKey:string,newKey:string)=>boolean;
   inventory:(businessId:string,now:number)=>SourceScope|undefined;
   inventoryBatch?:(businessIds:readonly string[],now:number)=>Map<string,SourceScope>;
   // Remaining source rows, where the adapter can measure them without a paid read.
@@ -60,10 +64,11 @@ function schema(db:Store){
       id TEXT PRIMARY KEY,businessId TEXT NOT NULL,sourceId TEXT NOT NULL,scopeKey TEXT NOT NULL,
       day TEXT NOT NULL,reserved INTEGER NOT NULL,cost INTEGER,state TEXT NOT NULL,createdAt INTEGER NOT NULL,
       scope TEXT NOT NULL,cursor TEXT,resultCursor TEXT,observations INTEGER);
+    CREATE INDEX IF NOT EXISTS discovery_active_leases ON discovery_jobs(leaseUntil) WHERE state IN ('running','review');
     CREATE INDEX IF NOT EXISTS discovery_usage ON discovery_attempts(businessId,sourceId,day);`);
 }
 function validPage(page:SourcePage,scope:SourceScope){
-  return !!page && (page.nextCursor===null || text(page.nextCursor,2000)) &&
+  return !!page && (page.exhausted===undefined || typeof page.exhausted==="boolean") && (page.nextCursor===null || text(page.nextCursor,2000)) &&
     integer(page.costCents,0,scope.pageCostCents) && Array.isArray(page.prospects) &&
     page.prospects.length<=500 && page.prospects.every(p=>p && text(p.identity,160) &&
       text(p.source,500) && text(p.fit,1000) && text(p.need,1000) &&
@@ -161,7 +166,7 @@ function deliver(b:string,source:DiscoverySource,scope:SourceScope,now:number,ex
       if(!current || current.requestId!==job.requestId || current.state!=="received")return;
       db.prepare(`UPDATE discovery_jobs SET cursor=?,nextRun=?,state='ready',reason=NULL,requestId=NULL,
         page=NULL,failures=0,leaseUntil=NULL WHERE businessId=? AND sourceId=?`).run(
-          page.nextCursor,page.nextCursor===null?nextDay(now):now+scope.intervalMs,b,s);
+          page.nextCursor,page.nextCursor===null || page.exhausted?nextDay(now):source.localBulk && scope.pageCostCents===0 && scope.dailyCostCents===0?now:now+scope.intervalMs,b,s);
       db.prepare("UPDATE discovery_attempts SET state='complete' WHERE id=?").run(job.requestId);
     }).immediate();
   });
@@ -191,8 +196,8 @@ async function runOne(b:string,source:DiscoverySource,scope:SourceScope,now:numb
       }
       // A changed authorization cannot discard an outstanding effect.
       if(j.scopeKey!==scope.key && j.state==="ready" && !j.requestId){
-        db.prepare(`UPDATE discovery_jobs SET scopeKey=?,cursor=NULL,nextRun=?,reason=NULL,failures=0
-          WHERE businessId=? AND sourceId=?`).run(scope.key,now,b,s);
+        db.prepare(`UPDATE discovery_jobs SET scopeKey=?,cursor=?,nextRun=?,reason=NULL,failures=0
+          WHERE businessId=? AND sourceId=?`).run(scope.key,source.retainCursor?.(j.scopeKey,scope.key)?j.cursor:null,now,b,s);
         j=getJob(db,b,s)!;
       }
       if(j.state==="running" && (j.leaseUntil??0)<=now){
@@ -251,7 +256,7 @@ async function runOne(b:string,source:DiscoverySource,scope:SourceScope,now:numb
       if(active>=maxConcurrent)return;
       const u=usage(db,b,s,now);
       // Failed and uncertain attempts consume allowance conservatively.
-      const fleet=db.prepare<[string,string],{pages:number;cost:number}>(`
+      const fleet=scope.fleetDailyPages===undefined && scope.fleetDailyCostCents===undefined?{pages:0,cost:0}:db.prepare<[string,string],{pages:number;cost:number}>(`
         SELECT count(*) pages,coalesce(sum(coalesce(cost,reserved)),0) cost FROM discovery_attempts
         WHERE sourceId=? AND day=? AND state!='not-dispatched'`).get(s,day(now))!;
       if(u.pages>=scope.dailyPages || u.cost+scope.pageCostCents>scope.dailyCostCents ||
@@ -284,51 +289,83 @@ async function runOne(b:string,source:DiscoverySource,scope:SourceScope,now:numb
   }catch{recordFailure(b,s,claim.id,now,scope.pageCostCents>0);}
 }
 
-// At most four source jobs per tick, ordered by least recent claim across
-// Businesses. SQLite claims also enforce the fleet limit across processes.
-export async function runDiscoverySchedules(now=Date.now(),sources:readonly DiscoverySource[]=discoverySources()){
+// Source pages with an explicit localBulk contract can drain immediately. All
+// other sources keep the normal four-job cadence and their saved intervals.
+export async function runDiscoverySchedules(now=Date.now(),sources:readonly DiscoverySource[]=discoverySources(),
+  mode:"all"|"bulk"|"standard"="all"){
+  const started=performance.now();
   if(!integer(now,1,8640000000000000) || !sources.length || !commercialEnabled())return;
   if(new Set(sources.map(s=>s.id)).size!==sources.length || sources.some(s=>!text(s.id,100)))throw Error("Invalid source registry.");
   const businesses=new Set(candidates().map(b=>b.businessId));
   const list=sources.flatMap(source=>{
-    const ids=source.candidates ? source.candidates() : [...businesses];
-    return [...new Set(ids)].filter(id=>businesses.has(id)).flatMap(businessId=>{
-      const scope=inventory(source,businessId,now);
-      return scope?[{businessId,source,scope}]:[];
+    const ids=[...new Set(source.candidates?.()??[...businesses])].filter(id=>businesses.has(id));
+    return [...sourceInventoryBatch(source,ids,now)].flatMap(([businessId,scope])=>{
+      const bulk=!!source.localBulk && scope.pageCostCents===0 && scope.dailyCostCents===0;
+      return [{businessId,source,scope,bulk}];
     });
   });
   const available=new Map<string,string[]>();
   for(const item of list){
-    const sources=available.get(item.businessId)??[];
-    sources.push(item.source.id);
-    available.set(item.businessId,sources);
+    const ids=available.get(item.businessId)??[];
+    ids.push(item.source.id);
+    available.set(item.businessId,ids);
   }
   const preferences=preferredDiscoverySources(now,available);
-  const ordered=operationStore(false,db=>{
-    const last=new Map(db.prepare<[],{businessId:string;sourceId:string;scopeKey:string;lastClaim:number;nextRun:number;state:string}>(
-      "SELECT businessId,sourceId,scopeKey,lastClaim,nextRun,state FROM discovery_jobs").all().map(r=>[JSON.stringify([r.businessId,r.sourceId]),r]));
-    return list.filter(x=>{
-      if(preferences.has(x.businessId) && preferences.get(x.businessId)!==x.source.id)return false;
-      const j=last.get(JSON.stringify([x.businessId,x.source.id]));
+  const last=operationStore(false,db=>new Map(db.prepare<[],Job & {lastClaim:number}>(
+    "SELECT businessId,sourceId,scopeKey,cursor,nextRun,state,requestId,leaseUntil,lastClaim FROM discovery_jobs").all().map(r=>[JSON.stringify([r.businessId,r.sourceId]),r])));
+  const key=(b:string,s:string)=>JSON.stringify([b,s]);
+  const queue=list.filter(x=>(mode!=="bulk" || x.bulk) && (mode!=="standard" || !x.bulk))
+    .filter(x=>!preferences.has(x.businessId) || preferences.get(x.businessId)===x.source.id)
+    .filter(x=>{
+      const j=last.get(key(x.businessId,x.source.id));
       return !j || j.scopeKey!==x.scope.key || j.state!=="ready" || j.nextRun<=now;
-    }).sort((a,b)=>(last.get(JSON.stringify([a.businessId,a.source.id]))?.lastClaim??0)-
-      (last.get(JSON.stringify([b.businessId,b.source.id]))?.lastClaim??0) ||
+    }).sort((a,b)=>(last.get(key(a.businessId,a.source.id))?.lastClaim??0)-
+      (last.get(key(b.businessId,b.source.id))?.lastClaim??0) ||
       a.businessId.localeCompare(b.businessId)||a.source.id.localeCompare(b.source.id));
-  });
-  // Paused and unavailable Businesses do not consume a fleet slot.
-  const due:typeof ordered=[];
-  for(const item of ordered){
-    const j=operationStore(false,db=>getJob(db,item.businessId,item.source.id));
-    const supersededFree=!!j && j.scopeKey!==item.scope.key && !!j.requestId &&
+  // Skip blocked jobs before allocating a slot. Check the authority again in
+  // runOne and handoff; the batch is only a scheduling hint.
+  const active=finderAssignmentsBatch([...new Set(queue.map(x=>x.businessId))]);
+  const due=queue.filter(x=>{
+    if(active.get(x.businessId)?.status!=="active")return false;
+    const j=last.get(key(x.businessId,x.source.id));
+    const supersededFree=!!j && j.scopeKey!==x.scope.key && !!j.requestId &&
       ["running","received"].includes(j.state) && operationStore(false,db=>
         db.prepare<[string],Attempt>("SELECT * FROM discovery_attempts WHERE id=?").get(j.requestId!)?.reserved===0);
-    if(j && !supersededFree && ((j.scopeKey!==item.scope.key && j.state!=="ready") ||
-      (j.state==="review" && (!item.source.reconcile || j.nextRun>now || (j.leaseUntil??0)>now)) ||
-      (j.state==="running" && (j.leaseUntil??0)>now)))continue;
-    if(finderAssignment(item.businessId)?.status==="active")due.push(item);
-    if(due.length===maxConcurrent)break;
+    return !j || supersededFree || !((j.scopeKey!==x.scope.key && j.state!=="ready") ||
+      (j.state==="review" && (!x.source.reconcile || j.nextRun>now || (j.leaseUntil??0)>now)) ||
+      (j.state==="running" && (j.leaseUntil??0)>now));
+  });
+  const limit=due.some(x=>x.bulk)?4096:maxConcurrent;
+  let dispatched=0,offset=0;
+  while(offset<due.length && dispatched<limit && commercialEnabled()){
+    if(dispatched && performance.now()-started>=12000)break;
+    const wave=due.slice(offset,offset+Math.min(maxConcurrent,limit-dispatched));
+    offset+=wave.length;
+    await Promise.all(wave.map(x=>runOne(x.businessId,x.source,x.scope,now)));
+    dispatched+=wave.length;
+    // One turn per Business/source before revisiting it. Requeue only a
+    // successfully advanced local cursor. Failures and exhausted allowances
+    // are left for the next invocation.
+    if(wave.some(x=>x.bulk)){
+      const jobs=operationStore(false,db=>wave.map(x=>getJob(db,x.businessId,x.source.id)));
+      for(const [i,x] of wave.entries()){
+        const j=jobs[i];
+        if(x.bulk && j?.state==="ready" && j.scopeKey===x.scope.key && j.nextRun<=now && j.cursor!==null){
+          const previous=last.get(key(x.businessId,x.source.id));
+          if(j.cursor!==previous?.cursor){
+            last.set(key(x.businessId,x.source.id),{...j,lastClaim:now} as Job & {lastClaim:number});
+            due.push(x);
+          }
+        }
+      }
+    }
+    // Let the dashboard handle pause requests between synchronous SQLite batches.
+    if(offset<due.length && wave.some(x=>x.bulk))await new Promise<void>(resolve=>setImmediate(resolve));
+    // Standard sources receive at most four turns per invocation.
+    if(dispatched>=maxConcurrent && mode!=="bulk" && dispatched-wave.length<maxConcurrent){
+      for(let i=due.length-1;i>=offset;i--)if(!due[i].bulk)due.splice(i,1);
+    }
   }
-  await Promise.all(due.map(x=>runOne(x.businessId,x.source,x.scope,now)));
 }
 export function discoveryScheduleStatus(businessId:string,managerId:string,now=Date.now(),sources:readonly DiscoverySource[]=discoverySources()){
   const finder=finderAssignment(businessId);
@@ -385,7 +422,7 @@ export function discoveryCapacity(businessId:string,managerId:string,now=Date.no
       const scope=inventory(source,businessId,now);
       const job=has?getJob(db,businessId,source.id):undefined;
       const u=has?usage(db,businessId,source.id,now):{pages:0,cost:0};
-      const fleet=has?db.prepare<[string,string],{pages:number;cost:number}>(`
+      const fleet=has && scope && (scope.fleetDailyPages!==undefined || scope.fleetDailyCostCents!==undefined)?db.prepare<[string,string],{pages:number;cost:number}>(`
         SELECT count(*) pages,coalesce(sum(coalesce(cost,reserved)),0) cost FROM discovery_attempts
         WHERE sourceId=? AND day=? AND state!='not-dispatched'`).get(source.id,day(now))!:{pages:0,cost:0};
       const completed=has?db.prepare<[string,string,string],{pages:number;rows:number}>(`

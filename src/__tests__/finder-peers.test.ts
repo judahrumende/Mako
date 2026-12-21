@@ -114,7 +114,7 @@ it("shares source partitions and credits the same buyers with or without a peer"
       expect(status.contributions).toHaveLength(2);
       expect(status.contributions.every(c=>c.finderId===finder.id)).toBe(true);
       const metrics=managerAcquisition(business,"retail",Date.now(),sources);
-      expect(metrics).toMatchObject({raw:4,distinctRelevant:3,duplicates:1,qualified:3,contactable:0,shortfall:9997,sourceCostCents:0});
+      expect(metrics).toMatchObject({raw:4,distinctRelevant:3,duplicates:1,qualified:3,contactable:0,shortfall:99997,sourceCostCents:0});
       expect(managerProspects(business,"retail")).toHaveLength(3);
       expect(claimBuyerContact(business,"buyer-one")).toBe("allowed");
       suppressBuyerContact("buyer-one",now);

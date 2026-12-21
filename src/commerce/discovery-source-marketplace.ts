@@ -106,7 +106,7 @@ export function marketplaceDisposition(businessId:string,source:string,now=Date.
   });
 }
 export const marketplaceSource:DiscoverySource={
-  id:"authorised-marketplace-requests",kind:"marketplace",
+  localBulk:true,id:"authorised-marketplace-requests",kind:"marketplace",
   candidates:()=>operationStore(false,db=>!exists(db)?[]:db.prepare<[],{businessId:string}>(
     "SELECT DISTINCT businessId FROM marketplace_observations").all().map(r=>r.businessId)),
   inventoryBatch(businessIds){

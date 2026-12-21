@@ -117,7 +117,7 @@ export function directoryInventoryBatch(businessIds:readonly string[]){
   });
 }
 export const directorySource:DiscoverySource={
-  id:"licensed-directory",kind:"directory",
+  localBulk:true,id:"licensed-directory",kind:"directory",
   candidates:()=>operationStore(false,db=>!exists(db)?[]:db.prepare<[],{businessId:string}>(
     "SELECT DISTINCT businessId FROM directory_observations").all().map(r=>r.businessId)),
   inventory(businessId){return directoryInventoryBatch([businessId]).get(businessId);},

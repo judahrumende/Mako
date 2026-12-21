@@ -256,7 +256,7 @@ export function dispatchTeams(now:number): DispatchResult {
           if (existing) return existing;
           if (result.queued.length || jobs.running() || jobs.next(false) || !commercialEnabled() || fleetPaused()) return;
           if (model?.provider!=="openai" || remainingMonthlyAllowance(db,model.budget)<model.budget.maxRequestNanos) throw Error("Allowance exhausted");
-          jobs.enqueueOnce(jobId,prompt(isManager,task??"")+context);
+          jobs.enqueueOnce(jobId,(prompt(isManager,task??"")+context).slice(0,4000));
           result.queued.push(jobId);
           return jobs.get(jobId);
         });
