@@ -41,14 +41,28 @@ export function acquisitionSchema(db:Store){
     db.prepare("INSERT OR IGNORE INTO acquisition_migrations VALUES(1)").run();
   }).immediate();
 }
+// Statements are reused for all observations in the owning transaction.
+function acquisitionStatements(db:Store){
+  return {
+    observation:db.prepare("INSERT OR IGNORE INTO acquisition_observations VALUES(?,?,?,?,?,?,?)"),
+    first:db.prepare(`INSERT INTO acquisition_first VALUES(?,?,?)
+      ON CONFLICT(business,buyer) DO UPDATE SET at=min(at,excluded.at)`)
+  };
+}
+const statements=new WeakMap<Store,ReturnType<typeof acquisitionStatements>>();
+function acquisitionQueries(db:Store){
+  let q=statements.get(db);
+  if(!q){q=acquisitionStatements(db);statements.set(db,q);}
+  return q;
+}
 export function recordAcquisition(db:Store,business:string,buyer:string,p:ProspectEvidence,
   disposition:BuyerDisposition,at:number,origin?:AcquisitionOrigin){
   const event=hash(JSON.stringify([business,buyer,p.source,p.observedAt,p.intentKey??null]));
   const q=qualifyProspect(p,at);
   const relevant=disposition!=="review" && p.fitEvidence==="supported" && !!p.offerId &&
     (q.state==="qualified" || q.state==="watch");
-  const inserted=db.prepare("INSERT OR IGNORE INTO acquisition_observations VALUES(?,?,?,?,?,?,?)")
+  const queries=acquisitionQueries(db);
+  const inserted=queries.observation
     .run(event,business,buyer,at,origin?.sourceId??p.sourceKind??"direct",disposition,+relevant).changes;
-  if(inserted && relevant)db.prepare(`INSERT INTO acquisition_first VALUES(?,?,?)
-    ON CONFLICT(business,buyer) DO UPDATE SET at=min(at,excluded.at)`).run(business,buyer,at);
+  if(inserted && relevant)queries.first.run(business,buyer,at);
 }

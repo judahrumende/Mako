@@ -39,7 +39,11 @@ it("publishes only current offers through the isolated buyer listener",async()=>
     expect(sitemap.headers.get("content-type")).toContain("application/xml");
     const xml=await sitemap.text();
     expect([...xml.matchAll(/<loc>(.*?)<\/loc>/g)].map(m=>m[1]).sort()).toEqual(
-      ["/services","/services/calendar","/services/csv-cleanup"].map(path=>origin+path));
+      ["","/es","/fr","/pt"].flatMap(prefix=>["/services","/services/calendar","/services/csv-cleanup","/industries/operations","/industries/planning"].map(path=>origin+prefix+path)).sort());
+    expect(robots).toContain("Allow: /fr/services/");
+    expect((await get("/pt/industries/operations")).status).toBe(200);
+    expect(await (await get("/pt/services/csv-cleanup")).text()).toContain("Limpeza de CSV");
+    expect((await get("/es/download")).status).toBe(404);
     const catalogue=await (await get("/services")).text();
     expect(catalogue).toContain('href="/services/csv-cleanup"');
     const page=await (await get("/services/csv-cleanup")).text();
@@ -53,6 +57,8 @@ it("publishes only current offers through the isolated buyer listener",async()=>
     expect((await get("/api/commercial-operation")).status).toBe(404);
     selectServices(["calendar"],1,catalogueRevision,true);
     expect((await get("/services/csv-cleanup")).status).toBe(404);
+    expect((await get("/pt/industries/operations")).status).toBe(404);
+    expect((await get("/es/services/csv-cleanup")).status).toBe(404);
     expect(await (await get("/sitemap.xml")).text()).not.toContain("csv-cleanup");
     vi.stubEnv("ARCHIPELAGO_PUBLIC_SALES_EMAIL","other@example.invalid");
     expect((await get("/sitemap.xml")).status).toBe(404);

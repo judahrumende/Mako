@@ -1,0 +1,77 @@
+{
+  "inputs": {
+    "world": 281,
+    "europe": 3986,
+    "americas": 218,
+    "canada": 401,
+    "brazil": 177,
+    "france": 500,
+    "poland": 212,
+    "ukraine": 24
+  },
+  "observed": {
+    "notices": 5517,
+    "buyerKeys": 3899,
+    "countries": 96,
+    "titleMatches": 0
+  },
+  "byFeed": [
+    {
+      "feed": "americas",
+      "notices": 218,
+      "buyerKeys": 142
+    },
+    {
+      "feed": "brazil",
+      "notices": 177,
+      "buyerKeys": 132
+    },
+    {
+      "feed": "canada",
+      "notices": 169,
+      "buyerKeys": 12
+    },
+    {
+      "feed": "europe",
+      "notices": 3986,
+      "buyerKeys": 2827
+    },
+    {
+      "feed": "france",
+      "notices": 500,
+      "buyerKeys": 434
+    },
+    {
+      "feed": "poland",
+      "notices": 212,
+      "buyerKeys": 199
+    },
+    {
+      "feed": "ukraine",
+      "notices": 24,
+      "buyerKeys": 22
+    },
+    {
+      "feed": "world",
+      "notices": 231,
+      "buyerKeys": 131
+    }
+  ],
+  "workers": 4,
+  "storedBytes": 2637824,
+  "ingestMs": 524,
+  "routingMs": 25,
+  "readMs": 1,
+  "replayChanges": 0,
+  "simulatedBusinesses": 3000,
+  "distinctOffers": 56,
+  "businessesWithTitleCandidates": 0,
+  "minBuyerKeys": 0,
+  "maxBuyerKeys": 0,
+  "totalCandidatePairs": 0,
+  "firstRelevant": 0,
+  "distinctTestProfiles": 3000,
+  "startedUTC": "2026-12-20T13:47:16.651Z",
+  "measurement": "One public snapshot, simulated offer and country assignments, no operating fleet",
+  "target": 300000000
+}

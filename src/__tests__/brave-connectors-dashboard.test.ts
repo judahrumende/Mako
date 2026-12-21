@@ -38,7 +38,7 @@ it.each(["skip", "connect"])("offers shared Brave Search during Chief setup (%s)
       }] } });
     }
     expect(key).toBe(legacy);
-    expect(query).toContain("Australia wholesale distributors");
+    expect(query).toContain("Worldwide wholesale distributors");
     expect(url.searchParams.get("count")).toBe("8");
     return Response.json({ web: { results: [{
       title: "Distributor", url: "https://example.com/distributor", description: "Public distribution services.",

@@ -1,7 +1,14 @@
+import {monitorDiscovery} from "../commerce/discovery-monitor.js";
+import {refreshOrganisations} from "../commerce/organisation-refresh.js";
+import {refreshAuthorizedAnalytics} from "../commerce/authorized-analytics-scheduler.js";
+import {refreshChannelWebsites} from "../commerce/channel-websites.js";
+import {refreshChannelFeeds} from "../commerce/channel-refresh.js";
+import {refreshGlobalDiscovery} from "../commerce/global-refresh.js";
 import { etsyTick } from "../commerce/etsy-publisher.js";
 import { syncMarketplace } from "../commerce/marketplace-store.js";
 import { startDeliveryServer } from "./service-delivery.js";
 import { commercialTick } from "./commercial-operation.js";
+import { discoveryTick } from "../commerce/commercial-cycle.js";
 import type { Server } from "node:http";
 import { dashboardRunsEnabled } from "./dashboard-http.js";
 import { maxConcurrentWorkers, withWorkerLock } from "../dispatch-lock.js";
@@ -77,18 +84,42 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[],
   async function review(onError?:(error:unknown)=>void){
     if(reviewing || !server.listening) return;
     reviewing=true;
-    try { await commercialTick(); } catch (error) { onError?.(error);console.warn("Commercial review unavailable."); }
+    try { await commercialTick(Date.now(),true); } catch (error) { onError?.(error);console.warn("Commercial review unavailable."); }
     try { await etsyTick(fetch,()=>server.listening); } catch (error) { onError?.(error);console.warn("Etsy review unavailable."); }
     try { await syncMarketplace(fetch,false,()=>server.listening && !fleetPaused() && commercialEnabled()); } catch (error) { onError?.(error);console.warn("Marketplace reconciliation unavailable."); }
     finally { reviewing=false; }
   }
+  const publicReads=new AbortController();
+  const refresh=()=>{
+    if(!server.listening)return;
+    try{monitorDiscovery();}catch{console.warn("Finder performance sampling unavailable.");}
+    void Promise.all([refreshOrganisations(publicReads.signal),refreshGlobalDiscovery(publicReads.signal),refreshChannelFeeds(publicReads.signal),refreshChannelWebsites(publicReads.signal),refreshAuthorizedAnalytics(publicReads.signal)])
+    .catch(()=>console.warn("Global discovery refresh unavailable."));};
+  const publicTimer=setInterval(refresh,300000);
+  publicTimer.unref();
+  let discovering=false;
+  async function discover(onError?:(error:unknown)=>void){
+    if(discovering || !server.listening)return;
+    discovering=true;
+    try{await discoveryTick();}catch(error){onError?.(error);console.warn("Customer Finder intake unavailable.");}
+    finally{discovering=false;}
+  }
+  const discoveryTimer=setInterval(()=>void discover(),30_000);
+  discoveryTimer.unref();
   const commercialTimer=setInterval(()=>void review(),30_000);
   commercialTimer.unref();
   server.once("listening",()=>{
+    refresh();
+    void discover();
     const errors:unknown[]=[];
     void review(error=>errors.push(error)).finally(()=>onStartupReviewComplete?.(errors));
   });
-  server.once("close",()=>clearInterval(commercialTimer));
+  server.once("close",()=>{
+    clearInterval(publicTimer);
+    publicReads.abort();
+    clearInterval(discoveryTimer);
+    clearInterval(commercialTimer);
+  });
   let checkingSales = false;
   const salesTimer = setInterval(async () => {
     if (checkingSales) return;

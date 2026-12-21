@@ -60,6 +60,7 @@ function schema(db:Store){
       if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='finder_handoffs'").get()){
         const read=db.prepare<[number],{seq:number;businessId:string;identity:string;evidence:string}>(
           "SELECT rowid seq,businessId,identity,evidence FROM finder_handoffs WHERE rowid>? ORDER BY rowid LIMIT 500");
+        const statements=buyerStatements(db);
         let cursor=0;
         for(;;){
           const rows=read.all(cursor);
@@ -67,7 +68,7 @@ function schema(db:Store){
           for(const row of rows){
             cursor=row.seq;
             const e=JSON.parse(row.evidence) as Observation;
-            const result=recordInStore(db,row.businessId,e);
+            const result=recordInStore(db,row.businessId,e,statements);
             if(result.disposition!=="review" && row.identity!==result.buyer){
               db.prepare("INSERT OR IGNORE INTO finder_handoffs(businessId,identity,finderId,evidence) SELECT businessId,?,finderId,evidence FROM finder_handoffs WHERE businessId=? AND identity=?")
                 .run(result.buyer,row.businessId,row.identity);
@@ -85,23 +86,38 @@ function schema(db:Store){
 function lookup(db:Store,k:string){
   return db.prepare<[string],{buyer:string}>("SELECT buyer FROM portfolio_buyer_keys WHERE key=?").get(k)?.buyer;
 }
-function link(db:Store,keys:string[]){
-  const ids=[...new Set(keys.flatMap(k=>{const id=lookup(db,k);return id?[id]:[];}))];
+// Prepare once per connection. The connection is closed by operationStore after
+// the batch, so cached statements cannot outlive their database.
+function buyerStatements(db:Store){
+  return {
+    lookup:db.prepare<[string],{buyer:string}>("SELECT buyer FROM portfolio_buyer_keys WHERE key=?"),
+    flag:db.prepare("UPDATE portfolio_buyers SET review=1 WHERE id=?"),
+    insertKey:db.prepare("INSERT OR IGNORE INTO portfolio_buyer_keys VALUES(?,?)"),
+    insertBuyer:db.prepare("INSERT INTO portfolio_buyers(id) VALUES(?)"),
+    withdrawn:db.prepare("SELECT 1 FROM portfolio_buyer_withdrawals WHERE key=?"),
+    suppress:db.prepare("UPDATE portfolio_buyers SET suppressed=1 WHERE id=?"),
+    review:db.prepare<[string],{review:number}>("SELECT review FROM portfolio_buyers WHERE id=?"),
+    old:db.prepare<[string,string],{kind:BuyerDisposition}>("SELECT kind FROM portfolio_buyer_events WHERE business=? AND event=?"),
+    first:db.prepare("INSERT OR IGNORE INTO portfolio_buyer_seen VALUES(?,?,?)"),
+    priorIntent:db.prepare("SELECT 1 FROM portfolio_buyer_intents WHERE business=? AND buyer=? LIMIT 1"),
+    intent:db.prepare("INSERT OR IGNORE INTO portfolio_buyer_intents VALUES(?,?,?)"),
+    event:db.prepare("INSERT INTO portfolio_buyer_events VALUES(?,?,?,?)"),
+  };
+}
+type BuyerStatements=ReturnType<typeof buyerStatements>;
+function link(db:Store,keys:string[],q=buyerStatements(db)){
+  const ids=[...new Set(keys.flatMap(k=>{const id=q.lookup.get(k)?.buyer;return id?[id]:[];}))];
   if(ids.length>1){
-    const flag=db.prepare("UPDATE portfolio_buyers SET review=1 WHERE id=?");
-    for(const id of ids)flag.run(id);
+    for(const id of ids)q.flag.run(id);
     // Unseen aliases also point to a held identity until reviewed.
-    const insert=db.prepare("INSERT OR IGNORE INTO portfolio_buyer_keys VALUES(?,?)");
-    for(const k of keys)insert.run(k,ids[0]);
+    for(const k of keys)q.insertKey.run(k,ids[0]);
     return {id:ids[0],review:true};
   }
   const id=ids[0]??keys[0];
-  if(!ids.length)db.prepare("INSERT INTO portfolio_buyers(id) VALUES(?)").run(id);
-  const insert=db.prepare("INSERT OR IGNORE INTO portfolio_buyer_keys VALUES(?,?)");
-  for(const k of keys)insert.run(k,id);
-  const withdrawn=db.prepare("SELECT 1 FROM portfolio_buyer_withdrawals WHERE key=?");
-  if(keys.some(k=>withdrawn.get(k)))db.prepare("UPDATE portfolio_buyers SET suppressed=1 WHERE id=?").run(id);
-  return {id,review:!!db.prepare<[string],{review:number}>("SELECT review FROM portfolio_buyers WHERE id=?").get(id)?.review};
+  if(!ids.length)q.insertBuyer.run(id);
+  for(const k of keys)q.insertKey.run(k,id);
+  if(keys.some(k=>q.withdrawn.get(k)))q.suppress.run(id);
+  return {id,review:!!q.review.get(id)?.review};
 }
 function recipientKeys(recipient:string){
   const normalized=key(recipient);
@@ -114,28 +130,28 @@ function recipientKeys(recipient:string){
   return keys;
 }
 type Result={buyer:string;disposition:BuyerDisposition};
-function recordInStore(db:Store,business:string,o:Observation):Result {
+function recordInStore(db:Store,business:string,o:Observation,q=buyerStatements(db)):Result {
   if(!business || !Number.isSafeInteger(o.observedAt) || o.observedAt<=0 ||
      typeof o.source!=="string" || !o.source || (o.aliases?.length??0)>50)throw Error("Invalid buyer observation.");
   const keys=[...new Set([o.identity,...(o.aliases??[])].flatMap(identityKeys))];
   const event=hash(JSON.stringify([digest(o.identity),o.source,o.observedAt,o.intentKey??null]));
-  const linked=link(db,keys);
+  const linked=link(db,keys,q);
   if(linked.review)return {buyer:linked.id,disposition:"review"};
-  const old=db.prepare<[string,string],{kind:BuyerDisposition}>(
-    "SELECT kind FROM portfolio_buyer_events WHERE business=? AND event=?").get(business,event);
+  const old=q.old.get(business,event);
   if(old)return {buyer:linked.id,disposition:"replay"};
-  const first=!!db.prepare("INSERT OR IGNORE INTO portfolio_buyer_seen VALUES(?,?,?)").run(business,linked.id,o.observedAt).changes;
+  const first=!!q.first.run(business,linked.id,o.observedAt).changes;
   const intent=o.intentKey && hash(o.intentKey);
-  const priorIntent=intent && !!db.prepare("SELECT 1 FROM portfolio_buyer_intents WHERE business=? AND buyer=? LIMIT 1").get(business,linked.id);
-  const newIntent=intent && !!db.prepare("INSERT OR IGNORE INTO portfolio_buyer_intents VALUES(?,?,?)").run(business,linked.id,intent).changes;
+  const priorIntent=intent && !!q.priorIntent.get(business,linked.id);
+  const newIntent=intent && !!q.intent.run(business,linked.id,intent).changes;
   const disposition:BuyerDisposition=first?"first":newIntent && priorIntent?"renewed":"repeat";
-  db.prepare("INSERT INTO portfolio_buyer_events VALUES(?,?,?,?)").run(business,event,linked.id,disposition);
+  q.event.run(business,event,linked.id,disposition);
   return {buyer:linked.id,disposition};
 }
 // Internal transaction seam for the owning Finder handoff.
 export function recordBuyerObservationsInStore(db:Store,business:string,observations:Observation[]):Result[]{
   schema(db);
-  return observations.map(o=>recordInStore(db,business,o));
+  const statements=buyerStatements(db);
+  return observations.map(o=>recordInStore(db,business,o,statements));
 }
 export function recordBuyerObservation(business:string,o:Observation):Result {
   return operationStore(true,db=>{

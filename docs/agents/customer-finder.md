@@ -53,3 +53,63 @@ mandate, suppression and ownership checks remain necessary at execution.
 Ranking makes no model calls. Existing Finder funding and pause checks remain
 in force for new handoffs, and saved evidence remains readable when allowance
 is exhausted.
+
+## Automatic research workflow
+
+Every funded operating Business uses Lead Finder ranking through the existing
+commercial scheduler and Manager review. No extra model credential or skill
+installation is required for that logic. The target is 100,000 first-relevant
+organisations per Business per UTC day. A Business only earns credit when
+supported evidence links an organisation to an offer. First-seen dates survive
+replay, pause and replacement. Portfolio totals deduplicate across Businesses.
+
+The Manager review applies 40% fit, 40% dated signal and 20% reachability
+before paging. The top 100 form a provisional profile. Up to four priorities
+fit in the bounded job context. The qualification API retains its own ordering.
+Where available, up to 20 recent accepted proposal references are checked
+against scoped trials, buyer keys and verified net receipts. Top and bottom
+quarters are shown separately by currency when there are at least four buyers.
+This evidence cannot establish profit or retention by itself. Unknown or
+unavailable sales evidence stays separate from research.
+
+[Sellbird setup](sellbird-discovery.md) enables the registered read-only MCP
+source for a Business. The default registry also includes existing enquiries,
+requests, directories, tenders, marketplaces, referrals and public signals.
+A missing source supplies no rows. The integrated workflow uses native Mako
+code for ranking and matching. The optional research tools described in the
+[skill](../../.agents/skills/mako-customer-finder/SKILL.md) are not installed
+as external services by this change.
+
+### Bulk signal intake
+
+Use the local command below only for an approved file of buyer-owned public
+evidence. Use the same ARCHIPELAGO_HOME as the active local server. Each line
+is one JSON object. This synthetic schema example has an illustrative timestamp.
+Use the actual observation time in milliseconds and real source details.
+
+```json
+{"businessId":"BUSINESS_ID","signalId":"article-1","organization":"Example","sourceUrl":"https://example.test/news","buyerUrl":"https://example.test/","serviceId":"csv-cleanup","observedAt":1797000000000,"status":"current","text":"Example reports CSV cleanup problems from duplicate rows.","problemEvidence":"Example reports CSV cleanup problems from duplicate rows."}
+```
+
+```sh
+node --import tsx scripts/import-finder-signals.mjs BUSINESS_ID /path/to/reviewed.jsonl "research permission evidence" "source attribution" --confirm-research
+```
+
+Each transaction handles up to 500 rows. If interrupted, rerun the unchanged
+file. Earlier committed observations are recognised on replay. For a withdrawal
+use the same source, signal ID, buyer and service with a later verified
+observation and status `withdrawn`. The active scheduler reads new pages
+automatically. It keeps the last processed sequence across days and appends,
+and rechecks older evidence when the service mandate changes. Public signals
+remain on watch with unknown contact authority.
+
+### Public research sources
+
+[Open discovery](open-discovery.md) describes the Australian register and
+UK procurement bindings. They supply unverified candidates to the same
+Finder. See [capacity evidence](finder-capacity.md) for the difference
+between scheduler receipts and first-relevant buyers.
+
+[Worldwide procurement](global-discovery.md) uses parallel title matching
+and a shared public database. The daily metric still requires independent
+support for offer fit and first-seen buyer identity.

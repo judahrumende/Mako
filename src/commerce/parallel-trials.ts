@@ -1,3 +1,6 @@
+import {procurementResearchActive} from "./global-refresh.js";
+import {ventureCapacity} from "./venture-capacity.js";
+import {portfolioDemand,saveDemandDrafts} from "./demand-businesses.js";
 import {products} from "./products/index.js";
 import {brandIdentity,copySchema,createProductTrial} from "./business-copies.js";
 import {serviceOrders} from "./service-orders.js";
@@ -42,6 +45,8 @@ function opportunity(signal:Signal,now:number,digital:boolean){
 
 export function expandTrials(now:number,revision:number){
   if(!commercialEnabled())throw Error("Commercial operation stopped");
+  const capacity=ventureCapacity();
+  const publicActive=procurementResearchActive();
   const allowed=approvedServiceIds();
   const ranks=rankServices(allowed,serviceSignals(allowed,now));
   // Portfolio ranking orders discovery. An existing business has its own
@@ -90,7 +95,28 @@ export function expandTrials(now:number,revision:number){
         if(template?.serviceId!=="service-template" || template.id!==test.id)admitted.add(key);
         if(test.opportunityKey && test.parentId===template?.id && !stopped.has(test.id) && now-test.startedAt<14*day)running.set(test.opportunityKey,test.id);
       }
+      const worldwide=publicActive&&template?.serviceId==="service-template"&&template.closedAt===null&&
+        template.market.trim().toLowerCase()==="worldwide";
+      const demand=worldwide?portfolioDemand(now,allowed):{available:false,plans:[]};
+      db.exec(`CREATE TABLE IF NOT EXISTS demand_signal_trials(
+        experimentId INTEGER PRIMARY KEY REFERENCES demand_experiments(id),serviceId TEXT NOT NULL)`);
+      const supported=demand.plans.filter(p=>p.state==="trial-candidate").map(p=>p.serviceId);
+      // Only pause research-only trials. Linked buyers retain their own
+      // independent authority and obligations. Never reopen a closed trial.
+      const pause=db.prepare(`UPDATE demand_experiments SET automaticStop=1
+        WHERE closedAt IS NULL AND automatic=1 AND automaticStop=0
+        AND id IN (SELECT experimentId FROM demand_signal_trials
+          WHERE serviceId NOT IN (SELECT value FROM json_each(?)))
+        AND NOT EXISTS(SELECT 1 FROM demand_parallel_leads l WHERE l.experimentId=demand_experiments.id)`);
+      pause.run(JSON.stringify(supported));
+      const resume=db.prepare(`UPDATE demand_experiments SET automaticStop=0
+        WHERE closedAt IS NULL AND automatic=1 AND automaticStop=1 AND parentId=?
+        AND id IN (SELECT experimentId FROM demand_signal_trials)
+        AND (serviceId IN (SELECT value FROM json_each(?)) OR EXISTS(
+          SELECT 1 FROM demand_parallel_leads l WHERE l.experimentId=demand_experiments.id))`);
+      if(!("readFailed" in demand))saveDemandDrafts(operation,demand.plans,now);
       if(!template)return {created:0,assigned:0};
+      const publicKey=(service:string)=>hash(JSON.stringify([products.has(service)?"product":"public-service",template.id,service]));
       db.exec(`CREATE INDEX IF NOT EXISTS parallel_conversations ON demand_observations(leadId,experimentId,kind,recordedAt);
         CREATE INDEX IF NOT EXISTS parallel_messages ON sales_messages(leadId);
         CREATE TABLE IF NOT EXISTS parallel_sources(
@@ -182,13 +208,13 @@ export function expandTrials(now:number,revision:number){
         // Buyer-specific wording must not split the default product into
         // competing businesses. Explicit named copies keep their own key.
         const key=route ? hash("business:"+route.id)
-          : serviceId && products.has(serviceId) ? hash(JSON.stringify(["product",template.id,serviceId]))
+          : serviceId && (products.has(serviceId)||running.has(publicKey(serviceId))) ? publicKey(serviceId)
           : hash(JSON.stringify([template.id,template.market,template.channel,template.offerVersion,serviceId,fingerprint]));
         let id=running.get(key);
         if(route?.experimentId && route.experimentId!==id)continue;
         if(id && held.has(id))continue;
         if(!id){
-          if(admitted.size>=3000 || known.get(key))continue;
+          if(admitted.size>=capacity || known.get(key))continue;
           const focus=/\bsku\b/i.test(signal.evidence)?"SKU matching":
             /\b(inventory|stock)\b/i.test(signal.evidence)?"inventory reconciliation":
             /\b(catalog|catalogue)\b/i.test(signal.evidence)?"catalogue comparison":"supplier price changes";
@@ -226,7 +252,39 @@ export function expandTrials(now:number,revision:number){
         addresses.add(signal.email.toLowerCase());
         assigned++;
       }
-      return {created,assigned};
+      // Actual inbound and scoped sales evidence take precedence. Public
+      // demand can create a private, zero-budget service trial only. No
+      // prospect, permission, buyer identity or paid assignment is invented.
+      let publicTrials=0;
+      const existing=db.prepare("SELECT 1 FROM demand_experiments WHERE serviceId=? AND (closedAt IS NULL OR parentId=?)");
+      const observe=db.prepare(`INSERT INTO demand_observations
+        (id,experimentId,kind,sourceUrl,evidence,recordedAt,details) VALUES(?,?,'research',?,?,?,?)`);
+      for(const plan of demand.plans){
+        if(admitted.size>=capacity||template.serviceId!=="service-template")break;
+        const service=plan.serviceId;
+        if(!service||plan.state!=="trial-candidate"||(priorities.get(service)??-2)<0||
+           existing.get(service,template.id)||known.get(publicKey(service)))continue;
+        const hypothesis="Validate "+plan.name+" for "+plan.candidateBuyers+
+          " distinct public buyer signals. Verify eligibility, delivery and costs before quoting.";
+        const id=store.startParallel({parentId:template.id,opportunityKey:publicKey(service),
+          market:template.market,hypothesis,now});
+        assignService.run(service,id);
+        db.prepare("INSERT INTO demand_signal_trials VALUES(?,?)").run(id,service);
+        createProductTrial(db,service,id,template.id);
+        for(const example of plan.examples){
+          const ref="public-demand-"+hash(JSON.stringify([id,example.id]));
+          observe.run(ref,id,example.url,hypothesis,now,JSON.stringify({fit:"unverified",
+            sourceDigest:plan.sourceDigest,noticeId:example.id,published:example.published,
+            expiresAt:example.deadline,market:example.country}));
+        }
+        admitted.add("demand:"+id);
+        publicTrials++;created++;
+      }
+      resume.run(template.id,JSON.stringify(supported));
+      return {created,assigned,publicTrials,demandAvailable:demand.available,
+        // Only curated labels and aggregate counts enter Chief context.
+        opportunities:demand.plans.slice(0,10).map(({key,name,market,candidateBuyers,state})=>
+          ({key,name,market,candidateBuyers,state}))};
     }).immediate());
   }).immediate());
 }

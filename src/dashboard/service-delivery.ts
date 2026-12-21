@@ -1,3 +1,4 @@
+import {refreshReferenceRates} from "../commerce/reference-currencies.js";
 import {subscriptionBuyer} from "./subscription-buyer.js";
 import { commercialEnabled } from "../commerce/commercial-mandate.js";
 import { buyerDocument, buyerDocumentPath } from "../commerce/public-offer.js";
@@ -46,6 +47,7 @@ export function createDeliveryServer(origin:string){
         const tools=businessSalesStatus();
         const inbox=tools.connected ? (tools.mailboxActive ? tools.email : null) : mailStatus().email;
         if(!inbox || inbox!==address)throw Error();
+        if(process.env.VITEST!=="true" && /services\/[a-z0-9-]+/.test(req.url))void refreshReferenceRates();
         const page=buyerDocument(address,origin,req.url);
         res.writeHead(200,{"Content-Type":page.mime+"; charset=utf-8","Cache-Control":"no-store",
           "X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY"});

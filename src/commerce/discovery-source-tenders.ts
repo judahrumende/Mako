@@ -142,7 +142,7 @@ export function tenderInventoryBatch(businessIds:readonly string[]){
   });
 }
 export const tendersSource:DiscoverySource={
-  id:"owner-tender-notices",kind:"tenders",
+  localBulk:true,id:"owner-tender-notices",kind:"tenders",
   candidates:()=>operationStore(false,db=>!exists(db)?[]:db.prepare<[],{businessId:string}>(
     "SELECT DISTINCT businessId FROM tender_observations").all().map(r=>r.businessId)),
   inventory(businessId){return tenderInventoryBatch([businessId]).get(businessId);},

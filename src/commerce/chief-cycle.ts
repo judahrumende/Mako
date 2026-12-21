@@ -13,7 +13,7 @@ import { chiefConstitution, chiefReviewDecision } from "./chief-constitution.js"
 import type { readCommercialGrowthPlan } from "./commercial-growth-evidence.js";
 
 type Outcome = { status: "idle" | "blocked" | "queued"; reason: string; jobId?: string };
-type Goal = { growthPlan?:ReturnType<typeof readCommercialGrowthPlan>; decision?:{warnings:string[];pivot:unknown;ownerDecision:string|null;
+type Goal = {publicDemand?:{key:string;name:string;market:string;candidateBuyers:number;state:string}[]; growthPlan?:ReturnType<typeof readCommercialGrowthPlan>; decision?:{warnings:string[];pivot:unknown;ownerDecision:string|null;
   review?:{focus:string|null;deadline:number;netCents:number|null;gapCents:number|null;backlog:number|null;
     refundCents:number|null;reversedCents:number|null;bank:unknown;unknowns:string[];experiment:unknown}};
   editionBrief?:{serviceId:string;issued:number}; digital?:boolean; focus?:{template?:string;name:string;scope:string;reason:string}; ventures?:{active:number;profitable:number;retired:number;capacity:number}; deadline: number | null; remainingCents: number; status: string; judge?:string; stage?:string; missedGap?:number; profitDue?:boolean };
@@ -45,6 +45,7 @@ export function runChiefCycle(now: number, goal?: Goal): Outcome {
     });
     const recovery = goal?.status === "recovery" || goal?.status === "missed";
     const evidence = {
+      privateResearchOnly:goal?.publicDemand?.length?goal.publicDemand:undefined,
       growthPlan:goal?.growthPlan && {availability:goal.growthPlan.availability,
         total:goal.growthPlan.plans.length,authorizesSpending:false,
         recurring:goal.growthPlan.recurring?.slice(0,20)??null,

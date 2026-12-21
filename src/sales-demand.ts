@@ -1,3 +1,4 @@
+import {ventureCapacity} from "./commerce/venture-capacity.js";
 import type Database from "better-sqlite3";
 
 export const demandChannels = ["introductions", "partners", "buyer-requests", "inbound"] as const;
@@ -99,14 +100,21 @@ export function demandStore(db: Database.Database, experimentId?: number, initia
   }
   // The manual service-only template carries permissions and never
   // occupies a business slot. Manual audit tests still count as ventures.
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='demand_capacity_v2'").get()) {
+  const capacity=ventureCapacity();
+  const capacityTrigger=db.prepare<[],{sql:string}>(
+    "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='demand_capacity_v3'").get();
+  // Replace the old fixed limit and update the trigger if the configured
+  // capacity changes. The count and insert remain protected by SQLite.
+  if (!capacityTrigger?.sql.includes("'The "+capacity+" active demand test limit was reached.'")) {
     db.transaction(()=>db.exec(`
       DROP TRIGGER IF EXISTS demand_capacity;
-      CREATE TRIGGER IF NOT EXISTS demand_capacity_v2 BEFORE INSERT ON demand_experiments
+      DROP TRIGGER IF EXISTS demand_capacity_v2;
+      DROP TRIGGER IF EXISTS demand_capacity_v3;
+      CREATE TRIGGER demand_capacity_v3 BEFORE INSERT ON demand_experiments
         WHEN NEW.closedAt IS NULL AND (NEW.automatic=1 OR NEW.serviceId IS NOT 'service-template')
         AND (SELECT COUNT(*) FROM demand_experiments WHERE closedAt IS NULL
-          AND (automatic=1 OR serviceId IS NOT 'service-template'))>=3000
-        BEGIN SELECT RAISE(ABORT,'The 3000 active demand test limit was reached.'); END;
+          AND (automatic=1 OR serviceId IS NOT 'service-template'))>= ${capacity}
+        BEGIN SELECT RAISE(ABORT,'The ${capacity} active demand test limit was reached.'); END;
     `)).immediate();
   }
   if (!db.prepare<[], { name: string }>("PRAGMA table_info(demand_observations)").all().some(column => column.name === "details")) {
@@ -165,7 +173,7 @@ export function demandStore(db: Database.Database, experimentId?: number, initia
     const offers = counts?.offers ?? 0, accepted = counts?.accepted ?? 0;
     const blocker = test.closeReason ?? (test.automatic && parallelTemplate(now)?.id !== test.parentId
       ? "The parent experiment was withdrawn or superseded."
-      : test.closedAt !== null ? "Demand test closed." : offers >= 10 && accepted === 0 ? "Ten qualified offers received no acceptance."
+      : test.closedAt !== null ? "Demand test closed." : test.automatic && test.automaticStop ? "Public demand is no longer confirmed." : offers >= 10 && accepted === 0 ? "Ten qualified offers received no acceptance."
       : now >= test.startedAt + 14 * 86_400_000 ? "The 14-day discovery test ended."
       : minutes >= test.timeLimitMinutes ? "The approved acquisition time limit was reached." : null);
     return { ...test, offers, accepted, pending: counts?.pending ?? 0, expired: counts?.expired ?? 0, minutes, observations, blocker, conversations };

@@ -66,7 +66,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
         return Response.json({ type: "search", web: { results: [] } });
       }
       searches++;
-      expect(url.searchParams.get("q")).toContain("Australia wholesale distributors");
+      expect(url.searchParams.get("q")).toContain("Worldwide wholesale distributors");
       return Response.json({ web: { results: [{ title: "Example distributor", url: "https://example.net/distribution",
         description: "Wholesale distribution and procurement services." }] } });
     }

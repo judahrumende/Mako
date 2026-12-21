@@ -101,7 +101,7 @@ export const serviceRoute:RouteHandler=async(context)=>{
           if(serviceMandate().ids.length)withSales(db=>db.transaction(()=>{
             const store=demandStore(db);
             if(store.current())return;
-            store.start({serviceOnly:true,hypothesis:"Validate approved digital services using inbound requests",market:"Australia",
+            store.start({serviceOnly:true,hypothesis:"Validate approved digital services using inbound requests",market:"Worldwide",
               channel:"inbound",timeLimitMinutes:360,businessCeilingMills:0,offerVersion:"standard",lossLimitCents:0,usdRateCents:null,fxEvidence:null});
           }).immediate());
           break;

@@ -119,7 +119,7 @@ function read(): Settings {
       reportedMills: s.reportedMills, unreportedCalls: s.unreportedCalls, unreportedReadCalls: s.unreportedReadCalls,
       pending, mailbox, mailboxName, lastPoll: s.lastPoll, cursor, receivedThrough: s.receivedThrough, pollError: s.pollError };
   }
-  return { market: "Australia", enabled: false, allowanceMills: 0, reservedMills: 0, pending: null,
+  return { market: "Worldwide", enabled: false, allowanceMills: 0, reservedMills: 0, pending: null,
     mailbox: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date(Date.now() - 1000).toISOString() };
 }
 

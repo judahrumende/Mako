@@ -97,6 +97,16 @@ it("assigns one scoped finder per operating Business and preserves handoffs on r
     expect(ranked.find(r=>r.evidence.identity==="buyer-old")?.qualification.state).toBe("expired");
     expect(ranked.find(r=>r.evidence.identity==="buyer-mention")?.qualification.state).toBe("watch");
     expect(ranked.find(r=>r.evidence.identity==="buyer-unsuitable")?.qualification.state).toBe("rejected");
+    // Research ranking must see a high-value older candidate beyond the
+    // qualification-first page, while the public qualification order stays stable.
+    handoffProspects(a.businessId,active.id,Array.from({length:110},(_,i)=>({
+      ...request,identity:"bulk-"+i,source:"bulk-source-"+i,intentKey:"bulk-intent-"+i,observedAt:now
+    })));
+    handoffProspect(a.businessId,active.id,{...request,identity:"priority-older",
+      source:"priority-source",intentKey:"priority-intent",contact:"allowed",observedAt:now-day});
+    const context=JSON.parse(managerFinderContext(a.managerId));
+    expect(context.shortlist[0].identity).toBe("priority-older");
+    expect(managerQualifications(a.businessId,a.managerId,0,now).some(r=>r.evidence.identity==="priority-older")).toBe(false);
     const originalSeen=ranked[0].firstSeenAt;
     handoffProspect(a.businessId,active.id,{...request,source:"request-window-2",intentKey:"window-2",observedAt:now});
     const renewed=managerQualifications(a.businessId,a.managerId,0,now).find(r=>r.evidence.identity==="buyer-current")!;

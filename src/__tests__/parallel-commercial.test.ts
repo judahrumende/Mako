@@ -299,3 +299,64 @@ it("routes two branded enquiries to their original Business after reopening",()=
   }
   expect((await tick()).parallel).toMatchObject({created:0,assigned:0,drafts:0});
 }));
+
+it("creates one zero-cost private trial from independent public buyers and keeps unsupported markets private",()=>withScheduler(async(tick,now)=>{
+  const {selectServices,catalogueRevision}=await import("../commerce/service-mandate.js");
+  const {publishPublicFeeds}=await import("../commerce/shared-discovery.js");
+  const {procurementResearchActive}=await import("../commerce/global-refresh.js");
+  const {demandPage}=await import("../commerce/demand-businesses.js");
+  selectServices(["csv-cleanup"],0,catalogueRevision,true);
+  withSales(db=>db.prepare("UPDATE demand_experiments SET serviceId='service-template',market='Worldwide' WHERE id=1").run());
+  expect(procurementResearchActive()).toBe(true);
+  withSales(db=>db.prepare("UPDATE demand_experiments SET market='Australia' WHERE id=1").run());
+  expect(procurementResearchActive()).toBe(false);
+  withSales(db=>db.prepare("UPDATE demand_experiments SET market='Worldwide' WHERE id=1").run());
+  const item=(n:number,title="CSV cleanup")=>({id:"example-"+n,buyerId:"buyer-"+n,buyer:"Organisation "+n,country:"FR",
+    title,url:"https://ted.europa.eu/en/notice/"+n,published:now-5000,deadline:now+86400000});
+  const signal=new AbortController().signal;
+  await publishPublicFeeds({europe:[item(1),{...item(2),buyerId:"buyer-1"},item(3,"Office cleaning services"),item(4,"Office cleaning services")]},signal);
+  const first=await tick();
+  expect(first.parallel.publicTrials).toBe(0);
+  expect(demandPage(0).items).toMatchObject([{candidateBuyers:2,state:"capability-needed"}]);
+  expect(operationStore(false,db=>db.prepare("SELECT COUNT(*) FROM demand_business_drafts").pluck().get())).toBe(1);
+  await publishPublicFeeds({europe:[item(1),item(2),item(5,"Generate XML sitemap"),item(6,"Generate XML sitemap")]},signal);
+  const second=await tick();
+  expect(second.parallel).toMatchObject({created:1,publicTrials:1,assigned:0,drafts:0});
+  expect(second.ventures.active).toBe(1);
+  expect((await tick()).parallel.created).toBe(0);
+  expect(withSales(db=>db.prepare("SELECT serviceId,businessCeilingMills,lossLimitCents FROM demand_experiments WHERE automatic=1").all()))
+    .toEqual([{serviceId:"csv-cleanup",businessCeilingMills:0,lossLimitCents:0}]);
+  expect(withSales(db=>db.prepare("SELECT count(*) FROM demand_observations WHERE kind='research' AND leadId IS NULL").pluck().get())).toBe(2);
+  expect(withSales(db=>db.prepare("SELECT count(*) FROM sales_leads").pluck().get())).toBe(0);
+  expect(demandPage(0,now+2*86400000).total).toBe(0);
+  await publishPublicFeeds({europe:[]},signal);
+  expect((await tick()).parallel.created).toBe(0);
+  expect(operationStore(false,db=>db.prepare("SELECT COUNT(*) FROM demand_business_drafts").pluck().get())).toBe(0);
+  const paused=()=>withSales(db=>db.prepare("SELECT automaticStop FROM demand_experiments WHERE automatic=1").pluck().get());
+  expect(paused()).toBe(1);
+  await publishPublicFeeds({europe:[item(1),item(2)]},signal);
+  expect((await tick()).parallel.created).toBe(0);
+  expect(paused()).toBe(0);
+}),30000);
+
+it.skipIf(!process.env.MAKO_DEMAND_CAPTURE)("runs real captured demand through private creation without fabricating buyers",()=>withScheduler(async(tick)=>{
+  const {globalFetchers}=await import("../commerce/global-refresh.js");
+  const {publishPublicFeeds}=await import("../commerce/shared-discovery.js");
+  const {allServices}=await import("../commerce/service-catalog.js");
+  const {selectServices,catalogueRevision}=await import("../commerce/service-mandate.js");
+  const {demandPage}=await import("../commerce/demand-businesses.js");
+  selectServices(allServices.map(s=>s.id),0,catalogueRevision,true);
+  withSales(db=>db.prepare("UPDATE demand_experiments SET serviceId='service-template',market='Worldwide' WHERE id=1").run());
+  const input=Object.fromEntries(Object.keys(globalFetchers).map(feed=>[feed,JSON.parse(
+    readFileSync(join(process.env.MAKO_DEMAND_CAPTURE!,"mako-"+feed+".json"),"utf8"))]));
+  const sample=await publishPublicFeeds(input,AbortSignal.timeout(30000));
+  expect(sample.accepted).toBeGreaterThan(0);
+  const result=await tick(),page=demandPage(0);
+  const stored=operationStore(false,db=>db.prepare("SELECT count(*) FROM demand_business_drafts").pluck().get());
+  expect(stored).toBe(page.total);
+  expect(page.items.every(p=>p.candidateBuyers>=2)).toBe(true);
+  expect(result.parallel.assigned).toBe(0);
+  expect(result.parallel.drafts).toBe(0);
+  expect((await tick()).parallel.created).toBe(0);
+  console.log("Public demand through commercial cycle",JSON.stringify({stored,publicTrials:result.parallel.publicTrials,sample}));
+}),60000);

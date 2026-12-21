@@ -97,6 +97,9 @@ it("releases only settled stages in order and corrects receipts without counting
   const post=(path:string,data:object)=>fetch("http://127.0.0.1:"+addr.port+path,{method:"POST",
     headers:{Origin:"https://buyer.example.invalid","Content-Type":"application/json"},body:JSON.stringify({token:ticket.token,...data})});
   try{
+    expect((await post("/order/status",{})).status).toBe(200);
+    const portal=await (await post("/order/status",{})).json();
+    expect(portal.hasMilestones).toBe(true);
     expect((await post("/order-status",{})).status).toBe(200);
     expect((await post("/download",{ordinal:0})).status).toBe(200);
     expect((await post("/correction",{ordinal:0,evidence:"Please check the first export"})).status).toBe(200);

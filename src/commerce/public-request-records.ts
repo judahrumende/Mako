@@ -84,7 +84,7 @@ export function importPublicRequest(input:Record<string,unknown>,now=Date.now())
         VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(businessId,requestKey,source,identity,window,serviceId,observedAt,deadline,text,permission,disposition);
       // Wake an idle free source after new evidence. Never replace an active lease.
       if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='discovery_jobs'").get())
-        db.prepare("UPDATE discovery_jobs SET nextRun=?,cursor=NULL WHERE businessId=? AND sourceId='public-buying-requests' AND state='ready' AND requestId IS NULL")
+        db.prepare("UPDATE discovery_jobs SET nextRun=? WHERE businessId=? AND sourceId='public-buying-requests' AND state='ready' AND requestId IS NULL")
           .run(now,businessId);
       return {disposition};
     }).immediate();

@@ -1,3 +1,5 @@
+import {allServices} from "./service-catalog.js";
+import {copy,translated,type Language} from "./offer-translations.js";
 // Read only authenticated, original inbox records. A source observation never
 // grants permission to introduce, market, or send a reply.
 import { createHash } from "node:crypto";
@@ -23,6 +25,29 @@ function binding(businessId:string,now:number){
   if(!copy || copy.account!==seller.seller || copy.template!==seller.offerId || !allowsInboundScope(scope,seller.offerId,now))return;
   return {seller,copy,scope};
 }
+// Mailbox ownership and an exact offer enquiry determine the route. Source hints
+// are editable, so they are stripped before checking the message.
+function uniqueMailbox(businessId:string,account:string,offerId:string){
+  return operationStore(false,db=>{
+    const owners=db.prepare<[string,string],{businessId:string}>(`
+      SELECT DISTINCT businessId FROM introduction_sellers WHERE json_extract(body,'$.seller')=?
+        AND json_extract(body,'$.offerId')=? AND json_extract(body,'$.enabled')=1 LIMIT 2`).all(account,offerId);
+    return owners.length===1 && owners[0].businessId===businessId;
+  });
+}
+function buyerPage(r:InboundRow,offerId:string){
+  const service=allServices.find(s=>s.id===offerId);
+  if(!service || r.subject!==service.name+" enquiry")return;
+  const lines=r.text.trim().split(/\r?\n/);
+  const marker=/^\[source:buyer-(page|share):(en|es|pt|fr):([a-z0-9-]+)\]$/.exec(lines.at(-1)??"");
+  if(marker)lines.pop();
+  const body=lines.join("\n").trim();
+  for(const lang of Object.keys(copy) as Language[]){
+    const request=copy[lang].mail+" "+(lang==="en"?service.keywords[0]:translated(service,lang).name+" ("+service.keywords[0]+")");
+    if(body!==request+". "+copy[lang].consent)continue;
+    return marker && marker[2]===lang && marker[3]===offerId?"buyer "+marker[1]+" ("+lang+", unverified attribution)":"buyer enquiry";
+  }
+}
 function rows(businessId:string,now:number):InboundRow[]{
   const b=binding(businessId,now);
   if(!b)return [];
@@ -41,10 +66,13 @@ function rows(businessId:string,now:number):InboundRow[]{
       AND i.receivedAt BETWEEN ${now-30*day} AND ${now}
       ORDER BY i.rowid`).all(b.seller.seller);
     const brand=b.copy.brand.normalize("NFKC").trim().toLowerCase().replace(/\s+/g," ");
+    let unique:boolean|undefined;
     return all.filter(r=>{
       const name=/^\s*\[([^\]]+)\]/.exec(r.subject)?.[1]?.normalize("NFKC").trim().toLowerCase().replace(/\s+/g," ");
-      return name===brand && r.from!==b.seller.seller && r.from.length<=160 &&
-        !/forwarded message|begin forwarded message|^\s*(?:fw|fwd):/im.test(r.subject+"\n"+r.text) &&
+      if(r.from===b.seller.seller || r.from.length>160 ||
+        /forwarded message|begin forwarded message|^\s*(?:fw|fwd):/im.test(r.subject+"\n"+r.text))return false;
+      if(!name && buyerPage(r,b.seller.offerId))return unique??=uniqueMailbox(businessId,b.seller.seller,b.seller.offerId);
+      return name===brand &&
         /\b(?:need|looking for|can you|could you|please|price|cost|quote|help|sample|inputs?|files?)\b/i.test(r.text) &&
         matchService(r.subject+" "+r.text,[b.seller.offerId])===b.seller.offerId;
     });
@@ -120,7 +148,7 @@ export const inboundSource:DiscoverySource={
       prospects:page.map(r=>({
         identity:r.from,source:"inbound:"+digest(r.account,r.threadId),observedAt:r.receivedAt,
         costCents:0,sourceKind:"inbound" as const,offerId:b.seller.offerId,fitEvidence:"supported" as const,
-        fit:clean("Original enquiry for "+b.seller.offerId+" · "+r.subject),
+        fit:clean("Original enquiry for "+b.seller.offerId+" · "+(buyerPage(r,b.seller.offerId)??r.subject)),
         need:clean(r.text),permission:clean("Original inbox "+r.account+" · thread "+r.threadId+" · message "+r.id+
           " · requested response only, no marketing"),
         contact:"unknown" as const

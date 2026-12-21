@@ -1,4 +1,7 @@
 import {createBusinessPartition,readBusinessPartition,retryBusinessPartitionUnit} from "../commerce/business-partitions.js";
+import {demandPage} from "../commerce/demand-businesses.js";
+import {discoveryPerformance} from "../commerce/discovery-monitor.js";
+import {organisationPage} from "../commerce/organisation-discovery.js";
 import {channels,mailbox} from "../commerce/commercial-channels.js";
 export {commercialTick} from "../commerce/commercial-cycle.js";
 import {commercialDeliveryLessons,reviewCommercialDeliveryLesson} from "../commerce/commercial-delivery-learning.js";
@@ -136,6 +139,15 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
         const finder=finderAssignment(businessId);
         if(!finder) throw Error("Unknown Finder");
         const offset=Number(searchParams.get("offset")??0);
+        if(searchParams.get("view")==="performance"){
+          if(finder.status!=="active")return sendJson(response,403,{error:"An active Finder is required."});
+          return sendJson(response,200,discoveryPerformance(businessId));
+        }
+        const changes=searchParams.get("view")==="organisation-changes";
+        if(changes||searchParams.get("view")==="organisations"){
+          if(finder.status!=="active")return sendJson(response,403,{error:"An active Finder is required."});
+          return sendJson(response,200,organisationPage(businessId,offset,searchParams.get("q")??"",searchParams.get("country")??"",Date.now(),changes));
+        }
         return sendJson(response,200,{finder,acquisition:managerAcquisition(businessId,finder.managerId),schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},directory:{records:recentDirectoryRows(businessId)},tenders:{records:recentTenderRows(businessId)},signals:{records:recentSignalRows(businessId)},marketplace:{services:approvedServiceIds(),records:marketplaceRows(businessId,0,20,true)},referrals:referralPanelData(businessId),prospects:managerProspects(businessId,finder.managerId,offset),history:managerProspectHistory(businessId,finder.managerId,offset),introductions:introductionReview(businessId,offset),deliveryLessons:commercialDeliveryLessons(businessId,finder.managerId)});
       }
       const offset=Number(searchParams.get("offset")??0);
@@ -144,6 +156,7 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
     if(ventures){
       const offset=Number(searchParams.get("offset")??0);
       const view=searchParams.get("view")??"active";
+      if(view==="demand"&&Number.isSafeInteger(offset)&&offset>=0)return sendJson(response,200,demandPage(offset));
       if(!Number.isSafeInteger(offset)||offset<0||!["active","retired"].includes(view))
         return sendJson(response,400,{error:"Invalid business page."});
       return sendJson(response,200,venturePage(view,offset));
