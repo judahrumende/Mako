@@ -1,0 +1,54 @@
+idle 1 first ms 11.9
+{
+  mode: 'idle',
+  n: 1,
+  delayMs: [ 2.11, 2.37, 2.71, 2.72, 2.73 ],
+  inspectMs: [],
+  rssMiB: 141,
+  dbMiB: 0.75
+}
+idle 25 first ms 54.9
+{
+  mode: 'idle',
+  n: 25,
+  delayMs: [ 50.59, 50.74, 54.08, 54.47, 54.65 ],
+  inspectMs: [],
+  rssMiB: 155,
+  dbMiB: 18.75
+}
+idle 100 first ms 222.0
+{
+  mode: 'idle',
+  n: 100,
+  delayMs: [ 204.92, 205.38, 210.09, 218.29, 218.43 ],
+  inspectMs: [],
+  rssMiB: 162,
+  dbMiB: 75
+}
+jobs 1 first ms 4.5
+{
+  mode: 'jobs',
+  n: 1,
+  delayMs: [ 2.53, 2.77, 2.81, 2.81, 4.11 ],
+  inspectMs: [ 1.36, 1.36, 1.51, 1.65, 1.91 ],
+  rssMiB: 162,
+  dbMiB: 0.75
+}
+jobs 25 first ms 88.9
+{
+  mode: 'jobs',
+  n: 25,
+  delayMs: [ 62.84, 64.66, 64.79, 65.22, 66.85 ],
+  inspectMs: [ 1.46, 1.47, 1.48, 1.52, 1.77 ],
+  rssMiB: 164,
+  dbMiB: 18.75
+}
+jobs 100 first ms 260.3
+{
+  mode: 'jobs',
+  n: 100,
+  delayMs: [ 255.95, 259.97, 263.33, 264.25, 269.04 ],
+  inspectMs: [ 1.53, 1.6, 1.68, 1.72, 1.8 ],
+  rssMiB: 166,
+  dbMiB: 75
+}
