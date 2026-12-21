@@ -6,11 +6,21 @@
   <title>Archipelago · Setup help</title>
   <link rel="stylesheet" href="scripts/setup-help/style.css">
   <script src="scripts/setup-help/guide.js" defer></script>
+  <noscript>
+    <style>main > label, main > select, main > section { display: none; }</style>
+  </noscript>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to content</a>
   <header>Archipelago <span>Setup help</span></header>
   <main id="main-content" tabindex="-1">
+    <noscript>
+      <section aria-labelledby="javascript-required">
+        <h1 id="javascript-required">Setup help needs JavaScript</h1>
+        <p>Enable JavaScript in your browser, then reload this page. An internet connection is not required.</p>
+        <p>For manual instructions, open <a href="DOCUMENTATION.md">the operator guide</a> from the project folder.</p>
+      </section>
+    </noscript>
     <label for="issue">What went wrong?</label>
     <select id="issue"></select>
     <section aria-labelledby="title">
