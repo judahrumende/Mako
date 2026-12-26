@@ -392,7 +392,8 @@ function renderReview(turn, message) {
   turn.received.hidden = turn.details.hidden = false;
   turn.header.update({ state: message.state, finishedAt: message.finishedAt, result: { text: output } });
   if (!turn.review) {
-    turn.received.prepend(el("p", "chief-meta chief-turn-scope", command.scopeLabel));
+    turn.received.prepend(el("p", "chief-meta chief-turn-scope",
+      [command.scopeLabel, "Received " + time(command.createdAt)].filter(Boolean).join(" · ")));
     const record = link("View Job", jobPath("chief-of-staff", command.jobId), "button button-quiet");
     const notice = el("span", "chief-meta");
     notice.setAttribute("role", "status");

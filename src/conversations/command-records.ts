@@ -36,7 +36,7 @@ export const commandRows = `(SELECT t.*, t.rowid AS messageRow, o.id AS operatio
 export function acceptedCommand(row: CommandRow, db: Database.Database) {
   const request: CommandRequest = JSON.parse(row.request);
   const saved = JSON.parse(row.answer) as CommandAnswer | NonNullable<ReturnType<typeof reviewCommand>>["answer"];
-  const answer = "children" in saved && saved.children ? projectChildren(db, saved, saved.children) : saved.kind === "activity" ? { ...saved, ...reviewActivity(db, row.operationId) } : saved;
+  const answer = "children" in saved && saved.children ? projectChildren(db, saved, saved.children) : saved.operationType === "business_review" ? { ...saved, ...reviewActivity(db, row.operationId) } : saved;
   return { ...answer, ...request, status: "accepted" as const, id: row.id, conversationId: row.conversationId,
     operationId: row.operationId, createdAt: row.createdAt };
 }

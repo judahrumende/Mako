@@ -17,7 +17,7 @@ const result = "Reconcile missing costs before making a growth decision.";
 const at = Date.parse("2026-12-01T00:00:00+08:00");
 let home: string, directory: string, origin: string, businessId: string, contextRevision: string;
 let server: ReturnType<typeof createDashboardServer> | undefined;
-let allowed: boolean;
+let allowed: boolean, loseResponse: boolean;
 let release: () => void;
 let calls: string[];
 const unexpected: string[] = [];
@@ -43,6 +43,7 @@ beforeEach(async () => {
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
   for (const flag of ["LOCAL", "REVIEWS", "PORTFOLIO"]) vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_" + flag, "1");
   allowed = true;
+  loseResponse = false;
   calls = [];
   unexpected.length = 0;
   const wait = new Promise<void>(resolve => { release = resolve; });
@@ -56,6 +57,7 @@ beforeEach(async () => {
     }
     calls.push(String(init?.body));
     await wait;
+    if (loseResponse) throw Error("Connection closed after dispatch");
     return Response.json({ id: randomUUID(), model: OPENROUTER_MODEL,
       choices: [{ message: { role: "assistant", content: result, reasoning: "private reasoning" }, finish_reason: "stop" }],
       usage: { prompt_tokens: 50, completion_tokens: 12, cost: 0.001 } });
@@ -212,4 +214,35 @@ it("never downgrades a review or stop to ordinary Chief chat when scope or the e
   await api("chief/commands", review(), 403);
   expect((await api("jobs")).jobs).toEqual([]);
   expect(calls).toEqual([]);
+}, 15000);
+
+it("rechecks the selected Business revision after waiting for the executor", async () => {
+  const input = review();
+  release();
+  await withWorkerLock(directory, async () => {
+    expect((await api("chief/commands", input)).state).toBe("waiting");
+    reconcileVentures([], at + 5000);
+    await api("chief/context?kind=business&id=" + businessId, undefined, 404);
+  });
+  await vi.waitFor(async () => expect((await api("chief/commands/" + input.requestId)).state).toBe("failed"),
+    { timeout: 6000 });
+  expect(calls).toEqual([]);
+  expect(spend()).toBe(0);
+}, 15000);
+
+it("keeps an unconfirmed provider attempt held across restart and exact replay", async () => {
+  loseResponse = true;
+  release();
+  const input = review();
+  const original = await api("chief/commands", input);
+  await vi.waitFor(async () => expect((await api("chief/commands/" + input.requestId)).state).toBe("needs_review"),
+    { timeout: 6000 });
+  await close();
+  await start();
+  expect(await api("chief/commands", input)).toMatchObject({ state: "needs_review", jobId: original.jobId, cancellable: false });
+  expect(await api("jobs/" + chief + "/" + original.jobId)).toMatchObject({
+    state: "needs_review", attempts: [expect.objectContaining({ status: "unresolved" })],
+  });
+  expect(spend()).toBe(20_000_000);
+  expect(calls).toHaveLength(1);
 }, 15000);

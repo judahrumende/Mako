@@ -102,11 +102,14 @@ export function hasConversationMessages(db: Database.Database): boolean {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chief_messages'").get());
 }
 
+const reviewJobPrefix = chiefChatJobPrefix + "review-";
+
 export function messageForJob(db: Database.Database, jobId: string) {
   const messageId = conversationMessageId(jobId);
-  if (jobId.startsWith("chief-chat-review-") && db.prepare("SELECT 1 FROM sqlite_master WHERE name='cc_operations'").get()) {
-    return db.prepare<[string], Pick<Message, "conversationId" | "text">>(`SELECT t.conversationId,json_extract(t.request,'$.text') AS text
-      FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId WHERE o.jobId=? AND o.type='business_review'`).get(jobId);
+  if (jobId.startsWith(reviewJobPrefix) && db.prepare("SELECT 1 FROM sqlite_master WHERE name='cc_operations'").get()) {
+    return db.prepare<[string, string], Pick<Message, "conversationId" | "text">>(`SELECT t.conversationId,json_extract(t.request,'$.text') AS text
+      FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId WHERE o.id=? AND o.jobId=? AND o.type='business_review'`)
+      .get(jobId.slice(reviewJobPrefix.length), jobId);
   }
   return messageId && hasConversationMessages(db)
     ? db.prepare<[string], Pick<Message, "conversationId" | "text">>("SELECT conversationId,text FROM chief_messages WHERE id=?").get(messageId)
@@ -115,7 +118,9 @@ export function messageForJob(db: Database.Database, jobId: string) {
 
 export function conversationJobTitleExpression(db: Database.Database): string {
   const review = db.prepare("SELECT 1 FROM sqlite_master WHERE name='cc_operations'").get()
-    ? "(SELECT json_extract(t.request,'$.text') FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId WHERE o.jobId=agent_jobs.id AND o.type='business_review')," : "";
+    ? `CASE WHEN agent_jobs.id LIKE '${reviewJobPrefix}%' THEN
+        (SELECT json_extract(t.request,'$.text') FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId
+         WHERE o.id=substr(agent_jobs.id,${reviewJobPrefix.length + 1}) AND o.jobId=agent_jobs.id AND o.type='business_review') END,` : "";
   return hasConversationMessages(db)
     ? `COALESCE(${review}(SELECT text FROM chief_messages WHERE id=CASE
         WHEN agent_jobs.id LIKE '${chiefChatJobPrefix}%' THEN substr(agent_jobs.id,${chiefChatJobPrefix.length + 1})
