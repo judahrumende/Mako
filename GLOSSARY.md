@@ -175,7 +175,7 @@ Another appearance of the same **Buying request**. It adds a **Source observatio
 Evidence encountered at a particular time in a **Source** about a **Buyer** or a possible **Buying request**. Several observations can describe the same request.
 
 **Independent buyer**:
-A purchasing organisation positively established as distinct from the others counted for a **Demand finding**. Multiple requests from one organisation count as one buyer, including requests made through representatives.
+A purchasing organisation verified as distinct from the others counted for the same need. Multiple requests from one organisation count as one buyer, including requests made through representatives.
 
 **Possible duplicate**:
 A **Source observation** that may describe an existing **Buying request** but lacks enough evidence to establish whether it is a **Repost** or a distinct purchase.
