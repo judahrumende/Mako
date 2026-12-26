@@ -1,3 +1,4 @@
+import { restrictForwardedChief } from "./command-clients.js";
 import {commercialProofRoute} from "./commercial-proof-route.js";
 import {subscriptionRoute} from "./subscription-routes.js";
 import {dealExceptionRoutes} from "./deal-exception-routes.js";
@@ -23,7 +24,7 @@ import { agentRoutes } from "./agent-routes.js";
 import { pageRoutes } from "./page-routes.js";
 import { notificationRoutes } from "./workspace-notifications.js";
 import { startDashboardRuntime } from "./dashboard-runtime.js";
-import type { RouteContext, RouteHandler } from "./dashboard-http.js";
+import { sendJson, type RouteContext, type RouteHandler } from "./dashboard-http.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { upgradeFinanceHistory } from "../manual-finance.js";
 
@@ -33,6 +34,8 @@ export function createDashboardServer(options?:{onStartupReviewComplete?:(errors
   const sandbox = checkoutSandbox();
   const routes: RouteHandler[] = [storefrontDesignRoutes, notificationRoutes, conversationRoutes, connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
   async function handleRequest(context: RouteContext) {
+    if (restrictForwardedChief(context.pathname, context.request.headers))
+      return sendJson(context.response, 403, { error: "Review on your Mac. Use your paired device for Chief chat." });
     for (const route of routes) if (await route(context) !== false) return;
     await pageRoutes(context);
   }
