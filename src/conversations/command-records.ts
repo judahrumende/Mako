@@ -1,3 +1,4 @@
+import { answerSelectedRecord, parseCommandScope, verifyCommandScope } from "./command-scope.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { parseChiefModelSelection, type ChiefModelSelection } from "../inference/chief-models.js";
@@ -8,12 +9,12 @@ import { operatingFunds } from "./command-funds.js";
 
 const chief = "chief-of-staff";
 export const localCommandsEnabled = () => process.env.ARCHIPELAGO_COMMAND_CENTRE_LOCAL === "1";
-export type CommandRequest = {
-  requestId: string; route: SessionRoute; scope: { kind: "portfolio" }; text: string;
+export type CommandRequest = ReturnType<typeof parseCommandScope> & {
+  requestId: string; route: SessionRoute; text: string;
   modelSelection: ChiefModelSelection | null; workMode: "text";
 };
 export type CommandAnswer = {
-  version: 1; kind: string; operationType: string; state: "completed"; observedAt: number;
+  scopeLabel?: string; version: 1; kind: string; operationType: string; state: "completed"; observedAt: number;
   currency: string; output: string; rows: Record<string, unknown>[];
   sources: { id: string; kind: string; observedAt: number | null; revision: string | null; availability: string }[];
   coverage: { assessed: number; missing: number; total: number }; next: string[]; jobId: null; approvalId: null;
@@ -58,22 +59,21 @@ function parseRequest(input: unknown): CommandRequest {
   if (!input || typeof input !== "object") throw new ConversationRejected("Enter valid command details.");
   const data = input as Record<string, unknown>;
   const requestId = conversationIdentifier(data.requestId);
-  const keys = ["requestId", "conversationId", "contextConversationId", "scope", "text", "workMode", "modelSelection"];
+  const keys = ["requestId", "conversationId", "contextConversationId", "scope", "contextRevision", "contextAgent", "text", "workMode", "modelSelection"];
   if (Object.keys(data).some(key => !keys.includes(key)) || data.workMode !== undefined && data.workMode !== "text" ||
       data.conversationId !== null && data.contextConversationId != null ||
       data.modelSelection != null && Object.keys(data.modelSelection).some(key => !["provider", "model"].includes(key))) {
     throw new ConversationRejected("Unsupported command details.");
   }
   if (typeof data.text !== "string" || !data.text.trim() || data.text.length > 4000) throw new ConversationRejected("Enter a question up to 4000 characters.");
-  if (!data.scope || typeof data.scope !== "object" || !("kind" in data.scope) || data.scope.kind !== "portfolio" ||
-      Object.keys(data.scope).length !== 1) throw new ConversationRejected("Choose All businesses for this question.");
+  const selectionScope = parseCommandScope(data);
   const route: SessionRoute = data.conversationId === null
     ? { kind: "automatic", contextConversationId: data.contextConversationId == null ? null : conversationIdentifier(data.contextConversationId) }
     : { kind: "selected", conversationId: conversationIdentifier(data.conversationId) };
   let selection;
   try { selection = parseChiefModelSelection(data.modelSelection); }
   catch { throw new ConversationRejected("Choose a valid model."); }
-  return { requestId, route, scope: { kind: "portfolio" }, text: data.text, workMode: "text", modelSelection: selection ?? null };
+  return { requestId, route, ...selectionScope, text: data.text, workMode: "text", modelSelection: selection ?? null };
 }
 
 export function submitChiefCommand(input: unknown, handle: LocalCommandHandler = operatingFunds) {
@@ -92,7 +92,10 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     if (!localCommandsEnabled()) throw new CommandRejection(403, "disabled", "Local answers are disabled.");
     const { route, text } = request;
     const now = Date.now();
-    const answer = handle(request, now);
+    const context = verifyCommandScope(request);
+    const answer = context ? answerSelectedRecord(request, context, now) : handle(request, now);
+    if (context && !answer) throw new CommandRejection(422, "unsupported_scope", "I can’t answer that for this record. Try “What is the status?” or change the scope.");
+    if (context && answer) answer.scopeLabel = context.label;
     if (!answer) throw new CommandRejection(422, "unsupported", "This question needs an AI connection. Your draft is saved.");
     const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now);
     const conversationId = decision.kind === "continue" ? decision.conversationId : randomUUID();

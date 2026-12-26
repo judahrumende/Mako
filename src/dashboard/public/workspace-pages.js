@@ -1,3 +1,4 @@
+import { askChief, askDecision, withAsk } from "./command-entry.js";
 import { currentChiefOverview } from "./workspace-activity.js";
 import { watchVisible as watch } from "./workspace-ui.js";
 import { mountThemePicker } from "./workspace-command.js";
@@ -21,27 +22,27 @@ export function mountWorkspaceView(root, route, background = false) {
         : agent.needsReview ? "Review a job" : agent.state === "unavailable" ? "Agent status unavailable" : "Check agent setup",
         href: `${agentPath(agent.id)}?tab=${agent.usageReviewCount || agent.needsReview ? "jobs#reviews" : "settings"}`,
         end: badge("Review", "attention") }));
-    rows.push(...pending.map(purchase => row({
+    rows.push(...pending.map(purchase => withAsk(row({
       title: `Purchase from ${purchase.merchant}`,
       subtitle: decision ? el("span", "ws-decision-reason", aud(purchase.amountCents),
         purchase.reason ? el("span", "", purchase.reason) : null) : aud(purchase.amountCents),
       href: `/finance?tab=purchases&agent=${encodeURIComponent(purchase.agent)}`,
       end: badge(decision ? "Review purchase" : "Purchase", "attention"),
-    })));
-    rows.push(...proposals.map(proposal => row({
+    }), askDecision("purchase", purchase.id))));
+    rows.push(...proposals.map(proposal => withAsk(row({
       title: `Suggested agent: ${proposal.name}`, subtitle: proposal.needsResolution
         ? "Review what happened to this saved Worker approval."
         : "Review the proposed role, limits and permissions before creation.",
       href: proposalPath(proposal.id), end: proposal.needsResolution ? badge("Needs review", "attention") : badge("Proposal"),
-    })));
+    }), askDecision("proposal", proposal.id))));
     return rows;
   }
 
   function salesRows(sales) {
-    return (sales?.pending ?? []).map(item => row({
+    return (sales?.pending ?? []).map(item => withAsk(row({
       title: item.organization, subtitle: item.reason, href: `/jobs/sales?lead=${encodeURIComponent(item.id)}`,
       end: badge("Sales", "attention"),
-    }));
+    }), askDecision("sales", item.id)));
   }
 
   async function agents() {
@@ -264,7 +265,7 @@ export function mountWorkspaceView(root, route, background = false) {
       && (agent.attentionCount || agent.state === "unavailable")) : [];
     const groups = [
       ["Model charges", attentionRows(checkAgents, [])],
-      ["Jobs to review", contains("jobs") ? (reviews?.jobs ?? []).map(jobRow) : []],
+      ["Jobs to review", contains("jobs") ? (reviews?.jobs ?? []).map(job => withAsk(jobRow(job), askChief("job", job.id, job.agentId))) : []],
       ["Purchase decisions", attentionRows([], contains("purchases") ? purchases?.pending ?? [] : [], [], true)],
       ["Deal exceptions", contains("exceptions") ? dealRows(exceptions) : []],
       ["Sales decisions", contains("sales") ? salesRows(sales) : []],
