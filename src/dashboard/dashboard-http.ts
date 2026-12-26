@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { chatGptStatus } from "../inference/chatgpt-session.js";
 import { openAiStatus } from "../inference/openai-session.js";
 
-export type RouteContext = { request: IncomingMessage; response: ServerResponse; pathname: string; searchParams: URLSearchParams };
+export type RouteContext = { decisionOwner?: (request: IncomingMessage) => string | undefined; request: IncomingMessage; response: ServerResponse; pathname: string; searchParams: URLSearchParams };
 export type RouteHandler = (context: RouteContext) => Promise<void | false>;
 
 export function localHost(request: IncomingMessage): boolean {

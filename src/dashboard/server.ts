@@ -15,6 +15,7 @@ import { pathToFileURL } from "node:url";
 import { firstChatGptSignInUrl } from "../inference/chatgpt-session.js";
 import { agentIds } from "../fleet-paths.js";
 import { checkoutSandbox } from "./checkout-sandbox.js";
+import { decisionRoutes } from "./command-decision-routes.js";
 import { commandRoutes } from "./command-routes.js";
 import { conversationRoutes } from "./conversation-routes.js";
 import { connectionRoutes } from "./connection-routes.js";
@@ -28,18 +29,18 @@ import type { RouteContext, RouteHandler } from "./dashboard-http.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { upgradeFinanceHistory } from "../manual-finance.js";
 
-export function createDashboardServer(options?:{onStartupReviewComplete?:(errors:unknown[])=>void}) {
+export function createDashboardServer(options?:{decisionOwner?: RouteContext["decisionOwner"]; onStartupReviewComplete?:(errors:unknown[])=>void}) {
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
-  const routes: RouteHandler[] = [storefrontDesignRoutes, notificationRoutes, commandRoutes, conversationRoutes, connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
+  const routes: RouteHandler[] = [storefrontDesignRoutes, notificationRoutes, decisionRoutes, commandRoutes, conversationRoutes, connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
   async function handleRequest(context: RouteContext) {
     for (const route of routes) if (await route(context) !== false) return;
     await pageRoutes(context);
   }
   const server = createServer((request, response) => {
     const { pathname, searchParams } = new URL(request.url ?? "/", "http://127.0.0.1");
-    void handleRequest({ request, response, pathname, searchParams });
+    void handleRequest({ decisionOwner: options?.decisionOwner, request, response, pathname, searchParams });
   });
   routes.unshift(commercialProofRoute, subscriptionRoute, dealExceptionRoutes, scoreboardRoute, makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
   server.once("close", sandbox.close);

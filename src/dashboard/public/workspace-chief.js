@@ -528,6 +528,14 @@ function renderConversation(arrivingId) {
     const signature = JSON.stringify([visible, Boolean(conversationError), profile?.name, profile?.avatar]);
     if (rendered.get(node) !== signature) {
       renderTurn(turn, message);
+      if (turn.funding || message.funding?.length) {
+        turn.funding ??= el("div", "ws-actions");
+        turn.funding.hidden = !message.funding?.length;
+        turn.funding.replaceChildren(...(message.funding ?? []).map(item => focusKey(
+          link(item.title + (item.state === "open" ? "" : " · " + item.state), item.reviewPath),
+          "funding-" + item.id)));
+        if (!turn.received.contains(turn.funding)) turn.received.append(turn.funding);
+      }
       presentTurn(turn, message.id === arrivingId, nearBottom);
       rendered.set(node, signature);
       changed = true;

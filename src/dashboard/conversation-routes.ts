@@ -1,3 +1,5 @@
+import { fundingOwner } from "./command-decision-routes.js";
+import { fundingDecisions, linkFundingDecisions } from "../conversations/command-decisions.js";
 import { localCommandsEnabled } from "../conversations/command-records.js";
 import { chiefOverview, chiefProfile, chiefConversations, saveChiefProfile } from "./chief-service.js";
 import { agentConversations, agentConversation, searchChiefConversations } from "../conversations/history.js";
@@ -28,7 +30,8 @@ function conversationRoute(pathname: string, chiefAlias: boolean): ConversationR
   return { agentId: worker[1], kind: messages ? "automatic" : "list" };
 }
 
-export async function conversationRoutes({ request, response, pathname, searchParams }: RouteContext): Promise<void | false> {
+export async function conversationRoutes(context: RouteContext): Promise<void | false> {
+  const { request, response, pathname, searchParams } = context;
   const chiefAlias = pathname.startsWith("/api/chief/");
   const route = conversationRoute(pathname, chiefAlias);
   if (!chiefAlias && !route) return false;
@@ -37,7 +40,13 @@ export async function conversationRoutes({ request, response, pathname, searchPa
   });
   try {
     if (chiefAlias && pathname === "/api/chief/overview" && request.method === "GET") {
-      return sendJson(response, 200, { ...chiefOverview(), localCommands: localCommandsEnabled(), canSend: dashboardRunsEnabled() });
+      const overview = chiefOverview();
+      try {
+        const rows = fundingDecisions(fundingOwner(context));
+        overview.summary.review += rows.length;
+        overview.attention.push(...rows.map(({ title, action, reviewPath }) => ({ title, action, href: reviewPath })));
+      } catch { overview.partial = true; overview.summary.complete = false; }
+      return sendJson(response, 200, { ...overview, localCommands: localCommandsEnabled(), canSend: dashboardRunsEnabled() });
     }
     if (chiefAlias && pathname === "/api/chief/conversations/search" && request.method === "POST") {
       return sendJson(response, 200, searchChiefConversations(await readJsonBody(request)));
@@ -52,7 +61,11 @@ export async function conversationRoutes({ request, response, pathname, searchPa
         const before = searchParams.get("before") ?? undefined;
         const archivedBefore = searchParams.get("archivedBefore") ?? undefined;
         if (kind === "receipt") return sendJson(response, 200, ownerMessageReceipt(agentId, route.id));
-        if (kind === "selected") return sendJson(response, 200, agentConversation(agentId, route.id, before));
+        if (kind === "selected") {
+          const chat = agentConversation(agentId, route.id, before);
+          if (agentId === "chief-of-staff") linkFundingDecisions(fundingOwner(context), chat.messages);
+          return sendJson(response, 200, chat);
+        }
         if (kind === "list") return sendJson(response, 200, chiefAlias
           ? { ...chiefConversations(before, archivedBefore), localCommands: localCommandsEnabled() }
           : { ...agentConversations(agentId, before, archivedBefore), canSend: dashboardRunsEnabled() });
