@@ -1,4 +1,5 @@
 // Owner-supplied public request snapshots. No network or contact action occurs here.
+import { restrictedChannels, requestNeed, recommendationRequest, captureRequestRestriction, buyingRequestRestrictionInStore } from "./buying-request-restrictions.js";
 import { createHash } from "node:crypto";
 import { operationStore } from "./commercial-mandate.js";
 import { publicSource } from "../sales-store.js";
@@ -16,6 +17,8 @@ function schema(db:Database.Database){
     source TEXT NOT NULL,identity TEXT NOT NULL,windowId TEXT NOT NULL,serviceId TEXT NOT NULL,observedAt INTEGER NOT NULL,
     deadline INTEGER NOT NULL,text TEXT NOT NULL,permission TEXT NOT NULL,disposition TEXT NOT NULL,
     UNIQUE(businessId,requestKey,observedAt));
+    CREATE INDEX IF NOT EXISTS public_request_url ON public_request_observations(substr(source,1,instr(source,'#')-1));
+    CREATE INDEX IF NOT EXISTS public_request_source ON public_request_observations(businessId,source,seq);
     CREATE INDEX IF NOT EXISTS public_request_latest ON public_request_observations(businessId,requestKey,seq);`);
 }
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex").slice(0,24);
@@ -40,7 +43,7 @@ function classify(text:string,serviceId:string,observedAt:number,deadline:number
   if(status==="withdrawn")return "withdrawn";
   if(deadline<=now || observedAt<now-30*day)return "expired";
   const explicit=/\b(request for (?:quote|proposal)|rfq|r(f|F)p|looking for|seeking|need(?:ing)? (?:help|someone|a |an |our |to )|please (?:quote|provide|submit))\b/i;
-  if(!explicit.test(text) || matchService(text,[serviceId])!==serviceId)return "rejected";
+  if(!(explicit.test(text) || recommendationRequest(text)) || matchService(requestNeed(text),[serviceId])!==serviceId)return "rejected";
   return "eligible";
 }
 export function importPublicRequest(input:Record<string,unknown>,now=Date.now()){
@@ -69,16 +72,21 @@ export function importPublicRequest(input:Record<string,unknown>,now=Date.now())
   const disposition=classify(text,serviceId,Number(observedAt),deadline,input.status,now);
   return operationStore(true,db=>{
     schema(db);
-    return db.transaction(()=>{
+    const result=db.transaction(()=>{
       const prior=db.prepare<[string,string],RecordRow>(`SELECT * FROM public_request_observations
         WHERE businessId=? AND requestKey=? ORDER BY seq DESC LIMIT 1`).get(businessId,requestKey);
       if(prior && (prior.identity!==identity || prior.serviceId!==serviceId))
         throw Error("A buying window cannot change its buyer or service.");
+      const observation={businessId,identity,source,windowId:window,serviceId,observedAt:Number(observedAt),text};
       if(prior && prior.observedAt>=Number(observedAt)){
         if(prior.observedAt===observedAt && prior.text===text && prior.permission===permission &&
           prior.deadline===deadline && prior.disposition===disposition)return {disposition:"duplicate"};
-        throw Error("A newer or conflicting observation already exists.");
+        // Commit only the protective hold. The stale body must not replace
+        // the current observation, even when the caller receives a conflict.
+        captureRequestRestriction(db,observation,true);
+        return null;
       }
+      captureRequestRestriction(db,observation);
       db.prepare(`INSERT INTO public_request_observations
         (businessId,requestKey,source,identity,windowId,serviceId,observedAt,deadline,text,permission,disposition)
         VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(businessId,requestKey,source,identity,window,serviceId,observedAt,deadline,text,permission,disposition);
@@ -88,6 +96,8 @@ export function importPublicRequest(input:Record<string,unknown>,now=Date.now())
           .run(now,businessId);
       return {disposition};
     }).immediate();
+    if(!result)throw Error("A newer or conflicting observation already exists.");
+    return result;
   });
 }
 export function publicRequestRows(businessId:string,after=0,limit=100){
@@ -105,7 +115,7 @@ export function recentPublicRequests(businessId:string){
     return db.prepare<[string],RecordRow>(`SELECT o.* FROM public_request_observations o
       WHERE o.businessId=? AND NOT EXISTS(SELECT 1 FROM public_request_observations n
         WHERE n.businessId=o.businessId AND n.requestKey=o.requestKey AND n.seq>o.seq)
-      ORDER BY o.seq DESC LIMIT 20`).all(businessId);
+      ORDER BY o.seq DESC LIMIT 20`).all(businessId).map(r=>({...r,recommendation:recommendationRequest(r.text),channelRestrictions:restrictedChannels(db,r),restriction:buyingRequestRestrictionInStore(db,r)}));
   });
 }
 export function publicRequestCurrent(row:RecordRow,now=Date.now()){
@@ -121,5 +131,6 @@ export function requestDisposition(businessId:string,source:string,now=Date.now(
   if(!row)return;
   const disposition=row.disposition==="eligible" && (row.deadline<=now || row.observedAt<now-30*day)
     ?"expired":row.disposition;
-  return {disposition:disposition==="eligible" && !approvedServiceIds().includes(row.serviceId)?"service no longer approved":disposition,deadline:row.deadline,permission:row.permission};
+  const restriction=operationStore(false,db=>buyingRequestRestrictionInStore(db,row));
+  return {...(restriction?{contact:restriction.contact}:{}),disposition:disposition==="eligible" && !approvedServiceIds().includes(row.serviceId)?"service no longer approved":disposition,deadline:row.deadline,permission:row.permission};
 }

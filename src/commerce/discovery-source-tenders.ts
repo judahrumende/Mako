@@ -1,3 +1,4 @@
+import {captureRequestRestriction,buyingRequestRestrictionInStore} from "./buying-request-restrictions.js";
 // Owner-authorised tender notice snapshots. No provider credentials or response authority.
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -92,6 +93,7 @@ export function importTenderSnapshot(input:Record<string,unknown>,now=Date.now()
           if(Object.entries(r).every(([k,v])=>existing[k as keyof Notice]===v)){counts.duplicates++;continue;}
           throw Error("Conflicting tender revision.");
         }
+        captureRequestRestriction(db,r);
         db.prepare(`INSERT INTO tender_observations(businessId,noticeKey,source,identity,issuer,issuerUrl,serviceId,
           observedAt,deadline,revision,status,eligibility,eligibilityEvidence,text,permission,attribution,disposition)
           VALUES(@businessId,@noticeKey,@source,@identity,@issuer,@issuerUrl,@serviceId,@observedAt,@deadline,
@@ -153,11 +155,11 @@ export const tendersSource:DiscoverySource={
       throw Error("Tender permission changed.");
     const all=rows(businessId,Number(cursor??0),101),page=all.slice(0,100);
     return {nextCursor:all.length>100?String(page[page.length-1].seq):null,costCents:0,
-      prospects:page.filter(r=>disposition(r,Date.now())==="eligible").map(r=>({
+      prospects:operationStore(false,db=>page.filter(r=>disposition(r,Date.now())==="eligible").map(r=>({
         identity:r.identity,source:r.source,intentKey:r.source,observedAt:r.observedAt,sourceKind:"request" as const,
-        offerId:r.serviceId,fitEvidence:"supported" as const,deadline:r.deadline,contact:"unknown" as const,
+        offerId:r.serviceId,fitEvidence:"supported" as const,deadline:r.deadline,contact:buyingRequestRestrictionInStore(db,r)?.contact??"unknown" as const,
         fit:("Issuer: "+r.issuer+" · Eligible: "+r.eligibilityEvidence+" · Amendment "+r.revision).slice(0,1000),
         need:r.text,permission:r.permission+" · "+r.attribution
-      }))};
+      })))};
   }
 };

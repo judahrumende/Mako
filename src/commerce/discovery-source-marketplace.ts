@@ -1,3 +1,4 @@
+import {captureRequestRestriction,buyingRequestRestrictionInStore} from "./buying-request-restrictions.js";
 // Local, owner-authorised platform exports only. No platform login or response API.
 import {createHash} from "node:crypto";
 import type Database from "better-sqlite3";
@@ -79,6 +80,7 @@ export function importMarketplaceSnapshot(input:Record<string,unknown>,now=Date.
           return {disposition:"duplicate"};
         throw Error("A newer or conflicting observation already exists.");
       }
+      if(listingType==="buyer-request" && !sellerLanguage.test(text))captureRequestRestriction(db,row);
       db.prepare(`INSERT INTO marketplace_observations
         (businessId,recordKey,source,identity,windowId,serviceId,observedAt,deadline,text,permission,response,listingType,status,disposition)
         VALUES(@businessId,@recordKey,@source,@identity,@windowId,@serviceId,@observedAt,@deadline,@text,@permission,@response,@listingType,@status,@disposition)`).run(row);
@@ -147,9 +149,9 @@ export const marketplaceSource:DiscoverySource={
     const rows=marketplaceRows(businessId,Number(cursor??0),101),page=rows.slice(0,100);
     const approved=new Set(approvedServiceIds());
     return {nextCursor:rows.length>100?String(page[page.length-1].seq):null,costCents:0,
-      prospects:page.filter(r=>r.disposition==="eligible" && r.deadline>Date.now() && r.observedAt>=Date.now()-30*day && approved.has(r.serviceId))
+      prospects:operationStore(false,db=>page.filter(r=>r.disposition==="eligible" && r.deadline>Date.now() && r.observedAt>=Date.now()-30*day && approved.has(r.serviceId))
         .map(r=>({identity:r.identity,intentKey:r.source,source:r.source,observedAt:r.observedAt,deadline:r.deadline,
           fit:"Explicit platform buyer request for "+r.serviceId,need:r.text,sourceKind:"request" as const,
-          offerId:r.serviceId,fitEvidence:"supported" as const,contact:"unknown" as const,permission:r.permission+" · "+r.response}))};
+          offerId:r.serviceId,fitEvidence:"supported" as const,contact:buyingRequestRestrictionInStore(db,r)?.contact??"unknown" as const,permission:r.permission+" · "+r.response})))};
   }
 };

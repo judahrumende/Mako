@@ -2,7 +2,7 @@ import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach,expect,it,vi} from "vitest";
-import {commercialAcceptedOrderReferences,readCommercialFunnel,readCommercialFunnelPage,readScopedCommercialFunnel,managerCommercialFunnel} from "../commerce/commercial-funnel.js";
+import {managerCommercialOrderAttributions,commercialDeliveryReferences,commercialAcceptedOrderReferences,readCommercialFunnel,readCommercialFunnelPage,readScopedCommercialFunnel,managerCommercialFunnel} from "../commerce/commercial-funnel.js";
 
 afterEach(()=>{vi.unstubAllEnvs();});
 it("reports an unconfigured fleet without inventing evidence and denies unknown Managers",()=>{
@@ -84,37 +84,194 @@ it("keeps the latest exposure time while preserving the first exposure for conve
 
 import {recordVerifiedCustomerPayment} from "../commerce/customer-payment-ledger.js";
 
+function seedOrder(now:number){
+  operationStore(true,db=>{
+    db.exec(`CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,serviceId TEXT,enabled INTEGER,approvedAt INTEGER);
+      CREATE TABLE introduction_sellers(seq INTEGER PRIMARY KEY,businessId TEXT,body TEXT);
+      INSERT INTO discovery_trial_bindings VALUES('b1',2,'csv-cleanup',1,${now-2000});`);
+    db.prepare("INSERT INTO introduction_sellers VALUES(1,'b1',?)")
+      .run(JSON.stringify({businessId:"b1",copyId:"copy",seller:"seller@example.org",offerId:"csv-cleanup",enabled:1,revision:1}));
+  });
+  withSales(db=>seedSalesOrders(db,now,false));
+}
+
+function seedSalesOrders(db:Database.Database,now:number,planning:boolean){
+  db.exec(`CREATE TABLE business_copies(id TEXT PRIMARY KEY,brand TEXT,template TEXT,experimentId INTEGER UNIQUE);
+    CREATE TABLE business_inboxes(copyId TEXT PRIMARY KEY,account TEXT);
+    CREATE TABLE business_intake(leadId TEXT PRIMARY KEY,copyId TEXT);
+    CREATE TABLE demand_experiments(id INTEGER PRIMARY KEY,serviceId TEXT,closedAt INTEGER);
+    CREATE TABLE demand_parallel_leads(leadId TEXT PRIMARY KEY,experimentId INTEGER);
+    CREATE TABLE service_quotes(messageId TEXT PRIMARY KEY,experimentId INTEGER,serviceId TEXT,priceCents INTEGER,expiresAt INTEGER);
+    CREATE TABLE service_proposals(messageId TEXT,revision INTEGER,terms TEXT,leadId TEXT,experimentId INTEGER);
+    CREATE TABLE service_orders(reference TEXT PRIMARY KEY,leadId TEXT,replyId TEXT,messageId TEXT,experimentId INTEGER,
+      serviceId TEXT,priceCents INTEGER,issuedAt INTEGER,gstCents INTEGER,transmittedAt INTEGER,review INTEGER,scope TEXT);
+    CREATE TABLE accepted_proposals(reference TEXT PRIMARY KEY,messageId TEXT,replyId TEXT,terms TEXT,acceptedAt INTEGER,revision INTEGER);`);
+  for(const i of planning?[1,2]:[1]){
+    const suffix=planning?String(i):"",lead="lead"+suffix,quote="quote"+suffix,order="order"+suffix;
+    const trial=i+1,brand=i===1?"North":"South",email=i===1?"one@example.org":"two@example.org";
+    const price=planning?(i===1?250000:10000):4900,account=planning?"seller"+i:"seller@example.org";
+    const p={messageId:quote,revision:1,leadId:lead,experimentId:trial,serviceId:"csv-cleanup",
+      brand,recipient:email,currency:planning?"USD":"AUD",priceCents:price,seller:{abn:"51824753556"},
+      scope:"CSV cleanup",body:"Terms",acceptance:"I accept",expiresAt:now+1000};
+    db.prepare("INSERT INTO business_copies VALUES(?,?,'csv-cleanup',?)").run("copy"+suffix,brand,trial);
+    db.prepare("INSERT INTO business_inboxes VALUES(?,?)").run("copy"+suffix,account);
+    db.prepare("INSERT INTO demand_experiments VALUES(?,'csv-cleanup',NULL)").run(trial);
+    db.prepare("INSERT INTO demand_parallel_leads VALUES(?,?)").run(lead,trial);
+    db.prepare("INSERT INTO business_intake VALUES(?,?)").run(lead,"copy"+suffix);
+    db.prepare("INSERT INTO sales_leads(id,organization,sourceUrl,evidence,discoveredAt,stage,email) VALUES (?,'Fixture',?,'fit',?,'qualified',?)")
+      .run(lead,"https://example.org/"+lead,now-900,email);
+    db.prepare("INSERT INTO sales_messages(id,leadId,subject,body,state,createdAt,sentAt,kind,account) VALUES (?,?,'Quote','Terms','sent',?,?,'quote',?)")
+      .run(quote,lead,now-800,now-700,account);
+    db.prepare("INSERT INTO sales_replies VALUES(?,?,?,'I accept',?)").run("reply"+suffix,lead,email,now-650);
+    db.prepare("INSERT INTO service_quotes VALUES(?,?,'csv-cleanup',?,?)").run(quote,trial,price,p.expiresAt);
+    db.prepare("INSERT INTO service_proposals VALUES(?,1,?,?,?)").run(quote,JSON.stringify(p),lead,trial);
+    db.prepare("INSERT INTO service_orders VALUES(?,?,?,?,?,'csv-cleanup',?,?,0,NULL,1,?)")
+      .run(order,lead,"reply"+suffix,quote,trial,price,now-600,p.scope);
+    db.prepare("INSERT INTO accepted_proposals VALUES(?,?,?,?,?,1)").run(order,quote,"reply"+suffix,JSON.stringify(p),now-600);
+  }
+}
+
+function orderReads(now:number){
+  const cohort=managerCommercialFunnel("b1","m1",now)[0];
+  const count=(name:string)=>cohort.stages.find(s=>s.name===name)?.count;
+  return {quotes:count("quotes"),accepted:count("accepted quote"),
+    orders:commercialAcceptedOrderReferences("b1","m1",now),deliveries:commercialDeliveryReferences("b1","m1",now)};
+}
+
+it("excludes an acceptance for a different revision even when its copied terms match",()=>{
+  const {home,now}=seed();
+  try{
+    seedOrder(now);
+    withSales(db=>db.prepare("UPDATE service_orders SET transmittedAt=?,review=0").run(now-50));
+    expect(orderReads(now)).toEqual({quotes:1,accepted:1,orders:["order"],deliveries:["order"]});
+    withSales(db=>db.prepare("UPDATE accepted_proposals SET revision=2").run());
+    expect(orderReads(now)).toEqual({quotes:1,accepted:0,orders:[],deliveries:[]});
+  }finally{rmSync(home,{recursive:true,force:true});}
+});
+
+it.each([
+  ["wrong sending account","UPDATE sales_messages SET account='other@example.org'"],
+  ["copy from another trial","UPDATE business_copies SET experimentId=3"],
+  ["lead from another trial","UPDATE demand_parallel_leads SET experimentId=3"],
+  ["different intake copy","UPDATE business_intake SET copyId='other'"],
+  ["different trial offer","UPDATE demand_experiments SET serviceId='other'"],
+  ["different proposal assignment","UPDATE service_proposals SET leadId='other'"],
+  ["different recipient","UPDATE sales_leads SET email='two@example.org'"],
+  ["unsent draft","UPDATE sales_messages SET state='draft'"],
+  ["changed sent terms","UPDATE sales_messages SET body='Other terms'"],
+  ["generic offer","UPDATE service_proposals SET terms=json_set(terms,'$.brand','')"],
+  ["malformed proposal","UPDATE service_proposals SET terms='{'"]
+])("rejects a quote with %s across all scoped reads",(_,change)=>{
+  const {home,now}=seed();
+  try{
+    seedOrder(now);
+    withSales(db=>{
+      db.prepare("UPDATE service_orders SET transmittedAt=?,review=0").run(now-50);
+      db.exec(change);
+    });
+    expect(orderReads(now)).toEqual({quotes:0,accepted:0,orders:[],deliveries:[]});
+  }finally{rmSync(home,{recursive:true,force:true});}
+});
+
+it.each([
+  ["amount","UPDATE service_orders SET priceCents=4901"],
+  ["currency","UPDATE accepted_proposals SET terms=json_set(terms,'$.currency','USD')"],
+  ["scope","UPDATE service_orders SET scope='Extra work'"],
+  ["buyer","UPDATE sales_replies SET [from]='two@example.org'"],
+  ["acceptance text","UPDATE sales_replies SET text='Different offer'"],
+  ["chronology","UPDATE sales_replies SET receivedAt=1"],
+  ["offer revision","UPDATE service_proposals SET revision=2,terms=json_set(terms,'$.revision',2)"]
+])("keeps the sent quote but excludes an order with conflicting %s",(_,change)=>{
+  const {home,now}=seed();
+  try{
+    seedOrder(now);
+    withSales(db=>{
+      db.prepare("UPDATE service_orders SET transmittedAt=?,review=0").run(now-50);
+      db.exec(change);
+    });
+    expect(orderReads(now)).toEqual({quotes:1,accepted:0,orders:[],deliveries:[]});
+  }finally{rmSync(home,{recursive:true,force:true});}
+});
+
+it("retains exact pre-delivery lineage on a closed trial without sharing it across Managers",()=>{
+  const {home,now}=seed();
+  try{
+    seedOrder(now);
+    withSales(db=>{
+      db.prepare("UPDATE demand_experiments SET closedAt=?").run(now-100);
+      db.prepare("UPDATE service_orders SET review=0,transmittedAt=?").run(now+1);
+    });
+    expect(orderReads(now-650)).toEqual({quotes:1,accepted:0,orders:[],deliveries:[]});
+    expect(orderReads(now)).toEqual({quotes:1,accepted:1,orders:["order"],deliveries:[]});
+    expect(managerCommercialOrderAttributions("b1","m1",now)).toEqual([{
+      businessId:"b1",copyId:"copy",trialId:2,serviceId:"csv-cleanup",messageId:"quote",revision:1,
+      reference:"order",acceptedAt:now-600,currency:"AUD",priceCents:4900,transmittedAt:null,review:false
+    }]);
+    expect(()=>managerCommercialOrderAttributions("b1","m2",now)).toThrow("Manager scope denied");
+    expect(()=>commercialDeliveryReferences("b1","m2",now)).toThrow("Manager scope denied");
+    expect(commercialDeliveryReferences("b1","m1",now+1)).toEqual(["order"]);
+    operationStore(true,db=>db.prepare("UPDATE discovery_trial_bindings SET enabled=0").run());
+    expect(managerCommercialOrderAttributions("b1","m1",now)).toEqual([]);
+    expect(commercialAcceptedOrderReferences("b1","m1",now)).toEqual([]);
+  }finally{rmSync(home,{recursive:true,force:true});}
+});
+
+it("withholds ambiguous contact attribution without moving the buyer into another source",()=>{
+  const {home,now}=seed();
+  try{
+    seedOrder(now);
+    withSales(db=>db.prepare("UPDATE service_orders SET transmittedAt=?,review=0").run(now-50));
+    operationStore(true,db=>{
+      db.prepare("UPDATE portfolio_buyers SET review=1 WHERE id='buyer1'").run();
+      db.prepare("INSERT INTO acquisition_observations VALUES('duplicate','b1','buyer1','directory',?,1)").run(now-200);
+    });
+    expect(orderReads(now)).toEqual({quotes:0,accepted:0,orders:[],deliveries:[]});
+    expect(managerCommercialFunnel("b1","m1",now).map(c=>c.source)).toEqual(["requests"]);
+  }finally{rmSync(home,{recursive:true,force:true});}
+});
+
+it("counts accepted USD delivery separately from AUD totals and withdraws credit on reversal",async()=>{
+  const {home,now}=seed();
+  vi.useFakeTimers();
+  try{
+    seedOrder(now);
+    withSales(db=>{
+      db.exec(`UPDATE service_proposals SET terms=json_set(terms,'$.currency','USD');
+        UPDATE accepted_proposals SET terms=json_set(terms,'$.currency','USD');
+        CREATE TABLE buyer_corrections(reference TEXT,version INTEGER,state TEXT,releasedAt INTEGER,transmittedAt INTEGER);
+        CREATE TABLE buyer_delivery_acceptance(reference TEXT,version INTEGER,at INTEGER);`);
+      db.prepare("UPDATE service_orders SET transmittedAt=?,review=0").run(now-100);
+      db.prepare("INSERT INTO buyer_delivery_acceptance VALUES('order',1,?)").run(now-90);
+    });
+    const terms={reference:"order",business:"North",cohort:"2",sellerAbn:"51824753556",currency:"USD" as const,amountCents:4900};
+    const record=(reversed:boolean)=>recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({
+      terms,source:terms,paymentId:"payment",eventId:reversed?"reversed":"settled",revision:reversed?2:1,
+      paidAt:now-400,mode:"live",independent:true,state:reversed?"reversed":"settled",
+      capturedCents:4900,refundedCents:0,reversedCents:reversed?4900:0,feeCents:100
+    })},"payment");
+    vi.setSystemTime(now-200);
+    await record(false);
+    const stages=(at:number)=>Object.fromEntries(managerCommercialFunnel("b1","m1",at)[0].stages.map(s=>[s.name,s.count]));
+    expect(stages(now-95)).toMatchObject({payment:1,delivery:0});
+    expect(stages(now-90)).toMatchObject({payment:1,delivery:1});
+    expect(managerCommercialFunnel("b1","m1",now)[0].receipts.netCents).toBeNull();
+    withSales(db=>db.prepare("INSERT INTO buyer_corrections VALUES('order',2,'released',?,?)").run(now-80,now-70));
+    expect(stages(now-60).delivery).toBe(0);
+    withSales(db=>db.prepare("INSERT INTO buyer_delivery_acceptance VALUES('order',2,?)").run(now-50));
+    expect(stages(now-40).delivery).toBe(1);
+    vi.setSystemTime(now);
+    await record(true);
+    expect(stages(now)).toMatchObject({"accepted quote":1,payment:0,delivery:0,refunds:1});
+    expect(commercialAcceptedOrderReferences("b1","m1",now)).toEqual(["order"]);
+  }finally{vi.useRealTimers();rmSync(home,{recursive:true,force:true});}
+});
+
 it("separates an accepted unpaid quote from a paid order with failed delivery",async()=>{
   const {home,now}=seed();
   vi.useFakeTimers();
   vi.setSystemTime(now-200);
   try{
-    operationStore(true,db=>{
-      db.exec(`CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,serviceId TEXT,enabled INTEGER,approvedAt INTEGER);
-        CREATE TABLE introduction_sellers(seq INTEGER PRIMARY KEY,businessId TEXT,body TEXT);
-        INSERT INTO discovery_trial_bindings VALUES('b1',2,'csv-cleanup',1,${now-2000});`);
-      db.prepare("INSERT INTO introduction_sellers VALUES(1,'b1',?)")
-        .run(JSON.stringify({businessId:"b1",copyId:"copy",seller:"seller@example.org",offerId:"csv-cleanup",enabled:1,revision:1}));
-    });
-    const proposal={messageId:"quote",revision:1,leadId:"lead",experimentId:2,serviceId:"csv-cleanup",
-      brand:"North",recipient:"one@example.org",currency:"AUD",priceCents:4900,seller:{abn:"51824753556"}};
-    withSales(db=>{
-      db.exec(`CREATE TABLE business_copies(id TEXT,brand TEXT,template TEXT);
-        CREATE TABLE business_inboxes(copyId TEXT,account TEXT);
-        INSERT INTO business_copies VALUES('copy','North','csv-cleanup');
-        INSERT INTO business_inboxes VALUES('copy','seller@example.org');
-        CREATE TABLE service_quotes(messageId TEXT,experimentId INTEGER,serviceId TEXT,priceCents INTEGER);
-        CREATE TABLE service_proposals(messageId TEXT,revision INTEGER,terms TEXT);
-        CREATE TABLE service_orders(reference TEXT,leadId TEXT,replyId TEXT,messageId TEXT,experimentId INTEGER,
-          serviceId TEXT,priceCents INTEGER,issuedAt INTEGER,gstCents INTEGER,transmittedAt INTEGER,review INTEGER);
-        CREATE TABLE accepted_proposals(reference TEXT,messageId TEXT,replyId TEXT,terms TEXT,acceptedAt INTEGER);`);
-      db.prepare("INSERT INTO sales_leads(id,organization,sourceUrl,evidence,discoveredAt,stage,email) VALUES ('lead','Fixture','https://example.org/lead','fit',?,'qualified','one@example.org')").run(now-900);
-      db.prepare("INSERT INTO sales_messages(id,leadId,subject,body,state,createdAt,sentAt) VALUES ('quote','lead','Quote','Terms','sent',?,?)").run(now-800,now-700);
-      db.prepare("INSERT INTO service_quotes VALUES('quote',2,'csv-cleanup',4900)").run();
-      db.prepare("INSERT INTO service_proposals VALUES('quote',1,?)").run(JSON.stringify(proposal));
-      db.prepare("INSERT INTO service_orders VALUES('order','lead','reply','quote',2,'csv-cleanup',4900,?,0,NULL,1)").run(now-600);
-      db.prepare("INSERT INTO accepted_proposals VALUES('order','quote','reply',?,?)").run(JSON.stringify(proposal),now-600);
-    });
+    seedOrder(now);
     const count=(name:string)=>managerCommercialFunnel("b1","m1",Date.now())[0].stages.find(s=>s.name===name)?.count;
     expect(count("accepted quote")).toBe(1);
     expect(count("payment")).toBe(0);
@@ -225,37 +382,13 @@ it("uses only scoped accepted USD orders and current owner observations for a pl
         CREATE TABLE introduction_sellers(seq INTEGER PRIMARY KEY,businessId TEXT,body TEXT);
         CREATE TABLE commercial_launch(id INTEGER PRIMARY KEY,at INTEGER,revision INTEGER);
         INSERT INTO commercial_launch VALUES(1,${now-3600000},1);
-        INSERT INTO discovery_trial_bindings VALUES('b1',2,'csv-cleanup',1,${now-2000}),('b2',2,'csv-cleanup',1,${now-2000});`);
+        INSERT INTO discovery_trial_bindings VALUES('b1',2,'csv-cleanup',1,${now-2000}),('b2',3,'csv-cleanup',1,${now-2000});`);
       for(const [i,b] of [[1,"b1"],[2,"b2"]] as const)
         db.prepare("INSERT INTO introduction_sellers VALUES(?,?,?)")
           .run(i,b,JSON.stringify({businessId:b,copyId:"copy"+i,seller:"seller"+i,offerId:"csv-cleanup",enabled:1,revision:1}));
       db.prepare("INSERT INTO operation VALUES(1,?,0,1,'fixture',NULL,NULL)").run(now-3600000);
     });
-    withSales(db=>{
-      db.exec(`CREATE TABLE business_copies(id TEXT,brand TEXT,template TEXT);
-        CREATE TABLE business_inboxes(copyId TEXT,account TEXT);
-        INSERT INTO business_copies VALUES('copy1','North','csv-cleanup'),('copy2','South','csv-cleanup');
-        INSERT INTO business_inboxes VALUES('copy1','seller1'),('copy2','seller2');
-        CREATE TABLE service_quotes(messageId TEXT,experimentId INTEGER,serviceId TEXT,priceCents INTEGER);
-        CREATE TABLE service_proposals(messageId TEXT,revision INTEGER,terms TEXT);
-        CREATE TABLE service_orders(reference TEXT,leadId TEXT,replyId TEXT,messageId TEXT,experimentId INTEGER,
-          serviceId TEXT,priceCents INTEGER,issuedAt INTEGER,gstCents INTEGER,transmittedAt INTEGER,review INTEGER);
-        CREATE TABLE accepted_proposals(reference TEXT,messageId TEXT,replyId TEXT,terms TEXT,acceptedAt INTEGER);`);
-      for(const [i,brand,email,price] of [[1,"North","one@example.org",250000],[2,"South","two@example.org",10000]] as const){
-        const lead="lead"+i,quote="quote"+i,order="order"+i;
-        const p={messageId:quote,revision:1,leadId:lead,experimentId:2,serviceId:"csv-cleanup",
-          brand,recipient:email,currency:"USD",priceCents:price};
-        db.prepare("INSERT INTO sales_leads(id,organization,sourceUrl,evidence,discoveredAt,stage,email) VALUES (?,'Fixture',?,'fit',?,'qualified',?)")
-          .run(lead,"https://example.org/lead"+i,now-900,email);
-        db.prepare("INSERT INTO sales_messages(id,leadId,subject,body,state,createdAt,sentAt) VALUES (?,?,'Quote','Terms','sent',?,?)")
-          .run(quote,lead,now-800,now-700);
-        db.prepare("INSERT INTO service_quotes VALUES(?,2,'csv-cleanup',?)").run(quote,price);
-        db.prepare("INSERT INTO service_proposals VALUES(?,1,?)").run(quote,JSON.stringify(p));
-        db.prepare("INSERT INTO service_orders VALUES(?,?,?, ?,2,'csv-cleanup',?,?,0,NULL,1)")
-          .run(order,lead,"reply"+i,quote,price,now-600);
-        db.prepare("INSERT INTO accepted_proposals VALUES(?,?,?,?,?)").run(order,quote,"reply"+i,JSON.stringify(p),now-500);
-      }
-    });
+    withSales(db=>seedSalesOrders(db,now,true));
     withSales(db=>db.prepare("UPDATE service_orders SET review=0").run());
     expect(commercialAcceptedOrderReferences("b1","m1",now)).toEqual(["order1"]);
     expect(commercialAcceptedOrderReferences("b2","m2",now)).toEqual(["order2"]);

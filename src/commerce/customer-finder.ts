@@ -1,5 +1,6 @@
 import { hasSqliteTable } from "./sqlite-table.js";
 import { finderSourceDisposition } from "./finder-source-disposition.js";
+import {buyingRequestRestrictionInStore} from "./buying-request-restrictions.js";
 import {backfillBuyingRequestsInStore,buyingRequestSchema,buyingRequestWriter,buyingRequestsInStore,buyingRequestHistoryInStore} from "./buying-request-records.js";
 import {currentFinderGrant,recordFinderContribution,revokeFinderGrants} from "./finder-grants.js";
 import {channelResearchSummary} from "./channel-evidence.js";
@@ -269,6 +270,15 @@ export function handoffProspect(businessId:string,finderId:string,p:ProspectHand
   return handoffProspects(businessId,finderId,[p]);
 }
 
+// Qualification is independent of contact. Recheck the original source on
+// the bounded page, after all adapter overrides, even before the next handoff.
+function currentContact(db:Store,businessId:string,evidence:ProspectHandoff):ProspectHandoff {
+  const {identity,source,offerId}=evidence;
+  if(evidence.contact==="denied" || !buyingRequestRestrictionInStore(db,{businessId,identity,source,offerId}))
+    return evidence;
+  return {...evidence,contact:"denied"};
+}
+
 // This is the Manager's scoped read. The Finder has no cross-Business read,
 // sending, quoting, purchasing or publication interface.
 // Before separate buyer decisions were stored, disposition held "first",
@@ -325,7 +335,7 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
   return rows.map(row=>{
     const raw=JSON.parse(row.evidence) as ProspectHandoff;
     const {changes}=JSON.parse(row.assessment) as {changes:Partial<ProspectHandoff>};
-    const evidence={...raw,...changes};
+    const evidence=currentContact(db,businessId,{...raw,...changes});
     return {buyerId:row.buyer,firstSeenAt:row.firstAt??raw.observedAt,evidence,
       buyerDisposition:buyerDisposition(raw),qualification:qualifyProspect(evidence,now,offerId)};
   });
@@ -391,7 +401,7 @@ export function managerProspectHistory(businessId:string,managerId:string,offset
       const changes=disposition.changes(businessId,original,row.facts);
       if(row.superseded)changes.disposition="superseded";
       if(row.suppressed)changes.contact="denied";
-      const evidence={...original,...changes};
+      const evidence=currentContact(db,businessId,{...original,...changes});
       return {...evidence,buyerId:row.buyerId,buyerDisposition:buyerDisposition(original),
         qualification:qualifyProspect(evidence,now)};
     });

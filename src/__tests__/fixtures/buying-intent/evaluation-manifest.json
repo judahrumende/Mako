@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "seed": "mako-457-v1-20261227",
+  "provenance": "Synthetic, offline tests only. No customer data or captured providers.",
+  "review": {
+    "status": "pending",
+    "reviewers": [],
+    "adjudications": []
+  },
+  "splits": {
+    "development": {
+      "now": "2026-09-01T04:00:00.000Z",
+      "observations": 114,
+      "pairs": 48,
+      "sha256": "d1f22240ae54cc88e3d578453e8c130eff52890274634f2276ae92d3bf727887"
+    },
+    "evaluation": {
+      "now": "2026-12-27T04:00:00.000Z",
+      "observations": 3550,
+      "pairs": 1500,
+      "sha256": "beef8f58bfb90d11f90076af698adbe46ab80acc1a1cee7908c72476e3f5b16b"
+    }
+  }
+}
