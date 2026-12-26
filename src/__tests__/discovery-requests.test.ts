@@ -1,4 +1,4 @@
-import { buyerCounts } from "../commerce/portfolio-buyers.js";
+import { buyerCounts, suppressBuyerContact } from "../commerce/portfolio-buyers.js";
 import { mkdtempSync,rmSync,readFileSync,writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -6,7 +6,7 @@ import { expect,it,vi } from "vitest";
 import { createConfiguredAgent } from "../local-config.js";
 import { withFinanceDatabase } from "../manual-finance.js";
 import { reconcileVentures } from "../commerce/ventures.js";
-import { reconcileCustomerFinders, managerProspects, managerProspectHistory, pauseCustomerFinder } from "../commerce/customer-finder.js";
+import { handoffProspects, reconcileCustomerFinders, managerProspects, managerProspectHistory, managerQualifications, managerQualificationById } from "../commerce/customer-finder.js";
 import { runDiscoverySchedules, discoveryScheduleStatus, type DiscoverySource } from "../commerce/discovery-scheduler.js";
 
 vi.mock("../commerce/commercial-launch-clock.js",()=>({startCommercialClockIfReady:()=>{}}));
@@ -36,6 +36,108 @@ async function fixture(){
 
 import { selectServices, catalogueRevision } from "../commerce/service-mandate.js";
 import { importPublicRequest, requestsSource } from "../commerce/discovery-source-requests.js";
+
+it("pages tied requests once per buyer and scopes direct reads to the same buyer and valid time",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"request-pages-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[{businessId,managerId,id}]}=await fixture();
+    const offer="csv-cleanup";
+    const requests=Array.from({length:105},(_,i)=>({
+      identity:"buyer-"+i,source:"request-"+i,observedAt:now-1000,sourceKind:"request" as const,
+      fit:"CSV cleanup",need:"Clean our CSV",offerId:offer,fitEvidence:"supported" as const,contact:"unknown" as const
+    }));
+    handoffProspects(businessId,id,[...requests,
+      {...requests[0],source:"newer-mention",sourceKind:"signal",observedAt:now},
+      {...requests[1],source:"another-request"}]);
+    const page=(offset:number)=>managerQualifications(businessId,managerId,offset,now,offer);
+    const first=page(0),second=page(100);
+    expect(first).toHaveLength(100);
+    expect(second).toHaveLength(5);
+    const rows=[...first,...second];
+    expect(rows.map(r=>r.evidence.identity).sort()).toEqual(requests.map(r=>r.identity).sort());
+    expect(rows.map(r=>r.buyerId)).toEqual(rows.map(r=>r.buyerId).sort());
+    expect(rows.find(r=>r.evidence.identity==="buyer-0")?.evidence.source).toBe("request-0");
+    expect(rows.find(r=>r.evidence.identity==="buyer-1")?.evidence.source).toBe("another-request");
+    expect(page(99)).toEqual(rows.slice(99));
+    for(const row of [first[99],second[0]]){
+      expect(managerQualificationById(businessId,managerId,row.buyerId,offer,now)).toEqual(row);
+    }
+    expect(()=>managerQualificationById(businessId,managerId,first[0].buyerId,offer,NaN)).toThrow("Invalid page");
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("explains current request eligibility to the owning Manager independently of contact",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"request-qualification-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[{businessId,managerId},other]}=await fixture();
+    const offer="csv-cleanup",deadline=now+86400000;
+    selectServices([offer],0,catalogueRevision,true);
+    const request={businessId,serviceId:offer,url:"https://buyer.example/request",
+      organizationUrl:"https://buyer.example",window:"spring",observedAt:now-1000,
+      deadline:new Date(deadline).toISOString(),text:"Looking for help to clean our CSV file.",
+      permission:"Internal research only",status:"open",confirmed:true};
+    importPublicRequest(request,now);
+    await runDiscoverySchedules(now,[requestsSource]);
+    const [buyer]=managerQualifications(businessId,managerId,0,now,offer);
+    const read=(at=now,service=offer)=>{
+      const rows=managerQualifications(businessId,managerId,0,at,service);
+      expect(rows).toHaveLength(1);
+      expect(managerQualificationById(businessId,managerId,buyer.buyerId,service,at)).toEqual(rows[0]);
+      return rows[0];
+    };
+    expect(()=>managerQualifications(businessId,other.managerId,0,now,offer)).toThrow("Manager scope denied");
+    expect(()=>managerQualificationById(businessId,other.managerId,buyer.buyerId,offer,now)).toThrow("Manager scope denied");
+    expect(managerQualificationById(other.businessId,other.managerId,buyer.buyerId,offer,now)).toBeUndefined();
+    expect(read().qualification).toMatchObject({state:"qualified",score:90,contact:"unknown"});
+    expect(read(now,"other-offer").qualification).toMatchObject({
+      state:"rejected",score:0,reasons:expect.arrayContaining(["Fit: unsuitable"])});
+    expect(read(deadline)).toMatchObject({evidence:{disposition:"expired"},
+      qualification:{state:"expired",score:0,reasons:expect.arrayContaining(["Deadline: passed"])}});
+    suppressBuyerContact(buyer.evidence.identity,now);
+    expect(read()).toMatchObject({evidence:{contact:"denied"},
+      qualification:{state:"qualified",score:90,contact:"denied"}});
+    selectServices([],1,catalogueRevision,true);
+    expect(read()).toMatchObject({evidence:{disposition:"service no longer approved"},
+      qualification:{state:"expired",score:0,reasons:expect.arrayContaining(["Source status: service no longer approved"])}});
+    selectServices([offer],2,catalogueRevision,true);
+    importPublicRequest({...request,status:"withdrawn",observedAt:now},now);
+    expect(read()).toMatchObject({evidence:{disposition:"withdrawn"},
+      qualification:{state:"rejected",score:0,contact:"denied",reasons:expect.arrayContaining(["Source status: withdrawn"])}});
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("ranks and explains the latest request deadline before the next discovery handoff",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"request-ranking-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[{businessId,managerId}]}=await fixture();
+    const day=86400000,offer="csv-cleanup";
+    selectServices([offer],0,catalogueRevision,true);
+    const request={businessId,serviceId:offer,url:"https://buyer.example/requests/42",
+      organizationUrl:"https://buyer.example",window:"spring",observedAt:now-2000,
+      deadline:new Date(now+14*day).toISOString(),text:"Looking for help to clean our CSV file.",
+      permission:"Public buyer site permits research",status:"open",confirmed:true};
+    importPublicRequest(request,now);
+    importPublicRequest({...request,url:"https://other.example/request",organizationUrl:"https://other.example",
+      observedAt:now-1000},now);
+    await runDiscoverySchedules(now,[requestsSource]);
+    const ranked=()=>managerQualifications(businessId,managerId,0,now,offer);
+    expect(ranked()[0].evidence.identity).toBe("org:other.example");
+
+    const deadline=new Date(now+day).toISOString();
+    importPublicRequest({...request,observedAt:now,deadline},now);
+    const rows=ranked();
+    expect(rows.map(row=>row.evidence.identity)).toEqual(["org:buyer.example","org:other.example"]);
+    expect(rows[0]).toMatchObject({
+      evidence:{disposition:"eligible",deadline:now+day,observedAt:request.observedAt},
+      qualification:{state:"qualified",score:90,contact:"unknown",reasons:expect.arrayContaining([
+        "Fit: supported for csv-cleanup","Deadline: "+deadline])}
+    });
+    expect(managerQualificationById(businessId,managerId,rows[0].buyerId,offer,now)).toEqual(rows[0]);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
 
 it("imports only permitted, relevant public requests and retires withdrawn windows",async()=>{
   const home=mkdtempSync(join(tmpdir(),"requests-"));

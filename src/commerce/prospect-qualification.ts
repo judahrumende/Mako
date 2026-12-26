@@ -22,6 +22,7 @@ export function qualifyProspect(p:ProspectEvidence,now=Date.now(),offerId?:strin
   const unsuitable=p.fitEvidence==="unsuitable" || (!!offerId && !!p.offerId && p.offerId!==offerId);
   const invalid=["withdrawn","rejected","service no longer approved","expired","superseded"].includes(p.disposition??"");
   reasons.push("Source: "+source+(explicit?" buying request":" evidence"));
+  if(invalid)reasons.push("Source status: "+p.disposition);
   reasons.push("Fit: "+(unsuitable?"unsuitable":supported?"supported for "+p.offerId:"unverified"));
   reasons.push(p.deadline!==undefined
     ? "Deadline: "+(p.deadline<=now?"passed":new Date(p.deadline).toISOString())
