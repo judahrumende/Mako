@@ -17,7 +17,9 @@ export type CommandRequest = ReturnType<typeof parseCommandScope> & {
   modelSelection: ChiefModelSelection | null; workMode: "text";
 };
 export type CommandAnswer = {
-  scopeLabel?: string; version: 1; kind: string; operationType: string; state: "completed"; observedAt: number;
+  scopeLabel?: string;
+  version: 1; kind: string; operationType: string; state: "completed" | "needs_approval"; observedAt: number;
+  proposalId?: string; ownerRef?: string; amountCents?: number; revision?: number;
   currency: string; output: string; rows: Record<string, unknown>[];
   sources: { id: string; kind: string; observedAt: number | null; revision: string | null; availability: string }[];
   coverage: { assessed: number; missing: number; total: number }; next: string[]; jobId: null; approvalId: null;
@@ -114,17 +116,19 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     }
     const conversation = getConversation(db, conversationId);
     if (conversation.archived) throw new ConversationRejected("Open a new chat to send a message.");
-    const row = { id: requestId, conversationId, request: JSON.stringify(request), answer: JSON.stringify(context ? { ...answer, scopeLabel: context.label } : answer),
+    const { ownerRef, ...visible } = answer as typeof answer & Partial<CommandAnswer>;
+    const args = ownerRef ? { ownerRef, amountCents: visible.amountCents } : {};
+    const row = { id: requestId, conversationId, request: JSON.stringify(request), answer: JSON.stringify(context ? { ...visible, scopeLabel: context.label } : visible),
       createdAt: now, operationId: compound?.entries[0].child.operationId ?? operationId };
     db.prepare("INSERT INTO cc_turns(id,conversationId,request,kind,createdAt,answer) VALUES (?,?,?,?,?,?)")
       .run(requestId, conversationId, row.request, answer.kind, now, row.answer);
     if (compound) recordChildren(db, requestId, compound.entries, now);
     else {
-      db.prepare(`INSERT INTO cc_operations(id,turnId,ordinal,type,canonicalArgs,state,revision,createdAt,updatedAt,jobId)
-        VALUES (?,?,0,?,?,?,1,?,?,?)`).run(row.operationId, requestId, answer.operationType, review?.canonicalArgs ?? "{}",
-          answer.state, now, now, answer.jobId);
+      db.prepare(`INSERT INTO cc_operations(id,turnId,ordinal,type,canonicalArgs,state,revision,createdAt,updatedAt,jobId,proposalId)
+        VALUES (?,?,0,?,?,?,1,?,?,?,?)`).run(row.operationId, requestId, answer.operationType, review?.canonicalArgs ?? JSON.stringify(args),
+          answer.state, now, now, answer.jobId, visible.proposalId ?? null);
       db.prepare(`INSERT INTO cc_events(eventId,operationId,sequence,type,actorRef,at,revision,payload)
-        VALUES (?,?,1,?,'chief-of-staff',?,1,'{}')`).run(randomUUID(), row.operationId, answer.state, now);
+        VALUES (?,?,1,?,?,?,1,'{}')`).run(randomUUID(), row.operationId, answer.state, ownerRef ?? chief, now);
     }
     db.prepare("UPDATE chief_conversations SET title=?, updatedAt=? WHERE id=?")
       .run(conversation.title === "New chat" ? conversationTitle(text) : conversation.title, now, conversationId);

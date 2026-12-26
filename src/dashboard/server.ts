@@ -16,6 +16,7 @@ import { firstChatGptSignInUrl } from "../inference/chatgpt-session.js";
 import { agentIds } from "../fleet-paths.js";
 import { checkoutSandbox } from "./checkout-sandbox.js";
 import type { ReviewAuthority } from "../conversations/command-execution.js";
+import type { AllocationAuthority } from "../conversations/command-approval.js";
 import { commandRoutes } from "./command-routes.js";
 import { conversationRoutes } from "./conversation-routes.js";
 import { connectionRoutes } from "./connection-routes.js";
@@ -29,11 +30,12 @@ import type { RouteContext, RouteHandler } from "./dashboard-http.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { upgradeFinanceHistory } from "../manual-finance.js";
 
-export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthority; onStartupReviewComplete?:(errors:unknown[])=>void}) {
+export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthority; allocationAuthority?: AllocationAuthority; onStartupReviewComplete?:(errors:unknown[])=>void}) {
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
-  const routes: RouteHandler[] = [storefrontDesignRoutes, notificationRoutes, context => commandRoutes(context, options?.reviewAuthority), conversationRoutes, connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
+  const routes: RouteHandler[] = [storefrontDesignRoutes, notificationRoutes, context => commandRoutes(context, options?.allocationAuthority, options?.reviewAuthority),
+    context => conversationRoutes(context, options?.allocationAuthority), connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
   async function handleRequest(context: RouteContext) {
     for (const route of routes) if (await route(context) !== false) return;
     await pageRoutes(context);
