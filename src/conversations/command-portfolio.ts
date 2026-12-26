@@ -5,7 +5,7 @@ import { readSales } from "../sales-store.js";
 import { finderAssignmentsBatch } from "../commerce/customer-finder.js";
 import { operationStore, withOperationReadSnapshot } from "../commerce/commercial-store.js";
 
-const portfolioEnabled = () => process.env.ARCHIPELAGO_COMMAND_CENTRE_PORTFOLIO === "1";
+export const portfolioEnabled = () => process.env.ARCHIPELAGO_COMMAND_CENTRE_PORTFOLIO === "1";
 // Perth has observed UTC+8 throughout the lifetime of the commercial ledger.
 const day = 86_400_000;
 const perthOffset = 8 * 3_600_000;

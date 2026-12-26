@@ -72,6 +72,11 @@ export function enqueueDelegatedMessage(delegation: DelegatedRequest, block: Del
 function admitMessage(agentId: string, route: SessionRoute, input: unknown, assignment?: DelegationAdmission) {
   const data = record(input);
   const id = conversationIdentifier(data.id);
+  if (agentId === chief && Object.keys(data).some(key =>
+    !["id", "text", "modelSelection", "workMode"].includes(key) &&
+    !(route.kind === "automatic" && key === "contextConversationId"))) {
+    throw new ConversationRejected("This conversation cannot verify the selected context. Open the source again.");
+  }
   const message = data.text;
   if (typeof message !== "string" || message.length > 4000 || !message.trim()) throw new ConversationRejected("Enter a message up to 4000 characters.");
   const workMode = data.workMode === undefined ? "text" : data.workMode;
@@ -102,6 +107,10 @@ function admitMessage(agentId: string, route: SessionRoute, input: unknown, assi
     }
     if (agentId === chief && (db.prepare("SELECT 1 FROM cc_turns WHERE id=?").get(id) || isOperatingFundsQuestion(message))) {
       throw new ConversationRejected("Use Chief chat for this local question. It cannot be sent to a provider.");
+    }
+    if (agentId === chief && route.kind === "automatic" && route.contextConversationId &&
+        getConversation(db, route.contextConversationId).archived) {
+      throw new ConversationRejected("Open a current conversation to continue.");
     }
     if (selection) {
       if (workMode === "files" && selection.provider === "chatgpt") throw new ConversationRejected(

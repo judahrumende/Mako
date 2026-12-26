@@ -224,7 +224,7 @@ it("keeps an expanded assignment summary focused as its worker completes", async
   }
 }, 45000);
 
-it("blocks unapproved work and returns genuine failures; older scoped Worker chats are readable only by the Chief", async () => {
+it("blocks unapproved work and returns genuine failures; Chief supervision receives only Worker execution metadata", async () => {
   const home = mkdtempSync(path.join(process.cwd(), ".scratch", "delegation-gates-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
@@ -309,12 +309,12 @@ it("blocks unapproved work and returns genuine failures; older scoped Worker cha
       ]);
     }, { timeout: 13000 });
     const chiefTools = requests.find(raw => raw.includes("You are Chief of Staff.") && raw.includes('"role":"tool"'))!;
-    expect(chiefTools).toContain("Historic checklist result.");
+    expect(chiefTools).not.toContain("Historic checklist");
     const historicRead = JSON.parse(chiefTools).messages.find((message: { role: string; content: string }) =>
-      message.role === "tool" && message.content.includes("Historic checklist result."));
+      message.role === "tool" && message.content.includes(older) && message.content.includes("hasCommittedOutput"));
     expect(JSON.parse(historicRead.content)).toMatchObject({ messages: [{
       state: "succeeded", jobExists: true, jobId: expect.stringMatching(/^worker-chat-/),
-      ownerResolved: false, hasCommittedOutput: true, output: "Historic checklist result.", execution: "inactive",
+      ownerResolved: false, hasCommittedOutput: true, execution: "inactive",
       startedAt: expect.any(Number), finishedAt: expect.any(Number), attempts: [{ provider: "openrouter", status: "actual" }],
     }] });
     expect(chiefTools).toContain("Conversation not found.");

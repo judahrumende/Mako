@@ -1,4 +1,5 @@
 import { checkReview, reviewPrefix, type ReviewAuthority } from "../conversations/command-execution.js";
+import { minimiseEvidence } from "../conversations/command-evidence.js";
 import { managedAgent } from "../commerce/managed-agent.js";
 import { commercialJobAllowed } from "../commerce/team-dispatch.js";
 import {partitionJobPolicy,partitionJobAllowed} from "../commerce/business-partitions.js";
@@ -232,6 +233,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         }
         const mode = executionMode(dispatch, fileWork);
         if (review && mode.kind !== "review") throw new InferenceStop("auth", "Review requires a capped draft.");
+        const instructions = dispatch.kind === "chief-chat" ? minimiseEvidence(config.instructions) : config.instructions;
         const jobActivity = activity = new JobActivity(db.raw, job.id);
         const { inference, providerId } = admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active,
           request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget, onText: review ? undefined : jobActivity.textStream(supervised), beforeReserve: review ? active : undefined } });
@@ -239,7 +241,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           const output = await runConversationTools({
             db: db.raw, jobId: job.id, scope: mode.scope, name: config.name,
             instructions: [
-              config.instructions,
+              instructions,
               constitution,
               id === "chief-of-staff" ? chiefPlaybookInstructions(providerId) : "",
               config.businessAssignment?.procedure,
@@ -267,7 +269,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           instructions: review ? "Use only the supplied assessment. State uncertainty and provide a short recommendation." : scopedCase
             ? Object.values(skillSnapshot.contents).map(files=>files["SKILL.md"]??"").join("\n")
             : [
-              config.instructions,constitution,
+              instructions,constitution,
               id === "chief-of-staff" ? chiefPlaybookInstructions(policy.monetary?.provider ?? policy.preferred) : "",
               config.businessAssignment ? formatBusinessAssignment(config.businessAssignment, policy.monetary?.provider ?? policy.preferred) : "",
             ].filter(Boolean).join("\n\n"),
