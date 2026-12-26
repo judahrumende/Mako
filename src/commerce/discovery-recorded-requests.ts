@@ -1,3 +1,4 @@
+import {captureRequestRestriction,buyingRequestRestrictionInStore} from "./buying-request-restrictions.js";
 // An Owner binds an existing, approved service trial to one Business. The
 // binding grants read access to that trial's public request evidence only.
 import { finderAssignment } from "./customer-finder.js";
@@ -145,20 +146,30 @@ export const recordedRequestsSource:DiscoverySource={
       AND l.stage NOT IN ('declined','invoiced')
       AND NOT EXISTS(SELECT 1 FROM sales_suppressed x WHERE x.email=l.email)
       ORDER BY o.rowid LIMIT 100`).all(b.trialId,Number(cursor??0),Date.now()-30*day,Date.now()))??[];
-    const prospects=rows.flatMap(r=>{
-      try{
-        const detail=JSON.parse(r.details??"null") as {fit?:string;responseRoute?:string;deadline?:string}|null;
-        if(detail?.fit!=="supported" || !detail.responseRoute?.trim() ||
+    // The binding authorises these observations, including ones that cannot
+    // become prospects. Only validated record metadata identifies the buyer.
+    const observations=rows.flatMap(r=>{
+      let source:string;
+      try{source=publicSource(r.sourceUrl);}catch{return [];}
+      if(source.length>400 || !r.identity || r.identity.length>160)return [];
+      return [{...r,source,businessId,observedAt:r.recordedAt,serviceId:b.serviceId,text:r.evidence}];
+    });
+    const prospects=operationStore(true,db=>db.transaction(()=>{
+      for(const row of observations)captureRequestRestriction(db,row);
+      return observations.flatMap(r=>{
+        let detail:{fit?:string;responseRoute?:string;deadline?:string}|null;
+        try{detail=JSON.parse(r.details??"null");}catch{return [];}
+        if(detail?.fit!=="supported" || typeof detail.responseRoute!=="string" || !detail.responseRoute.trim() ||
           (detail.deadline && !(Date.parse(detail.deadline)+day>Date.now())) ||
           matchService(r.evidence,[b.serviceId])!==b.serviceId) return [];
-        const source=publicSource(r.sourceUrl);
-        if(source.length>400 || r.identity.length>160 || !r.identity)return [];
+        const {source}=r;
         return [{identity:r.identity,source,observedAt:r.recordedAt,sourceKind:"request" as const,
           offerId:b.serviceId,fitEvidence:"supported" as const,intentKey:source,
           deadline:detail.deadline ? Date.parse(detail.deadline)+day : undefined,
-          fit:"Recorded supported request for "+b.serviceId,need:plain(r.evidence,1000),contact:"unknown" as const}];
-      }catch{return [];}
-    });
+          fit:"Recorded supported request for "+b.serviceId,need:plain(r.evidence,1000),
+          contact:buyingRequestRestrictionInStore(db,r)?.contact??"unknown" as const}];
+      });
+    }).immediate());
     return {nextCursor:rows.length===100?String(rows[rows.length-1].seq):null,prospects,costCents:0};
   }
 };
