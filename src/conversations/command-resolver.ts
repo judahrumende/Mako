@@ -1,5 +1,4 @@
 import type { ChiefModelSelection } from "../inference/chief-models.js";
-import { isDeepStrictEqual } from "node:util";
 
 // Interpretation only. These values are never receipts, authorisations or dispatch instructions.
 export type CommandScope =
@@ -176,6 +175,13 @@ function validScope(scope: CommandScope) {
     scope.kind === "record" && fields === 4 && id(scope.recordId) && id(scope.recordType);
 }
 
+// Reference matching also runs in the browser for routing. Only validated, flat scopes can match.
+function sameScope(a: CommandScope, b: CommandScope) {
+  return validScope(a) && a.kind === b.kind && (a.kind === "portfolio" ||
+    (b.kind !== "portfolio" && a.businessId === b.businessId && (a.kind === "business" ||
+      (b.kind === "record" && a.recordId === b.recordId && a.recordType === b.recordType))));
+}
+
 export function resolveCommand({ text, scope, reference }: CommandInput): CommandResolution {
   const unsupported = { status: "unsupported", reason: "Use a supported Chief question.", draft: text } as const;
   if (!validScope(scope) || text.length > 6000 || !text.trim() || text.includes("@")) return unsupported;
@@ -183,7 +189,7 @@ export function resolveCommand({ text, scope, reference }: CommandInput): Comman
   if (forbidden.test(phrase) || /\b(?:but|should i|the document says)\b/.test(phrase)) return unsupported;
   if (scope.kind !== "portfolio" && /\b(?:across|whole|entire|all) (?:the |my |our )?(?:portfolio|businesses)\b/.test(phrase)) return unsupported;
   const selected = reference && /^[\w.-]{1,160}$/.test(reference.id) &&
-    (reference.mode === "by" || reference.mode === "to") && isDeepStrictEqual(reference.scope, scope) ? reference : undefined;
+    (reference.mode === "by" || reference.mode === "to") && sameScope(reference.scope, scope) ? reference : undefined;
   // The comma separates statuses in one Business question, not distinct instructions.
   const statusList = phrase === "which businesses are operating, declining or eligible for growth";
   const clauses = statusList || phrase.startsWith("compare ") || phrase.startsWith("yes,") || /^(?:if|what if) /.test(phrase)
@@ -242,6 +248,7 @@ export async function interpretCommand(
   if (!subject) return local;
   const unavailable = { ...local, reason: "Interpretation unavailable. Edit your question or check the selected model." };
   try {
+    const { isDeepStrictEqual } = await import("node:util");
     if (!boundary.allows(scope, subject)) return unavailable;
     const selected = boundary.available(modelSelection ?? null);
     if (!selected || (modelSelection && !isDeepStrictEqual(modelSelection, selected))) return unavailable;
