@@ -92,11 +92,11 @@ let scrollSize = `${scroll.clientWidth}:${scroll.clientHeight}`;
 function rememberScrollAnchor() {
   if (!followsLatest || thread.loadingEarlier) return readingPosition(scroll);
 }
-function restoreScrollAnchor(anchor, follow = followsLatest) {
+function restoreScrollAnchor(anchor, follow = followsLatest, revealAnswer = false) {
   if (follow && (turnNodes.size || initialReviewView)) {
     scroll.scrollTop = scroll.scrollHeight;
     // When a comparison is taller than the viewport, start with the recommendation.
-    const latest = $("history").lastElementChild?.querySelector(".command-answer");
+    const latest = revealAnswer && $("history").lastElementChild?.querySelector(".command-answer");
     if (latest) {
       const offset = latest.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
       if (offset < 0) scroll.scrollTop += offset - 12;
@@ -388,7 +388,7 @@ function renderTurn(turn, message) {
     turn.activity.element.hidden = turn.details.hidden = true;
     turn.activity.element.dataset.state = "succeeded";
     turn.received.hidden = false;
-    turn.header.update({ state: "succeeded", finishedAt: message.finishedAt, result: { text: message.output } });
+    turn.header.update({ state: message.command.state, finishedAt: message.finishedAt, result: { text: message.output } });
     renderCommandAnswer(turn.answer, message.command);
     return;
   }
@@ -563,7 +563,7 @@ function renderConversation(arrivingId) {
       changed = true;
     }
   }
-  if (changed) restoreScrollAnchor(anchor, nearBottom || first);
+  if (changed) restoreScrollAnchor(anchor, nearBottom || first, first || Boolean(arrivingId));
   if (agentsWorkspace && !restoredAgentsScroll && chatId && messages.length) {
     restoredAgentsScroll = true;
     try {

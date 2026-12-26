@@ -75,7 +75,8 @@ function comparison(command, notice) {
   const name = simulation ? "Simulation · No changes made"
     : command.kind === "action_preview" ? "Balance before and after" : "Comparison";
   const data = rows.map(row => {
-    const label = row.label || measures[row.key] || row.key;
+    const label = command.operationType === "portfolio" ? row.businessId || row.key
+      : row.label || measures[row.key] || row.key;
     const linked = command.sources?.some(source => source.id === row.source);
     const measure = linked ? intent(label, command, { sourceId: row.source, rowKey: row.key }, notice) : label;
     const reason = row.reason?.replaceAll("_", " ");
@@ -83,7 +84,9 @@ function comparison(command, notice) {
       el("div", "command-measure", measure, reason ? el("span", "command-note", reason) : null),
       ...columns.map(([key, title]) => {
         const missing = !Object.hasOwn(row, key);
-        const value = missing ? el("span", "visually-hidden", "Not applicable") : money(row[key], row.currency ?? currency);
+        const subcent = row.key === "providerCosts" && key === "recorded" && row.recorded === 0 && row.costNanos > 0;
+        const value = missing ? el("span", "visually-hidden", "Not applicable")
+          : subcent ? "Under US$0.01" : money(row[key], row.currency ?? currency);
         const label = el("span", "command-column", title);
         label.setAttribute("aria-hidden", "true");
         return el("span", "command-value", label, value, missing ? "—" : null);
@@ -100,8 +103,11 @@ function comparison(command, notice) {
 function fullTable(title, build) {
   const show = button("View full table", () => {
     const back = button("Back", () => history.back(), "command-link");
+    const notice = el("p", "command-note");
+    notice.setAttribute("role", "status");
+    notice.hidden = true;
     const dialog = el("dialog", "command-detail",
-      el("header", "", back, el("h3", "", title)), build());
+      el("header", "", back, el("h3", "", title)), build(notice), notice);
     dialog.setAttribute("aria-label", title);
     document.body.append(dialog);
     history.pushState({ ...history.state, commandTable: true }, "");
@@ -186,6 +192,7 @@ export function renderCommandAnswer(container, command) {
     answer.append(el("p", "command-warning", "Results are available for " + coverage.assessed + " of " + coverage.total + " " + unit + "."));
   }
   const review = command.kind === "action_preview" && command.preview;
+  const proposal = command.kind === "proposal" && command.operationType === "wallet_allocation";
   if (review) {
     answer.classList.add("command-review");
     answer.setAttribute("aria-label", "Review budget allocation");
@@ -203,7 +210,7 @@ export function renderCommandAnswer(container, command) {
       ...command, rows: [...command.rows.slice(0, 3), ...command.rows.slice(choices)],
     }) : command.rows.length <= 6 ? command : { ...command, rows: command.rows.slice(0, 5) };
     answer.append(comparison(inline, notice));
-    if (inline !== command) answer.append(fullTable("Comparison", () => comparison(command, notice)));
+    if (inline !== command) answer.append(fullTable("Comparison", feedback => comparison(command, feedback)));
   }
   if (command.trend?.points?.length) answer.append(trend(command.trend, command.currency));
   const assumptions = command.assumptions;
@@ -216,8 +223,12 @@ export function renderCommandAnswer(container, command) {
   if (review) {
     const expiry = observed(review.expiresAt);
     if (expiry) answer.append(el("p", "command-note", "Review expiry · ", expiry));
-    const slot = el("div", "command-review-controls", el("p", "command-note",
+    answer.append(el("p", "command-note",
       command.disabledReason || "This saved review is read-only. Check the latest terms before allocating funds."));
+  }
+  if (proposal) {
+    const slot = el("div", "command-review-controls", el("p", "command-note",
+      command.disabledReason || "This proposal needs a current review on your Mac."));
     answer.append(slot);
     // Only the local review owner can fetch current terms and mount a real confirmation.
     slot.dispatchEvent(new CustomEvent("command-review", {
@@ -228,7 +239,7 @@ export function renderCommandAnswer(container, command) {
   const scope = command.scope?.kind === "portfolio" ? "All businesses" : command.scope?.label;
   if (date || scope) answer.append(el("p", "command-note", scope, scope && date ? " · " : null, date));
   const controls = el("div", "command-actions");
-  if (!review && command.disabledReason) answer.append(el("p", "command-note", command.disabledReason));
+  if (!review && !proposal && command.disabledReason) answer.append(el("p", "command-note", command.disabledReason));
   for (const next of command.next ?? []) {
     const action = next === "View Finance" ? "view_finance" : next;
     if (Object.hasOwn(destinations, action)) controls.append(link(...destinations[action], "command-link"));

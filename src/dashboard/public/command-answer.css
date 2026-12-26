@@ -164,3 +164,21 @@
 @container (max-width: 30rem) {
   .command-detail .command-table thead { position: absolute; }
 }
+
+/* Keep the jump control in the footer, clear of the amounts and warnings. */
+#chief-layout[data-commands] .chief-page > .chief-footer .chief-jump-row {
+  position: static; justify-content: end;
+  & .chief-jump { min-height: 44px; height: auto; box-shadow: none; white-space: normal; }
+}
+#chief-layout[data-commands] .chief-page > .chief-footer .chief-column:has(.chief-jump:not([hidden])) {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  align-items: center;
+  & > * { grid-column: 1 / -1; }
+  & .chief-jump-row { grid-column: 2; grid-row: 1; }
+  & #chief-command-scope { grid-column: 1; grid-row: 1; }
+}
+@media (max-width: 480px) {
+  #chief-layout[data-commands] .chief-page > .chief-footer .chief-jump-row .chief-jump {
+    font-size: 0; gap: 0; padding: 0; width: 44px; border-radius: 50%;
+  }
+}
