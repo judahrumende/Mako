@@ -1,3 +1,5 @@
+import { cancellationCommand } from "./command-references.js";
+import { compoundCommand, compoundsEnabled, recordChildren } from "./command-compound.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { parseChiefModelSelection, type ChiefModelSelection } from "../inference/chief-models.js";
@@ -9,7 +11,7 @@ import { operatingFunds } from "./command-funds.js";
 const chief = "chief-of-staff";
 export const localCommandsEnabled = () => process.env.ARCHIPELAGO_COMMAND_CENTRE_LOCAL === "1";
 export type CommandRequest = {
-  requestId: string; route: SessionRoute; scope: { kind: "portfolio" }; text: string;
+  requestId: string; referenceId?: string; route: SessionRoute; scope: { kind: "portfolio" }; text: string;
   modelSelection: ChiefModelSelection | null; workMode: "text";
 };
 export type CommandAnswer = {
@@ -58,7 +60,7 @@ function parseRequest(input: unknown): CommandRequest {
   if (!input || typeof input !== "object") throw new ConversationRejected("Enter valid command details.");
   const data = input as Record<string, unknown>;
   const requestId = conversationIdentifier(data.requestId);
-  const keys = ["requestId", "conversationId", "contextConversationId", "scope", "text", "workMode", "modelSelection"];
+  const keys = ["requestId", "referenceId", "conversationId", "contextConversationId", "scope", "text", "workMode", "modelSelection"];
   if (Object.keys(data).some(key => !keys.includes(key)) || data.workMode !== undefined && data.workMode !== "text" ||
       data.conversationId !== null && data.contextConversationId != null ||
       data.modelSelection != null && Object.keys(data.modelSelection).some(key => !["provider", "model"].includes(key))) {
@@ -73,7 +75,7 @@ function parseRequest(input: unknown): CommandRequest {
   let selection;
   try { selection = parseChiefModelSelection(data.modelSelection); }
   catch { throw new ConversationRejected("Choose a valid model."); }
-  return { requestId, route, scope: { kind: "portfolio" }, text: data.text, workMode: "text", modelSelection: selection ?? null };
+  return { requestId, ...(data.referenceId !== undefined && { referenceId: conversationIdentifier(data.referenceId) }), route, scope: { kind: "portfolio" }, text: data.text, workMode: "text", modelSelection: selection ?? null };
 }
 
 export function submitChiefCommand(input: unknown, handle: LocalCommandHandler = operatingFunds) {
@@ -92,7 +94,9 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     if (!localCommandsEnabled()) throw new CommandRejection(403, "disabled", "Local answers are disabled.");
     const { route, text } = request;
     const now = Date.now();
-    const answer = handle(request, now);
+    const compound = compoundCommand(request, now);
+    const answer = compound?.answer ?? (compoundsEnabled() ? cancellationCommand(request, now) : undefined)
+      ?? (request.referenceId ? undefined : handle(request, now));
     if (!answer) throw new CommandRejection(422, "unsupported", "This question needs an AI connection. Your draft is saved.");
     const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now);
     const conversationId = decision.kind === "continue" ? decision.conversationId : randomUUID();
@@ -103,13 +107,16 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     const conversation = getConversation(db, conversationId);
     if (conversation.archived) throw new ConversationRejected("Open a new chat to send a message.");
     const row = { id: requestId, conversationId, request: JSON.stringify(request), answer: JSON.stringify(answer),
-      createdAt: now, operationId: randomUUID() };
+      createdAt: now, operationId: compound?.entries[0].child.operationId ?? randomUUID() };
     db.prepare("INSERT INTO cc_turns(id,conversationId,request,kind,createdAt,answer) VALUES (?,?,?,?,?,?)")
       .run(requestId, conversationId, row.request, answer.kind, now, row.answer);
-    db.prepare(`INSERT INTO cc_operations(id,turnId,ordinal,type,canonicalArgs,state,revision,createdAt,updatedAt)
-      VALUES (?,?,0,?,'{}',?,1,?,?)`).run(row.operationId, requestId, answer.operationType, answer.state, now, now);
-    db.prepare(`INSERT INTO cc_events(eventId,operationId,sequence,type,actorRef,at,revision,payload)
-      VALUES (?,?,1,'completed','chief-of-staff',?,1,'{}')`).run(randomUUID(), row.operationId, now);
+    if (compound) recordChildren(db, requestId, compound.entries, now);
+    else {
+      db.prepare(`INSERT INTO cc_operations(id,turnId,ordinal,type,canonicalArgs,state,revision,createdAt,updatedAt)
+        VALUES (?,?,0,?,'{}',?,1,?,?)`).run(row.operationId, requestId, answer.operationType, answer.state, now, now);
+      db.prepare(`INSERT INTO cc_events(eventId,operationId,sequence,type,actorRef,at,revision,payload)
+        VALUES (?,?,1,'completed','chief-of-staff',?,1,'{}')`).run(randomUUID(), row.operationId, now);
+    }
     db.prepare("UPDATE chief_conversations SET title=?, updatedAt=? WHERE id=?")
       .run(conversation.title === "New chat" ? conversationTitle(text) : conversation.title, now, conversationId);
     return acceptedCommand(row);

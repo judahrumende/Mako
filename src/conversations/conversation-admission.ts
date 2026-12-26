@@ -1,3 +1,4 @@
+import { requiresCompoundCommand } from "./command-references.js";
 import { isOperatingFundsQuestion } from "./command-funds.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -101,7 +102,7 @@ function admitMessage(agentId: string, route: SessionRoute, input: unknown, assi
       }
       return { id, conversationId: prior.conversationId };
     }
-    if (agentId === chief && (db.prepare("SELECT 1 FROM cc_turns WHERE id=?").get(id) || isOperatingFundsQuestion(message))) {
+    if (agentId === chief && (db.prepare("SELECT 1 FROM cc_turns WHERE id=?").get(id) || requiresCompoundCommand(message) || isOperatingFundsQuestion(message))) {
       throw new ConversationRejected("Use Chief chat for this local question. It cannot be sent to a provider.");
     }
     if (agentId === chief && route.kind === "automatic" && route.contextConversationId &&
