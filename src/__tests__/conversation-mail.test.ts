@@ -179,7 +179,7 @@ it("reads a shared Gmail mailbox and saves only agent-scoped local drafts throug
     const unread = await submit("beta", "unread-thread");
     await waitFinished(unread);
     expect((await read(unread.context)).mail).toMatchObject([{ operation: "gmail_prepare_draft", status: "blocked", detail: expect.stringContaining("this conversation") }]);
-    const chief = await submit("chief-of-staff", "chief");
+    const chief = await submit("chief-of-staff", "Draft an email to vendor@example.com about office delivery in Gmail thread shared-thread.");
     await waitFinished(chief);
     expect((await read(chief.context)).mail).toEqual(expect.arrayContaining([
       expect.objectContaining({ agentId: "chief-of-staff", jobId: chief.job, conversationId: chief.chat, mailbox, operation: "gmail_read_thread", status: "succeeded" }),

@@ -1,3 +1,4 @@
+import { minimiseEvidence } from "../conversations/command-evidence.js";
 import { managedAgent } from "../commerce/managed-agent.js";
 import { commercialJobAllowed } from "../commerce/team-dispatch.js";
 import {partitionJobPolicy,partitionJobAllowed} from "../commerce/business-partitions.js";
@@ -228,6 +229,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           catch { throw new InferenceStop("auth", "The pinned Chief constitution is unavailable. Review the job before continuing."); }
         }
         const mode = executionMode(dispatch, fileWork);
+        const instructions = dispatch.kind === "chief-chat" ? minimiseEvidence(config.instructions) : config.instructions;
         const jobActivity = activity = new JobActivity(db.raw, job.id);
         const { inference, providerId } = admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active,
           request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget, onText: jobActivity.textStream(supervised) } });
@@ -235,7 +237,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           const output = await runConversationTools({
             db: db.raw, jobId: job.id, scope: mode.scope, name: config.name,
             instructions: [
-              config.instructions,
+              instructions,
               constitution,
               id === "chief-of-staff" ? chiefPlaybookInstructions(providerId) : "",
               config.businessAssignment?.procedure,
@@ -263,7 +265,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           instructions: scopedCase
             ? Object.values(skillSnapshot.contents).map(files=>files["SKILL.md"]??"").join("\n")
             : [
-              config.instructions,constitution,
+              instructions,constitution,
               id === "chief-of-staff" ? chiefPlaybookInstructions(policy.monetary?.provider ?? policy.preferred) : "",
               config.businessAssignment ? formatBusinessAssignment(config.businessAssignment, policy.monetary?.provider ?? policy.preferred) : "",
             ].filter(Boolean).join("\n\n"),

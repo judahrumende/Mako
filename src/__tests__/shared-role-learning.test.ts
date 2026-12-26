@@ -3,6 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:http";
 import { once } from "node:events";
+import { randomUUID } from "node:crypto";
+import { submitAutomaticAgentMessage } from "../conversations/conversation-admission.js";
+import { agentConversation } from "../conversations/history.js";
+import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
 import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, setUnattended, stateFile } from "../local-config.js";
 import { createDatabase } from "../state/database.js";
@@ -22,7 +26,16 @@ it("shares only validated guidance, retains Job pins and restores the previous v
   let chiefVersion=0;
   let hold: {entered:()=>void; release:Promise<void>} | undefined;
   const server = createServer(async (request, response) => {
-    for await (const _chunk of request) { /* consume */ }
+    let raw = "";
+    for await (const chunk of request) raw += chunk;
+    if (raw.includes("Which shared lessons are available?")) {
+      const useful = raw.includes("Verify the saved report against both catalogs") && !raw.includes("PrivateBuyer");
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify({ id: "lesson-answer", model: OPENROUTER_MODEL,
+        usage: { prompt_tokens: 30, completion_tokens: 8, cost: 0 },
+        choices: [{ message: { content: useful ? "Verify both catalogs." : "No guidance." } }] }));
+      return;
+    }
     if (hold) {
       const gate=hold;
       hold=undefined;
@@ -81,6 +94,9 @@ it("shares only validated guidance, retains Job pins and restores the previous v
       expect((await work("chief-of-staff",true)).state).toBe("succeeded");
       const shared=(command("list") as {versions:{version:number}[]}).versions[0]!;
       expect(JSON.stringify(command("list"))).not.toContain("PrivateBuyer");
+      const lesson = submitAutomaticAgentMessage("chief-of-staff", { id: randomUUID(), text: "Which shared lessons are available?" });
+      await dispatchAgentMessage("chief-of-staff");
+      expect(agentConversation("chief-of-staff", lesson.conversationId).messages[0].output).toBe("Verify both catalogs.");
       mode="reuse";
       const first=await work("beta",true);
       expect(first.state).toBe("succeeded");
