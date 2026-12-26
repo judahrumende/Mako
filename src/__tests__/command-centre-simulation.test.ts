@@ -86,6 +86,7 @@ it("answers the Owner's A$500 question with AI disconnected and leaves Pay, Fina
   });
   expect(answer?.output).toMatch(/^I'd keep the A\$500 available/);
   expect(answer?.output).toContain("Simulation · No changes made");
+  expect(answer?.output).toMatch(/27 Dec 2026.*10:42.*AWST/);
   expect(answer?.output).toContain("A$200 → A$700");
   expect(answer?.output).toContain("Protected reserve · A$50 unchanged");
   expect(answer?.output).toContain("Pilot ceiling · A$100 unchanged");

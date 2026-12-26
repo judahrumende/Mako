@@ -76,6 +76,9 @@ export function simulateOperatingFunds(operation: SimulationOperation, observedA
   const resultingCents = seedCents === null ? null : seedCents + additionalOperatingCents;
   const missing = budget ? {} : { reason: unavailable ? "budget_unavailable" : "budget_not_configured" };
   const amount = aud(additionalOperatingCents);
+  const date = new Date(observedAt).toLocaleString("en-AU", {
+    timeZone: "Australia/Perth", dateStyle: "medium", timeStyle: "short",
+  });
   const recommendation = `I'd keep the ${amount} available for now. We don't have evidence that extra funding would increase sales.`;
   const limitations = [
     ...(!budget ? [explanation] : []),
@@ -111,7 +114,7 @@ export function simulateOperatingFunds(operation: SimulationOperation, observedA
       seedCents === null || resultingCents === null ? "Operating funds · Unknown" : `Operating funds · ${aud(seedCents)} → ${aud(resultingCents)}`,
       reserveCents === null ? "Protected reserve · Unknown" : `Protected reserve · ${aud(reserveCents)} unchanged`,
       `Pilot ceiling · ${aud(initialPilotCeilingCents)} unchanged`,
-      "Additional profit · Unknown", "Additional Owner payout · Unknown", ...limitations,
+      "Additional profit · Unknown", "Additional Owner payout · Unknown", ...limitations, `Checked ${date} AWST.`,
     ].join("\n"),
   };
 }
