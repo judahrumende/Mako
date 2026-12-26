@@ -100,6 +100,25 @@ try {
       assert.ok(await table.evaluate(node => node.scrollWidth <= node.clientWidth + 1), "table at " + width);
     }
   }
+  const activity = page.getByRole("button", { name: "Team activity" });
+  const panel = page.getByRole("dialog", { name: "Team activity" });
+  for (const width of [1200, 1279, 1280]) {
+    await page.setViewportSize({ width, height: 820 });
+    await activity.click();
+    await panel.waitFor();
+    assert.equal(await panel.evaluate(el => el.matches(":modal")), width < 1280, "Chief panel at " + width);
+    await page.keyboard.press("Escape");
+    await panel.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label")?.startsWith("Team activity."));
+  }
+  for (const width of [991, 992]) {
+    await page.evaluate(width => document.getElementById("chief-layout").style.width = width + "px", width);
+    await activity.click();
+    assert.equal(await panel.evaluate(el => el.matches(":modal")), width < 992, "available layout width " + width);
+    await page.keyboard.press("Escape");
+    await panel.waitFor({ state: "hidden" });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(origin + "/chief?new=1");
   await capture("welcome");
   await page.getByText("What would you like to know?").waitFor();
@@ -200,6 +219,23 @@ try {
   assert.ok(await view.evaluate(el => el === document.activeElement));
   assert.ok(Math.abs(originTop - (await view.boundingBox()).y) < 2);
   assert.equal(await editor.inputValue(), "Yes, do it");
+  commands = [{ ...review, kind: "proposal", operationType: "wallet_allocation", preview: undefined, rows: [], warnings: [], next: [] }];
+  await page.reload();
+  await page.getByText(review.output, { exact: true }).first().waitFor();
+  assert.equal(await page.getByText("This proposal needs a current review on your Mac.").count(), 1);
+  assert.equal(await page.getByRole("button", { name: /Allocate/ }).count(), 0);
+  await page.setViewportSize({ width: 1199, height: 810 });
+  await page.goto(origin + "/agents?bot=chief-of-staff&chat=" + conversationId);
+  const contextButton = page.getByRole("button", { name: "Open agent context" });
+  await contextButton.click();
+  const contextDrawer = page.getByRole("dialog", { name: "Agent context" });
+  await contextDrawer.waitFor();
+  await page.keyboard.press("Escape");
+  await contextDrawer.waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 1200, height: 810 });
+  await contextButton.click();
+  await page.getByRole("complementary", { name: "Agent context" }).waitFor();
+  assert.equal(await contextDrawer.isVisible(), false);
   assert.deepEqual(errors, []);
   assert.deepEqual(writes, []);
   console.log(engine.name(), "Chief answer journey passed");

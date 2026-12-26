@@ -75,7 +75,8 @@ function comparison(command, notice) {
   const name = simulation ? "Simulation · No changes made"
     : command.kind === "action_preview" ? "Balance before and after" : "Comparison";
   const data = rows.map(row => {
-    const label = row.label || measures[row.key] || row.key;
+    const label = command.operationType === "portfolio" ? row.businessId || row.key
+      : row.label || measures[row.key] || row.key;
     const linked = command.sources?.some(source => source.id === row.source);
     const measure = linked ? intent(label, command, { sourceId: row.source, rowKey: row.key }, notice) : label;
     const reason = row.reason?.replaceAll("_", " ");
@@ -186,6 +187,7 @@ export function renderCommandAnswer(container, command) {
     answer.append(el("p", "command-warning", "Results are available for " + coverage.assessed + " of " + coverage.total + " " + unit + "."));
   }
   const review = command.kind === "action_preview" && command.preview;
+  const proposal = command.kind === "proposal" && command.operationType === "wallet_allocation";
   if (review) {
     answer.classList.add("command-review");
     answer.setAttribute("aria-label", "Review budget allocation");
@@ -213,8 +215,12 @@ export function renderCommandAnswer(container, command) {
   if (review) {
     const expiry = observed(review.expiresAt);
     if (expiry) answer.append(el("p", "command-note", "Review expiry · ", expiry));
-    const slot = el("div", "command-review-controls", el("p", "command-note",
+    answer.append(el("p", "command-note",
       command.disabledReason || "This saved review is read-only. Check the latest terms before allocating funds."));
+  }
+  if (proposal) {
+    const slot = el("div", "command-review-controls", el("p", "command-note",
+      command.disabledReason || "This proposal needs a current review on your Mac."));
     answer.append(slot);
     // Only the local review owner can fetch current terms and mount a real confirmation.
     slot.dispatchEvent(new CustomEvent("command-review", {
@@ -225,7 +231,7 @@ export function renderCommandAnswer(container, command) {
   const scope = command.scope?.kind === "portfolio" ? "All businesses" : command.scope?.label;
   if (date || scope) answer.append(el("p", "command-note", scope, scope && date ? " · " : null, date));
   const controls = el("div", "command-actions");
-  if (!review && command.disabledReason) answer.append(el("p", "command-note", command.disabledReason));
+  if (!review && !proposal && command.disabledReason) answer.append(el("p", "command-note", command.disabledReason));
   for (const next of command.next ?? []) {
     const action = next === "View Finance" ? "view_finance" : next;
     if (Object.hasOwn(destinations, action)) controls.append(link(...destinations[action], "command-link"));
