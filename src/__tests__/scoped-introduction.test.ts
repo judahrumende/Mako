@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {createDashboardServer} from "../dashboard/server.js";
+import {managerCommercialFunnel,commercialAcceptedOrderReferences,commercialDeliveryReferences} from "../commerce/commercial-funnel.js";
 import {evaluateDecision} from "../commerce/commercial-decisions.js";
 import { createConfiguredAgent } from "../local-config.js";
 import { withFinanceDatabase,withFinance } from "../manual-finance.js";
@@ -383,6 +384,16 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     expect(accepted).toBeTruthy();
     const order=await action(services,{action:"issue",...accepted,input:"city,count\nPerth,2\nPerth,2",approved:true,inputApproved:true});
     const {reference,token}=order;
+    const attribution=()=>{
+      const at=Date.now(),{businessId,managerId}=finder;
+      const cohort=managerCommercialFunnel(businessId,managerId,at).find(c=>c.trialId===1)!;
+      const count=(name:string)=>cohort.stages.find(stage=>stage.name===name)?.count;
+      return {accepted:count("accepted quote"),paid:count("payment"),delivered:count("delivery"),
+        orders:commercialAcceptedOrderReferences(businessId,managerId,at),
+        transmitted:commercialDeliveryReferences(businessId,managerId,at)};
+    };
+    expect(attribution()).toEqual({accepted:1,paid:0,delivered:0,orders:[reference],transmitted:[]});
+    expect(()=>commercialDeliveryReferences(finder.businessId,privateFinder.managerId)).toThrow("Manager scope denied");
     const issued=await processSnapshot(token);
     expect(issued.buyer.availability).not.toBe("available");
     const checkout={action:"checkout",reference,provider:"stripe",approved:true};
@@ -419,7 +430,9 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
       body:JSON.stringify({token})});
     expect(download.status).toBe(200);
     expect((await download.text()).match(/Perth/g)).toHaveLength(1);
+    expect(attribution()).toEqual({accepted:1,paid:1,delivered:0,orders:[reference],transmitted:[reference]});
     expect((await buyerPost("/order/accept",{version:1})).status).toBe(200);
+    expect(attribution()).toEqual({accepted:1,paid:1,delivered:1,orders:[reference],transmitted:[reference]});
     expect((await processSnapshot(token)).buyer.acceptance).toBe("accepted");
     const {refreshCommercialDeliveryLessons,managerDeliveryLearningContext}=await import("../commerce/commercial-delivery-learning.js");
     refreshCommercialDeliveryLessons();
