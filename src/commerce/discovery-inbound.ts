@@ -1,3 +1,4 @@
+import {conversationRestriction} from "./buying-request-restrictions.js";
 import {allServices} from "./service-catalog.js";
 import {copy,translated,type Language} from "./offer-translations.js";
 // Read only authenticated, original inbox records. A source observation never
@@ -145,13 +146,13 @@ export const inboundSource:DiscoverySource={
     const remaining=rows(businessId,Date.now()).filter(r=>r.seq>Number(cursor??0));
     const page=remaining.slice(0,100);
     return {nextCursor:remaining.length>100?String(page[page.length-1].seq):null,costCents:0,
-      prospects:page.map(r=>({
+      prospects:readSales(db=>page.map(r=>({
         identity:r.from,source:"inbound:"+digest(r.account,r.threadId),observedAt:r.receivedAt,
         costCents:0,sourceKind:"inbound" as const,offerId:b.seller.offerId,fitEvidence:"supported" as const,
         fit:clean("Original enquiry for "+b.seller.offerId+" · "+(buyerPage(r,b.seller.offerId)??r.subject)),
         need:clean(r.text),permission:clean("Original inbox "+r.account+" · thread "+r.threadId+" · message "+r.id+
           " · requested response only, no marketing"),
-        contact:"unknown" as const
-      }))};
+        contact:conversationRestriction(db,r.account,r.threadId,r.from)?.contact??"unknown" as const
+      })))??[]};
   }
 };

@@ -1,5 +1,6 @@
 // Interpret only an already authorised, attributable excerpt. This decision
 // carries no contact, payment, acceptance or lifecycle information.
+import {requestNeed,recommendationRequest} from "./buying-request-restrictions.js";
 import {matchService} from "./service-match.js";
 
 export type DemandEvidence={
@@ -16,9 +17,6 @@ function decision(category:DemandEvidence["category"],state:DemandEvidence["deci
     reasonCode,reasons:[reason]};
 }
 
-// A first-person request or a direct question to providers is attributable
-// on the confirmed buyer site. Reporting someone else's question is not.
-const recommendation=/\b(?:(?:can|could|would) (?:anyone|someone|you) recommend|who (?:can|would|do) (?:you |we |anyone )?recommend|(?:looking for|need|seeking|any) recommendations? (?:for|on)|who can (?:help|clean|build|convert|create|analyse|analyze|deduplicate))\b/i;
 const quote=/\b(?:request for (?:a )?(?:quote|quotation|proposal)|rfq|rfp|please (?:quote|(?:send|provide|submit) (?:us )?(?:a )?(?:quote|quotation|proposal))|(?:need|seeking|looking for|could (?:we|i) get) (?:a )?(?:quote|quotation|proposal))\b/i;
 const request=/\b(?:looking for|seeking|need(?:ing)? (?:help|someone|a|an|our|to)|please (?:provide|submit))\b/i;
 
@@ -54,7 +52,7 @@ export function problemDemand(){
 }
 
 export function assessDemand(text:string,serviceId:string,listingType?:string):DemandEvidence{
-  const need=text.normalize("NFKC").replace(/\s+/g," ");
+  const need=requestNeed(text.normalize("NFKC").replace(/\s+/g," "));
   if(instructions.some(pattern=>pattern.test(need)))
     return decision("unverified","rejected","untrusted_instruction","Instructions embedded in the excerpt cannot establish demand or authority.");
   if(/\b(?:template|sample (?:post|request|rfq)|example (?:post|request|only)|for example|hypothetical)\b/i.test(need))
@@ -69,14 +67,14 @@ export function assessDemand(text:string,serviceId:string,listingType?:string):D
     return decision("unverified","watch","buyer_unclear","The author has not established a need of their own or a represented buyer.");
   // The requested service must be in the actual ask. Matching an unrelated
   // problem elsewhere in a post would convert a complaint into a purchase.
-  const asks=need.split(/[.!?;]+/).filter(part=>quote.test(part)||recommendation.test(part)||request.test(part));
+  const asks=need.split(/[.!?;]+/).filter(part=>quote.test(part)||recommendationRequest(part)||request.test(part));
   const ask=asks.find(part=>matchService(part,[serviceId])===serviceId);
   if(!ask && indirect.test(need))return problemDemand();
   // Check the full excerpt too. Exclusions and unsupported bundles elsewhere
   // must not disappear just because one clause matches an approved service.
   if(asks.length && (!ask || matchService(need,[serviceId])!==serviceId))
     return decision("unverified","watch","scope_unverified","The excerpt does not establish the requested service.");
-  if(ask && recommendation.test(ask))
+  if(ask && recommendationRequest(ask))
     return decision("recommendation","verified","buyer_seeking_provider","The buyer seeks a provider recommendation for a specific need.");
   if(ask && quote.test(ask))
     return decision("quote","verified","quote_requested","The buyer requests a quote or proposal for a specific deliverable.");

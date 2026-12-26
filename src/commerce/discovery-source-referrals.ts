@@ -1,3 +1,4 @@
+import {captureRequestRestriction,buyingRequestRestrictionInStore} from "./buying-request-restrictions.js";
 // Owner-authorised introductions. A partner grant permits evidence review only.
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -109,6 +110,7 @@ export function importPartnerReferrals(input:Record<string,unknown>,now=Date.now
             prior.permission===permission && prior.revision===g.revision){counts.duplicates++;continue;}
           throw Error("A newer or conflicting introduction already exists.");
         }
+        captureRequestRestriction(db,{businessId,identity:identity.toLowerCase(),source,serviceId:purpose,observedAt:Number(observedAt),text:need});
         db.prepare(`INSERT INTO referral_observations
           (businessId,recordKey,recordId,partnerId,purpose,revision,source,identity,observedAt,need,permission,disposition)
           VALUES(@businessId,@recordKey,@recordId,@partnerId,@purpose,@revision,@source,@identity,@observedAt,@need,@permission,@disposition)`)
@@ -217,10 +219,10 @@ export const referralsSource:DiscoverySource={
       throw Error("Partner permission changed.");
     const list=rows(businessId,Number(cursor??0),101),page=list.slice(0,100);
     return {nextCursor:list.length>100?String(page[page.length-1].seq):null,costCents:0,
-      prospects:page.filter(r=>referralDisposition(businessId,r.source)?.disposition==="eligible").map(r=>({
+      prospects:operationStore(false,db=>page.filter(r=>referralDisposition(businessId,r.source)?.disposition==="eligible").map(r=>({
         identity:r.identity,source:r.source,observedAt:r.observedAt,fit:"Partner introduction for "+r.purpose,
         need:r.need,sourceKind:"inbound" as const,fitEvidence:"supported" as const,offerId:r.purpose,
-        permission:r.permission,contact:"unknown" as const
-      }))};
+        permission:r.permission,contact:buyingRequestRestrictionInStore(db,{businessId,identity:r.identity,source:r.source})?.contact??"unknown" as const
+      })))};
   }
 };

@@ -1,3 +1,4 @@
+import {buyingRequestRestrictionInStore} from "./buying-request-restrictions.js";
 import {rejectedDemandInStore,backfillBuyingRequestsInStore,buyingRequestSchema,buyingRequestWriter,buyingRequestsInStore,buyingRequestHistoryInStore} from "./buying-request-records.js";
 import {currentFinderGrant,recordFinderContribution,revokeFinderGrants} from "./finder-grants.js";
 import {channelResearchSummary} from "./channel-evidence.js";
@@ -275,6 +276,15 @@ export function handoffProspect(businessId:string,finderId:string,p:ProspectHand
   return handoffProspects(businessId,finderId,[p]);
 }
 
+// Qualification is independent of contact. Recheck the original source on
+// the bounded page, after all adapter overrides, even before the next handoff.
+function currentContact(db:Store,businessId:string,evidence:ProspectHandoff):ProspectHandoff {
+  const {identity,source,offerId}=evidence;
+  if(evidence.contact==="denied" || !buyingRequestRestrictionInStore(db,{businessId,identity,source,offerId}))
+    return evidence;
+  return {...evidence,contact:"denied"};
+}
+
 // This is the Manager's scoped read. The Finder has no cross-Business read,
 // sending, quoting, purchasing or publication interface.
 function describeEvidence(businessId:string,evidence:string,globalState:ReturnType<typeof globalDisposition>,channelState:ReturnType<typeof channelDisposition>):ProspectHandoff {
@@ -388,7 +398,7 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
   return rows.map(row=>{
     const raw=JSON.parse(row.evidence) as ProspectHandoff;
     const {changes}=JSON.parse(row.assessment) as {changes:Partial<ProspectHandoff>};
-    const evidence={...raw,...changes};
+    const evidence=currentContact(db,businessId,{...raw,...changes});
     const currentDemand=rejectedDemandInStore(db,businessId,evidence);
     if(currentDemand)evidence.currentDemand=currentDemand;
     return {buyerId:row.buyer,firstSeenAt:row.firstAt??raw.observedAt,evidence,
@@ -433,7 +443,7 @@ export function managerProspectHistory(businessId:string,managerId:string,offset
     return db.prepare<[string,number],{evidence:string}>(
       "SELECT evidence FROM finder_handoff_events WHERE businessId=? ORDER BY rowid DESC LIMIT 100 OFFSET ?")
       .all(businessId,offset).map(r=>{
-        const evidence=describeEvidence(businessId,r.evidence,globalState,channelState);
+        const evidence=currentContact(db,businessId,describeEvidence(businessId,r.evidence,globalState,channelState));
         const currentDemand=rejectedDemandInStore(db,businessId,evidence);
         return currentDemand?{...evidence,currentDemand}:evidence;
       });

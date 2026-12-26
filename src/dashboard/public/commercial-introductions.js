@@ -51,7 +51,10 @@ export function introductionPanel(businessId,initial){
     }else content.append(note("Configure a Business seller and inbox first."));
     if(seller){
       const buyers=data.buyers??[];
-      const qualified=buyers.filter(b=>b.state==="qualified");
+      for(const b of buyers.filter(b=>b.restriction)){
+        content.append(note(b.identity+" · "+b.restriction.label+". "+b.restriction.nextAction+"."));
+      }
+      const qualified=buyers.filter(b=>b.state==="qualified" && b.contact!=="denied");
       if(qualified.length){
         const buyer=select("Qualified buyer",qualified.map(b=>[b.buyerId,b.identity]));
         const recipient=field("Recipient email","email","buyer@example.com");
@@ -61,7 +64,7 @@ export function introductionPanel(businessId,initial){
           ...confirmButton("Record permission","I verified this recipient's permission to receive this offer from the bound seller.",
             ()=>save("introduction-permission",{buyerId:buyer.value,offerId:seller.offerId,recipient:recipient.input.value.trim().toLowerCase(),
               evidence:evidence.input.value.trim(),expiresAt:new Date(expiry.input.value).getTime()})));
-      }else content.append(note("No currently qualified buyers on this page."));
+      }else content.append(note("No buyers on this page are eligible for an introduction."));
       for(const b of buyers.filter(b=>b.permission?.enabled)){
         content.append(note(b.identity+" · "+b.permission.recipient+" · Permission expires "+new Date(b.permission.expiresAt).toISOString()),
           button("Withdraw permission",()=>{if(window.confirm("Withdraw permission and suppress future contact to this recipient?"))

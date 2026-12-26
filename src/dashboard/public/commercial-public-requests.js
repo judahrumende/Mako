@@ -57,7 +57,12 @@ export function publicRequestPanel(businessId,data){
   const history=stack();
   if(!records.length)history.append(note("No public request snapshots imported."));
   for(const r of records){
-    history.append(note(r.source+" · "+r.disposition+" · Observed "+new Date(r.observedAt).toISOString()+
+    const channels={"direct-message":"Direct messages","public-reply":"Public replies",email:"Email",phone:"Phone",platform:"Platform messages"};
+    for(const block of r.channelRestrictions??[]){
+      history.append(note(channels[block.channel]+(block.status==="prohibited"?" prohibited.":" held for verification.")));
+    }
+    const contact=r.restriction?r.restriction.label+". "+r.restriction.nextAction+".":"No contact permission from this source.";
+    history.append(note((r.recommendation?"Recommendation request · ":"")+contact),note(r.text),note(r.source+" · "+r.disposition+" · Observed "+new Date(r.observedAt).toISOString()+
       " · Deadline "+new Date(r.deadline).toISOString()+" · Use "+r.permission),
       button("Update this window",()=>{
         for(const key of ["url","organizationUrl","window"])values[key].value="";
