@@ -219,6 +219,35 @@ try {
   assert.ok(await view.evaluate(el => el === document.activeElement));
   assert.ok(Math.abs(originTop - (await view.boundingBox()).y) < 2);
   assert.equal(await editor.inputValue(), "Yes, do it");
+  // Use the real Finance projection and specialist route. An absent cost is never zero.
+  const { withFinanceDatabase } = await import("../src/manual-finance.ts");
+  const { answerCommandRead } = await import("../src/conversations/command-reads.ts");
+  withFinanceDatabase((_, store) => store.saveBudget({
+    seedCents: 20000, reserveCents: 5000, reinvestPercent: 25, minimumReturnPercent: 200,
+  }));
+  process.env.ARCHIPELAGO_COMMAND_CENTRE_LOCAL = "1";
+  process.env.ARCHIPELAGO_COMMAND_CENTRE_FINANCE = "1";
+  const request = {
+    text: "What have I earned, what can I spend and what have I actually received?",
+    scope: { kind: "portfolio" }, workMode: "text", modelSelection: null,
+  };
+  const finance = answerCommandRead(request, observedAt);
+  assert.equal(finance?.operationType, "finance");
+  commands = [{ ...finance, ...request, requestId: crypto.randomUUID(), conversationId }];
+  await page.reload();
+  await view.click();
+  const comparison = page.getByRole("dialog", { name: "Comparison" });
+  await comparison.waitFor();
+  assert.match(await comparison.getByRole("row", { name: /Spendable funds/ }).innerText(), /A\$150/);
+  assert.match(await comparison.getByRole("row", { name: /Profit/ }).innerText(), /Unknown/);
+  await comparison.getByRole("button", { name: "Evidence for Profit" }).click();
+  assert.equal(await comparison.getByText("Evidence is unavailable here.").count(), 1);
+  await comparison.getByRole("button", { name: "Back" }).click();
+  await comparison.waitFor({ state: "hidden" });
+  await page.getByRole("link", { name: "View Finance", exact: true }).click();
+  await page.waitForURL(origin + "/finance");
+  await page.goBack();
+  await view.waitFor();
   commands = [{ ...review, kind: "proposal", operationType: "wallet_allocation", preview: undefined, rows: [], warnings: [], next: [] }];
   await page.reload();
   await page.getByText(review.output, { exact: true }).first().waitFor();

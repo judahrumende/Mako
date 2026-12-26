@@ -84,7 +84,9 @@ function comparison(command, notice) {
       el("div", "command-measure", measure, reason ? el("span", "command-note", reason) : null),
       ...columns.map(([key, title]) => {
         const missing = !Object.hasOwn(row, key);
-        const value = missing ? el("span", "visually-hidden", "Not applicable") : money(row[key], row.currency ?? currency);
+        const subcent = row.key === "providerCosts" && key === "recorded" && row.recorded === 0 && row.costNanos > 0;
+        const value = missing ? el("span", "visually-hidden", "Not applicable")
+          : subcent ? "Under US$0.01" : money(row[key], row.currency ?? currency);
         const label = el("span", "command-column", title);
         label.setAttribute("aria-hidden", "true");
         return el("span", "command-value", label, value, missing ? "—" : null);
@@ -101,8 +103,11 @@ function comparison(command, notice) {
 function fullTable(title, build) {
   const show = button("View full table", () => {
     const back = button("Back", () => history.back(), "command-link");
+    const notice = el("p", "command-note");
+    notice.setAttribute("role", "status");
+    notice.hidden = true;
     const dialog = el("dialog", "command-detail",
-      el("header", "", back, el("h3", "", title)), build());
+      el("header", "", back, el("h3", "", title)), build(notice), notice);
     dialog.setAttribute("aria-label", title);
     document.body.append(dialog);
     history.pushState({ ...history.state, commandTable: true }, "");
@@ -202,7 +207,7 @@ export function renderCommandAnswer(container, command) {
   if (command.rows?.length) {
     const inline = command.rows.length <= 6 ? command : { ...command, rows: command.rows.slice(0, 5) };
     answer.append(comparison(inline, notice));
-    if (inline !== command) answer.append(fullTable("Comparison", () => comparison(command, notice)));
+    if (inline !== command) answer.append(fullTable("Comparison", feedback => comparison(command, feedback)));
   }
   if (command.trend?.points?.length) answer.append(trend(command.trend, command.currency));
   const assumptions = command.assumptions;
