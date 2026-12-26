@@ -1,7 +1,7 @@
 import { commandContext, ScopeRejected } from "../conversations/command-scope.js";
 import { stopReview, type ReviewAuthority } from "../conversations/command-execution.js";
 import { allocationProposal, allocationStatus, changeAllocation, type AllocationAuthority } from "../conversations/command-approval.js";
-import { operatingFunds } from "../conversations/command-funds.js";
+import { answerChiefCommand } from "../conversations/command-reads.js";
 import { chiefCommandReceipt, localCommandsEnabled, CommandRejection, submitChiefCommand } from "../conversations/command-records.js";
 import { ConversationRejected, unconfirmedConversationChange } from "../conversations/conversation-records.js";
 import { localReadOrMutation, readJsonBody, sendJson, type RouteContext } from "./dashboard-http.js";
@@ -43,7 +43,7 @@ export async function commandRoutes({ request, response, pathname, searchParams 
       if (body && typeof body === "object" && "requestId" in body && typeof body.requestId === "string" &&
           /^[a-f0-9-]{36}$/i.test(body.requestId)) requestId = body.requestId;
       const proposal = allocationProposal(context);
-      const saved = submitChiefCommand(body, (command, at) => proposal(command, at) ?? operatingFunds(command, at), { request, authority: reviewAuthority }, context);
+      const saved = submitChiefCommand(body, (command, at) => proposal(command, at) ?? answerChiefCommand(command, at), { request, authority: reviewAuthority }, context);
       return sendJson(response, 200, saved.operationType === "wallet_allocation"
         ? { ...saved, allocation: allocationStatus(saved.operationId, context) } : saved);
     }
