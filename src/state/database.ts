@@ -32,6 +32,7 @@ import {
   MIGRATION_V11,
 } from "./schema.js";
 import { initializeRoleLearning } from "../skills/role-learning.js";
+import { initializeCommandHistory } from "./conversation-schema.js";
 import { initializeAgentDomains } from "./agent-schema.js";
 import { agentRecords } from "./agent-records.js";
 import { turnRecords } from "./turn-records.js";
@@ -170,6 +171,7 @@ function applyMigrations(db: DatabaseType): void {
       version: 13,
       apply: () => initializeRoleLearning(db),
     },
+    { version: 14, apply: () => initializeCommandHistory(db) },
   ];
 
   for (const m of migrations) {
