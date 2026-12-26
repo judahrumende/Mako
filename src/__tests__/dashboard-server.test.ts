@@ -837,8 +837,8 @@ describe("local agent dashboard server", () => {
         });
       }, { timeout: 7000 });
       const chiefRequest = calls.find(call => call.includes(supervisory.text));
-      expect(chiefRequest).toContain("Alpha follow-up result.");
-      expect(chiefRequest).toContain("Beta private result.");
+      expect(chiefRequest).not.toContain("Alpha follow-up result.");
+      expect(chiefRequest).not.toContain("Beta private result.");
       const newChatRequest = calls.find(call => {
         const request = JSON.parse(call) as { messages: { role: string; content: string }[] };
         return request.messages[0].content.includes("Draft for Alpha.") &&

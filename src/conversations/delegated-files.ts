@@ -72,8 +72,8 @@ export function delegatedOutputsForJobs(db: Database.Database, jobIds?: readonly
 export function delegatedOutputPage(db: Database.Database, conversationId: string, delegationId: string | null, offset: number) {
   if (!hasDelegations(db)) return { outputs: [], next: null };
   const rows = db.prepare<{ conversation: string; delegation: string | null }, Assignment>(`
-    SELECT * FROM chief_delegations WHERE @delegation IS NULL OR id=@delegation
-    ORDER BY (originConversationId=@conversation) DESC,createdAt DESC,rowid DESC`)
+    SELECT * FROM chief_delegations WHERE originConversationId=@conversation AND (@delegation IS NULL OR id=@delegation)
+    ORDER BY createdAt DESC,rowid DESC`)
     .all({ conversation: conversationId, delegation: delegationId });
   const references: (Omit<DelegatedOutputs, "files"> & { file: OutputFile | null })[] = [];
   for (const row of rows) {
@@ -85,9 +85,9 @@ export function delegatedOutputPage(db: Database.Database, conversationId: strin
   return { outputs, next: offset + outputs.length < references.length ? offset + outputs.length : null };
 }
 
-export function inspectDelegatedFile(db: Database.Database, delegationId: string, filename: string) {
+export function inspectDelegatedFile(db: Database.Database, delegationId: string, filename: string, conversationId?: string) {
   const row = hasDelegations(db) ? findDelegation(db, delegationId) : undefined;
-  if (!row) return { status: "restricted" as const, reference: null };
+  if (!row || (conversationId !== undefined && row.originConversationId !== conversationId)) return { status: "restricted" as const, reference: null };
   const { files, ...association } = delegatedOutputs(row);
   if (association.status === "unavailable") return { status: "unavailable" as const, reference: null };
   const file = files.find(file => file.path === filename);
