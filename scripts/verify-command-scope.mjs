@@ -39,6 +39,7 @@ try {
   const editor = page.getByRole("textbox", { name: "Message your Chief of Staff" });
   await goto("/chief?new=1&theme=light");
   await editor.waitFor();
+  await editor.fill("Keep my unrelated new draft separate");
   if (process.env.SCOPE_SCREEN) await page.screenshot({ path: process.env.SCOPE_SCREEN });
   await goto(job);
   await ask.click();
@@ -54,11 +55,19 @@ try {
   assert.equal(new URL(page.url()).pathname, job);
   await page.waitForFunction(() => document.activeElement?.textContent === "Ask Chief");
   await page.goto(backToJob);
+  let lostAcknowledgements = 0;
+  await page.route("**/api/chief/commands", async route => {
+    const receipt = await route.fetch();
+    assert.equal(receipt.status(), 200);
+    lostAcknowledgements++;
+    await route.abort();
+  }, { times: 1 });
   await editor.fill("What is the status?");
   await editor.press("Enter");
   await page.getByText("This job is queued.", { exact: false }).first().waitFor();
   const chat = new URL(page.url()).searchParams.get("chat");
   assert.ok(chat);
+  assert.equal(lostAcknowledgements, 1);
   const remove = page.getByRole("button", { name: "Remove context" });
   const selectedScope = () => scope.evaluate(s => s.selectedOptions[0].text);
   await editor.fill("An unsent follow-up");
@@ -67,12 +76,13 @@ try {
   if (process.env.SCOPE_SCREEN) {
     await page.getByText("This job is queued.", { exact: false }).first().waitFor();
     await page.screenshot({ path: process.env.SCOPE_SCREEN.replace(".png", "-reopened.png") });
-    console.log("Reopened", await page.evaluate(() => [document.activeElement?.id, history.state, location.search]));
   }
   await page.waitForFunction(() => document.activeElement?.id === "chief-message");
   assert.equal(await editor.inputValue(), "An unsent follow-up");
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await editor.evaluate(el => el === document.activeElement), true);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.env.SCOPE_SCREEN) await page.screenshot({ path: process.env.SCOPE_SCREEN.replace(".png", "-phone.png") });
   await page.locator("a[data-profile-key=header]").click();
   await page.waitForURL("**/profile?**");
   await page.locator('main a[href^="/chief?chat="]').first().click();
@@ -85,6 +95,11 @@ try {
   assert.equal(await selectedScope(), "Main business");
   await remove.click();
   assert.equal(await selectedScope(), "All businesses");
+  await page.goBack();
+  await page.waitForFunction(() => document.querySelector("#chief-command-scope")?.selectedOptions[0]?.text === "Main business");
+  assert.equal(await editor.inputValue(), "An unsent follow-up");
+  await page.goForward();
+  await page.waitForFunction(() => document.querySelector("#chief-command-scope")?.selectedOptions[0]?.text === "All businesses");
   await editor.fill("What are my operating funds?");
   await editor.press("Enter");
   await page.getByText(/configured starting capital/).first().waitFor();
@@ -93,6 +108,28 @@ try {
   assert.deepEqual(history.messages.map(m => m.command.scope.kind), ["record", "portfolio"]);
   assert.equal(history.messages[0].command.scope.recordId, "chief-chat-" + message);
   assert.equal(history.messages[0].command.jobId, null);
+  // Populate a long transcript through the same local Owner endpoint, then
+  // check a non-bottom reading position with a real pending draft.
+  for (let index = 0; index < 8; index++) {
+    const response = await fetch(origin + "/api/chief/commands", {
+      method: "POST", headers: { origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ requestId: crypto.randomUUID(), conversationId: chat,
+        scope: { kind: "portfolio" }, text: "What are my operating funds?", modelSelection: null }),
+    });
+    assert.equal(response.status, 200);
+  }
+  await page.reload();
+  const scroll = page.getByLabel("Conversation", { exact: true }).first();
+  const anchor = page.getByText("What are my operating funds?", { exact: true }).nth(2);
+  await anchor.waitFor();
+  await anchor.evaluate(el => el.scrollIntoView({ block: "start" }));
+  await scroll.focus();
+  const offset = async () => (await anchor.boundingBox()).y - (await scroll.boundingBox()).y;
+  const before = await offset();
+  assert.ok(await scroll.evaluate(el => el.scrollTop > 0 && el.scrollHeight - el.scrollTop > el.clientHeight + 100));
+  await page.reload();
+  await page.waitForFunction(() => document.activeElement?.id === "chief-scroll");
+  assert.ok(Math.abs(await offset() - before) < 8, "The reading anchor moved on reload");
   const priorWrites = [...writes];
   const chooseFrom = async (path, label) => {
     await goto(path);
@@ -113,20 +150,34 @@ try {
   await chooseFrom("/finance?tab=purchases", "Purchase");
   await chooseFrom("/finance", "Operating budget");
   await chooseFrom("/workspace?business=1", "Main business");
-  await goto("/chief?new=1");
+  await goto("/chief?new=1&theme=dark");
+  await page.waitForFunction(() => document.querySelector("#chief-message")?.value === "Keep my unrelated new draft separate");
   await scope.selectOption({ label: "Harbour Analytics" });
   await editor.fill("What is the status?");
   await editor.press("Enter");
   await page.getByText("This business is active.", { exact: false }).first().waitFor();
+  const answered = page.url();
+  await page.getByRole("button", { name: "New chat", exact: true }).first().click();
+  await page.waitForURL(next => next.href !== answered);
+  await scope.waitFor();
+  assert.equal(await selectedScope(), "All businesses");
+  assert.equal(await editor.inputValue(), "");
+  await page.goBack();
+  await page.getByText("This business is active.", { exact: false }).first().waitFor();
+  const jobPage = await fetch(origin + "/api/jobs").then(r => r.json());
+  assert.deepEqual(jobPage.jobs.map(row => row.id), ["chief-chat-" + message]);
   await page.goto(decisionUrl);
+  await page.waitForFunction(() => document.querySelector("#chief-command-scope")?.selectedOptions[0]?.text.includes("Purchase"));
+  const beforeStale = [...writes];
   await editor.fill("What is the status?");
   withFinance(store => store.decide(decision, "declined"));
   await editor.press("Enter");
   await page.getByText(/record is unavailable/).first().waitFor();
   assert.equal(await editor.inputValue(), "What is the status?");
   assert.equal(await page.getByRole("button", { name: "Send message" }).isDisabled(), true);
+  assert.deepEqual(writes, beforeStale);
   assert.deepEqual(errors, []);
-  console.log("Job entry selected the record without a write and returned to Jobs.");
+  console.log("Passed Job, Inbox, Home, Finance and Business entry, scope history, Back, profile, drafts, New chat, no navigation writes and stale rejection.");
 } finally {
   await fixture.dispose();
 }

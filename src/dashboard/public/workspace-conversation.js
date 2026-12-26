@@ -112,8 +112,8 @@ export function createReplyHeader(author, activity, received, answer) {
 }
 
 export const uuid = value => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
-const sameSelection = (a, b) => a.id === b.id && a.automatic === b.automatic;
-const draftKey = selection => selection.id || "new";
+const sameSelection = (a, b) => a.id === b.id && a.automatic === b.automatic && a.draftId === b.draftId;
+const draftKey = selection => selection.id || selection.draftId || "new";
 const sameModel = (a, b) => (a ?? null) === (b ?? null) || Boolean(a && b && a.provider === b.provider && a.model === b.model);
 const matches = (request, receipt) => receipt.id === request.id && uuid(receipt.conversationId) &&
   (request.route.kind === "automatic" || receipt.conversationId === request.route.conversationId);
@@ -148,7 +148,7 @@ function makeRequest({ id, text, command = false, scope, contextRevision, contex
 function validRequest(request) {
   return request && (request.command === undefined || request.command === true) && uuid(request.id) && typeof request.text === "string" &&
     (request.workMode === "files" || request.workMode === "text") &&
-    request.origin && (request.origin.id === null || uuid(request.origin.id)) && typeof request.origin.automatic === "boolean" &&
+    request.origin && (request.origin.draftId === undefined || uuid(request.origin.draftId)) && (request.origin.id === null || uuid(request.origin.id)) && typeof request.origin.automatic === "boolean" &&
     (request.route?.kind === "automatic" ? request.route.contextConversationId === null || uuid(request.route.contextConversationId)
       : request.route?.kind === "selected" && uuid(request.route.conversationId)) &&
     (request.retryRejection === undefined || typeof request.retryRejection === "string" && request.retryRejection.length > 0) &&
@@ -483,7 +483,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
       if (accepted) {
         if (draftUnchanged) {
           delete next.drafts[request.draft];
-          if (request.draft === "new") delete next.draftModes[request.draft];
+          if (!request.origin.id) delete next.draftModes[request.draft];
         }
         const target = accepted.conversationId;
         if (!next.drafts[target] && !volatileDrafts.has(target)) {

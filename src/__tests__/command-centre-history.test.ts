@@ -227,3 +227,14 @@ it("rechecks selected evidence without widening a stale request or changing the 
   expect(chat.messages.map((m: { command: unknown }) => m.command)).toEqual([original, next]);
   expectNoDispatch();
 });
+
+it("keeps a changed subject in the current automatic chat while it is still active", async () => {
+  budget(20000);
+  await start();
+  const { scope, contextRevision } = await api("context?kind=business&id=workspace");
+  const first = await api("commands", { ...command(), scope, contextRevision, text: "What is the status?" });
+  const followup = await api("commands", { ...command(), contextConversationId: first.conversationId });
+  expect(followup.conversationId).toBe(first.conversationId);
+  expect((await api("conversations/" + first.conversationId)).messages).toHaveLength(2);
+  expectNoDispatch();
+});

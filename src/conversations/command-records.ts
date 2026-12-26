@@ -4,7 +4,7 @@ import type Database from "better-sqlite3";
 import { parseChiefModelSelection, type ChiefModelSelection } from "../inference/chief-models.js";
 import { chiefChatJobPrefix } from "../state/jobs.js";
 import { conversationIdentifier, ConversationRejected, getConversation, readConversationAgent, withConversationAgent } from "./conversation-records.js";
-import { conversationTitle, createWorkSession, decideWorkSession, type SessionRoute } from "./work-sessions.js";
+import { conversationTitle, createWorkSession, decideWorkSession, sessionInactivityMs, workSessionEvidence, type SessionRoute } from "./work-sessions.js";
 import { operatingFunds } from "./command-funds.js";
 
 const chief = "chief-of-staff";
@@ -97,7 +97,14 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     if (context && !answer) throw new CommandRejection(422, "unsupported_scope", "I can’t answer that for this record. Try “What is the status?” or change the scope.");
     if (context && answer) answer.scopeLabel = context.label;
     if (!answer) throw new CommandRejection(422, "unsupported", "This question needs an AI connection. Your draft is saved.");
-    const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now);
+    // A local follow-up can change subject without moving to another chat.
+    // Keep legacy work grouping for new and inactive automatic sessions.
+    const current = route.kind === "automatic" && route.contextConversationId;
+    const session = current && workSessionEvidence(db, chiefChatJobPrefix, current).get(current);
+    if (current && getConversation(db, current).archived) throw new ConversationRejected("Open a current conversation to continue.");
+    const decision = session && (session.active || session.lastActivityAt !== null && now - session.lastActivityAt < sessionInactivityMs)
+      ? { kind: "continue" as const, conversationId: session.conversationId }
+      : decideWorkSession(db, chiefChatJobPrefix, route, text, now);
     const conversationId = decision.kind === "continue" ? decision.conversationId : randomUUID();
     if (decision.kind === "start") {
       db.prepare("INSERT INTO chief_conversations(id,title,updatedAt) VALUES (?,?,?)").run(conversationId, conversationTitle(text), now);
