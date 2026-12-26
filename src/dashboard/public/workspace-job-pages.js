@@ -1,3 +1,4 @@
+import { askChief } from "./command-entry.js";
 import { metricText } from "./workspace-dom.js";
 import { agentPath, agentSetupEmpty, el, get, heading, jobEvidenceNotices, jobPath, jobRow, jobTitle, lastConfirmedJob, link, localTime, recordedTime, primary, proposalPath, quiet, retainJobEvidence, retainUnavailableJobs, section, showWorkspacePage, warning, workspaceTabs } from "./workspace-ui.js";
 import { action, card, expandable, disclosure, searchField as buildSearchField, timeline } from "./workspace-library.js";
@@ -196,7 +197,7 @@ export async function mountJobDetail(root, agentId, jobId) {
       : job.state === "succeeded" && activity.result.kind !== "committed" ? "No final result was committed."
       : statusText[job.state] ?? (job.state === "queued" && due ? `Scheduled for ${localTime(job.dueAt)}.` : ""));
     if (!jobRegions) {
-      const header = heading(jobTitle(job.prompt), job.agentName);
+      const header = heading(jobTitle(job.prompt), job.agentName, askChief("job", job.id, job.agentId));
       const activity = createRunActivity(`${job.agentId}/${job.id}`);
       const announcement = el("p", "visually-hidden");
       announcement.setAttribute("role", "status");

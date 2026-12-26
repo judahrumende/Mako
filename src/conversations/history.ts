@@ -184,12 +184,15 @@ function turnPage(db: Database.Database, history: ReturnType<typeof historyRead>
   return { jobs, local: [], page: jobs, next: rows.length > size ? jobs.at(-1)!.id : null };
 }
 
-function publicCommand(row: CommandRow) {
-  const command = acceptedCommand(row);
+function publicCommand(row: CommandRow, db: Database.Database) {
+  const command = acceptedCommand(row, db);
+  const review = "jobState" in command ? command : null;
   return { id: row.id, text: command.text, sender: "You", createdAt: row.createdAt, command,
-    state: "succeeded", jobId: null, jobExists: false, ownerResolved: false, hasCommittedOutput: true,
-    output: command.output, error: null, execution: "inactive", checkedAt: command.observedAt,
-    startedAt: null, finishedAt: command.observedAt, lastEventAt: command.observedAt, lastObservedAt: null,
+    state: review ? review.jobState ?? "needs_review" : "succeeded", jobId: command.jobId,
+    jobExists: Boolean(review?.jobState), ownerResolved: false, hasCommittedOutput: !review || review.jobState === "succeeded",
+    output: command.output, error: null, execution: review?.execution ?? "inactive", checkedAt: review ? Date.now() : command.observedAt,
+    startedAt: review?.startedAt ?? null, finishedAt: review ? review.finishedAt : command.observedAt,
+    lastEventAt: review?.lastEventAt ?? command.observedAt, lastObservedAt: review?.lastObservedAt ?? null,
     partialOutput: undefined, currentActivity: undefined, evidenceAvailability: {}, partialEvidence: [],
     sources: [], attempts: [], subagents: [], delegations: [] };
 }
@@ -206,7 +209,7 @@ export function agentConversation(agentId: string, id: string, before?: string, 
     const reader = jobExecutionEvidence(db, agentId);
     const records = jobs.map(projectTurn);
     reader.prepareDetails(records.flatMap(turn => turn.kind === "linked" ? [turn.job.id] : []));
-    const results = new Map([...records.map(turn => publicJob(agentId, db, turn, reader, history)), ...local.map(publicCommand)]
+    const results = new Map([...records.map(turn => publicJob(agentId, db, turn, reader, history)), ...local.map(row => publicCommand(row, db))]
       .map(message => [message.id, message]));
     return { ...conversation, archived: Boolean(conversation.archived),
       messages: page.reverse().map(key => {

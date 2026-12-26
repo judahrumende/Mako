@@ -1,3 +1,4 @@
+import { checkReview, reviewPrefix, type ReviewAuthority } from "../conversations/command-execution.js";
 import { minimiseEvidence } from "../conversations/command-evidence.js";
 import { managedAgent } from "../commerce/managed-agent.js";
 import { commercialJobAllowed } from "../commerce/team-dispatch.js";
@@ -65,7 +66,7 @@ async function withOpenRouterAdmission(id: string, config: ReturnType<typeof loa
 }
 
 type DashboardRun = { requestId: string; prompt: string } & (
-  { kind?: undefined } | { kind: "worker-chat" } | { kind: "chief-chat"; modelSelection?: ChiefModelSelection }
+  { kind?: undefined } | { kind: "worker-chat" } | { kind: "chief-chat"; modelSelection?: ChiefModelSelection; reviewAuthority?: ReviewAuthority }
 );
 
 type WorkResult = {
@@ -144,7 +145,9 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       db.setAgentState("running");
       let delegatedTask: string | undefined;
       let stackAssignment: ReturnType<typeof businessStackAssignment>;
+      const review = job.id.startsWith(reviewPrefix);
       const active = () => {
+        if (review) checkReview(db.raw, job.id, dispatch.kind === "chief-chat" ? dispatch.reviewAuthority : undefined);
         if (managedAgent(id) && !businessWork)
           throw new InferenceStop("auth", "Managed Agents may run only their scoped Business work.");
         if(scopedCase && !currentCaseBinding(job.id))
@@ -229,10 +232,11 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           catch { throw new InferenceStop("auth", "The pinned Chief constitution is unavailable. Review the job before continuing."); }
         }
         const mode = executionMode(dispatch, fileWork);
+        if (review && mode.kind !== "review") throw new InferenceStop("auth", "Review requires a capped draft.");
         const instructions = dispatch.kind === "chief-chat" ? minimiseEvidence(config.instructions) : config.instructions;
         const jobActivity = activity = new JobActivity(db.raw, job.id);
         const { inference, providerId } = admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active,
-          request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget, onText: jobActivity.textStream(supervised) } });
+          request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget, onText: review ? undefined : jobActivity.textStream(supervised), beforeReserve: review ? active : undefined } });
         if (mode.kind === "conversation") {
           const output = await runConversationTools({
             db: db.raw, jobId: job.id, scope: mode.scope, name: config.name,
@@ -258,11 +262,11 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const skills = task ? new LearnedSkills(db.raw, false) : undefined;
         const skillTask = task && skills ? { task, skill: skills.pin(job.id, task) } : undefined;
         // Keep bounded queue inference. Managers draft privately without any tools.
-        const execute = businessWork || venture || mode.kind === "text" ? runTextDraft : runLocalAutomaton;
+        const execute = businessWork || venture || mode.kind === "text" || mode.kind === "review" ? runTextDraft : runLocalAutomaton;
         let invalidReport = false;
         await execute({
           ...config,
-          instructions: scopedCase
+          instructions: review ? "Use only the supplied assessment. State uncertainty and provide a short recommendation." : scopedCase
             ? Object.values(skillSnapshot.contents).map(files=>files["SKILL.md"]??"").join("\n")
             : [
               instructions,constitution,
@@ -299,7 +303,11 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
               if (report && !verified) { invalidReport = true; return; }
               if (task && !unsafeLearnedDraft(progress.skillDraft?.procedure)) skills?.finish(job.id, task, progress.skillDraft, verified, report?.fingerprint);
               if (workClaim) completeBusinessWork(workClaim,progress.output,Date.now());
-              jobs.complete(job, progress.output, task || supervised || commercial ? undefined : progress.continuation);
+              if (review) db.raw.transaction(() => {
+                active();
+                jobs.complete(job, progress.output);
+              }).immediate();
+              else jobs.complete(job, progress.output, task || supervised || commercial ? undefined : progress.continuation);
             } else {
               const { kind, requestId, ...checkpoint } = progress;
               jobs.saveCheckpoint(job, requestId, checkpoint);

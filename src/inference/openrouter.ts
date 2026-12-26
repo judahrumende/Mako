@@ -47,6 +47,7 @@ export function createOpenRouter(options: OpenRouterOptions): ProviderClient {
   const budget = options.jobBudget;
   const ledger = new ProviderUsageLedger(db);
   const reserve = (id: string, purpose: string, requestedOutput: number, inputBytes: number) => ledger.reserve(() => {
+    options.beforeReserve?.();
     const total = readUsage(db);
     const now = new Date().toISOString();
     const today = readUsage(db, now.slice(0, 10));
