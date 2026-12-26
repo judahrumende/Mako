@@ -1,0 +1,117 @@
+import { randomUUID } from "node:crypto";
+import type Database from "better-sqlite3";
+import { parseChiefModelSelection, type ChiefModelSelection } from "../inference/chief-models.js";
+import { chiefChatJobPrefix } from "../state/jobs.js";
+import { conversationIdentifier, ConversationRejected, getConversation, readConversationAgent, withConversationAgent } from "./conversation-records.js";
+import { conversationTitle, createWorkSession, decideWorkSession, type SessionRoute } from "./work-sessions.js";
+import { operatingFunds } from "./command-funds.js";
+
+const chief = "chief-of-staff";
+export const localCommandsEnabled = () => process.env.ARCHIPELAGO_COMMAND_CENTRE_LOCAL === "1";
+export type CommandRequest = {
+  requestId: string; route: SessionRoute; scope: { kind: "portfolio" }; text: string;
+  modelSelection: ChiefModelSelection | null; workMode: "text";
+};
+export type CommandAnswer = {
+  version: 1; kind: string; operationType: string; state: "completed"; observedAt: number;
+  currency: string; output: string; rows: Record<string, unknown>[];
+  sources: { id: string; kind: string; observedAt: number | null; revision: string | null; availability: string }[];
+  coverage: { assessed: number; missing: number; total: number }; next: string[]; jobId: null; approvalId: null;
+};
+export type LocalCommandHandler = (request: CommandRequest, observedAt: number) => CommandAnswer | undefined;
+
+export type CommandRow = {
+  id: string; conversationId: string; request: string; answer: string; createdAt: number; operationId: string;
+};
+export const commandRows = `(SELECT t.*, t.rowid AS messageRow, o.id AS operationId
+  FROM cc_turns t JOIN cc_operations o ON o.turnId=t.id AND o.ordinal=0)`;
+
+export function acceptedCommand(row: CommandRow) {
+  const request: CommandRequest = JSON.parse(row.request);
+  const answer: CommandAnswer = JSON.parse(row.answer);
+  return { ...answer, ...request, status: "accepted" as const, id: row.id, conversationId: row.conversationId,
+    operationId: row.operationId, createdAt: row.createdAt };
+}
+
+export class CommandRejection extends ConversationRejected {
+  constructor(readonly status: number, readonly code: string, message: string) { super(message); }
+}
+
+function conflict(): never {
+  throw new CommandRejection(409, "identity_conflict", "This message ID belongs to another request.");
+}
+
+function findCommand(db: Database.Database, id: string) {
+  return db.prepare<[string], CommandRow>(`SELECT * FROM ${commandRows} WHERE id=?`).get(id);
+}
+
+export function chiefCommandReceipt(id: string) {
+  conversationIdentifier(id);
+  return readConversationAgent(chief, db => {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cc_turns'").get()) return { status: "absent" };
+    const row = findCommand(db, id);
+    return row ? acceptedCommand(row) : { status: "absent" };
+  });
+}
+
+function parseRequest(input: unknown): CommandRequest {
+  if (!input || typeof input !== "object") throw new ConversationRejected("Enter valid command details.");
+  const data = input as Record<string, unknown>;
+  const requestId = conversationIdentifier(data.requestId);
+  const keys = ["requestId", "conversationId", "contextConversationId", "scope", "text", "workMode", "modelSelection"];
+  if (Object.keys(data).some(key => !keys.includes(key)) || data.workMode !== undefined && data.workMode !== "text" ||
+      data.conversationId !== null && data.contextConversationId != null ||
+      data.modelSelection != null && Object.keys(data.modelSelection).some(key => !["provider", "model"].includes(key))) {
+    throw new ConversationRejected("Unsupported command details.");
+  }
+  if (typeof data.text !== "string" || !data.text.trim() || data.text.length > 4000) throw new ConversationRejected("Enter a question up to 4000 characters.");
+  if (!data.scope || typeof data.scope !== "object" || !("kind" in data.scope) || data.scope.kind !== "portfolio" ||
+      Object.keys(data.scope).length !== 1) throw new ConversationRejected("Choose All businesses for this question.");
+  const route: SessionRoute = data.conversationId === null
+    ? { kind: "automatic", contextConversationId: data.contextConversationId == null ? null : conversationIdentifier(data.contextConversationId) }
+    : { kind: "selected", conversationId: conversationIdentifier(data.conversationId) };
+  let selection;
+  try { selection = parseChiefModelSelection(data.modelSelection); }
+  catch { throw new ConversationRejected("Choose a valid model."); }
+  return { requestId, route, scope: { kind: "portfolio" }, text: data.text, workMode: "text", modelSelection: selection ?? null };
+}
+
+export function submitChiefCommand(input: unknown, handle: LocalCommandHandler = operatingFunds) {
+  const requestId = conversationIdentifier(input && typeof input === "object" && "requestId" in input ? input.requestId : null);
+  return withConversationAgent(chief, db => db.transaction(() => {
+    const prior = findCommand(db, requestId);
+    if (db.prepare("SELECT 1 FROM chief_messages WHERE id=?").get(requestId) ||
+        db.prepare("SELECT 1 FROM agent_jobs WHERE id=?").get(chiefChatJobPrefix + requestId)) conflict();
+    let request: CommandRequest;
+    try { request = parseRequest(input); }
+    catch (error) { if (prior) conflict(); throw error; }
+    if (prior) {
+      if (prior.request !== JSON.stringify(request)) conflict();
+      return acceptedCommand(prior);
+    }
+    if (!localCommandsEnabled()) throw new CommandRejection(403, "disabled", "Local answers are disabled.");
+    const { route, text } = request;
+    const now = Date.now();
+    const answer = handle(request, now);
+    if (!answer) throw new CommandRejection(422, "unsupported", "This question needs an AI connection. Your draft is saved.");
+    const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now);
+    const conversationId = decision.kind === "continue" ? decision.conversationId : randomUUID();
+    if (decision.kind === "start") {
+      db.prepare("INSERT INTO chief_conversations(id,title,updatedAt) VALUES (?,?,?)").run(conversationId, conversationTitle(text), now);
+      createWorkSession(db, conversationId, decision.grouping, decision.workIdentity, decision.relatedSessionId);
+    }
+    const conversation = getConversation(db, conversationId);
+    if (conversation.archived) throw new ConversationRejected("Open a new chat to send a message.");
+    const row = { id: requestId, conversationId, request: JSON.stringify(request), answer: JSON.stringify(answer),
+      createdAt: now, operationId: randomUUID() };
+    db.prepare("INSERT INTO cc_turns(id,conversationId,request,kind,createdAt,answer) VALUES (?,?,?,?,?,?)")
+      .run(requestId, conversationId, row.request, answer.kind, now, row.answer);
+    db.prepare(`INSERT INTO cc_operations(id,turnId,ordinal,type,canonicalArgs,state,revision,createdAt,updatedAt)
+      VALUES (?,?,0,?,'{}',?,1,?,?)`).run(row.operationId, requestId, answer.operationType, answer.state, now, now);
+    db.prepare(`INSERT INTO cc_events(eventId,operationId,sequence,type,actorRef,at,revision,payload)
+      VALUES (?,?,1,'completed','chief-of-staff',?,1,'{}')`).run(randomUUID(), row.operationId, now);
+    db.prepare("UPDATE chief_conversations SET title=?, updatedAt=? WHERE id=?")
+      .run(conversation.title === "New chat" ? conversationTitle(text) : conversation.title, now, conversationId);
+    return acceptedCommand(row);
+  }).immediate());
+}

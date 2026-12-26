@@ -1,3 +1,4 @@
+import { isOperatingFundsQuestion } from "./command-funds.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { agentDirectory, loadAgent } from "../local-config.js";
@@ -94,6 +95,9 @@ function admitMessage(agentId: string, route: SessionRoute, input: unknown, assi
         throw new ConversationRejected("This message ID belongs to another request.");
       }
       return { id, conversationId: prior.conversationId };
+    }
+    if (agentId === chief && (db.prepare("SELECT 1 FROM cc_turns WHERE id=?").get(id) || isOperatingFundsQuestion(message))) {
+      throw new ConversationRejected("Use Chief chat for this local question. It cannot be sent to a provider.");
     }
     if (selection) {
       if (workMode === "files" && selection.provider === "chatgpt") throw new ConversationRejected(
