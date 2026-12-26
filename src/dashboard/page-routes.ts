@@ -140,6 +140,7 @@ assets.set("/chief-forecast-visual.css", { file: "chief-forecast-visual.css", ty
 for (const file of ["command-entry.js", "command-scope.js"]) {
   assets.set("/" + file, { file, type: "text/javascript; charset=utf-8" });
 }
+assets.set("/command-routing.js", { file: "command-routing.js", type: "text/javascript; charset=utf-8" });
 assets.set("/workspace-chief.js", { file: "workspace-chief.js", type: "text/javascript; charset=utf-8" });
 assets.set("/workspace-chief.css", { file: "workspace-chief.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-finance.css", { file: "workspace-finance.css", type: "text/css; charset=utf-8" });
