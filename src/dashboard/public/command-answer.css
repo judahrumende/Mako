@@ -134,3 +134,15 @@
   }
   .command-answer .command-link { transition: text-decoration-color 160ms var(--ease-out); }
 }
+.command-assumptions {
+  display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr);
+  padding-top: 20px; font: 400 1rem/1.5 var(--ac-font); overflow-wrap: anywhere;
+  & :is(h3, p) { margin: 0; }
+  & .ar-field { display: grid; gap: 6px; }
+  & .ar-input { min-width: 0; width: 100%; min-height: 44px; font: inherit; font-variant-numeric: tabular-nums; }
+  & .command-actions { justify-content: end; }
+  & .ar-action { min-height: 44px; }
+  & :focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 2px; }
+  & .command-note:empty { display: none; }
+}
+.command-detail:has(.command-assumptions) { width: min(26rem, 100% - 24px); height: auto; border-radius: 18px; }

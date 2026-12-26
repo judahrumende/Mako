@@ -1,3 +1,4 @@
+import { bindComparisonEditor, fundingQuestion } from "./command-comparison.js";
 import { metricText } from "./workspace-dom.js";
 import { chatMain, chiefElement as $, avatar, createChiefPanels, createChiefProfile, empty, error, focusKey, label, text, time, update } from "./workspace-chief-panels.js";
 import { el, link, button, get, jobPath, proposalPath, fileWorkPath, ownerResolutionLabel, retainJobEvidence } from "./workspace-ui.js";
@@ -19,6 +20,7 @@ const launched = !agentsWorkspace && params.get("launch") === "1";
 const controller = createConversation({ agentId: "chief-of-staff", base: "/api/chief/conversations",
   initialSelection: conversationSelection(params), changed: conversationChanged });
 const thread = controller.state;
+bindComparisonEditor(chatMain, controller, () => overview?.localComparisons && !overviewError);
 let overview = null;
 let overviewError = "";
 let historyRefresh;
@@ -592,7 +594,8 @@ function renderNotice() {
 }
 
 function localQuestion() {
-  return overview?.localCommands && /^what are my operating funds[?.]?$/i.test(editor.value.trim().replace(/\s+/g, " "));
+  const question = editor.value.trim().replace(/\s+/g, " ");
+  return overview?.localCommands && (/^what are my operating funds[?.]?$/i.test(question) || fundingQuestion(question));
 }
 
 function renderComposer() {

@@ -198,7 +198,10 @@ export function renderCommandAnswer(container, command) {
   notice.setAttribute("role", "status");
   notice.hidden = true;
   if (command.rows?.length) {
-    const inline = command.rows.length <= 6 ? command : { ...command, rows: command.rows.slice(0, 5) };
+    const choices = command.alternatives?.length;
+    const inline = choices ? (choices <= 3 ? command : {
+      ...command, rows: [...command.rows.slice(0, 3), ...command.rows.slice(choices)],
+    }) : command.rows.length <= 6 ? command : { ...command, rows: command.rows.slice(0, 5) };
     answer.append(comparison(inline, notice));
     if (inline !== command) answer.append(fullTable("Comparison", () => comparison(command, notice)));
   }
