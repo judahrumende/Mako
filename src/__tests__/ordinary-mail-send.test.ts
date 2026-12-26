@@ -284,7 +284,7 @@ it("dispatches ordinary sends, coordinates threads, and reconciles exact uncerta
     await waitFinished(delegate);
     const unauthorizedDelegatedTask = "Email unauthorized@example.net confirming the meeting.";
     scenarios.set(unauthorizedDelegatedTask, { draft: { to: "unauthorized@example.net", subject: "Meeting", body: "The meeting is confirmed." } });
-    const unauthorizedDelegate = await submit("chief-of-staff", "Prepare meeting notes locally.", {
+    const unauthorizedDelegate = await submit("chief-of-staff", "Ask beta to prepare meeting notes locally.", {
       calls: values => values.length ? undefined : ["delegate_work", { workerId: "beta", task: unauthorizedDelegatedTask }],
     });
     await vi.waitFor(() => expect(last(unauthorizedDelegatedTask)).toMatchObject({ status: "blocked", detail: expect.stringContaining("does not clearly authorize") }), { timeout: 8000 });
