@@ -4,7 +4,7 @@ import { parseChiefModelSelection, type ChiefModelSelection } from "../inference
 import { chiefChatJobPrefix } from "../state/jobs.js";
 import { conversationIdentifier, ConversationRejected, getConversation, readConversationAgent, withConversationAgent } from "./conversation-records.js";
 import { conversationTitle, createWorkSession, decideWorkSession, type SessionRoute } from "./work-sessions.js";
-import { compareOperatingFunds } from "./command-comparison.js";
+import { compareOperatingFunds, isFundingSimulation } from "./command-comparison.js";
 import { operatingFunds } from "./command-funds.js";
 
 const chief = "chief-of-staff";
@@ -94,7 +94,9 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     if (!localCommandsEnabled()) throw new CommandRejection(403, "disabled", "Local answers are disabled.");
     const { route, text } = request;
     const now = Date.now();
-    const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now);
+    const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now, {
+      continueContext: route.kind === "automatic" && Boolean(route.contextConversationId) && isFundingSimulation(text, db, route),
+    });
     const conversationId = decision.kind === "continue" ? decision.conversationId : randomUUID();
     const answer = (request.referenceId ? undefined : handle(request, now)) ?? compareOperatingFunds(request, now, db, conversationId);
     if (answer && "clarification" in answer) throw new CommandRejection(422, "clarify", answer.clarification);

@@ -3,7 +3,10 @@ import { el } from "./workspace-ui.js";
 
 // Only the authenticated server resolves amounts, scope and references. Keep
 // financial follow-ups on the local route even when no model is connected.
-export function fundingQuestion(text) {
+export function fundingQuestion(text, conversation) {
+  if (/^(?:yes(?:,? do it)?|do it|go ahead(?: with that)?|let['’]s do that|proceed with that)[.!?]*$/i.test(text)) {
+    return conversation?.messages.some(message => message.command?.kind === "simulation") ?? false;
+  }
   return /(?:\$|\bAUD\b)/i.test(text) &&
     /^(?:chief,? )?(?:please )?(?:what|how|if|suppose|imagine|simulate|model|compare|would|(?:now )?try|and|use|recalculate)\b/i.test(text);
 }
@@ -47,7 +50,7 @@ function editAssumptions(command, trigger, submit) {
   const notice = el("p", "command-note");
   notice.setAttribute("role", "status");
   const cancel = action("Cancel", () => dialog.close(), "quiet");
-  const calculate = action("Recalculate", () => {}, "primary");
+  const calculate = action("Recalculate", null, "primary");
   calculate.type = "submit";
   const form = el("form", "command-assumptions",
     el("h3", "", "Edit assumptions"),
@@ -55,18 +58,21 @@ function editAssumptions(command, trigger, submit) {
     amountField, reserveField, notice, el("div", "command-actions", cancel, calculate));
   const dialog = el("dialog", "command-detail", form);
   dialog.setAttribute("aria-label", "Edit assumptions");
+  notice.id = "comparison-" + command.requestId;
   for (const input of [amount, reserve]) {
     input.inputMode = "decimal";
     input.required = true;
     input.autocomplete = "off";
-    input.setAttribute("aria-describedby", notice.id ||= "comparison-" + command.requestId);
+    input.setAttribute("aria-describedby", notice.id);
   }
   function validate() {
     const value = inputAmount(amount.value, target ? seed + 1 : 1);
     const retained = inputAmount(reserve.value, 0);
     const tooHigh = value != null && retained > (target ? value : seed + value);
-    amount.setAttribute("aria-invalid", String(value == null));
-    reserve.setAttribute("aria-invalid", String(retained == null || tooHigh));
+    for (const [input, invalid] of [[amount, value == null], [reserve, retained == null || tooHigh]]) {
+      if (invalid) input.setAttribute("aria-invalid", "true");
+      else input.removeAttribute("aria-invalid");
+    }
     calculate.disabled = value == null || retained == null || tooHigh;
     notice.textContent = tooHigh ? "The reserve can’t exceed the simulated operating funds."
       : calculate.disabled ? (target ? "Enter a target above the recorded funds and a valid reserve."

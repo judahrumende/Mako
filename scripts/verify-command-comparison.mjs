@@ -53,7 +53,9 @@ try {
   const reserve = dialog.getByRole("textbox", { name: "Protected reserve (AUD)" });
   const calculate = dialog.getByRole("button", { name: "Recalculate" });
   await amount.fill("750");
-  if (process.env.COMPARISON_DEBUG) await page.screenshot({ path: "/tmp/mako-command-centre-417/478-editor.png" });
+  assert.equal(await amount.evaluate(node => getComputedStyle(node).colorScheme), "light");
+  if (process.env.COMPARISON_DEBUG) await page.screenshot({ path: "/tmp/mako-command-centre-417/478-editor.png", animations: "disabled" });
+  assert.ok(await dialog.evaluate(node => node.clientHeight < 500));
   await dialog.getByRole("button", { name: "Cancel" }).click();
   assert.equal(await editor.inputValue(), "Keep this draft");
   assert.equal(submissions.length, 1);
@@ -96,10 +98,21 @@ try {
     assert.ok(await full.evaluate(node => node === document.activeElement));
     assert.ok(await tables.nth(2).evaluate(node => node.getBoundingClientRect().right <= innerWidth + 1));
   }
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  await edit.click();
+  assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+  assert.equal(await amount.evaluate(node => getComputedStyle(node).colorScheme), "dark");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await send("What about A$750?");
+  await page.getByText(/Which simulation should I use/).first().waitFor();
+  assert.equal(await editor.inputValue(), "What about A$750?");
+  await send("Yes, do it");
+  await page.getByText(/A simulation can’t approve funding/).first().waitFor();
   const reopened = await get("chief/conversations/" + chat);
   assert.equal(reopened.messages.length, 4);
   assert.deepEqual(reopened.messages[0].command, original);
-  assert.equal(submissions.length, 4);
+  assert.equal(submissions.length, 6);
   assert.deepEqual(await get("pay-wallet"), wallet);
   assert.deepEqual(readFinanceOverview(null), finances);
   assert.deepEqual((await get("jobs")).jobs, []);

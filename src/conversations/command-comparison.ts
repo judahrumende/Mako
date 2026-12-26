@@ -54,7 +54,13 @@ const clarify = { clarification: "Which simulation should I use? Open the one yo
 const edited = /^Recalculate with A\$(\d+(?:\.\d{1,2})?) (more|total) and a protected reserve of A\$(\d+(?:\.\d{1,2})?)\.$/;
 
 // Legacy Job admission must stay closed even when local writing is rolled back.
-export function isFundingSimulation(text: string) {
+const acknowledgement = /^(?:yes(?:,? do it)?|do it|go ahead(?: with that)?|let['’]s do that|proceed with that)[.!?]*$/i;
+
+export function isFundingSimulation(text: string, db: Database.Database, route: CommandRequest["route"]) {
+  const chat = route.kind === "selected" ? route.conversationId : route.contextConversationId;
+  if (chat && acknowledgement.test(text.trim().replace(/\s+/g, " "))) {
+    return Boolean(db.prepare("SELECT 1 FROM cc_turns WHERE conversationId=? AND kind='simulation' LIMIT 1").get(chat));
+  }
   const direct = resolveCommand({ text, scope: { kind: "portfolio" } });
   if (direct.status === "resolved") return direct.operations.some(op => op.kind === "simulation" && op.subject === "operating-funds");
   return /(?:\$|\bAUD\b)/i.test(text) && /^(?:chief,?\s+)?(?:please\s+)?(?:what about|how about|(?:now )?try|and|use|what if|compare|recalculate)\b/i.test(text.trim());
@@ -75,6 +81,9 @@ export function compareOperatingFunds(request: CommandRequest, observedAt: numbe
   if (!comparisonsEnabled() || !list && !edit && direct.status !== "clarify") return;
   const chat = request.route.kind === "selected" ? request.route.conversationId : request.route.contextConversationId;
   if (chat !== conversationId) return;
+  if (acknowledgement.test(request.text.trim().replace(/\s+/g, " "))) {
+    return { clarification: "A simulation can’t approve funding. Request a separate review and specify the amount and source." };
+  }
   // A list compares original baselines. A singular follow-up needs a unique scenario.
   const parent = scenario(db, conversationId, request.referenceId, list && !request.referenceId);
   if (!parent) return list || /^(?:what about|how about|try|compare)\b/i.test(request.text.trim()) ? clarify : undefined;

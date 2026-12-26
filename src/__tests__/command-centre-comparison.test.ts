@@ -196,3 +196,36 @@ it("keeps comparisons and follow-ups out of provider Jobs even after rollout is 
   expect(await api("jobs")).toMatchObject({ jobs: [] });
   expect(dispatchAgentMessage(chief)).toBeUndefined();
 });
+
+it("preserves a target amount, asks between independent baselines and never dispatches an acknowledgement", async () => {
+  const original = await api(commands, question("What if we raised the budget to A$700?"));
+  const id = original.conversationId;
+  const target = await api(commands, question("What about A$750?", id));
+  expect(target).toMatchObject({ mode: "to", assumptions: { additionalOperatingCents: 55000 } });
+  expect(target.rows[0]).toMatchObject({ recorded: 20000, calculated: 75000 });
+  budget(30000);
+  await api(commands, question("What if I gave you A$200 more?", id));
+  const comparison = question("Compare A$250 and A$500", id);
+  expect(await api(commands, comparison, 422)).toMatchObject({ code: "clarify" });
+  const first = await api(commands, { ...comparison, referenceId: original.requestId });
+  expect(first.alternatives).toMatchObject([{ resultingCents: 45000 }, { resultingCents: 70000 }]);
+  await api(commands, question("Yes, do it", id), 422);
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", origin + "/unexpected");
+  await api("chief/conversations/" + id + "/messages", { id: randomUUID(), text: "Yes, do it" }, 400);
+  expect(await api("jobs")).toMatchObject({ jobs: [] });
+  expect(await api("pay-wallet")).toMatchObject({ seedCents: 30000, balance: 80000 });
+});
+
+it("keeps a follow-up in the current automatic chat even when none of its topic words match", async () => {
+  const original = await initial();
+  const followUp = { ...question("What about A$750?"), contextConversationId: original.conversationId };
+  const linked = await api(commands, followUp);
+  expect(linked).toMatchObject({ conversationId: original.conversationId, parentRequestId: original.requestId });
+  const compare = { ...question("Compare A$250 and A$500"), contextConversationId: original.conversationId };
+  const result = await api(commands, compare);
+  expect(result).toMatchObject({ conversationId: original.conversationId, baselineId: original.requestId });
+  expect(result.alternatives).toMatchObject([{ resultingCents: 45000 }, { resultingCents: 70000 }]);
+  vi.mocked(Date.now).mockReturnValue(1798350120000);
+  await api(commands, { ...followUp, requestId: randomUUID() }, 422);
+  expect(await api(commands, followUp)).toEqual(linked);
+});

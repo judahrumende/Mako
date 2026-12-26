@@ -102,7 +102,7 @@ function admitMessage(agentId: string, route: SessionRoute, input: unknown, assi
       }
       return { id, conversationId: prior.conversationId };
     }
-    if (agentId === chief && (db.prepare("SELECT 1 FROM cc_turns WHERE id=?").get(id) || isOperatingFundsQuestion(message) || isFundingSimulation(message))) {
+    if (agentId === chief && (db.prepare("SELECT 1 FROM cc_turns WHERE id=?").get(id) || isOperatingFundsQuestion(message) || isFundingSimulation(message, db, route))) {
       throw new ConversationRejected("Use Chief chat for this local question. It cannot be sent to a provider.");
     }
     if (agentId === chief && route.kind === "automatic" && route.contextConversationId &&

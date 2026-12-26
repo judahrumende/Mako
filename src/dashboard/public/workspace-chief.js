@@ -595,7 +595,7 @@ function renderNotice() {
 
 function localQuestion() {
   const question = editor.value.trim().replace(/\s+/g, " ");
-  return overview?.localCommands && (/^what are my operating funds[?.]?$/i.test(question) || fundingQuestion(question));
+  return overview?.localCommands && (/^what are my operating funds[?.]?$/i.test(question) || fundingQuestion(question, thread.conversation));
 }
 
 function renderComposer() {
