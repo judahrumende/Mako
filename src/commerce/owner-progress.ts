@@ -11,7 +11,7 @@ type Confirmation = { reference: string; statementId: string; cents: number; con
 type Row = OwnerReceipt & { reference: string; deposit: string; currentDeposit: string; reversal: number | null };
 type Budget = { seedCents: number; reserveCents: number; reinvestPercent: number };
 
-function project(db: Database.Database, launch: number | null, now: number) {
+export function projectOwnerProgress(db: Database.Database, launch: number | null, now: number) {
   const payments = activePayments(db, now);
   const revenueCents = payments.reduce((sum,p) => sum + p.amountCents, 0);
   if (!Number.isSafeInteger(revenueCents) || payments.some(p => p.receivedAt > now)) throw Error("Invalid settlement records");
@@ -65,7 +65,7 @@ function project(db: Database.Database, launch: number | null, now: number) {
   },0);
   const payableCents = Math.max(0,Math.min(attributable,allocation.payableCents));
   if (![payableCents,profitCents ?? 0].every(Number.isSafeInteger)) throw Error("Invalid accounts");
-  return {clock, revenueCents, profitCents, payableCents, history, capital, fingerprint, allocation};
+  return {clock, revenueCents, profitCents, payableCents, history, capital, fingerprint, allocation, costs};
 }
 
 export function ownerProgress(launch: number | null, now = Date.now()) {
@@ -73,7 +73,7 @@ export function ownerProgress(launch: number | null, now = Date.now()) {
   const profitDeadline = launch === null ? null : launchDeadline(launch,3);
   function read() {
     try {
-      const state = readFinanceDatabase(db => project(db,launch,now));
+      const state = readFinanceDatabase(db => projectOwnerProgress(db,launch,now));
       if (state) return state;
     } catch { /* Unavailable financial records cannot justify spending or recovery. */ }
   }
@@ -97,7 +97,7 @@ export function recordOwnerReceipt(launch:number, input:Confirmation, now=Date.n
     db.exec(`CREATE TABLE IF NOT EXISTS owner_earnings (
       statementId TEXT PRIMARY KEY, reference TEXT NOT NULL REFERENCES bank_receipts(reference),
       deposit TEXT NOT NULL, cents INTEGER NOT NULL CHECK(cents>0), at INTEGER NOT NULL)`);
-    const state = project(db,launch,now);
+    const state = projectOwnerProgress(db,launch,now);
     const prior = state.history.find(r=>r.id===id);
     if (prior) {
       if (prior.reference!==input.reference || prior.cents!==amount) throw Error("Conflicting evidence");

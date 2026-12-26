@@ -90,6 +90,7 @@ export function ownerClock(launchAt: number | null, now: number, receipts: reado
     }
     return {
       deadline, targetCents, metAt,
+      paidAtDeadlineCents: now > deadline ? paidByDeadline : null,
       remainingCents: Math.max(0, targetCents - paidCents),
       gapAtDeadlineCents: now > deadline ? Math.max(0, targetCents - paidByDeadline) : null,
     };
