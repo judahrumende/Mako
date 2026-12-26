@@ -48,6 +48,20 @@ function sessions(db: Database.Database, prefix: string, conversationId: string 
     LEFT JOIN ${history?.turns ?? conversationTurnRelation(db, prefix)} m ON m.conversationId=c.id
     WHERE (? IS NULL OR s.conversationId=?) GROUP BY s.id`).all(conversationId, conversationId)
     .map(row => ({ ...row, active: Boolean(row.active) }));
+  if (prefix === "chief-chat-" && hasLocalTurns(db)) {
+    const reviews = db.prepare<[], { conversationId: string; active: number; at: number }>(`
+      SELECT t.conversationId,MAX(j.state IN ('queued','running','needs_review')) AS active,MAX(j.transition_at) AS at
+      FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId JOIN agent_jobs j ON j.id=o.jobId
+      WHERE o.type='business_review' GROUP BY t.conversationId`).all();
+    const byId = new Map(rows.map(row => [row.conversationId, row]));
+    for (const review of reviews) {
+      const row = byId.get(review.conversationId);
+      if (row) {
+        row.active ||= Boolean(review.active);
+        row.lastActivityAt = Math.max(row.lastActivityAt ?? 0, review.at);
+      }
+    }
+  }
   if (prefix !== "chief-chat-" || !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chief_delegations'").get()) return rows;
   const delegated = new Map(db.prepare<[], { conversationId: string; active: number; lastActivityAt: number }>(
     `SELECT originConversationId AS conversationId, MAX(updatedAt) AS lastActivityAt,

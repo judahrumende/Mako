@@ -369,7 +369,55 @@ function refreshInitialReview() {
   return initialReviewRequest;
 }
 
+function renderReview(turn, message) {
+  const { command } = message;
+  const stale = Boolean(thread.historyError) && command.cancellable;
+  const output = stale ? "Review status unconfirmed." : command.output;
+  const name = overview?.profile?.name || "Chief of Staff";
+  turn.author.textContent = name;
+  avatar(turn.authorAvatar, name, overview?.profile?.avatar);
+  turn.activity.element.hidden = true;
+  turn.activity.element.dataset.state = stale || command.state === "unconfirmed" ? "unconfirmed" : message.state;
+  turn.received.hidden = turn.details.hidden = false;
+  turn.header.update({ state: message.state, finishedAt: message.finishedAt, result: { text: output } });
+  if (!turn.review) {
+    const record = link("View Job", jobPath("chief-of-staff", command.jobId), "button button-quiet");
+    const notice = el("span", "chief-meta");
+    notice.setAttribute("role", "status");
+    const cancellationId = crypto.randomUUID();
+    const stop = button("Stop review", async () => {
+      if (stop.getAttribute("aria-disabled") === "true") return;
+      stop.setAttribute("aria-disabled", "true");
+      notice.textContent = "Requesting stop…";
+      try {
+        await post("/operations/" + encodeURIComponent(command.operationId) + "/stop", {
+          conversationId: command.conversationId, cancellationId,
+        });
+        notice.textContent = "";
+      } catch {
+        notice.textContent = "Stop unconfirmed. Check the Job before trying again.";
+        if (turn.review.cancellable) stop.setAttribute("aria-disabled", "false");
+      }
+      if (!thread.suspended && thread.selection.id === command.conversationId) await controller.refresh();
+    });
+    stop.addEventListener("blur", () => { if (!turn.review.cancellable) stop.hidden = true; });
+    turn.details.append(record, stop, notice);
+    turn.review = { stop, notice, record };
+    turn.answer.setAttribute("role", "status");
+  }
+  const { stop, notice, record } = turn.review;
+  record.hidden = !message.jobExists;
+  turn.review.cancellable = command.cancellable;
+  if (!command.cancellable) {
+    notice.textContent = "";
+    stop.setAttribute("aria-disabled", "true");
+    stop.hidden = document.activeElement !== stop;
+  }
+  renderConversationAnswer(turn, output, []);
+}
+
 function renderTurn(turn, message) {
+  if (message.command?.operationType === "business_review") return renderReview(turn, message);
   if (message.command) {
     const name = overview?.profile?.name || "Chief of Staff";
     turn.author.textContent = name;
