@@ -13,6 +13,7 @@ import { chiefChatJobPrefix, executionStatus, JobStore } from "../state/jobs.js"
 import { conversationIdentifier, countOutstandingTurns, withConversationAgent } from "./conversation-records.js";
 import { CommandRejection, type CommandRequest } from "./command-records.js";
 import { readPortfolio } from "./command-portfolio.js";
+import { commandContext } from "./command-scope.js";
 import { resolveCommand } from "./command-resolver.js";
 
 const chief = "chief-of-staff";
@@ -26,7 +27,7 @@ export interface ReviewAuthority {
 }
 export type ReviewContext = { request: IncomingMessage; authority?: ReviewAuthority };
 type Review = {
-  operationId: string; ownerRef: string; businessId: string;
+  operationId: string; ownerRef: string; businessId: string; contextRevision?: string;
   subject: "business" | "decline"; modelSelection: ChiefModelSelection | null;
 };
 
@@ -56,10 +57,14 @@ function terms(input: Review, authority: ReviewAuthority, now: number) {
   const provider = policy.monetary.provider;
   const model = provider === "openai" ? OPENAI_MODEL : OPENROUTER_MODEL;
   if (input.modelSelection && (input.modelSelection.provider !== provider || input.modelSelection.model !== model)) denied();
+  const context = commandContext(new URLSearchParams({ kind: "business", id: input.businessId }));
+  if (!("contextRevision" in context) || !context.contextRevision ||
+      input.contextRevision !== undefined && input.contextRevision !== context.contextRevision) denied();
   const row = readPortfolio({ kind: "business", businessId: input.businessId }, now).rows[0];
   if (!row || row.businessId !== input.businessId || row.status === "closed" ||
       (input.subject === "decline" && row.status !== "improving" && row.status !== "review_due")) denied();
-  return { ...input, modelSelection: { provider, model }, revision: row.revision, status: row.status,
+  return { operationId: input.operationId, ownerRef: input.ownerRef, businessId: input.businessId, subject: input.subject,
+    contextRevision: context.contextRevision, modelSelection: { provider, model }, revision: row.revision, status: row.status,
     weeklyNetCents: row.weeklyNetCents, ceiling: config.unattended.maxRequestNanos,
     limits: provider === "openai" ? [config.monthlyLimitNanos] : [config.dailyLimitNanos, config.lifetimeLimitNanos] };
 }
@@ -67,6 +72,7 @@ function terms(input: Review, authority: ReviewAuthority, now: number) {
 // Caller records the operation and its Job binding in the same immediate transaction.
 // Only allowlisted facts enter the draft. No chat history, credentials or tools.
 export function admitReview(db: Database.Database, input: Review, authority: ReviewAuthority, observedAt: number) {
+  if (input.subject !== "business" && input.subject !== "decline") denied();
   if (!db.inTransaction) throw Error("Review admission requires an atomic command transaction.");
   const jobId = reviewPrefix + conversationIdentifier(input.operationId);
   const jobs = new JobStore(db, false);
@@ -84,7 +90,7 @@ export function admitReview(db: Database.Database, input: Review, authority: Rev
 // Recognition here can only block a legacy provider fallback. Admission always
 // resolves the complete instruction against the authenticated scope below.
 export function requiresReviewScope(text: string) {
-  return /\b(?:(?:investigate|review|look into|check into) (?:this |the |two |both |2 )?(?:business|declines?)|(?:stop(?: working on)?|cancel|halt) (?:this|the) (?:job|task))\b/i
+  return /\b(?:(?:investigate|review|look into|check into) (?:this |the )?(?:(?:(?:two|both|2) )?declines?|business(?:['’]s)?(?: performance)?)|(?:stop(?: working on)?|cancel|halt) (?:this|the) (?:job|task))(?=$|[.!?,;]| (?:and|only after approval|please)\b)/i
     .test(text.replace(/\s+/g, " "));
 }
 
@@ -97,7 +103,7 @@ export function reviewCommand(db: Database.Database, request: CommandRequest, co
   const ownerRef = context?.authority?.owner(context.request);
   if (!ownerRef || !context?.authority) denied();
   const binding = admitReview(db, { operationId, ownerRef, businessId: request.scope.businessId,
-    subject: op.subject, modelSelection: request.modelSelection }, context.authority, observedAt);
+    contextRevision: request.contextRevision, subject: op.subject, modelSelection: request.modelSelection }, context.authority, observedAt);
   return { ...binding, answer: { version: 1 as const, kind: "activity" as const, operationType: "business_review" as const,
     state: "received" as const, observedAt, currency: "AUD", output: "Received", rows: [], sources: [],
     coverage: { assessed: 0, missing: 0, total: 0 }, next: [], jobId: binding.jobId, approvalId: null } };
@@ -105,13 +111,16 @@ export function reviewCommand(db: Database.Database, request: CommandRequest, co
 
 export function reviewActivity(db: Database.Database, operationId: string) {
   const job = new JobStore(db, false).get(reviewPrefix + operationId);
-  const working = job && executionStatus(job) === "fresh";
+  const execution = job ? executionStatus(job) : "unconfirmed";
   const requested = stopRequested(db, operationId);
   const stopAcknowledged = requested && (job?.error === stopped || job?.error === acknowledged);
   const live = job?.state === "queued" || job?.state === "running";
-  const state = requested && live ? "stop_requested" : stopAcknowledged && job?.state === "failed" ? "stopped" : !job ? "unconfirmed" : job.state === "queued" ? "waiting" :
-    job.state === "running" ? working ? "working" : "unconfirmed" :
-    job.state === "succeeded" ? "completed" : job.state;
+  const state = !job ? "unconfirmed"
+    : requested && live ? "stop_requested"
+    : stopAcknowledged && job.state === "failed" ? "stopped"
+    : job.state === "queued" ? "waiting"
+    : job.state === "running" ? execution === "fresh" ? "working" : "unconfirmed"
+    : job.state === "succeeded" ? "completed" : job.state;
   const output = state === "stop_requested" ? "Stop requested."
     : stopAcknowledged ? "Review stopped. Completed work is preserved." + (state === "needs_review" ? " Check recorded usage in the Job." : "")
     : state === "completed" ? job?.output ?? "Review resolved. Check the Job for details."
@@ -120,7 +129,7 @@ export function reviewActivity(db: Database.Database, operationId: string) {
     : state === "failed" ? "I couldn’t complete this review." : "Review status unconfirmed.";
   return { state, output, jobState: job?.state ?? null, stopAcknowledged, cancellable: live && !requested,
     startedAt: job?.startedAt ?? null, finishedAt: job?.finishedAt ?? null, lastEventAt: job?.lastEventAt ?? null,
-    lastObservedAt: job?.lastObservedAt ?? null, execution: job ? executionStatus(job) : "unconfirmed" };
+    lastObservedAt: job?.lastObservedAt ?? null, execution };
 }
 
 export function pendingReview(db: Database.Database) {
