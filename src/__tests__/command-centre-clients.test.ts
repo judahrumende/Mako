@@ -20,16 +20,33 @@ it("reopens the selected past answer in Chief and Agents, retaining the draft th
   const { createDashboardServer } = await import("../dashboard/server.js");
   const { createConfiguredAgent } = await import("../local-config.js");
   const { updateAgentConversation } = await import("../conversations/conversation-admission.js");
+  const { submitChiefCommand, chiefCommandReceipt } = await import("../conversations/command-records.js");
+  const { operatingFundsSimulation } = await import("../conversations/command-simulation.js");
+  const { withFinance } = await import("../manual-finance.js");
+  const { chiefConversation } = await import("../dashboard/chief-service.js");
+  const { remoteChiefAt } = await import("../dashboard/command-clients.js");
   const home = mkdtempSync(join(tmpdir(), "mako-client-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
+  vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_LOCAL", "1");
+  vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_SIMULATIONS", "1");
   let server: ReturnType<typeof createDashboardServer> | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   try {
     await createConfiguredAgent({ id: "chief-of-staff", name: "Chief", instructions: "Fixture", openRouterKey: "fixture" });
     updateAgentConversation("chief-of-staff", { id: chat, title: "Earlier plans" });
+    withFinance(store => store.saveBudget({ seedCents: 20000, reserveCents: 5000, reinvestPercent: 25, minimumReturnPercent: 200 }));
+    const input = { requestId: turn, conversationId: chat, text: command.text, scope: command.scope, modelSelection: null };
+    const original = submitChiefCommand(input, operatingFundsSimulation);
+    for (let i = 0; i < 51; i++) {
+      submitChiefCommand({ ...input, requestId: randomUUID(), text: "What are my operating funds?" });
+    }
     updateAgentConversation("chief-of-staff", { id: randomUUID(), title: "Newer chat" });
+    vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_LOCAL", "0");
+    const remote = remoteChiefAt(chiefConversation, chat, turn);
+    expect(remote.messages).toMatchObject([{ id: turn, output: expect.stringContaining("A$200.00 → A$700.00"),
+      command: { operationId: original.operationId, observedAt: original.observedAt } }]);
     server = createDashboardServer();
     await new Promise<void>(resolve => server!.listen(0, "127.0.0.1", resolve));
     const origin = "http://127.0.0.1:" + (server.address() as { port: number }).port;
@@ -46,22 +63,13 @@ it("reopens the selected past answer in Chief and Agents, retaining the draft th
     const page = await browser.newPage({ reducedMotion: "reduce" });
     page.setDefaultTimeout(15000);
     const effects: string[] = [];
-    const newer = randomUUID();
-    await page.route("**/*", async route => {
+    await page.route("**/*", route => {
       const request = route.request(), url = new URL(request.url());
-      if (url.origin !== origin || request.method() !== "GET") {
-        effects.push(request.method() + " " + url.pathname);
-        return route.abort();
-      }
-      // Versioned history fixture at the HTTP boundary until #452 and #463 are integrated.
-      if (url.pathname !== "/api/chief/conversations/" + chat) return route.continue();
-      const earlier = url.searchParams.get("before") === newer;
-      const message = { id: earlier ? turn : newer, createdAt: observedAt, sender: "You", state: "succeeded",
-        jobId: null, jobExists: false, text: earlier ? command.text : "Next question",
-        output: earlier ? command.output : "Later answer", ...(earlier && { command }) };
-      return route.fulfill({ json: { id: chat, title: "Earlier plans", messages: [message], next: earlier ? null : newer } });
+      if (url.origin === origin && request.method() === "GET") return route.continue();
+      effects.push(request.method() + " " + url.pathname);
+      return route.abort();
     });
-    const selection = new URLSearchParams({ chat, turn, operation, source: "budget" });
+    const selection = new URLSearchParams({ chat, turn, operation: original.operationId, source: "budget" });
     for (const [path, theme] of [["/chief?", "light"], ["/agents?bot=chief-of-staff&", "dark"]] as const) {
       await page.goto(origin + path + selection + "&theme=" + theme, { waitUntil: "domcontentloaded" });
       expect(await page.locator("html").getAttribute("data-theme")).toBe(theme);
@@ -77,9 +85,10 @@ it("reopens the selected past answer in Chief and Agents, retaining the draft th
     }
     await page.goto(origin + "/chief?turn=" + turn);
     await page.getByText(/This saved message is unavailable/).first().waitFor();
-    expect(await page.getByText("Later answer", { exact: true }).count()).toBe(0);
+    expect(await page.getByText("What are my operating funds?", { exact: true }).count()).toBe(0);
     await page.goto(origin + "/chief?chat=" + chat + "&turn=" + turn + "&operation=" + randomUUID());
     await page.getByText(/This saved message is unavailable/).first().waitFor();
+    expect(chiefCommandReceipt(turn)).toEqual(original);
     expect(effects).toEqual([]);
   } finally {
     await browser?.close();
