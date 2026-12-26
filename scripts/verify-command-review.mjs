@@ -29,11 +29,6 @@ try {
   const origin = await fixture.listen(createDashboardServer({ reviewAuthority: {
     owner: () => "fixture", allows: (ref, id) => ref === "fixture" && id === businessId,
   } }));
-  const response = await fetch(origin + "/api/chief/commands", { method: "POST", headers: { origin, "Content-Type": "application/json" },
-    body: JSON.stringify({ requestId: crypto.randomUUID(), conversationId: null, text: "Investigate this business",
-      scope: { kind: "business", businessId } }) });
-  assert.equal(response.status, 200);
-  const saved = await response.json();
   await fixture.launchBrowser(process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium, { headless: true });
   const context = await fixture.newContext(origin, { reducedMotion: "reduce" });
   const page = await context.newPage();
@@ -43,11 +38,19 @@ try {
   const link = page.getByRole("link", { name: "View Job", exact: true }).first();
   const stop = page.getByRole("button", { name: "Stop review", exact: true });
   const editor = page.getByRole("textbox", { name: "Message your Chief of Staff" });
+  await page.goto(origin + "/chief?new=1&theme=light");
+  const scope = page.getByRole("combobox", { name: "Question scope" });
+  await scope.selectOption({ label: "Test" });
+  await editor.fill("Investigate this business");
+  const admission = page.waitForResponse(r => r.url() === origin + "/api/chief/commands");
+  await editor.press("Enter");
+  const saved = await (await admission).json();
+  assert.equal(saved.scope?.businessId, businessId, JSON.stringify(saved));
   const url = origin + "/chief?chat=" + saved.conversationId;
-  await page.goto(url + "&theme=light");
   await stop.waitFor();
   assert.equal(await link.getAttribute("href"), "/jobs/chief-of-staff/" + saved.jobId);
   await page.getByText("Working", { exact: true }).first().waitFor();
+  await page.getByRole("button", { name: "Remove context" }).click();
   await editor.fill("What are my operating funds?");
   await editor.press("Enter");
   await page.getByText(/Your operating funds are/).first().waitFor();

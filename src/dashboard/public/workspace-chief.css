@@ -672,3 +672,30 @@ a.chief-byline { width: fit-content; }
   .chief-identity-meta { line-height: 14px; }
 }
 .workspace-ui .chief-composer :is(input,textarea,button,select):focus-visible{outline:none;box-shadow:0 2px 0 #6698d7}
+
+/* Keep context beside the composer, outside the model picker and send controls. */
+.chief-scope {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .25rem .5rem;
+  margin: 0 0 .375rem;
+  min-width: 0;
+  font-size: .8125rem;
+}
+.chief-scope .chief-control {
+  font: inherit;
+  min-height: 36px;
+  max-width: 100%;
+  padding-inline: .625rem;
+  border-radius: .75rem;
+  color: var(--chief-text, inherit);
+  background: var(--chat-glass);
+  text-overflow: ellipsis;
+}
+.chief-scope :focus-visible { outline: 2px solid var(--focus, #6298ff); outline-offset: 2px; }
+.chief-scope-notice:empty { display: none; }
+.chief-scope-notice, .chief-turn-scope { overflow-wrap: anywhere; }
+@media (max-width: 650px) {
+  .chief-scope .chief-control { min-height: 44px; }
+}

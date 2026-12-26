@@ -1,3 +1,4 @@
+import { keepCommandContext } from "./command-scope.js";
 import { conversationSelection, conversationUrl, uuid } from "./workspace-conversation.js";
 
 const positionKey = id => `archipelago.profile-return:${id}`;
@@ -9,6 +10,7 @@ export function profileUrl(id, inChat = false) {
   const url = new URL(conversationUrl(path, conversationSelection(params)), location.origin);
   if (location.pathname === "/agents" && id === "chief-of-staff") url.searchParams.set("from", "agents");
   if (params.get("launch") === "1" && location.pathname === "/chief") url.searchParams.set("launch", "1");
+  if (id === "chief-of-staff" && location.pathname === "/chief") keepCommandContext(url, params);
   return url.pathname + url.search;
 }
 
@@ -19,27 +21,48 @@ export function profileChatUrl(id) {
   const base = chief && params.get("from") !== "agents" ? "/chief" : `/agents?bot=${encodeURIComponent(id)}`;
   if (selection.id && !uuid(selection.id)) return conversationUrl(base, { automatic: true });
   const launch = base === "/chief" && params.get("launch") === "1";
-  return conversationUrl(launch ? "/chief?launch=1" : base, selection);
+  const url = new URL(conversationUrl(launch ? "/chief?launch=1" : base, selection), location.origin);
+  if (base === "/chief") keepCommandContext(url, params);
+  return url.pathname + url.search;
 }
 
 export function trackProfileReturn(id, controller, scroll, turns, syncScrollEdge) {
   const thread = controller.state;
   const key = positionKey(id);
-  document.addEventListener("click", event => {
-    const link = event.target.closest("a[data-profile-key]");
-    if (!link || link.pathname !== profileUrl(id) || event.defaultPrevented) return;
+  function position(focus) {
     const top = scroll.getBoundingClientRect().top;
     const anchor = thread.conversation?.messages.find(message => turns.get(message.id)?.node.getBoundingClientRect().bottom > top);
-    const position = {
-      profile: profileUrl(id, true), focus: link.dataset.profileKey, top: scroll.scrollTop,
+    return {
+      profile: profileUrl(id, true), focus, top: scroll.scrollTop,
       message: anchor?.id, offset: anchor && turns.get(anchor.id).node.getBoundingClientRect().top - top,
       first: thread.conversation?.messages[0]?.id, count: turns.size,
     };
-    try { sessionStorage.setItem(key, JSON.stringify(position)); } catch {}
+  }
+  const standard = id === "chief-of-staff" && location.pathname === "/chief";
+  const readingKey = key + ":reading";
+  let lastControl;
+  if (standard) document.addEventListener("focusin", event => {
+    lastControl = ["chief-message", "chief-command-scope", "chief-scroll"].includes(event.target.id) ? event.target.id : null;
+  });
+  if (standard) window.addEventListener("pagehide", () => {
+    if (!scroll.isConnected || location.pathname !== "/chief") return;
+    const active = document.activeElement;
+    const snapshot = position(active?.dataset.profileKey);
+    snapshot.control = lastControl;
+    try { sessionStorage.setItem(readingKey, JSON.stringify(snapshot)); } catch {}
+  });
+  document.addEventListener("click", event => {
+    const link = event.target.closest("a[data-profile-key]");
+    if (!link || link.pathname !== profileUrl(id) || event.defaultPrevented) return;
+    try { sessionStorage.setItem(key, JSON.stringify(position(link.dataset.profileKey))); } catch {}
   });
 
   let saved;
   try { saved = JSON.parse(sessionStorage.getItem(key)); } catch {}
+  if (standard) try {
+    if (!saved || saved.profile !== profileUrl(id, true)) saved = JSON.parse(sessionStorage.getItem(readingKey));
+    sessionStorage.removeItem(readingKey);
+  } catch {}
   if (!saved || saved.profile !== profileUrl(id, true)) return;
   try { sessionStorage.removeItem(key); } catch {}
   return async () => {
@@ -57,7 +80,8 @@ export function trackProfileReturn(id, controller, scroll, turns, syncScrollEdge
     if (anchor) scroll.scrollTop += anchor.getBoundingClientRect().top - scroll.getBoundingClientRect().top - position.offset;
     else scroll.scrollTop = position.top;
     syncScrollEdge();
-    const target = [...document.querySelectorAll("a[data-profile-key]")].find(link =>
+    if (!position.focus && !position.control) return;
+    const target = document.getElementById(position.control) ?? [...document.querySelectorAll("a[data-profile-key]")].find(link =>
       link.dataset.profileKey === position.focus && link.getClientRects().length);
     const focus = target ?? document.querySelector(".agents-work-tabs [data-profile-key], #chief-card-open") ?? scroll;
     focus.focus({ preventScroll: true });

@@ -1,3 +1,4 @@
+import { keepCommandContext, mountCommandScope } from "./command-scope.js";
 import { metricText } from "./workspace-dom.js";
 import { chatMain, chiefElement as $, avatar, createChiefPanels, createChiefProfile, empty, error, focusKey, label, text, time, update } from "./workspace-chief-panels.js";
 import { el, link, button, get, jobPath, proposalPath, fileWorkPath, ownerResolutionLabel, retainJobEvidence } from "./workspace-ui.js";
@@ -40,6 +41,10 @@ const profileLinks = chatMain.querySelectorAll(".chief-identity, .chief-card-ide
 const editor = $("message");
 const fitEditor = fitConversationEditor(editor);
 const updateComposer = mountComposer($("composer"), editor, $("composer").querySelector(".chief-composer-tools"));
+const commandScope = agentsWorkspace ? null : mountCommandScope($("composer"), params, () => {
+  syncProfileLinks();
+  renderComposer();
+}, announce);
 const initialReviewPath = jobPath("chief-of-staff", "initial-review");
 let initialReview, initialReviewRequest, initialReviewError;
 const initialReviewView = launched ? createInitialReview() : null;
@@ -381,6 +386,7 @@ function renderReview(turn, message) {
   turn.received.hidden = turn.details.hidden = false;
   turn.header.update({ state: message.state, finishedAt: message.finishedAt, result: { text: output } });
   if (!turn.review) {
+    turn.received.prepend(el("p", "chief-meta chief-turn-scope", command.scopeLabel));
     const record = link("View Job", jobPath("chief-of-staff", command.jobId), "button button-quiet");
     const notice = el("span", "chief-meta");
     notice.setAttribute("role", "status");
@@ -427,6 +433,10 @@ function renderTurn(turn, message) {
     turn.received.hidden = false;
     turn.header.update({ state: "succeeded", finishedAt: message.finishedAt, result: { text: message.output } });
     renderConversationAnswer(turn, message.output, []);
+    if (!turn.scope) {
+      turn.scope = el("p", "chief-meta chief-turn-scope", message.command.scopeLabel ?? "All businesses");
+      turn.received.prepend(turn.scope);
+    }
     return;
   }
   const presentation = executionPresentation(message, { stale: Boolean(thread.historyError) });
@@ -612,7 +622,7 @@ function renderNotice() {
 }
 
 function localQuestion() {
-  return overview?.localCommands && /^what are my operating funds[?.]?$/i.test(editor.value.trim().replace(/\s+/g, " "));
+  return overview?.localCommands && (Boolean(commandScope?.selection) || /^what are my operating funds[?.]?$/i.test(editor.value.trim().replace(/\s+/g, " ")));
 }
 
 function renderComposer() {
@@ -644,7 +654,7 @@ function renderComposer() {
     locked: eligibility.modeLocked,
     pending: pendingHere, workMode: mode.value,
   });
-  updateComposer(model, !eligibility.sendAllowed || !localQuestion() && !modelPicker.available);
+  updateComposer(model, commandScope?.blocked || Boolean(commandScope?.selection && !overview?.localCommands) || !eligibility.sendAllowed || !localQuestion() && !modelPicker.available);
   $("new").disabled = !overview?.profile || creatingChat;
   const hint = conversation?.archived ? "This chat is read-only." : overview?.paused ? "Work is paused." :
     overview?.canSend === false ? "" :
@@ -699,7 +709,7 @@ function overviewInterval(data) {
 
 function syncProfileLinks() {
   const href = profileUrl("chief-of-staff", true);
-  for (const item of profileLinks) {
+  for (const item of [...profileLinks, ...$("history").querySelectorAll("a[data-profile-key]")]) {
     if (overview?.profile) item.href = href;
     else item.removeAttribute("href");
   }
@@ -711,6 +721,7 @@ function conversationChanged({ type: event, restoreDraft: draftChanged, historyC
     const { id, automatic } = thread.selection;
     const url = new URL(chatUrl(id, automatic, !automatic), location.origin);
     if (launched) url.searchParams.set("launch", "1");
+    if (commandScope) keepCommandContext(url);
     history.replaceState(history.state, "", url);
     syncProfileLinks();
     if (agentsWorkspace) document.dispatchEvent(new CustomEvent("chief-chat-selected"));
@@ -731,11 +742,12 @@ function conversationChanged({ type: event, restoreDraft: draftChanged, historyC
 }
 
 async function sendMessage() {
-  if ($("send").disabled) return;
+  if ($("send").disabled || commandScope?.blocked) return;
   const command = localQuestion();
-  await controller.submit({ text: editor.value, modelSelection: modelPicker.selection, command,
+  await controller.submit({ text: editor.value, modelSelection: modelPicker.selection, command, context: commandScope?.selection,
     workMode: command ? "text" : $("work-mode").value });
   if (thread.suspended) return;
+  if (commandScope?.selection && thread.composerError) await commandScope.recheck();
   if (!thread.pendingHere && !editor.disabled) editor.focus({ preventScroll: true });
   await refresh();
 }

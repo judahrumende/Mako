@@ -1,3 +1,4 @@
+import { askChief } from "./command-entry.js";
 import { metricText } from "./workspace-dom.js";
 import { receiptLine, receiptTrend, financeCalendar } from "./workspace-receipt-chart.js";
 import { audNumber } from "./workspace-numbers.js";
@@ -52,7 +53,7 @@ export function mountFinance(main, params = new URLSearchParams(location.search)
       el("dt", "", label), el("dd", "", audNumber(amount, amounts[label] ??= el("span"))),
       compare && scale > 0 ? comparisonBar(amount, scale) : null);
     const ledger = card(
-      inline(grow(el("h2", "", "Recorded to date")), meta("AUD")),
+      inline(grow(el("h2", "", "Recorded to date")), meta("AUD"), askChief("budget", "operating")),
       grossCents === 0 && spentCents === 0 && netCents === 0
         ? el("p", "", "No confirmed deposits or paid purchases yet.")
         : el("dl", "ws-finance-ledger-values",

@@ -1,3 +1,4 @@
+import { askDecision } from "./command-entry.js";
 import { metricText } from "./workspace-dom.js";
 import { watchVisible, get } from "./workspace-ui.js";
 import { agentIdFromLocation } from "./workspace-agent-id.js";
@@ -121,6 +122,8 @@ function purchaseRow(row, budget) {
     const approve = control("Approve and reserve", event =>
       save({ id: row.id, action: "approved" }, "Purchase approved and funds reserved.", event.currentTarget), true);
     approve.disabled = Boolean(blocked);
+    const ask = askDecision("purchase", row.id);
+    if (ask) actions.append(ask);
     actions.append(approve, control("Decline", event =>
       save({ id: row.id, action: "declined" }, "Purchase declined.", event.currentTarget)));
   }

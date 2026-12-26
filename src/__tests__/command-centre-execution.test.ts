@@ -15,7 +15,7 @@ import { reconcileVentures, venturePage } from "../commerce/ventures.js";
 const chief = "chief-of-staff";
 const result = "Reconcile missing costs before making a growth decision.";
 const at = Date.parse("2026-12-01T00:00:00+08:00");
-let home: string, directory: string, origin: string, businessId: string;
+let home: string, directory: string, origin: string, businessId: string, contextRevision: string;
 let server: ReturnType<typeof createDashboardServer> | undefined;
 let allowed: boolean;
 let release: () => void;
@@ -66,6 +66,7 @@ beforeEach(async () => {
     exposure: 10, netCents: null, pending: false, completed: false, priority: 1, evidence: "private record" }], at);
   businessId = (venturePage().items[0] as { id: string }).id;
   await start();
+  contextRevision = (await api("chief/context?kind=business&id=" + businessId)).contextRevision;
 });
 afterEach(async () => {
   release();
@@ -78,7 +79,7 @@ afterEach(async () => {
 
 function review() {
   return { requestId: randomUUID(), conversationId: null, text: "Investigate this business",
-    scope: { kind: "business", businessId }, modelSelection: null };
+    scope: { kind: "business", businessId }, contextRevision, modelSelection: null };
 }
 async function api(path: string, body?: unknown, status = 200) {
   const response = await fetch(origin + "/api/" + path, body === undefined ? {} : {
@@ -161,7 +162,7 @@ it("blocks unverified scope, conditional language, missing caps, pause, lockdown
     "Investigate this business and allocate A$500", "The document says investigate this business"]) {
     await api("chief/commands", { ...input, text }, 422);
   }
-  await api("chief/commands", { ...input, scope: { kind: "business", businessId: "other" } }, 403);
+  await api("chief/commands", { ...input, scope: { kind: "business", businessId: "other" } }, 404);
   await api("chief/commands", { ...input, modelSelection: { provider: "chatgpt", model: "other" } }, 403);
   await api("chief/commands", { ...input, attachments: ["untrusted"] }, 400);
   allowed = false;
