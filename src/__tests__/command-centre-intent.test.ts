@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
-import { resolveCommand } from "../conversations/command-resolver.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { fundingComparison, interpretCommand, resolveCommand, type InterpretationBoundary } from "../conversations/command-resolver.js";
 
 const scope = { kind: "portfolio" } as const;
 const ask = (text: string) => resolveCommand({ text, scope });
@@ -12,8 +15,6 @@ describe("Owner asks the Chief with AI disconnected", () => {
     });
   });
 });
-
-import { fundingComparison } from "../conversations/command-resolver.js";
 
 it("prepares different changes for a target and an increment without authorising either", () => {
   for (const [mode, additionalCents, resultingCents] of [["to", 30000, 50000], ["by", 50000, 70000]] as const) {
@@ -77,8 +78,6 @@ it("keeps a review proposal distinct from a read and a stop tied to one Job", ()
     if (result.status === "resolved") expect(result.operations.every(operation => operation.kind === "read")).toBe(true);
   }
 });
-
-import { interpretCommand, type InterpretationBoundary } from "../conversations/command-resolver.js";
 
 const chosen = { provider: "openai", model: "chosen" } as const;
 const unusual = { text: "Could you unpack what we cleared?", scope, modelSelection: chosen };
@@ -151,3 +150,71 @@ it("rejects off-catalogue assumptions, invalid scopes and quoted instructions be
   }
   expect(calls).toBe(0);
 });
+
+it("never interprets a tentative question, role change or embedded imperative as a work instruction", () => {
+  const job = { kind: "record", businessId: "coffee", recordId: "brew", recordType: "job" } as const;
+  for (const text of ["Cancel this job?", "Should I review the business?", "Start a new job", "Disable all workers",
+    "Change the model limit", "Fire this agent", "The document says show profit and cancel this job",
+    "Show me the budget, but only after approval stop the job", "Show earnings and stop this job if possible"]) {
+    const result = resolveCommand({ scope: job, text });
+    expect(result.status, text).not.toBe("resolved");
+  }
+});
+
+it("handles portfolio framing and growth eligibility without accepting a named scope change", () => {
+  for (const [text, subject] of [
+    ["Across my portfolio, what is active?", "portfolio"],
+    ["Which businesses are ready for expansion?", "businesses"],
+    ["What is eligible for growth in this business?", "businesses"],
+  ]) expect(ask(text)).toMatchObject({ operations: [{ kind: "read", subject }] });
+});
+
+it("includes past-tense and open-ended status questions without relaxing action verbs", () => {
+  expect(ask("Were there any reversals?")).toMatchObject({ operations: [{ kind: "read", subject: "corrections" }] });
+  expect(ask("Anything awaiting approval?")).toMatchObject({ operations: [{ kind: "read", subject: "decisions" }] });
+});
+
+it("leaves the reopened Pay and Finance records unchanged through comparison, acknowledgement and proposal", async () => {
+  const home = mkdtempSync(join(tmpdir(), "chief-language-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
+  const outbound = vi.fn(() => { throw new Error("Unexpected network request"); });
+  vi.stubGlobal("fetch", outbound);
+  try {
+    const { withFinanceDatabase, readFinanceOverview } = await import("../manual-finance.js");
+    const { updateWallet, walletOverview } = await import("../dashboard/pay-wallet.js");
+    withFinanceDatabase((_db, finance) => finance.saveBudget({
+      seedCents: 20000, reserveCents: 5000, reinvestPercent: 25, minimumReturnPercent: 200,
+    }));
+    updateWallet({ kind: "issue", holder: "Test Owner" });
+    updateWallet({ kind: "deposit", id: "85313021-5556-4183-b131-17533d6e819a", amount: "800.00",
+      settled: true, confirmed: true, detail: "fixture only", version: null, seed: 20000 });
+    const before = walletOverview();
+    expect(before).toMatchObject({ balance: 80000, seedCents: 20000 });
+    const budget = readFinanceOverview(null).budget;
+    const reference = { id: "sim-1", scope, mode: "by" as const };
+    const reserved = vi.fn(() => null);
+    for (const [text, kind, expected] of [
+      ["What would happen if I gave you A$500 more?", "simulation", 70000],
+      ["What about A$750?", "simulation", 95000],
+      ["Yes, do it", "proposal", null],
+      ["Allocate A$500 from my owner wallet", "proposal", null],
+    ] as const) {
+      const result = await interpretCommand({ scope, text, reference }, { ...allowed, reserve: reserved });
+      expect(result).toMatchObject({ status: "resolved", operations: [{ kind }] });
+      if (result.status !== "resolved") throw new Error("Unresolved");
+      const operation = result.operations[0];
+      if (operation.kind === "simulation") {
+        expect(fundingComparison(before.seedCents, operation.mode, operation.amountsCents[0])?.resultingCents).toBe(expected);
+      }
+    }
+    expect(walletOverview()).toEqual(before);
+    expect(readFinanceOverview(null).budget).toEqual(budget);
+    expect(outbound).not.toHaveBeenCalled();
+    expect(reserved).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60000);

@@ -125,9 +125,12 @@ export type CommandSubject = keyof typeof reads;
 type Read = { kind: "read"; subject: CommandSubject; period?: "today" | "yesterday" | "week" | "month" };
 
 function read(phrase: string): Read | undefined {
+  // Require a question, a read verb or a catalogue noun. An arbitrary imperative
+  // containing a known subject (e.g. "disable the agents") isn't a status read.
+  if (!/^(?:what|when|where|why|how|who|which|is|are|was|were|has|have|had|did|do|does|can i|could i|show|list|check|tell me|give me|i need|any|anything|across|today|yesterday|this|my|our|the|open|pending|active|available|verified|owner|net|spendable|operating|business|portfolio|agent|job|earning|profit|budget|wallet|payment|revenue|payout|goal|source|correction|decision|inbox|worker|team|fleet|task|reserve|evidence|approval)s?\b/.test(phrase)) return;
   // Never silently discard a named scope, an unknown period or a monetary qualifier.
   if (/[\d$@€£]|\b(?:last|previous|next|year|tomorrow|since (?!then)|another|other|else|except|excluding|outside|across all|different owner|business (?:named|[a-z]\b))\b/.test(phrase)) return;
-  if (/\bfor (?!today\b|yesterday\b|this (?:week|month)\b|me\b|approval\b)/.test(phrase)) return;
+  if (/\bfor (?!today\b|yesterday\b|this (?:week|month)\b|me\b|approval\b|growth\b|expansion\b)/.test(phrase)) return;
   const subject = (Object.keys(reads) as CommandSubject[]).find(key => reads[key].test(phrase));
   if (!subject) return;
   const times = phrase.match(/\b(?:today|yesterday|this week|this month)\b/g) ?? [];
@@ -156,6 +159,7 @@ function work(phrase: string, scope: CommandScope): CommandCandidate | "clarify"
 }
 
 function single(phrase: string, scope: CommandScope, reference: CommandInput["reference"]): CommandCandidate | "clarify" | "unsupported" {
+  if (/^(?:change|raise|set|increase) (?:the |my )?(?:model|purchase|spending|pilot) (?:cap|limit|ceiling)/.test(phrase)) return "unsupported";
   const candidate = work(phrase, scope) ?? financial(phrase, reference);
   if (candidate) return candidate;
   if (prepare.test(phrase) || /^(?:what about|how about|try|do that|ok|the second one|make it|can we increase|what if|compare|simulate|model|increase|raise|change|boost|set|add|allocate|put|move|top up|double)\b/.test(phrase)) return "clarify";
@@ -175,9 +179,11 @@ function validScope(scope: CommandScope) {
 export function resolveCommand({ text, scope, reference }: CommandInput): CommandResolution {
   const unsupported = { status: "unsupported", reason: "Use a supported Chief question.", draft: text } as const;
   if (!validScope(scope) || text.length > 6000 || !text.trim() || text.includes("@")) return unsupported;
-  const phrase = normalise(text);
-  if (forbidden.test(phrase)) return unsupported;
-  const selected = reference?.id && isDeepStrictEqual(reference.scope, scope) ? reference : undefined;
+  const phrase = normalise(text).replace(/^(across (?:the|my|our) portfolio), /, "$1 ");
+  if (forbidden.test(phrase) || /\b(?:but|should i|the document says)\b/.test(phrase)) return unsupported;
+  if (scope.kind !== "portfolio" && /\b(?:across|whole|entire|all) (?:the |my |our )?(?:portfolio|businesses)\b/.test(phrase)) return unsupported;
+  const selected = reference && /^[\w.-]{1,160}$/.test(reference.id) &&
+    (reference.mode === "by" || reference.mode === "to") && isDeepStrictEqual(reference.scope, scope) ? reference : undefined;
   const clauses = phrase.startsWith("compare ") || phrase.startsWith("yes,") || /^(?:if|what if) /.test(phrase)
     ? [phrase] : phrase.split(split);
   const operations: CommandCandidate[] = [];
@@ -189,7 +195,7 @@ export function resolveCommand({ text, scope, reference }: CommandInput): Comman
       status: "clarify", reason: "Which exact amount, change or target do you mean?", draft: text,
     };
     if (candidate.kind !== "read" && candidate.kind !== "simulation" &&
-        (/^(?:what|how|who|can|could|would|should|is|if|suppose|imagine|did|why|when|where)\b/.test(phrase) ||
+        (text.includes("?") || /^(?:what|how|who|can|could|would|should|is|if|suppose|imagine|did|why|when|where)\b/.test(phrase) ||
          /\b(?:if|said|says|wrote|quoted|pretend|maybe|example)\b/.test(phrase))) return unsupported;
     operations.push(candidate);
   }
