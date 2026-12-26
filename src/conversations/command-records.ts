@@ -1,5 +1,6 @@
+import type { AllocationContext } from "./command-approval.js";
 import { cancellationCommand } from "./command-references.js";
-import { compoundCommand, compoundsEnabled, recordChildren } from "./command-compound.js";
+import { compoundCommand, compoundsEnabled, projectChildren, recordChildren, type Child } from "./command-compound.js";
 import { answerSelectedRecord, parseCommandScope, verifyCommandScope } from "./command-scope.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -17,7 +18,7 @@ export type CommandRequest = ReturnType<typeof parseCommandScope> & {
   modelSelection: ChiefModelSelection | null; workMode: "text";
 };
 export type CommandAnswer = {
-  scopeLabel?: string;
+  scopeLabel?: string; children?: Child[];
   version: 1; kind: string; operationType: string; state: "completed" | "needs_approval"; observedAt: number;
   proposalId?: string; ownerRef?: string; amountCents?: number; revision?: number;
   currency: string; output: string; rows: Record<string, unknown>[];
@@ -35,7 +36,7 @@ export const commandRows = `(SELECT t.*, t.rowid AS messageRow, o.id AS operatio
 export function acceptedCommand(row: CommandRow, db: Database.Database) {
   const request: CommandRequest = JSON.parse(row.request);
   const saved = JSON.parse(row.answer) as CommandAnswer | NonNullable<ReturnType<typeof reviewCommand>>["answer"];
-  const answer = saved.kind === "activity" ? { ...saved, ...reviewActivity(db, row.operationId) } : saved;
+  const answer = "children" in saved && saved.children ? projectChildren(db, saved, saved.children) : saved.kind === "activity" ? { ...saved, ...reviewActivity(db, row.operationId) } : saved;
   return { ...answer, ...request, status: "accepted" as const, id: row.id, conversationId: row.conversationId,
     operationId: row.operationId, createdAt: row.createdAt };
 }
@@ -82,7 +83,7 @@ function parseRequest(input: unknown): CommandRequest {
   return { requestId, ...(data.referenceId !== undefined && { referenceId: conversationIdentifier(data.referenceId) }), route, ...selectionScope, text: data.text, workMode: "text", modelSelection: selection ?? null };
 }
 
-export function submitChiefCommand(input: unknown, handle: LocalCommandHandler = operatingFunds, reviewContext?: ReviewContext) {
+export function submitChiefCommand(input: unknown, handle: LocalCommandHandler = operatingFunds, reviewContext?: ReviewContext, allocationContext?: AllocationContext) {
   const requestId = conversationIdentifier(input && typeof input === "object" && "requestId" in input ? input.requestId : null);
   return withConversationAgent(chief, db => db.transaction(() => {
     const prior = findCommand(db, requestId);
@@ -99,15 +100,6 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     const { route, text } = request;
     const now = Date.now();
     const context = verifyCommandScope(request);
-    const operationId = randomUUID();
-    const compound = compoundCommand(request, now);
-    const reference = compoundsEnabled() ? cancellationCommand(request, now) : undefined;
-    const review = request.referenceId || compound || reference ? undefined : reviewCommand(db, request, reviewContext, operationId, now);
-    const answer = compound?.answer ?? reference ?? review?.answer ?? (request.referenceId ? undefined :
-      context ? answerSelectedRecord(request, context, now) : handle(request, now));
-    if (context && !answer) throw new CommandRejection(422, "unsupported_scope", "I can’t answer that for this record. Try “What is the status?” or change the scope.");
-
-    if (!answer) throw new CommandRejection(422, "unsupported", "This question needs an AI connection. Your draft is saved.");
     const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now);
     const conversationId = decision.kind === "continue" ? decision.conversationId : randomUUID();
     if (decision.kind === "start") {
@@ -116,7 +108,16 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     }
     const conversation = getConversation(db, conversationId);
     if (conversation.archived) throw new ConversationRejected("Open a new chat to send a message.");
-    const { ownerRef, ...visible } = answer as typeof answer & Partial<CommandAnswer>;
+    const operationId = randomUUID();
+    const compound = compoundCommand(db, request, now, reviewContext, allocationContext);
+    const reference = compoundsEnabled() ? cancellationCommand(db, request, now, conversationId, reviewContext, allocationContext) : undefined;
+    const review = request.referenceId || compound || reference ? undefined : reviewCommand(db, request, reviewContext, operationId, now);
+    const answer = compound?.answer ?? reference ?? review?.answer ?? (request.referenceId ? undefined :
+      context ? answerSelectedRecord(request, context, now) : handle(request, now));
+    if (context && !answer) throw new CommandRejection(422, "unsupported_scope", "I can’t answer that for this record. Try “What is the status?” or change the scope.");
+
+    if (!answer) throw new CommandRejection(422, "unsupported", "This question needs an AI connection. Your draft is saved.");
+    const { ownerRef, ...visible } = answer as Omit<CommandAnswer, "state" | "jobId"> & { state: string; jobId: string | null };
     const args = ownerRef ? { ownerRef, amountCents: visible.amountCents } : {};
     const row = { id: requestId, conversationId, request: JSON.stringify(request), answer: JSON.stringify(context ? { ...visible, scopeLabel: context.label } : visible),
       createdAt: now, operationId: compound?.entries[0].child.operationId ?? operationId };

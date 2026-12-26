@@ -3,18 +3,32 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createConfiguredAgent } from "../local-config.js";
+import { withWorkerLock } from "../dispatch-lock.js";
+import { operationStore } from "../commerce/commercial-store.js";
+import { updateWallet } from "../dashboard/pay-wallet.js";
+import { createConfiguredAgent, setUnattended } from "../local-config.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { withFinance } from "../manual-finance.js";
 
-let home: string, origin: string, server: ReturnType<typeof createDashboardServer>;
-const scope = { kind: "portfolio" };
+let directory: string, home: string, origin: string, server: ReturnType<typeof createDashboardServer>;
+const scope = { kind: "portfolio" } as const;
+const start = Date.parse("2026-12-01T00:00:00+08:00");
+const now = start + 7 * 86_400_000;
+let permitted: boolean;
+const ownerRef = randomUUID();
 const command = (text: string, conversationId: string | null = null) =>
   ({ requestId: randomUUID(), conversationId, scope, text, modelSelection: null });
 const external = vi.fn(() => { throw Error("Unexpected external request"); });
 
 async function open() {
-  server = createDashboardServer();
+  server = createDashboardServer({
+    reviewAuthority: { owner: () => ownerRef, allows: (owner, business) => permitted && owner === ownerRef &&
+      ["Harbour", "Beacon"].includes(business) },
+    allocationAuthority: { read: () => ({
+      ownerRef, localOwner: true, sessionValid: true, sessionRef: "fixture", authorityRevision: "v1",
+      enabled: true, activeExecutor: true, lockdownClear: true, scope, limitCents: 100_000, validUntil: now + 86_400_000,
+    }), withExecutor: run => run() },
+  });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw Error("Dashboard unavailable");
@@ -41,12 +55,15 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
     new URL(input instanceof Request ? input.url : String(input)).origin === origin
       ? original(input, { ...init, redirect: "error" }) : external());
-  await createConfiguredAgent({ id: "chief-of-staff", name: "Coral", instructions: "Fixture", openRouterKey: "fixture" });
+  permitted = true;
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  directory = await createConfiguredAgent({ id: "chief-of-staff", name: "Coral", instructions: "Fixture", openRouterKey: "fixture" });
   withFinance(store => store.saveBudget({ seedCents: 20000, reserveCents: 5000, reinvestPercent: 25, minimumReturnPercent: 200 }));
   await open();
 });
 afterEach(async () => {
   if (server?.listening) await close();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   rmSync(home, { recursive: true, force: true });
@@ -86,4 +103,87 @@ it("keeps an unbound cancellation local and refuses ordinal guesses or model sug
   }
   expect((await api("chief/conversations/" + prior.conversationId)).messages).toHaveLength(2);
   expect(await api("jobs")).toMatchObject({ jobs: [] });
+});
+
+function reviews() {
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
+  for (const name of ["REVIEWS", "PORTFOLIO", "ALLOCATIONS"]) vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_" + name, "1");
+  setUnattended(directory, { dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 200_000_000, maxRequestNanos: 20_000_000 });
+  operationStore(true, db => {
+    db.exec(`CREATE TABLE portfolio_admissions(businessId TEXT PRIMARY KEY,openedAt INTEGER,closedAt INTEGER,
+        purpose TEXT,enabled INTEGER,trial INTEGER);
+      CREATE TABLE business_performance(businessId TEXT,day TEXT,revision INTEGER,reviewedAt INTEGER,body TEXT);`);
+    for (const [index, businessId] of ["Harbour", "Beacon"].entries()) {
+      db.prepare("INSERT INTO portfolio_admissions VALUES(?,?,NULL,'initial',1,?)").run(businessId, start, index + 1);
+      for (let i = 1; i <= 7; i++) {
+        const day = "2026-12-0" + i;
+        db.prepare("INSERT INTO business_performance VALUES(?,?,1,?,?)").run(businessId, day, start + i * 86_400_000,
+          JSON.stringify({ businessId, day, openedAt: start, coverage: "complete", gaps: [], availability: [], netCents: 1000 }));
+      }
+    }
+  });
+  updateWallet({ kind: "issue", holder: "Fixture Owner" });
+  updateWallet({ kind: "deposit", id: randomUUID(), amount: "800", settled: true, detail: "fixture",
+    confirmed: true, version: null, seed: 20_000 });
+}
+const mixed = "Check earnings, investigate two declines and allocate A$500 from my Owner wallet";
+it("admits two eligible Jobs once and retains an independently reviewable funding request in recorded order", async () => {
+  reviews();
+  const input = command(mixed);
+  await withWorkerLock(directory, async () => {
+    const [first, replay] = await Promise.all([api("chief/commands", input), api("chief/commands", input)]);
+    expect(first.children).toMatchObject([
+      { ordinal: 0, operationType: "finance", state: "completed" },
+      { ordinal: 1, operationType: "business_review", label: "Beacon", state: "waiting" },
+      { ordinal: 2, operationType: "business_review", label: "Harbour", state: "waiting" },
+      { ordinal: 3, operationType: "wallet_allocation", amountCents: 50_000, state: "needs_approval" },
+    ]);
+    expect(replay.children).toEqual(first.children);
+    expect(JSON.stringify(first)).not.toContain(ownerRef);
+    const [, a, b, funding] = first.children;
+    expect((await api("jobs")).jobs.map((j: { id: string }) => j.id).sort()).toEqual([a.jobId, b.jobId].sort());
+    expect(await api("chief/operations/" + funding.operationId)).toMatchObject({ state: "needs_approval", amountCents: 50_000 });
+    expect(await api("pay-wallet")).toMatchObject({ seedCents: 20_000, balance: 80_000 });
+    await close();
+    await open();
+    expect((await api("chief/conversations/" + first.conversationId)).messages).toMatchObject([{ command: { children: first.children } }]);
+    expect((await api("chief/commands", input)).children).toEqual(first.children);
+    expect((await api("jobs")).jobs).toHaveLength(2);
+    return true;
+  }).then(result => expect(result).toBe(true));
+});
+
+it("uses the recorded choice order and rechecks scope, permission and target before stopping a Job", async () => {
+  reviews();
+  await withWorkerLock(directory, async () => {
+    const work = await api("chief/commands", command(mixed));
+    const [, a, b, funding] = work.children;
+    const ask = await api("chief/commands", command("Cancel those jobs", work.conversationId));
+    expect(ask).toMatchObject({ kind: "clarification", choices: [
+      { label: "Beacon", operationId: a.operationId }, { label: "Harbour", operationId: b.operationId },
+    ] });
+    const states = async () => (await api("chief/commands/" + work.requestId)).children.map((c: { state: string }) => c.state);
+    expect(await states()).toEqual(["completed", "waiting", "waiting", "needs_approval"]);
+    const response = { ...command("The second one", work.conversationId), referenceId: ask.requestId };
+    const other = await api("chief/conversations", { id: randomUUID(), title: "Another topic" });
+    await api("chief/commands", { ...response, conversationId: other.id }, 422);
+    permitted = false;
+    await api("chief/commands", response, 422);
+    permitted = true;
+    await api("chief/commands", command("What are my operating funds?", work.conversationId));
+    await api("chief/commands", command("The second one", work.conversationId), 422);
+    await api("chief/operations/" + a.operationId + "/stop", { conversationId: work.conversationId, cancellationId: randomUUID() });
+    await api("chief/commands", { ...response, text: "Both" }, 422);
+    expect(await states()).toEqual(["completed", "stopped", "waiting", "needs_approval"]);
+    await close();
+    await open();
+    const stopped = await api("chief/commands", response);
+    expect(stopped).toMatchObject({ targets: [{ operationId: b.operationId, jobId: b.jobId, state: "stopped" }] });
+    expect(await api("chief/commands", response)).toEqual(stopped);
+    await api("chief/commands", { ...response, referenceId: work.requestId }, 409);
+    expect(await states()).toEqual(["completed", "stopped", "stopped", "needs_approval"]);
+    expect(await api("chief/operations/" + funding.operationId)).toMatchObject({ state: "needs_approval" });
+    expect((await api("chief/commands/" + ask.requestId)).choices).toEqual(ask.choices);
+    return true;
+  }).then(result => expect(result).toBe(true));
 });

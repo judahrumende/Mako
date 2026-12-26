@@ -161,28 +161,33 @@ export function stopReview(operationId: string, body: unknown, context: ReviewCo
   const cancellationId = conversationIdentifier(body.cancellationId);
   const ownerRef = context.authority?.owner(context.request);
   if (!ownerRef) denied();
-  return withConversationAgent(chief, db => db.transaction(() => {
-    const binding = db.prepare<[string, string, string, string], { jobId: string; revision: number }>(`
-      SELECT o.jobId,o.revision FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId
-      WHERE o.id=? AND t.conversationId=? AND o.type='business_review' AND o.jobId=?
-        AND json_extract(o.canonicalArgs,'$.ownerRef')=?`).get(operationId, conversationId, reviewPrefix + operationId, ownerRef);
-    if (!binding) throw new CommandRejection(404, "missing", "Review unavailable in this chat.");
-    const prior = db.prepare<[string], { operationId: string; type: string }>(
-      "SELECT operationId,type FROM cc_events WHERE eventId=?").get(cancellationId);
-    if (prior && (prior.operationId !== operationId || prior.type !== "stop_requested")) {
-      throw new CommandRejection(409, "identity_conflict", "This stop request belongs to another action.");
-    }
-    const jobs = new JobStore(db, false);
-    const job = jobs.get(binding.jobId);
-    if (!prior && job && (job.state === "queued" || job.state === "running") && !stopRequested(db, operationId)) {
-      const now = Date.now();
-      db.prepare(`INSERT INTO cc_events(eventId,operationId,sequence,type,actorRef,at,revision,payload)
-        SELECT ?,?,COALESCE(MAX(sequence),0)+1,'stop_requested',?,?,?,'{}' FROM cc_events WHERE operationId=?`)
-        .run(cancellationId, operationId, ownerRef, now, binding.revision + 1, operationId);
-      db.prepare("UPDATE cc_operations SET state='stop_requested',revision=revision+1,updatedAt=? WHERE id=?")
-        .run(now, operationId);
-      if (job.state === "queued" && job.attempts === 0) jobs.failBeforeStart(job.id, stopped);
-    }
-    return { operationId, jobId: binding.jobId, ...reviewActivity(db, operationId) };
-  }).immediate());
+  return withConversationAgent(chief, db => db.transaction(() =>
+    stopBoundReview(db, operationId, conversationId, cancellationId, ownerRef)).immediate());
+}
+
+export function stopBoundReview(db: Database.Database, operationId: string, conversationId: string,
+  cancellationId: string, ownerRef: string) {
+  if (!db.inTransaction) throw Error("A review stop requires an atomic command transaction.");
+  const binding = db.prepare<[string, string, string, string], { jobId: string; revision: number }>(`
+    SELECT o.jobId,o.revision FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId
+    WHERE o.id=? AND t.conversationId=? AND o.type='business_review' AND o.jobId=?
+      AND json_extract(o.canonicalArgs,'$.ownerRef')=?`).get(operationId, conversationId, reviewPrefix + operationId, ownerRef);
+  if (!binding) throw new CommandRejection(404, "missing", "Review unavailable in this chat.");
+  const prior = db.prepare<[string], { operationId: string; type: string }>(
+    "SELECT operationId,type FROM cc_events WHERE eventId=?").get(cancellationId);
+  if (prior && (prior.operationId !== operationId || prior.type !== "stop_requested")) {
+    throw new CommandRejection(409, "identity_conflict", "This stop request belongs to another action.");
+  }
+  const jobs = new JobStore(db, false);
+  const job = jobs.get(binding.jobId);
+  if (!prior && job && (job.state === "queued" || job.state === "running") && !stopRequested(db, operationId)) {
+    const now = Date.now();
+    db.prepare(`INSERT INTO cc_events(eventId,operationId,sequence,type,actorRef,at,revision,payload)
+      SELECT ?,?,COALESCE(MAX(sequence),0)+1,'stop_requested',?,?,?,'{}' FROM cc_events WHERE operationId=?`)
+      .run(cancellationId, operationId, ownerRef, now, binding.revision + 1, operationId);
+    db.prepare("UPDATE cc_operations SET state='stop_requested',revision=revision+1,updatedAt=? WHERE id=?")
+      .run(now, operationId);
+    if (job.state === "queued" && job.attempts === 0) jobs.failBeforeStart(job.id, stopped);
+  }
+  return { operationId, jobId: binding.jobId, ...reviewActivity(db, operationId) };
 }
