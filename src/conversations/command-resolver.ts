@@ -184,7 +184,9 @@ export function resolveCommand({ text, scope, reference }: CommandInput): Comman
   if (scope.kind !== "portfolio" && /\b(?:across|whole|entire|all) (?:the |my |our )?(?:portfolio|businesses)\b/.test(phrase)) return unsupported;
   const selected = reference && /^[\w.-]{1,160}$/.test(reference.id) &&
     (reference.mode === "by" || reference.mode === "to") && isDeepStrictEqual(reference.scope, scope) ? reference : undefined;
-  const clauses = phrase.startsWith("compare ") || phrase.startsWith("yes,") || /^(?:if|what if) /.test(phrase)
+  // The comma separates statuses in one Business question, not distinct instructions.
+  const statusList = phrase === "which businesses are operating, declining or eligible for growth";
+  const clauses = statusList || phrase.startsWith("compare ") || phrase.startsWith("yes,") || /^(?:if|what if) /.test(phrase)
     ? [phrase] : phrase.split(split);
   const operations: CommandCandidate[] = [];
   if (clauses.length > 8) return { status: "clarify", reason: "Please split this into up to eight requests.", draft: text };
