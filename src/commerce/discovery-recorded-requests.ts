@@ -7,6 +7,8 @@ import { matchService } from "./service-discovery.js";
 import { readSales, publicSource } from "../sales-store.js";
 import type { DiscoverySource } from "./discovery-scheduler.js";
 import type Database from "better-sqlite3";
+import type { ProspectEvidence } from "./prospect-qualification.js";
+import { hasSqliteTable } from "./sqlite-table.js";
 
 type Binding={businessId:string;trialId:number;serviceId:string;enabled:number;revision:number};
 type Trial={id:number;serviceId:string};
@@ -95,6 +97,29 @@ function trialInventoryBatch(businessIds:readonly string[],now:number){
   });
 }
 const plain=(s:string,max:number)=>s.replace(/[\x00-\x1f\x7f]+/g," ").trim().slice(0,max);
+// Recheck the original observation in the currently bound trial, including
+// legacy handoffs which stored only the public URL and observation time.
+// The (experimentId, recordedAt) index bounds the lookup to that instant.
+export function recordedRequestCurrent(trialId:number,p:ProspectEvidence,now:number){
+  return readSales(db=>{
+    if(!["demand_experiments","demand_observations","sales_leads","demand_organizations","sales_suppressed"]
+      .every(table=>hasSqliteTable(db,table)))return false;
+    const match=db.prepare<[number,string,number,number,number,string],{sourceUrl:string;evidence:string}>(`
+      SELECT o.sourceUrl,o.evidence FROM demand_experiments t
+      JOIN demand_observations o ON o.experimentId=t.id
+      JOIN sales_leads l ON l.id=o.leadId LEFT JOIN demand_organizations org ON org.leadId=l.id
+      WHERE t.id=? AND t.serviceId=? AND t.closedAt IS NULL AND t.automaticStop=0 AND t.startedAt<=? AND t.startedAt>?
+        AND o.kind='buyer-request' AND o.recordedAt=? AND coalesce(org.organizationId,l.id)=?
+        AND l.stage NOT IN ('declined','invoiced')
+        AND NOT EXISTS(SELECT 1 FROM sales_suppressed x WHERE x.email=l.email)`);
+    for(const row of match.iterate(trialId,p.offerId!,now,now-14*day,p.observedAt,p.identity)){
+      try{if(publicSource(row.sourceUrl)===p.source && plain(row.evidence,1000)===p.need)return true;}
+      catch{/* An invalid legacy URL cannot prove authority. */}
+    }
+    return false;
+  })??false;
+}
+
 export const recordedRequestsSource:DiscoverySource={
   id:"recorded-requests",kind:"requests",
   candidates:()=>operationStore(false,db=>{

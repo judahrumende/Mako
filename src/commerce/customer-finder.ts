@@ -1,27 +1,19 @@
+import { hasSqliteTable } from "./sqlite-table.js";
+import { finderSourceDisposition } from "./finder-source-disposition.js";
 import {backfillBuyingRequestsInStore,buyingRequestSchema,buyingRequestWriter,buyingRequestsInStore,buyingRequestHistoryInStore} from "./buying-request-records.js";
 import {currentFinderGrant,recordFinderContribution,revokeFinderGrants} from "./finder-grants.js";
 import {channelResearchSummary} from "./channel-evidence.js";
-import {channelDisposition} from "./channel-discovery.js";
-import {globalDisposition} from "./global-source.js";
-import { referralDisposition } from "./discovery-source-referrals.js";
-import { publicSignalState, signalDisposition } from "./discovery-source-signals.js";
-import { tenderDisposition } from "./discovery-source-tenders.js";
 import { acquisitionSchema, recordAcquisition, type AcquisitionOrigin } from "./acquisition-ledger.js";
 import { recordBuyerObservationsInStore } from "./portfolio-buyers.js";
 // A Finder is a deterministic, non-credentialed role. Its only output is a
 // scoped evidence handoff. Paid source access remains with the source adapter.
 import { createHash } from "node:crypto";
-import { marketplaceDisposition } from "./discovery-source-marketplace.js";
-import { inboundDisposition } from "./discovery-inbound.js";
-import { directoryDisposition } from "./discovery-source-directory.js";
-import { requestDisposition } from "./public-request-records.js";
 import type Database from "better-sqlite3";
 import type { Role } from "../skills/role-skills.js";
 import { agentDirectory, loadAgent } from "../local-config.js";
 import { approvedModelSpending } from "../inference/approved-model-spending.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { qualifyProspect, type ProspectEvidence, type Qualification } from "./prospect-qualification.js";
-import { approvedServiceIds } from "./service-mandate.js";
 import { remainingMonthlyAllowance } from "../state/provider-usage.js";
 import { commercialEnabled, operationStore } from "./commercial-mandate.js";
 import { teamRoster, withCommercialJobs } from "./team-dispatch.js";
@@ -257,7 +249,9 @@ export function handoffProspects(businessId:string,finderId:string,prospects:Pro
       for (const [i,p] of prospects.entries()) {
         const match=matches[i];
         recordAcquisition(db,businessId,match.buyer,p,match.disposition,Date.now(),origin);
-        const evidence=JSON.stringify({...p,disposition:match.disposition});
+        // The buyer's discovery decision must never overwrite an adapter's
+        // negative source disposition (for example, a withdrawal).
+        const evidence=JSON.stringify({...p,buyerDisposition:match.disposition});
         if(match.disposition==="review")continue;
         qualification.run(businessId,match.buyer,p.source,p.observedAt,evidence);
         const replay=!event.run(businessId,match.buyer,p.source,p.observedAt,finderId,evidence).changes;
@@ -277,10 +271,12 @@ export function handoffProspect(businessId:string,finderId:string,p:ProspectHand
 
 // This is the Manager's scoped read. The Finder has no cross-Business read,
 // sending, quoting, purchasing or publication interface.
-function describeEvidence(businessId:string,evidence:string,globalState:ReturnType<typeof globalDisposition>,channelState:ReturnType<typeof channelDisposition>):ProspectHandoff {
-  const p=JSON.parse(evidence) as ProspectHandoff;
-  return {...p,...globalState(p),...channelState(p),...signalDisposition(businessId,p.source,Date.now(),p.observedAt),...inboundDisposition(businessId,p.source),...requestDisposition(businessId,p.source),...directoryDisposition(businessId,p.source),...tenderDisposition(businessId,p.source,Date.now(),p.observedAt),...marketplaceDisposition(businessId,p.source),...referralDisposition(businessId,p.source)};
+// Before separate buyer decisions were stored, disposition held "first",
+// "repeat" or "renewed". Never interpret those as source authority.
+function buyerDisposition(p:ProspectHandoff & {buyerDisposition?:string}){
+  return p.buyerDisposition??(p.disposition==="first" || p.disposition==="renewed"?p.disposition:"repeat");
 }
+
 export type ManagerQualification = {
   buyerId:string; firstSeenAt:number; evidence:ProspectHandoff;
   buyerDisposition:string; qualification:Qualification;
@@ -293,104 +289,45 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
   if(!exists("finder_handoffs"))return [];
   const sourceTable=exists("finder_qualification_sources")?"finder_qualification_sources":"finder_handoffs";
   const source=sourceTable==="finder_qualification_sources"
-    ? "SELECT rowid sourceId,buyer,evidence,source,observedAt FROM finder_qualification_sources WHERE businessId=@business"
-    : "SELECT rowid sourceId,identity buyer,evidence,json_extract(evidence,'$.source') source,json_extract(evidence,'$.observedAt') observedAt FROM finder_handoffs WHERE businessId=@business";
+    ? "SELECT rowid sourceId,businessId,buyer,evidence,source,observedAt FROM finder_qualification_sources WHERE businessId=@business"
+    : "SELECT rowid sourceId,businessId,identity buyer,evidence,json_extract(evidence,'$.source') source,json_extract(evidence,'$.observedAt') observedAt FROM finder_handoffs WHERE businessId=@business";
   const seen=exists("portfolio_buyer_seen") ? `
     SELECT s.buyer,s.firstAt,b.review,b.suppressed FROM portfolio_buyer_seen s
       JOIN portfolio_buyers b ON b.id=s.buyer WHERE s.business=@business` :
     "SELECT NULL buyer,NULL firstAt,0 review,0 suppressed WHERE 0";
-  const requests=exists("public_request_observations") ? `
-    SELECT o.source,o.disposition,o.deadline,o.observedAt,o.serviceId,o.permission
-    FROM public_request_observations o JOIN
-      (SELECT max(seq) seq FROM public_request_observations WHERE businessId=@business GROUP BY requestKey) latest
-      ON latest.seq=o.seq` : "SELECT NULL source,NULL disposition,NULL deadline,NULL observedAt,NULL serviceId,NULL permission WHERE 0";
-  const marketplace=exists("marketplace_observations") ? `
-    SELECT o.source,o.disposition,o.deadline,o.observedAt,o.serviceId,o.permission || ' · ' || o.response permission
-    FROM marketplace_observations o JOIN
-      (SELECT max(seq) seq FROM marketplace_observations WHERE businessId=@business GROUP BY recordKey) latest
-      ON latest.seq=o.seq` : "SELECT NULL source,NULL disposition,NULL deadline,NULL observedAt,NULL serviceId,NULL permission WHERE 0";
-  const referrals=exists("referral_observations") ? `
-    SELECT o.source,CASE WHEN g.enabled IS NULL OR g.enabled=0 OR g.revision!=o.revision THEN 'withdrawn'
-      WHEN NOT finderReferralApproved(o.purpose) THEN 'service no longer approved'
-      WHEN o.disposition='eligible' AND o.observedAt<@now-2592000000 THEN 'expired'
-      ELSE o.disposition END status
-    FROM referral_observations o LEFT JOIN referral_grants g ON
-      g.businessId=o.businessId AND g.partnerId=o.partnerId AND g.purpose=o.purpose
-    WHERE o.businessId=@business AND NOT EXISTS(SELECT 1 FROM referral_observations n
-      WHERE n.businessId=o.businessId AND n.source=o.source AND n.seq>o.seq)`
-    : "SELECT NULL source,NULL status WHERE 0";
-  const globalState=globalDisposition(businessId,now);
-  const channelState=channelDisposition(businessId,now);
-  const ids=approvedServiceIds();
-  const approved=new Set(ids);
-  // Read the latest signal through the same connection and snapshot as the
-  // ranking query. The source index supports a bounded lookup by source.
-  type SignalRow={observedAt:number;status:string;text:string;problemEvidence:string;
-    organization:string;serviceId:string;permission:string;attribution:string};
-  const hasSignals=exists("public_signal_observations");
-  const signalState=(raw:string|null,observedAt:number)=>{
-    if(!raw)return;
-    const r=JSON.parse(raw) as SignalRow;
-    let disposition:string=publicSignalState(r,now,ids);
-    if(disposition==="eligible" && r.observedAt>observedAt)disposition="superseded";
-    return {disposition,permission:r.permission+" · "+r.attribution};
-  };
-  db.function("finderReferralApproved",(id:string)=>+approved.has(id));
-  const state=(disposition:string|null,deadline:number|null,observed:number|null,service:string|null)=>{
-    if(disposition===null)return undefined;
-    if(disposition==="eligible" && (Number(deadline)<=now || Number(observed)<now-30*86400000))return "expired";
-    if(disposition==="eligible" && service && !approved.has(service))return "service no longer approved";
-    return disposition;
-  };
-  db.function("finderPublicState",state);
-  // Resolve each source once. Carry only current overrides and scores through
-  // the sort, then fetch the original handoffs for the winning page by rowid.
-  db.function("finderAssessment",(raw:string,status:string|null,deadline:number|null,
-    permission:string|null,suppressed:number|null,signal:string|null)=>{
+  const disposition=finderSourceDisposition(db,now);
+  // Resolve each source once and sort compact scores. Fetch full evidence only
+  // for the winning page. A live directory outranks a zero-score closed source.
+  db.function("finderAssessment",(raw:string,facts:string|null,suppressed:number|null)=>{
     const p=JSON.parse(raw) as ProspectHandoff;
-    const changes:Partial<ProspectHandoff>={
-      ...globalState(p),...channelState(p),...signalState(signal,p.observedAt),
-      ...inboundDisposition(businessId,p.source,now),...directoryDisposition(businessId,p.source,now),
-      ...tenderDisposition(businessId,p.source,now,p.observedAt),
-      ...(status!==null?{disposition:status}:{}),
-      ...(deadline!==null?{deadline}:{}),
-      ...(permission!==null?{permission}:{}),
-      ...(suppressed?{contact:"denied"}:{})
-    };
+    const changes=disposition.changes(businessId,p,facts);
+    if(suppressed)changes.contact="denied";
     const evidence={...p,...changes};
-    return JSON.stringify({changes,score:qualifyProspect(evidence,now,offerId).score,
+    const qualification=qualifyProspect(evidence,now,offerId);
+    return JSON.stringify({changes,score:qualification.score,watch:qualification.state==="watch",
       research:researchOrder?leadResearchRank(evidence,now).score:undefined});
   });
-  const priority=(researchOrder?"research DESC,":"")+"score DESC,observedAt DESC";
-  const signalJoin=hasSignals ? `LEFT JOIN public_signal_observations sig ON sig.seq=(
-    SELECT x.seq FROM public_signal_observations x WHERE x.businessId=@business AND x.source=s.source
-    ORDER BY x.observedAt DESC LIMIT 1)` : "";
-  const signalJson=hasSignals ? `CASE WHEN sig.seq IS NULL THEN NULL ELSE json_object(
-    'observedAt',sig.observedAt,'status',sig.status,'text',sig.text,'problemEvidence',sig.problemEvidence,
-    'organization',sig.organization,'serviceId',sig.serviceId,'permission',sig.permission,
-    'attribution',sig.attribution) END` : "NULL";
-  const rows=db.prepare(`WITH sources AS (${source}), seen AS (${seen}), requests AS (${requests} UNION ALL ${marketplace}), referrals AS (${referrals}),
-    joined AS (SELECT s.*,v.firstAt,v.suppressed,r.deadline,r.permission,${signalJson} signal,
-      coalesce(finderPublicState(r.disposition,r.deadline,r.observedAt,r.serviceId),t.status) status
-      FROM sources s LEFT JOIN seen v ON v.buyer=s.buyer LEFT JOIN requests r ON r.source=s.source LEFT JOIN referrals t ON t.source=s.source ${signalJoin}
+  const priority=(researchOrder?"research DESC,":"")+"score DESC,watch DESC,observedAt DESC";
+  const rows=db.prepare(`WITH sources AS (${source}), seen AS (${seen}),
+    assessed AS MATERIALIZED (SELECT s.sourceId,s.buyer,s.source,s.observedAt,v.firstAt,
+      finderAssessment(s.evidence,${disposition.facts},v.suppressed) assessment
+      FROM sources s LEFT JOIN seen v ON v.buyer=s.buyer
       WHERE coalesce(v.review,0)=0 ${buyerId===undefined?"":"AND s.buyer=@buyer"}),
-    assessed AS MATERIALIZED (SELECT sourceId,buyer,source,observedAt,firstAt,
-      finderAssessment(evidence,status,deadline,permission,suppressed,signal) assessment FROM joined),
-    scored AS (SELECT *,json_extract(assessment,'$.score') score,
+    scored AS (SELECT *,json_extract(assessment,'$.score') score,json_extract(assessment,'$.watch') watch,
       ${researchOrder?"json_extract(assessment,'$.research')":"0"} research FROM assessed),
     ranked AS (SELECT *,row_number() OVER(PARTITION BY buyer ORDER BY ${priority},source ASC) rn FROM scored),
     page AS (SELECT * FROM ranked WHERE rn=1 ORDER BY ${priority},buyer ASC LIMIT @limit OFFSET @offset)
     SELECT buyer,firstAt,assessment,(SELECT evidence FROM ${sourceTable}
       WHERE rowid=page.sourceId AND businessId=@business) evidence
     FROM page ORDER BY ${priority},buyer ASC`)
-    .all({business:businessId,limit,offset,...(buyerId===undefined?{}:{buyer:buyerId}),...(exists("referral_observations")?{now}:{})}) as
+    .all({business:businessId,limit,offset,...(buyerId===undefined?{}:{buyer:buyerId})}) as
       {buyer:string;evidence:string;firstAt:number|null;assessment:string}[];
   return rows.map(row=>{
     const raw=JSON.parse(row.evidence) as ProspectHandoff;
     const {changes}=JSON.parse(row.assessment) as {changes:Partial<ProspectHandoff>};
     const evidence={...raw,...changes};
     return {buyerId:row.buyer,firstSeenAt:row.firstAt??raw.observedAt,evidence,
-      buyerDisposition:raw.disposition??"repeat",qualification:qualifyProspect(evidence,now,offerId)};
+      buyerDisposition:buyerDisposition(raw),qualification:qualifyProspect(evidence,now,offerId)};
   });
 }
 
@@ -421,16 +358,43 @@ export function managerProspects(businessId:string,managerId:string,offset=0) {
 }
 
 // Retain separate source windows even when the current buyer is deduplicated.
-export function managerProspectHistory(businessId:string,managerId:string,offset=0):ProspectHandoff[]{
-  if(!Number.isSafeInteger(offset) || offset<0)throw Error("Invalid page.");
+export function managerProspectHistory(businessId:string,managerId:string,offset=0,now=Date.now()){
+  if(!Number.isSafeInteger(offset) || offset<0 || !Number.isSafeInteger(now) || now<=0)throw Error("Invalid page.");
   return operationStore(false,db=>{
     if(!operatingTeams(db).some(t=>t.businessId===businessId && t.managerId===managerId))
       throw Error("Manager scope denied.");
-    const globalState=globalDisposition(businessId,Date.now());
-    const channelState=channelDisposition(businessId,Date.now());
-    return db.prepare<[string,number],{evidence:string}>(
-      "SELECT evidence FROM finder_handoff_events WHERE businessId=? ORDER BY rowid DESC LIMIT 100 OFFSET ?")
-      .all(businessId,offset).map(r=>describeEvidence(businessId,r.evidence,globalState,channelState));
+    const events=hasSqliteTable(db,"finder_handoff_events");
+    const handoffs=hasSqliteTable(db,"finder_handoffs");
+    if(!events && !handoffs)return [];
+    const disposition=finderSourceDisposition(db,now);
+    const buyers=hasSqliteTable(db,"portfolio_buyers");
+    // Page events first. A legacy handoff can lack an event even after
+    // reconciliation creates the event table. Include it once after the events.
+    const history=[];
+    if(events)history.push(`SELECT * FROM (SELECT businessId,identity,source,evidence,
+      EXISTS(SELECT 1 FROM finder_handoff_events newer WHERE newer.businessId=e.businessId
+        AND newer.identity=e.identity AND newer.source=e.source AND newer.observedAt>e.observedAt) superseded
+      FROM finder_handoff_events e WHERE businessId=@business ORDER BY rowid DESC)`);
+    if(handoffs)history.push(`SELECT * FROM (SELECT businessId,identity,json_extract(evidence,'$.source') source,evidence,
+      0 superseded FROM finder_handoffs h WHERE businessId=@business
+      ${events?`AND NOT EXISTS(SELECT 1 FROM finder_handoff_events e WHERE e.businessId=h.businessId
+        AND e.identity=h.identity AND e.source=json_extract(h.evidence,'$.source')
+        AND e.observedAt=json_extract(h.evidence,'$.observedAt'))`:""} ORDER BY rowid DESC)`);
+    type HistoricalRow={buyerId:string;evidence:string;facts:string|null;suppressed:number;superseded:number};
+    const rows=db.prepare<[{business:string;offset:number}],HistoricalRow>(`
+      WITH page AS MATERIALIZED (${history.join(" UNION ALL ")} LIMIT 100 OFFSET @offset)
+      SELECT s.identity buyerId,s.evidence,${disposition.facts} facts,s.superseded,
+        ${buyers?"b.suppressed":"0"} suppressed
+      FROM page s ${buyers?"LEFT JOIN portfolio_buyers b ON b.id=s.identity":""}`).all({business:businessId,offset});
+    return rows.map(row=>{
+      const original=JSON.parse(row.evidence) as ProspectHandoff;
+      const changes=disposition.changes(businessId,original,row.facts);
+      if(row.superseded)changes.disposition="superseded";
+      if(row.suppressed)changes.contact="denied";
+      const evidence={...original,...changes};
+      return {...evidence,buyerId:row.buyerId,buyerDisposition:buyerDisposition(original),
+        qualification:qualifyProspect(evidence,now)};
+    });
   });
 }
 

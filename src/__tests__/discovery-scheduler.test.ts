@@ -150,7 +150,7 @@ it("binds recorded approved trials to one Business and rejects stale or mismatch
     const {withSales}=await import("../sales-store.js");
     const {demandStore}=await import("../sales-demand.js");
     const {selectServices,catalogueRevision}=await import("../commerce/service-mandate.js");
-    const {bindRecordedRequests}=await import("../commerce/discovery-recorded-requests.js");
+    const {bindRecordedRequests,unbindRecordedRequests}=await import("../commerce/discovery-recorded-requests.js");
     const {discoverySources}=await import("../commerce/discovery-sources.js");
     selectServices(["csv-cleanup","sitemap"],0,catalogueRevision,true);
     withSales(db=>{
@@ -174,6 +174,24 @@ it("binds recorded approved trials to one Business and rejects stale or mismatch
     await runDiscoverySchedules(now,discoverySources());
     expect(managerProspects(finders[0].businessId,finders[0].managerId).map(p=>p.identity)).toEqual(["a"]);
     expect(managerProspects(finders[1].businessId,finders[1].managerId).map(p=>p.identity)).toEqual(["b"]);
+    const {managerQualifications,managerQualificationById,managerProspectHistory}=await import("../commerce/customer-finder.js");
+    const {managerAcquisition}=await import("../commerce/acquisition-measures.js");
+    const scope=[finders[0].businessId,finders[0].managerId] as const;
+    const [request]=managerQualifications(...scope,0,now,"csv-cleanup");
+    expect(request.qualification.state).toBe("qualified");
+    unbindRecordedRequests(scope[0],true);
+    const [revoked]=managerQualifications(...scope,0,now,"csv-cleanup");
+    expect(revoked).toMatchObject({evidence:{disposition:"withdrawn",observedAt:now-100},
+      qualification:{state:"rejected",contact:"unknown"}});
+    expect(managerQualificationById(...scope,request.buyerId,"csv-cleanup",now)).toEqual(revoked);
+    expect(managerProspectHistory(...scope,0,now)).toMatchObject([{observedAt:now-100,disposition:"withdrawn"}]);
+    expect(managerAcquisition(...scope,Date.now(),[recorded])).toMatchObject({
+      distinctRelevant:1,qualified:0,contactable:0});
+    expect(managerProspects(finders[1].businessId,finders[1].managerId)[0].qualification.state).toBe("qualified");
+    selectServices([],1,catalogueRevision,true);
+    expect(managerProspects(finders[1].businessId,finders[1].managerId)[0]).toMatchObject({
+      disposition:"service no longer approved",qualification:{state:"expired"}});
+
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
 

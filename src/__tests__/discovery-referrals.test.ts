@@ -128,3 +128,97 @@ it("requires local Owner approval at the dashboard and exposes scoped referral e
     vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
   }
 });
+
+it("prefers a current introduction, then a live directory over a revoked grant, without rewriting history",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"mixed-referral-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[{businessId,managerId},other]}=await fixture();
+    const {catalogueRevision,selectServices}=await import("../commerce/service-mandate.js");
+    const {importDirectorySnapshot,directorySource}=await import("../commerce/discovery-source-directory.js");
+    const {managerQualifications,managerQualificationById}=await import("../commerce/customer-finder.js");
+    const {suppressBuyerContact}=await import("../commerce/portfolio-buyers.js");
+    const purpose="csv-cleanup",identity="domain:acme.example";
+    selectServices([purpose],0,catalogueRevision,true);
+    const grant={businessId,partnerId:"guild",partnerName:"Guild",purpose,confirmed:true,
+      sourceUrl:"https://guild.example/referrals",permission:"Scoped research"};
+    const introduction={recordId:"one",partnerId:"guild",purpose,identity,observedAt:now-1000,
+      need:"Buyer requested CSV cleanup",status:"introduced"};
+    authorizePartnerReferral(grant);
+    importPartnerReferrals({...grant,records:[introduction]});
+    importDirectorySnapshot({businessId,confirmed:true,sourceUrl:"https://registry.example/extract",
+      permission:"Internal research",attribution:"Registry",records:[{recordId:"acme",organization:"Acme",
+        domain:"acme.example",verifiedOrganization:"Acme",verificationUrl:"https://acme.example/",
+        observedAt:now-2000,status:"current"}]});
+    await runDiscoverySchedules(now,[directorySource,referralsSource]);
+    const read=()=>{
+      const rows=managerQualifications(businessId,managerId,0,now,purpose);
+      expect(rows).toHaveLength(1);
+      expect(managerQualificationById(businessId,managerId,rows[0].buyerId,purpose,now)).toEqual(rows[0]);
+      return rows[0];
+    };
+    const original=read();
+    expect(original).toMatchObject({evidence:{sourceKind:"inbound"},qualification:{state:"qualified",contact:"unknown"}});
+    revokePartnerReferral(businessId,"guild",purpose,true);
+    authorizePartnerReferral({...grant,permission:"Replacement agreement"});
+    suppressBuyerContact(identity,now);
+    expect(read()).toMatchObject({buyerId:original.buyerId,evidence:{sourceKind:"directory",disposition:"eligible"},
+      qualification:{state:"watch",contact:"denied"}});
+    const history=()=>managerProspectHistory(businessId,managerId,0,now);
+    expect(history()).toEqual(expect.arrayContaining([
+      expect.objectContaining({buyerId:original.buyerId,need:introduction.need,observedAt:introduction.observedAt,
+        permission:"Scoped research · Guild",disposition:"withdrawn",contact:"denied",
+        qualification:expect.objectContaining({state:"rejected",contact:"denied"})}),
+      expect.objectContaining({observedAt:now-2000,sourceKind:"directory",disposition:"eligible",contact:"denied"})
+    ]));
+    expect(()=>managerProspectHistory(businessId,other.managerId)).toThrow("Manager scope denied");
+    expect(managerProspectHistory(other.businessId,other.managerId)).toEqual([]);
+    importPartnerReferrals({...grant,records:[{...introduction,observedAt:now,need:"Buyer requested CSV cleanup again"}]});
+    expect(read().evidence.sourceKind).toBe("directory");
+    await runDiscoverySchedules(now+3000,[referralsSource]);
+    expect(read()).toMatchObject({buyerId:original.buyerId,firstSeenAt:original.firstSeenAt,
+      evidence:{observedAt:now,sourceKind:"inbound"},qualification:{state:"qualified",contact:"denied"}});
+    expect(history().find(p=>p.observedAt===introduction.observedAt)).toMatchObject({
+      permission:"Scoped research · Guild",disposition:"superseded",qualification:{state:"expired"}});
+    expect(buyerCounts(businessId)).toMatchObject({firstSeen:1});
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("pages a large tied buyer pool after choosing the strongest current evidence across sources",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"mixed-pages-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[{businessId,managerId,id}]}=await fixture();
+    const {handoffProspects,managerQualifications,managerQualificationById}=await import("../commerce/customer-finder.js");
+    const {catalogueRevision,selectServices}=await import("../commerce/service-mandate.js");
+    const offer="csv-cleanup";
+    selectServices([offer],0,catalogueRevision,true);
+    for(let i=0;i<10;i++){
+      const batch=Array.from({length:250},(_,j)=>{
+        const identity="buyer-"+(250*i+j);
+        const request={identity,source:"request-"+identity,observedAt:now-1000,offerId:offer,
+          fit:"CSV cleanup",need:"Requested CSV cleanup",sourceKind:"request" as const,
+          fitEvidence:"supported" as const,contact:"unknown" as const};
+        return [request,{...request,source:"directory-"+identity,sourceKind:"directory" as const,
+          observedAt:now,fitEvidence:"unverified" as const,need:"Identity only"}];
+      }).flat();
+      handoffProspects(businessId,id,batch);
+    }
+    const scope=[businessId,managerId] as const;
+    const page=(offset:number)=>managerQualifications(...scope,offset,now,offer);
+    const first=page(0),last=page(2400);
+    expect(first).toHaveLength(100);
+    expect(last).toHaveLength(100);
+    expect(page(2499)).toEqual(last.slice(-1));
+    expect(page(2500)).toEqual([]);
+    expect(page(99)[0]).toEqual(first[99]);
+    for(const row of [first[0],first[99],last[0],last[99]]){
+      expect(row).toMatchObject({evidence:{sourceKind:"request"},qualification:{state:"qualified",contact:"unknown"}});
+      expect(managerQualificationById(...scope,row.buyerId,offer,now)).toEqual(row);
+    }
+    expect(managerProspectHistory(...scope,4900,now)).toHaveLength(100);
+    expect(managerProspectHistory(...scope,5000,now)).toEqual([]);
+    selectServices([],1,catalogueRevision,true);
+    expect(page(0)[0]).toMatchObject({evidence:{sourceKind:"directory"},qualification:{state:"watch"}});
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},30000);
