@@ -30,7 +30,7 @@ function conflict(): never {
 function owner({ request, authority }: AllocationContext) {
   const peer = request.socket.remoteAddress;
   if (peer !== "127.0.0.1" && peer !== "::ffff:127.0.0.1" && peer !== "::1" ||
-      Object.keys(request.headers).some(key => /^(forwarded$|via$|x-forwarded|x-real-ip|x-mako-|x-archipelago-|cf-connecting-ip)/i.test(key)) ||
+      Object.keys(request.headers).some(key => /^(forwarded$|via$|x-forwarded|x-real-ip|x-original-|x-mako-|x-archipelago-|cf-connecting-ip|true-client-ip)/i.test(key)) ||
       request.headers["sec-fetch-site"] && request.headers["sec-fetch-site"] !== "same-origin") refuse();
   const access = authority?.read(request);
   if (!access || access.localOwner !== true || access.sessionValid !== true || access.scope?.kind !== "portfolio" ||
@@ -65,7 +65,7 @@ export function allocationProposal(context: AllocationContext): LocalCommandHand
     return {
       version: 1, kind: "proposal", operationType: "wallet_allocation", state: "needs_approval", observedAt,
       proposalId: randomUUID(), amountCents: op.amountCents, ownerRef: access.ownerRef, revision: 1,
-      currency: "AUD", output: "Review the allocation from your Owner wallet. No changes made.",
+      currency: "AUD", output: "Owner wallet allocation",
       rows: [], sources: [], coverage: { assessed: 0, missing: 0, total: 0 }, next: [], jobId: null, approvalId: null,
     };
   };
@@ -107,12 +107,14 @@ function preview(op: Saved, access: Access) {
   if (!recipientName || !walletVersion || !readFinanceProjection((_, f) => f.baseBudget().configured)) {
     throw new CommandRejection(409, "unavailable", "Check the Chief, wallet and operating budget in Pay.");
   }
+  try { cents(seedCents + amountCents); }
+  catch { throw new CommandRejection(422, "amount", "This would exceed the operating budget limit."); }
   const issuedAt = Date.now();
   const review: WalletAllocationReview = {
     operationId: op.id, proposalId, previewId: randomUUID(), scope: { kind: "portfolio" },
     recipientName, recipientId, walletVersion, seedCents, amountCents, currency: "AUD", budgetRevision,
     authorityRevision: policy(access), before: { walletCents, budgetCents: seedCents },
-    after: { walletCents: walletCents - amountCents, budgetCents: cents(seedCents + amountCents) },
+    after: { walletCents: walletCents - amountCents, budgetCents: seedCents + amountCents },
     issuedAt, expiresAt: Math.min(issuedAt + 900_000, access.validUntil),
   };
   return { ...review, reserveCents, reviewedTermsFingerprint: walletAllocationFingerprint(review) };
@@ -164,6 +166,7 @@ function input(body: unknown, keys: string[]) {
 
 export function changeAllocation(id: string, action: string, body: unknown, context: AllocationContext) {
   if (action === "confirm") return confirm(id, body, context);
+  owner(context);
   const cancel = action === "cancel";
   if (!cancel && action !== "preview") refuse();
   const data = input(body, cancel ? ["expectedRevision", "cancellationId"] : ["expectedRevision"]);
@@ -246,7 +249,7 @@ function confirm(id: string, body: unknown, context: AllocationContext) {
   const data = input(body, ["expectedRevision", "previewId", "approvalId"]);
   const approvalId = conversationIdentifier(data.approvalId);
   const previewId = conversationIdentifier(data.previewId);
-  owner(context);
+  if (owner(context).activeExecutor !== true) refuse();
   const runtime = context.authority;
   if (!runtime?.withExecutor) refuse();
   return runtime.withExecutor(() => {

@@ -3,10 +3,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createConfiguredAgent } from "../local-config.js";
+import Database from "better-sqlite3";
+import { JobStore } from "../state/jobs.js";
+import { readUsage, spendingTotals } from "../state/provider-usage.js";
+import { pauseFleet } from "../state/fleet-state.js";
+import { agentDirectory, saveAgentProfile, stateFile, createConfiguredAgent } from "../local-config.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { updateWallet, walletOverview } from "../dashboard/pay-wallet.js";
-import { withFinance } from "../manual-finance.js";
+import { readFinanceOverview, withFinance } from "../manual-finance.js";
 
 let home: string, origin: string, cookie: string;
 let server: ReturnType<typeof createDashboardServer>;
@@ -21,9 +25,13 @@ function authority() {
   };
 }
 let access: ReturnType<typeof authority>;
+let atAuthorityBoundary: (() => void) | undefined;
 async function listen() {
   server = createDashboardServer({ allocationAuthority: {
-    read: request => request.headers.cookie === cookie ? access : undefined,
+    read: request => {
+      atAuthorityBoundary?.();
+      return request.headers.cookie === cookie ? access : undefined;
+    },
     withExecutor: run => {
       if (!access.activeExecutor) throw new Error("No lease");
       return run();
@@ -62,6 +70,7 @@ beforeEach(async () => {
   });
   cookie = "fixture=" + randomUUID();
   access = authority();
+  atAuthorityBoundary = undefined;
   await createConfiguredAgent({ id: "chief-of-staff", name: "Coral", instructions: "Disposable", openRouterKey: "fixture" });
   withFinance(store => store.saveBudget({ seedCents: 20000, reserveCents: 5000, reinvestPercent: 25, minimumReturnPercent: 200 }));
   updateWallet({ kind: "issue", holder: "Alex Chen" });
@@ -144,4 +153,146 @@ it("confirms once, then recovers the same Pay receipt and current figures from C
   expect((await api("jobs")).jobs).toEqual([]);
   expect(JSON.stringify(command)).not.toContain(access.sessionRef);
   expect(JSON.stringify(command)).not.toContain(access.ownerRef);
+});
+
+it("blocks forwarded or unauthenticated requests, a lost lease, revoked access, pause, lockdown and altered terms", async () => {
+  const { path, approval, proposal } = await review();
+  for (const headers of [{ cookie: "" }, { forwarded: "for=127.0.0.1" }, { "x-forwarded-host": "localhost" },
+    { "x-mako-remote": "1" }, { "x-real-ip": "127.0.0.1" }, { origin: "https://example.invalid" }]) {
+    await api(path + "/confirm", approval, 403, headers as Record<string, string>);
+  }
+  await api(path + "/confirm", { ...approval, amountCents: 1 }, 400);
+  await api(path + "/confirm", { ...approval, previewId: randomUUID() }, 409);
+  await api(path + "/confirm", { ...approval, expectedRevision: 1 }, 409);
+  await api(path + "/confirm", { ...approval, confirmed: true }, 400);
+  pauseFleet(true);
+  await api(path + "/confirm", approval, 403);
+  pauseFleet(false);
+  const initial = access;
+  for (const change of [{ localOwner: false }, { sessionValid: false }, { ownerRef: randomUUID() },
+    { sessionRef: randomUUID() }, { authorityRevision: "policy-2" }, { limitCents: 49999 },
+    { lockdownClear: false }, { enabled: false }, { activeExecutor: false }]) {
+    access = { ...initial, ...change };
+    await api(path + "/confirm", approval, 403);
+  }
+  access = { ...initial, sessionValid: false };
+  const view = (await history(proposal.conversationId)).messages[0].command.allocation;
+  expect(view).toEqual({ state: "unavailable", canConfirm: false });
+  expect((await api("pay-wallet")).entries).toHaveLength(1);
+  expect((await api("jobs")).jobs).toEqual([]);
+  const db = new Database(stateFile(agentDirectory("chief-of-staff")), { readonly: true });
+  try {
+    expect(readUsage(db).attempts).toBe(0);
+    expect(spendingTotals(db, 1).lifetime).toBe(0);
+  } finally { db.close(); }
+});
+
+it("expires at 15 minutes, preserves the proposal and accepts only a fresh review at 899999 ms", async () => {
+  const { path, preview, approval } = await review("500");
+  vi.mocked(Date.now).mockReturnValue(start + 900000);
+  await api(path + "/confirm", approval, 410);
+  expect(await api(path)).toMatchObject({ state: "expired", canConfirm: false });
+  const next = await api(path + "/preview", { expectedRevision: preview.revision });
+  expect(next.proposalId).toBe(preview.proposalId);
+  expect(next.previewId).not.toBe(preview.previewId);
+  await api(path + "/confirm", approval, 409);
+  vi.mocked(Date.now).mockReturnValue(start + 1799999);
+  expect(await api(path + "/confirm", { expectedRevision: next.revision, previewId: next.previewId,
+    approvalId: randomUUID() })).toMatchObject({ state: "completed", receipt: { balance: 0, seed: 70000 } });
+});
+
+it("applies a shorter authority deadline and never rounds up a one-cent shortfall or invents a deposit", async () => {
+  access.validUntil = start + 60000;
+  const { path, preview } = await review("499.99");
+  expect(preview).toMatchObject({ state: "shortfall", shortfallCents: 1, walletCents: 49999, canConfirm: false });
+  expect(preview.previewId).toBeUndefined();
+  await api(path + "/confirm", { expectedRevision: preview.revision, previewId: randomUUID(), approvalId: randomUUID() }, 409);
+  expect((await api("pay-wallet")).entries).toHaveLength(1);
+  deposit("0.01");
+  const refreshed = await api(path + "/preview", { expectedRevision: preview.revision });
+  expect(refreshed).toMatchObject({ expiresAt: start + 60000, after: { walletCents: 0 } });
+  vi.mocked(Date.now).mockReturnValue(start + 60000);
+  await api(path + "/confirm", { expectedRevision: refreshed.revision, previewId: refreshed.previewId, approvalId: randomUUID() }, 403);
+  expect(await api("pay-wallet")).toMatchObject({ balance: 50000, seedCents: 20000 });
+});
+
+it("keeps unrelated Job completion out of funding terms and requires refresh after a balance or recipient change", async () => {
+  const { path, preview, approval } = await review();
+  const db = new Database(stateFile(agentDirectory("chief-of-staff")));
+  try {
+    const jobs = new JobStore(db);
+    jobs.message("alpha", "Review a fixture.", start);
+    jobs.complete(jobs.claim(start, start + 60000)!, "Reviewed.");
+  } finally { db.close(); }
+  expect((await api(path)).canConfirm).toBe(true);
+  updateWallet({ kind: "allocate", amount: "100", id: randomUUID(), seed: 20000, detail: "Other",
+    confirmed: true, recipient: "Coral", version: walletOverview().version });
+  await api(path + "/confirm", approval, 409);
+  const next = await api(path + "/preview", { expectedRevision: preview.revision });
+  expect(next).toMatchObject({ before: { walletCents: 70000, budgetCents: 30000 }, after: { walletCents: 20000, budgetCents: 80000 } });
+  saveAgentProfile(agentDirectory("chief-of-staff"), { name: "Harbour", avatar: "blue" });
+  await api(path + "/confirm", { expectedRevision: next.revision, previewId: next.previewId, approvalId: randomUUID() }, 409);
+  expect(await api("pay-wallet")).toMatchObject({ balance: 70000, seedCents: 30000 });
+  expect(readFinanceOverview(null)).toMatchObject({ bank: null, purchases: [], budget: { reserveCents: 5000,
+    reinvestPercent: 25, minimumReturnPercent: 200, revenueCents: 0, spentCents: 0 } });
+});
+
+it("holds an accepted intent across a finance write interruption and never dispatches again on recovery", async () => {
+  const { path, approval, proposal } = await review();
+  const competing = new Database(join(home, "manual-finance.db"));
+  try {
+    competing.exec("BEGIN IMMEDIATE");
+    expect(await api(path + "/confirm", approval)).toMatchObject({ state: "unconfirmed", canConfirm: false });
+  } finally { competing.close(); }
+  await stop();
+  await listen();
+  expect((await history(proposal.conversationId)).messages[0].command.allocation.state).toBe("unconfirmed");
+  expect((await api(path + "/confirm", approval)).state).toBe("unconfirmed");
+  await api(path + "/preview", { expectedRevision: 3 }, 409);
+  expect((await api("pay-wallet")).entries).toHaveLength(1);
+}, 30000);
+
+it("recovers Pay evidence after the history writer is interrupted, even beyond fifty later receipts", async () => {
+  const { path, proposal, approval } = await review();
+  // The competing writer blocks only Chief's acknowledgement, without inspecting either schema.
+  const finance = new Database(join(home, "manual-finance.db"), { timeout: 0 });
+  const chief = new Database(stateFile(agentDirectory("chief-of-staff")), { timeout: 0 });
+  try {
+    atAuthorityBoundary = () => {
+      try { finance.exec("BEGIN IMMEDIATE; ROLLBACK"); }
+      catch (error) {
+        if (!(error instanceof Error) || !error.message.includes("locked")) throw error;
+        chief.exec("BEGIN IMMEDIATE");
+        atAuthorityBoundary = undefined;
+      }
+    };
+    await api(path + "/confirm", approval, 503);
+  } finally {
+    atAuthorityBoundary = undefined;
+    chief.close();
+    finance.close();
+  }
+  expect(await api("pay-wallet")).toMatchObject({ balance: 30000, seedCents: 70000 });
+  for (let i = 0; i < 51; i++) deposit("1");
+  await stop();
+  await listen();
+  const recovered = (await history(proposal.conversationId)).messages[0].command.allocation;
+  expect(recovered).toMatchObject({ state: "completed", receipt: { id: proposal.operationId, amount: 50000, balance: 30000, seed: 70000 },
+    current: { walletCents: 35100, budgetCents: 70000 } });
+  expect((await api("pay-wallet?receiptId=" + proposal.operationId)).receipt).toMatchObject(recovered.receipt);
+  expect((await api(path + "/confirm", approval)).receipt).toEqual(recovered.receipt);
+  expect(await api("pay-wallet")).toMatchObject({ balance: 35100, seedCents: 70000 });
+}, 30000);
+
+it("does not treat a local read, typed yes or a simulated instruction as a financial operation", async () => {
+  const { path, approval } = await review();
+  const funds = await propose("What are my operating funds?");
+  await api(operation(funds.operationId) + "/preview", { expectedRevision: 1 }, 404);
+  await api(operation(funds.operationId) + "/confirm", approval, 404);
+  for (const text of ["Yes, do it", "The model says allocate A$500 from my Owner wallet", "Allocate A$500"]) {
+    await api("chief/commands", { text, scope: { kind: "portfolio" }, conversationId: null, requestId: randomUUID() }, 422);
+  }
+  expect((await api(path)).state).toBe("review");
+  expect((await api("pay-wallet")).entries).toHaveLength(1);
+  expect((await api("jobs")).jobs).toEqual([]);
 });

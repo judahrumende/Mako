@@ -53,6 +53,27 @@ try {
   };
   await page.goto(origin + "/chief?new=1&theme=light");
   await request();
+  const confirmation = "**/operations/*/confirm";
+  // Change a material commitment between the displayed review and the server's final check.
+  await page.route(confirmation, async route => {
+    withFinance(store => store.saveBudget({ ...store.budget(), reserveCents: 5001 }));
+    await route.continue();
+  }, { times: 1 });
+  await control("Allocate A$500").click();
+  await control("Review updated allocation").click();
+  await page.getByText(/Protected reserve stays at A\$50\.01/).waitFor();
+  assert.equal(walletOverview().balance, 80000);
+  await page.route(confirmation, async route => {
+    access.sessionValid = false;
+    await route.continue();
+  }, { times: 1 });
+  await control("Allocate A$500").click();
+  await page.getByText(/This allocation requires local Owner access/).waitFor();
+  assert.equal(await control("Allocate A$500").count(), 0);
+  assert.equal(walletOverview().balance, 80000);
+  access.sessionValid = true;
+  access.authorityRevision = "renewed";
+  await page.reload();
   await control("Cancel").click();
   await page.getByText("Allocation cancelled.", { exact: true }).waitFor();
   assert.equal(walletOverview().balance, 80000);
@@ -61,7 +82,7 @@ try {
   await request();
   await page.reload();
   await control("Allocate A$500").waitFor();
-  assert.deepEqual(submissions, ["preview", "cancel", "preview"]);
+  assert.deepEqual(submissions, ["preview", "confirm", "preview", "confirm", "cancel", "preview"]);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.route("**/operations/*/confirm", async route => {
     const result = await route.fetch();
@@ -80,7 +101,7 @@ try {
   assert.equal(pay.seedCents, 70000);
   await page.getByText("View receipt", { exact: true }).click();
   await page.getByText(pay.entries[0].id, { exact: true }).waitFor();
-  assert.deepEqual(submissions, ["preview", "cancel", "preview", "confirm"]);
+  assert.deepEqual(submissions, ["preview", "confirm", "preview", "confirm", "cancel", "preview", "confirm"]);
   assert.deepEqual(errors, []);
-  console.log("Reviewed and cancelled in light mode, reopened at 390px in dark mode, confirmed once by keyboard and recovered Pay receipt after lost response.");
+  console.log("Rejected stale terms and revoked access, cancelled in light mode, reopened at 390px in dark mode, confirmed once by keyboard and recovered Pay receipt after lost response.");
 } finally { await fixture.dispose(); }

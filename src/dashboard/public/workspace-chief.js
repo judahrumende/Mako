@@ -12,6 +12,11 @@ import { createChatPages } from "./workspace-chat-pages.js";
 import { conversationSelection, conversationUrl, createConversation, createReplyHeader, fitConversationEditor, presentTurn, readingPosition } from "./workspace-conversation.js";
 import { profileUrl, trackProfileReturn } from "./profile-navigation.js";
 
+chatMain.addEventListener("command-review", event => {
+  const { container, operationId } = event.detail;
+  if (event.target === container && container.isConnected) renderAllocation(container, operationId);
+});
+
 const visibleChat = () => chatMain.getRootNode() === document;
 const params = new URLSearchParams(visibleChat() ? location.search : "");
 const agentsWorkspace = document.body.classList.contains("ws-agents-workspace");
