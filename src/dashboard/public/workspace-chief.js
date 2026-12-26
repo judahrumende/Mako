@@ -197,21 +197,43 @@ function renderOverview() {
   }
 }
 
+let chatSearch;
+async function searchChats(earlier = false) {
+  const query = $("chat-search").value.trim();
+  const before = earlier ? chatSearch?.next : null;
+  const result = { query, archived: showingArchived, loading: true, rows: earlier ? chatSearch.rows : [], next: before };
+  chatSearch = query ? result : undefined;
+  renderChats();
+  if (!query) return;
+  try {
+    const page = await post("/conversations/search", { query, archived: showingArchived, before });
+    if (chatSearch !== result) return;
+    result.rows = [...new Map([...result.rows, ...page.rows].map(row => [row.id, row])).values()];
+    result.next = page.next;
+  } catch {
+    result.error = "Couldn’t search your conversations. Try again.";
+  } finally {
+    result.loading = false;
+    if (chatSearch === result) renderChats();
+  }
+}
+
 function renderChats() {
   const chatId = thread.selection.id;
   const query = $("chat-search").value.trim().toLocaleLowerCase();
   if (!overviewError && !overview?.conversationsUnavailable) chatPages.update(overview);
-  const page = chatPages.page(showingArchived);
-  const list = page.rows.filter(chat => chat.title.toLocaleLowerCase().includes(query));
+  const page = chatSearch ?? chatPages.page(showingArchived);
+  const list = page.rows;
   update($("conversations"), [list, query, chatId, Boolean(overview), overviewError, showingArchived, page.next, page.loading, page.error], () => {
     if (!overview) return [empty(overviewError || "Loading chats…")];
+    if (query && !list.length && (page.loading || page.error)) return [empty(page.error || "Searching chats…")];
     const rows = list.length ? el("ul", "chief-chat-list", ...list.map(chat => {
       const item = focusKey(link("", chatUrl(chat.id), "chief-chat-link"), `chat-${chat.id}`);
       item.append(el("strong", "", chat.title), el("span", "chief-meta", time(chat.updatedAt)));
       if (chat.id === chatId) item.setAttribute("aria-current", "page");
       return el("li", "", item);
     })) : empty(query ? page.next ? "No matching loaded chats." : "No matching chats." : showingArchived ? "No archived conversations." : "No conversations yet.");
-    const more = focusKey(button(page.loading ? "Loading older chats…" : "Load older chats", () => void chatPages.load(showingArchived), "chief-control"), "older-chats");
+    const more = focusKey(button(page.loading ? "Loading older chats…" : "Load older chats", () => void (query ? searchChats(true) : chatPages.load(showingArchived)), "chief-control"), "older-chats");
     more.disabled = page.loading;
     return [rows, page.error ? empty(page.error) : null, page.next ? more : null].filter(Boolean);
   });
@@ -348,6 +370,17 @@ function refreshInitialReview() {
 }
 
 function renderTurn(turn, message) {
+  if (message.command) {
+    const name = overview?.profile?.name || "Chief of Staff";
+    turn.author.textContent = name;
+    avatar(turn.authorAvatar, name, overview?.profile?.avatar);
+    turn.activity.element.hidden = turn.details.hidden = true;
+    turn.activity.element.dataset.state = "succeeded";
+    turn.received.hidden = false;
+    turn.header.update({ state: "succeeded", finishedAt: message.finishedAt, result: { text: message.output } });
+    renderConversationAnswer(turn, message.output, []);
+    return;
+  }
   const presentation = executionPresentation(message, { stale: Boolean(thread.historyError) });
   const { result } = presentation;
   const final = result.kind === "committed";
@@ -445,17 +478,18 @@ function renderConversation(arrivingId) {
   $("welcome").hidden = launched || Boolean(messages.length);
   const profile = overview?.profile;
   const disconnected = profile && !overviewError && overview?.canSend === false && !conversation?.archived && !overview.paused;
-  let welcome = disconnected ? "Start a chat" : "What can I help with?";
+  let welcome = disconnected && overview.localCommands ? "What would you like to know?" : disconnected ? "Start a chat" : "What can I help with?";
   if (conversationError && !conversation) welcome = "Couldn’t load this conversation.";
   else if (chatId && !conversation) welcome = "Opening conversation…";
   else if (!overview) welcome = overviewError ? "Couldn’t load your workspace." : "Checking your workspace…";
   else if (!profile) welcome = overview.partial ? "Chief of Staff status unavailable." : "Set up your Chief of Staff.";
   else if (conversation?.archived) welcome = "This conversation is archived.";
   text("welcome-title", welcome);
-  text("welcome-description", !profile && overview && !overview.partial ? "Start with a Chief of Staff to bring your team and business updates together." : profile?.description || "");
+  text("welcome-description", !profile && overview && !overview.partial ? "Start with a Chief of Staff to bring your team and business updates together." : disconnected && overview.localCommands ? "I can check your operating funds on this device." : profile?.description || "");
   $("setup").hidden = !overview || Boolean(profile) || overview.partial || Boolean(overviewError);
   $("connect").hidden = !disconnected || Boolean(conversationError);
   $("connect-footer").hidden = !disconnected || !$("welcome").hidden;
+  text("connect-footer", overview?.localCommands ? "Connect AI for other questions" : "Connect AI to send messages");
   $("prompts").hidden = disconnected || !profile || Boolean(conversation?.archived || conversationError || (chatId && !conversation));
   const history = $("history");
   const nearBottom = !thread.loadingEarlier && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 80;
@@ -529,6 +563,10 @@ function renderNotice() {
   $("notice").hidden = !message;
 }
 
+function localQuestion() {
+  return overview?.localCommands && /^what are my operating funds[?.]?$/i.test(editor.value.trim().replace(/\s+/g, " "));
+}
+
 function renderComposer() {
   const { conversation, pendingHere, pending } = thread;
   const { automatic } = thread.selection;
@@ -538,7 +576,7 @@ function renderComposer() {
   const canAuthorize = models?.canAuthorizeWork && modelPicker.selection?.provider !== "chatgpt";
   const ready = Boolean(overview?.profile);
   const observed = !overviewError && !overview?.conversationsUnavailable;
-  const eligibility = controller.composer({ ready, observed, paused: overview?.paused, allowPaused: false,
+  const eligibility = controller.composer({ ready, observed, local: localQuestion(), paused: overview?.paused, allowPaused: false,
     canSend: overview?.canSend !== false, canRetry: ready && observed, canCheck: ready && !overviewError, canAuthorize, subscriptionFirst });
   const { recoveryNotice, blockedWork, active } = eligibility;
   $("pending").hidden = !pending.length;
@@ -558,7 +596,7 @@ function renderComposer() {
     locked: eligibility.modeLocked,
     pending: pendingHere, workMode: mode.value,
   });
-  updateComposer(model, !eligibility.sendAllowed || !modelPicker.available);
+  updateComposer(model, !eligibility.sendAllowed || !localQuestion() && !modelPicker.available);
   $("new").disabled = !overview?.profile || creatingChat;
   const hint = conversation?.archived ? "This chat is read-only." : overview?.paused ? "Work is paused." :
     overview?.canSend === false ? "" :
@@ -646,7 +684,9 @@ function conversationChanged({ type: event, restoreDraft: draftChanged, historyC
 
 async function sendMessage() {
   if ($("send").disabled) return;
-  await controller.submit({ text: editor.value, modelSelection: modelPicker.selection, workMode: $("work-mode").value });
+  const command = localQuestion();
+  await controller.submit({ text: editor.value, modelSelection: modelPicker.selection, command,
+    workMode: command ? "text" : $("work-mode").value });
   if (thread.suspended) return;
   if (!thread.pendingHere && !editor.disabled) editor.focus({ preventScroll: true });
   await refresh();
@@ -838,12 +878,12 @@ $("activity-open").addEventListener("click", event => {
   if (activityDialog.open) activityDialog.close();
   else openDialog("activity", event.currentTarget);
 });
-$("chat-search").addEventListener("input", renderChats);
+$("chat-search").addEventListener("input", () => void searchChats());
 $("archived-toggle").addEventListener("click", () => {
   showingArchived = !showingArchived;
   $("archived-toggle").setAttribute("aria-pressed", String(showingArchived));
   text("archived-toggle", showingArchived ? "Active chats" : "Archived");
-  renderChats();
+  void searchChats();
 });
 $("unarchive").addEventListener("click", async () => {
   if (!thread.conversation?.archived || $("unarchive").disabled) return;
