@@ -1,3 +1,4 @@
+import {assertSalesContact,salesContactRestriction} from "./commerce/buying-request-restrictions.js";
 import {assertBusinessOfferReview} from "./commerce/commercial-offer-policy.js";
 import {bindTrialSender} from "./commerce/business-sellers.js";
 import type Database from "better-sqlite3";
@@ -33,6 +34,7 @@ function insertDraft(db: Database.Database, id: string, subject: unknown, body: 
   const content = salesText(body, "the message", 3000);
   if (/[\x00-\x1f\x7f]/.test(title)) throw new Error("Use a single-line subject.");
   const lead = requireLead(db, id);
+  assertSalesContact(lead);
   if ((repeatOffer ? lead.stage !== "invoiced" : lead.stage !== "qualified") ||
       !lead.email || !lead.consentAt || db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(lead.email)) {
     throw new Error("Confirm the recipient's permission before drafting a message.");
@@ -104,7 +106,7 @@ function draftReview(db: Database.Database, lead: SalesLead) {
   const staleTerms = staleOffer(draft, trial?.offerVersion ?? "standard");
   const eligible = draft.kind === "repeat" ? lead.stage === "invoiced" :
     lead.stage === "qualified" && liveQuotePermission(lead) && !trial?.blocker;
-  const blocked = !eligible || !lead.email || !lead.consentAt || demand.organizationSuppressed(lead.id) ||
+  const blocked = !!salesContactRestriction(lead) || !eligible || !lead.email || !lead.consentAt || demand.organizationSuppressed(lead.id) ||
     draft.account !== null || draft.sentAt !== null || draft.providerId !== null || draft.threadId !== null ||
     lead.messages.some(message => message.state === "sending" || message.state === "unconfirmed");
   return { draft, trial, reply, staleReplyAnchor, staleTerms, blocked };
@@ -211,6 +213,7 @@ export function claimSalesMail(id: string, account: string, approved: boolean, q
     const message = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE id = ?").get(id);
     if (!message || message.state !== "draft" || message.kind === "unknown") throw new Error("The message was already sent, claimed or needs review.");
     const lead = requireLead(db, message.leadId);
+    if(message.kind==="quote" || message.kind==="repeat")assertSalesContact(lead);
     const orderDraft = lead.stage === "invoiced" && (message.orderId !== null || message.repeatOffer !== null);
     if ((lead.stage !== "qualified" && !orderDraft) || !lead.email || !lead.consentAt) throw new Error("The recipient is no longer approved.");
     if (db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(lead.email)) throw new Error("This recipient has opted out.");

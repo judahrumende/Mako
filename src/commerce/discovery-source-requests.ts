@@ -1,3 +1,4 @@
+import {buyingRequestRestrictionInStore} from "./buying-request-restrictions.js";
 import {operationStore} from "./commercial-mandate.js";
 import { approvedServiceIds,serviceMandate } from "./service-mandate.js";
 import { publicRequestRows, publicRequestCurrent } from "./public-request-records.js";
@@ -43,11 +44,11 @@ export const requestsSource:DiscoverySource={
     const page=rows.slice(0,500);
     const allowed=approvedServiceIds();
     return {exhausted:rows.length<=500,nextCursor:page.length?String(page[page.length-1].seq):cursor,costCents:0,
-      prospects:page.flatMap(r=>{
+      prospects:operationStore(false,db=>page.flatMap(r=>{
         if(!publicRequestCurrent(r) || !allowed.includes(r.serviceId))return [];
         return [{identity:r.identity,intentKey:r.source,source:r.source,observedAt:r.observedAt,
           fit:"Explicit public request for "+r.serviceId,need:r.text,sourceKind:"request" as const,
-          offerId:r.serviceId,fitEvidence:"supported" as const,deadline:r.deadline,contact:"unknown" as const}];
-      })};
+          offerId:r.serviceId,fitEvidence:"supported" as const,deadline:r.deadline,contact:buyingRequestRestrictionInStore(db,r)?.contact??"unknown" as const}];
+      }))};
   }
 };
