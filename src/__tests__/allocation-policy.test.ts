@@ -32,6 +32,12 @@ it("keeps the fixed practice split explicit and never allocates more than remain
 it("groups approved and paid purchases across agents under the same saved budget", async () => {
   const { default: Database } = await import("better-sqlite3");
   const { financeStore } = await import("../manual-finance.js");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { vi } = await import("vitest");
+  const dir = mkdtempSync(join(tmpdir(), "allocation-policy-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", dir);
   const db = new Database(":memory:");
   try {
     const finance = financeStore(db,undefined,true);
@@ -46,7 +52,11 @@ it("groups approved and paid purchases across agents under the same saved budget
     expect(()=>finance.decide("two","approved")).toThrow(/budget/);
     expect(finance.budget().availableCents).toBe(400);
     expect(()=>finance.saveBudget({seedCents:1000,reserveCents:1000,reinvestPercent:0,minimumReturnPercent:200})).toThrow(/unfunded/);
-  } finally { db.close(); }
+  } finally {
+    db.close();
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 it("requires explicit confirmation for changes to saved dashboard policy", async () => {

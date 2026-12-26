@@ -35,8 +35,9 @@ it("funds eligible commercial roles from actual accepted orders and paid product
   const clock=vi.spyOn(Date,"now").mockImplementation(()=>realNow()+clockOffset);
   const clockEnv=()=>clockOffset?{FIXTURE_NOW:String(Date.now())}:{};
   let restartMode=false;
-  // Each mutation starts a fresh application process with its own ephemeral
-  // listeners. The observation listeners remain bound throughout the journey.
+  // Use cold processes for dispatch, startup and replay-sensitive mutations.
+  // Keep routine setup on the observation server to avoid repeatedly running
+  // startup review between writes that do not exercise restart recovery.
   const restartRequest=async(kind:"owner"|"buyer"|"tick"|"plan"|"inbox",path:string,body:unknown)=>{
       const {stdout}=await promisify(execFile)(process.execPath,["--import","tsx",
         "src/__tests__/fixtures/commercial-process-mutation.ts",JSON.stringify({kind,path,body})],{
@@ -52,7 +53,13 @@ it("funds eligible commercial roles from actual accepted orders and paid product
   const salesTick=async()=>restartMode
     ? (await restartRequest("tick","/tick",{name:"sales"})).json() : realSalesTick();
   const api=async(path:string,body:object)=>{
-    const r=restartMode?await restartRequest("owner",path,body):
+    const action = "action" in body ? body.action : undefined;
+    const restart = restartMode && (
+      (path === "/api/commercial-operation" && (action === "start" || action === "stop")) ||
+      (path === "/api/commercial-operation/services" &&
+        (action === "issue" || action === "checkout" || action === "reconcile-checkout" || action === "resume-service"))
+    );
+    const r=restart?await restartRequest("owner",path,body):
       await actualFetch(origin+path,{method:"POST",headers:{origin,"content-type":"application/json"},body:JSON.stringify(body)});
     const v=await r.json().catch(()=>null);
     expect(r.status,JSON.stringify(v)).toBeGreaterThanOrEqual(200);
@@ -60,7 +67,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     return v;
   };
   const sales=async(body:object)=>{
-    const r=restartMode?await restartRequest("owner","/api/sales",body):await post(body);const v=await r.json();
+    const r=await post(body);const v=await r.json();
     expect(r.status,JSON.stringify(v)).toBe(200);return v;
   };
   const pay=async(body:object)=>{
@@ -68,7 +75,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     expect(r.status,JSON.stringify(v)).toBe(200);return v;
   };
   const grow=async(body:object)=>{
-    const r=restartMode?await restartRequest("owner","/api/growth",body):await growth(body);const v=await r.json();
+    const r=await growth(body);const v=await r.json();
     expect(r.status,JSON.stringify(v)).toBe(200);return v;
   };
   try{

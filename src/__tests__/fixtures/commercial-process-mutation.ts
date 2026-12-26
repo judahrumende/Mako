@@ -14,7 +14,13 @@ const interval=globalThis.setInterval;
 globalThis.setInterval=((..._args:Parameters<typeof setInterval>)=>interval(()=>{},2147483647).unref()) as typeof setInterval;
 globalThis.fetch=async(input,init)=>{
   const url=new URL(input instanceof Request?input.url:String(input));
-  if(url.origin.startsWith("http://127.0.0.1:"))return network(input,init);
+  if(url.hostname==="127.0.0.1" && url.protocol==="http:"){
+    // Startup review and ticks can outlast the server’s HTTP keep-alive window.
+    // Use fresh sockets so the next observation cannot race an idle close.
+    const headers=new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    headers.set("connection","close");
+    return network(input,{...init,headers});
+  }
   if(!["https://api.stripe.com","https://api.openai.com","https://backend.composio.dev"].includes(url.origin))
     throw Error("External fetch disabled in mutation fixture");
   const response=await network(bridge+"/provider",{method:"POST",headers:{"content-type":"application/json"},
