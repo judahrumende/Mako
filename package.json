@@ -95,7 +95,7 @@
     "vite": "6.4.6"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=20.0.0 <23"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
