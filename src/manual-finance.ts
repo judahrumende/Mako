@@ -189,7 +189,7 @@ function financeOverview(db: Database.Database, growth: Pick<ReturnType<typeof g
   };
 }
 
-function financeProjection(db: Database.Database) {
+export function financeProjection(db: Database.Database) {
   const schema=financeReadSchema(db);
   const growth=growthAccountingReads(db,schema.sql,schema.paymentEvidenceAvailable);
   return {
