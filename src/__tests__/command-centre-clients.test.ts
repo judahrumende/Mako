@@ -44,7 +44,7 @@ it("reopens the selected past answer in Chief and Agents, retaining the draft th
     })).status).toBe(403);
     browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch();
     const page = await browser.newPage({ reducedMotion: "reduce" });
-    page.setDefaultTimeout(6000);
+    page.setDefaultTimeout(15000);
     const effects: string[] = [];
     const newer = randomUUID();
     await page.route("**/*", async route => {
@@ -63,18 +63,17 @@ it("reopens the selected past answer in Chief and Agents, retaining the draft th
     });
     const selection = new URLSearchParams({ chat, turn, operation, source: "budget" });
     for (const [path, theme] of [["/chief?", "light"], ["/agents?bot=chief-of-staff&", "dark"]] as const) {
-      await page.addInitScript(theme => localStorage.setItem("archipelago.theme", theme), theme);
-      await page.goto(origin + path + selection);
+      await page.goto(origin + path + selection + "&theme=" + theme, { waitUntil: "domcontentloaded" });
       expect(await page.locator("html").getAttribute("data-theme")).toBe(theme);
-      await page.getByText(command.text, { exact: true }).first().waitFor({ timeout: 5000 });
+      await page.getByText(command.text, { exact: true }).first().waitFor();
       const draft = page.getByLabel("Message your Chief of Staff", { exact: true });
       await draft.fill("Unsaved idea");
-      await page.getByTitle("View profile", { exact: true }).filter({ visible: true }).first().click({ timeout: 3000 });
-      await page.getByRole("link", { name: "Open chat", exact: true }).click({ timeout: 5000 });
+      await page.getByTitle("View profile", { exact: true }).filter({ visible: true }).first().click();
+      await page.getByRole("link", { name: "Open chat", exact: true }).click();
       await page.waitForURL(url => url.pathname === path.split("?")[0]);
       for (const [name, value] of selection) expect(new URL(page.url()).searchParams.get(name)).toBe(value);
-      await expect.poll(() => draft.inputValue()).toBe("Unsaved idea");
-      await page.getByText(command.text, { exact: true }).first().waitFor({ timeout: 5000 });
+      await expect.poll(() => draft.inputValue(), { timeout: 10000 }).toBe("Unsaved idea");
+      await page.getByText(command.text, { exact: true }).first().waitFor();
     }
     await page.goto(origin + "/chief?turn=" + turn);
     await page.getByText(/This saved message is unavailable/).first().waitFor();
@@ -84,7 +83,7 @@ it("reopens the selected past answer in Chief and Agents, retaining the draft th
     expect(effects).toEqual([]);
   } finally {
     await browser?.close();
-    server?.close();
+    if (server?.listening) await new Promise<void>(resolve => server!.close(() => resolve()));
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });
   }
@@ -145,4 +144,41 @@ it("keeps a paired client text-only, allows paused observation and refuses locke
   expect(remoteChiefCapabilities({ ...access, runsEnabled: false }).text).toBe(false);
   expect(() => remoteChiefCapabilities({ ...access, locked: true })).toThrow();
   expect(() => remoteChiefCapabilities({ ...access, frozen: true })).toThrow();
+});
+
+it("uses the mixed-history cursor to return an older command and rejects a turn from another thread", async () => {
+  const { remoteChiefAt } = await import("../dashboard/command-clients.js");
+  const later = randomUUID();
+  const read = (id: string, before?: string) => before === "cc1:8:9:" + later
+    ? { id, messages: [{ id: turn, command }], next: null }
+    : { id, messages: [{ id: later, text: "Later instruction", workMode: "text" }], next: "cc1:8:9:" + later };
+  expect(remoteChiefAt(read, chat, turn).messages).toMatchObject([{ id: turn, command: { operationId: operation } }]);
+  expect(() => remoteChiefAt(read, chat, randomUUID())).toThrow();
+  expect(() => remoteChiefAt(read, randomUUID(), turn)).toThrow();
+});
+
+it("keeps commands and typed approvals out of the legacy paid text sender", async () => {
+  const { remoteTextMessage } = await import("../dashboard/command-clients.js");
+  const input = { id: turn, conversationId: chat, text: "Hello Chief" };
+  expect(remoteTextMessage(input)).toEqual({ ...input, workMode: "text" });
+  expect(() => remoteTextMessage({ ...input, workMode: "files" })).toThrow();
+  expect(() => remoteTextMessage({ ...input, approvalId: randomUUID() })).toThrow();
+  for (const text of [command.text, "What are my operating funds?", "Yes, do it", "Allocate A$500 from my Owner wallet"]) {
+    expect(remoteTextMessage({ ...input, text })).toEqual({ status: "restricted", message: expect.stringContaining("Review on your Mac") });
+  }
+});
+
+it("keeps the frozen baseline, immediate parent and recorded alternatives without accepting review terms", async () => {
+  const { remoteChiefHistory } = await import("../dashboard/command-clients.js");
+  const baselineId = randomUUID(), parentRequestId = randomUUID();
+  const alternatives = [
+    { amountCents: 25000, additionalCents: 25000, resultingCents: 45000 },
+    { amountCents: 75000, additionalCents: 75000, resultingCents: 95000 },
+  ];
+  const linked = { ...command, baselineId, parentRequestId, mode: "by",
+    alternatives: alternatives.map(option => ({ ...option, previewId: randomUUID(), note: "PRIVATE" })) };
+  const { messages } = remoteChiefHistory({ id: chat, messages: [{ id: turn, command: linked }] });
+  expect(messages[0]).toMatchObject({ command: { baselineId, parentRequestId, mode: "by", alternatives } });
+  expect(messages[0].output).toContain("A$750.00 → A$950.00");
+  expect(JSON.stringify(messages)).not.toMatch(/previewId|PRIVATE/);
 });

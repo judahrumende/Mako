@@ -1,3 +1,5 @@
+import { resolveCommand } from "../conversations/command-resolver.js";
+
 // A signed device may observe this projection after authentication. Never serialize
 // local receipt objects, generated prose, titles or arbitrary source metadata.
 type RecordValue = Record<string, unknown>;
@@ -26,6 +28,22 @@ export function remoteChiefCapabilities(access: {
     commands: "read-only", financialActions: "review-on-mac" } as const;
 }
 
+// A legacy text submission must not turn a recognised local question, follow-up
+// or allocation into a provider Job. The existing admission guard still applies.
+export function remoteTextMessage(value: unknown) {
+  const input = record(value);
+  if (Object.keys(input).some(key => !["id", "text", "conversationId"].includes(key)) ||
+      typeof input.text !== "string" || !input.text.trim() || input.text.length > 4000)
+    throw Error("Invalid Chief message.");
+  const id = uuid(input.id);
+  const conversationId = input.conversationId == null ? null : uuid(input.conversationId);
+  const resolution = resolveCommand({ text: input.text, scope: { kind: "portfolio" } });
+  if (resolution.status !== "unsupported") {
+    return { status: "restricted", message: "Review on your Mac. This request needs local Chief chat." } as const;
+  }
+  return { id, conversationId, text: input.text, workMode: "text" } as const;
+}
+
 const labels = new Map([
   ["seed", "Operating funds"], ["reserve", "Protected reserve"], ["pilotCeiling", "Pilot ceiling"],
   ["additionalProfit", "Additional profit"], ["additionalOwnerPayout", "Additional Owner payout"],
@@ -49,6 +67,10 @@ function projectedScope(value: unknown) {
   };
 }
 
+function cents(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) ? value : null;
+}
+
 function projectedCommand(value: unknown, conversationId: string, requestId: string) {
   const answer = record(value);
   if (answer.version !== 1 || answer.requestId !== requestId || answer.conversationId !== conversationId ||
@@ -59,13 +81,22 @@ function projectedCommand(value: unknown, conversationId: string, requestId: str
   for (const entry of answer.currency === "AUD" && Array.isArray(answer.rows) ? answer.rows : []) {
     const { key, recorded, calculated, currency } = record(entry);
     if (typeof key !== "string" || !labels.has(key) || (currency != null && currency !== "AUD")) continue;
-    rows.push({ key, ...(recorded !== undefined && { recorded: Number.isSafeInteger(recorded) ? recorded as number : null }),
-      ...(calculated !== undefined && { calculated: Number.isSafeInteger(calculated) ? calculated as number : null }) });
+    rows.push({ key, ...(recorded !== undefined && { recorded: cents(recorded) }),
+      ...(calculated !== undefined && { calculated: cents(calculated) }) });
   }
   const kind = answer.kind === "simulation" || answer.kind === "proposal" ? answer.kind : "answer";
+  const mode = answer.mode === "by" || answer.mode === "to" ? answer.mode : undefined;
+  const alternatives = kind === "simulation" && mode && answer.currency === "AUD" && Array.isArray(answer.alternatives)
+    ? answer.alternatives.map(item => {
+      const option = record(item);
+      return { amountCents: cents(option.amountCents), additionalCents: cents(option.additionalCents),
+        resultingCents: cents(option.resultingCents) };
+    }) : [];
   const command = {
     version: 1, kind, conversationId, requestId, operationId, observedAt, scope: projectedScope(answer.scope),
     ...(answer.baselineId != null && { baselineId: uuid(answer.baselineId) }),
+    ...(answer.parentRequestId != null && { parentRequestId: uuid(answer.parentRequestId) }),
+    ...(alternatives.length && { mode, alternatives }),
     ...(answer.proposalId != null && { proposalId: uuid(answer.proposalId) }),
     ...(answer.receiptRef != null && { receiptRef: uuid(answer.receiptRef) }),
     ...(answer.currency === "AUD" && { currency: "AUD" }), rows,
@@ -77,7 +108,9 @@ function projectedCommand(value: unknown, conversationId: string, requestId: str
       const amounts = [row.recorded, row.calculated].filter(value => value !== undefined).map(money);
       return labels.get(row.key) + " " + (amounts.join(" → ") || "Unknown");
     }),
-    command.proposalId || kind === "proposal" ? review : rows.length ? "" : unavailable,
+    ...alternatives.map(option => (mode === "by" ? "Add " : "Set to ") + money(option.amountCents) +
+      " → " + money(option.resultingCents)),
+    command.proposalId || kind === "proposal" ? review : rows.length || alternatives.length ? "" : unavailable,
   ].filter(Boolean).join("\n");
   return { id: requestId, command, output };
 }
@@ -126,4 +159,23 @@ export function remoteTextAdmission(receipt: unknown) {
   if (saved.status === "absent") return { status: "absent" };
   if (saved.status !== "accepted" || saved.workMode !== "text") throw Error("Message unavailable.");
   return { status: "accepted", id: uuid(saved.id), conversationId: uuid(saved.conversationId) };
+}
+
+type ChiefPage = { id: string; messages: readonly { id: string }[]; next: string | null };
+
+// The legacy rowid anchor cannot address a local command. Follow the history
+// reader's opaque cursors so mixed and legacy conversations use the same scope.
+export function remoteChiefAt(read: (id: string, before?: string) => ChiefPage, chat: string, anchor: string) {
+  const id = uuid(chat), turn = uuid(anchor);
+  const seen = new Set<string>();
+  let before: string | undefined;
+  for (;;) {
+    const page = read(id, before);
+    if (page.id !== id) throw Error("Conversation unavailable.");
+    const index = page.messages.findIndex(message => message.id === turn);
+    if (index >= 0) return remoteChiefHistory({ id, messages: page.messages.slice(0, index + 1) });
+    if (!page.next || seen.has(page.next)) throw Error("Message unavailable.");
+    seen.add(page.next);
+    before = page.next;
+  }
 }
