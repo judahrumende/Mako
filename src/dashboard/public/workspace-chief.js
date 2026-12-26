@@ -1,3 +1,4 @@
+import { renderAllocation } from "./command-approval.js";
 import { metricText } from "./workspace-dom.js";
 import { chatMain, chiefElement as $, avatar, createChiefPanels, createChiefProfile, empty, error, focusKey, label, text, time, update } from "./workspace-chief-panels.js";
 import { el, link, button, get, jobPath, proposalPath, fileWorkPath, ownerResolutionLabel, retainJobEvidence } from "./workspace-ui.js";
@@ -378,7 +379,8 @@ function renderTurn(turn, message) {
     turn.activity.element.dataset.state = "succeeded";
     turn.received.hidden = false;
     turn.header.update({ state: "succeeded", finishedAt: message.finishedAt, result: { text: message.output } });
-    renderConversationAnswer(turn, message.output, []);
+    if (message.command.operationType === "wallet_allocation") renderAllocation(turn.answer, message.command.operationId);
+    else renderConversationAnswer(turn, message.output, []);
     return;
   }
   const presentation = executionPresentation(message, { stale: Boolean(thread.historyError) });
@@ -564,7 +566,9 @@ function renderNotice() {
 }
 
 function localQuestion() {
-  return overview?.localCommands && /^what are my operating funds[?.]?$/i.test(editor.value.trim().replace(/\s+/g, " "));
+  const text = editor.value.trim().replace(/\s+/g, " ");
+  return overview?.localCommands && (/^what are my operating funds[?.]?$/i.test(text) ||
+    /^(?:please )?(?:allocate\b|(?:put|move|top up)\b.*\bwallet\b)/i.test(text));
 }
 
 function renderComposer() {
