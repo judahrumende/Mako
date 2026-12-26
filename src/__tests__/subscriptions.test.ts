@@ -50,7 +50,7 @@ function stripeFixture(suffix="fixture"){
   const keys:string[]=[];
   const live=process.env.ARCHIPELAGO_CUSTOMER_STRIPE_KEY!.includes("_live_");
   const sessionId="cs_"+(live?"live":"test")+"_"+suffix;
-  const initial=Math.floor(Date.now()/1000);
+  let initial=Math.floor(Date.now()/1000);
   const month=30*86400;
   const nativeFetch=globalThis.fetch;
   const response=(body:unknown)=>new Response(JSON.stringify(body),{status:200});
@@ -63,6 +63,8 @@ function stripeFixture(suffix="fixture"){
     if(path==="/v1/checkout/sessions" && options?.method==="POST"){
       keys.push((options.headers as Record<string,string>)["Idempotency-Key"]);
       if(!session){
+        // The provider's first billing period begins when checkout is created.
+        initial=Math.floor(Date.now()/1000);
         const d=options.body as URLSearchParams;
         session={object:"checkout.session",id:sessionId,livemode:live,mode:"subscription",
           client_reference_id:d.get("client_reference_id"),customer_email:d.get("customer_email"),
@@ -115,7 +117,7 @@ function stripeFixture(suffix="fixture"){
     }
     throw Error("Unexpected provider request "+path);
   }));
-  return {keys,initial,month,complete:()=>{session!.status="complete";session!.subscription="sub_fixture";session!.customer_details={email:session!.customer_email};},
+  return {keys,get initial(){return initial;},month,complete:()=>{session!.status="complete";session!.subscription="sub_fixture";session!.customer_details={email:session!.customer_email};},
     renewal:()=>{renewal=true;},prepay:()=>{prepaid=true;},retry:()=>{failed=false;},refund:()=>{refund=4900;},wrong:()=>{wrong=true;},
     refundAmount:(n:number)=>{refund=n;},chargeOffset:(n:number)=>{chargeOffset=n;},disputed:(v:boolean|undefined)=>{disputed=v;},
     holdNextBalance:()=>{
@@ -305,11 +307,11 @@ it("does not count a prepaid future period until its start",async()=>{
 it("rejects future charge timestamps and missing dispute evidence before releasing output",async()=>{
   const {provider,offer}=await authorisedLive();
   provider.chargeOffset(3600);
-  await expect(downloadSubscription(offer.token,"in_initial")).rejects.toThrow();
+  await expect(downloadSubscription(offer.token,"in_initial")).rejects.toThrow("Charge mismatch.");
   expect(subscriptionReceipts().every(r=>r.netCents===0 && !r.eligible)).toBe(true);
   provider.chargeOffset(0);
   provider.disputed(undefined);
-  await expect(downloadSubscription(offer.token,"in_initial")).rejects.toThrow();
+  await expect(downloadSubscription(offer.token,"in_initial")).rejects.toThrow("Charge mismatch.");
   expect(subscriptionReceipts().every(r=>r.netCents===0 && !r.eligible)).toBe(true);
   provider.disputed(false);
   expect((await downloadSubscription(offer.token,"in_initial")).filename).toBeTruthy();

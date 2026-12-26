@@ -58,7 +58,9 @@ it("runs all fifty digital products from storefront enquiry to separate verified
     const read=async(endpoint=services)=>(await fetch(endpoint)).json();
     const action=async(body:object)=>{
       const result=await post(services,body);
-      expect(result.status,JSON.stringify(body)+" "+await result.clone().text()).toBe(200);
+      if (result.status !== 200) {
+        expect(result.status, JSON.stringify(body) + " " + await result.text()).toBe(200);
+      }
       return result.json();
     };
     expect((await fetch(isolated+"/api/commercial-operation/services")).status).toBe(404);
@@ -105,7 +107,10 @@ it("runs all fifty digital products from storefront enquiry to separate verified
       expect(landing.status).toBe(200);
       const listing=await landing.text();
       expect(listing).toContain("<h1>"+s.name+"</h1>");
-      expect(listing.match(/href="mailto:/g)).toHaveLength(1);
+      const buyerLinks = [...listing.matchAll(/href="(mailto:[^"]+)"/g)].map(match => new URL(match[1]!.replaceAll("&amp;", "&")));
+      expect(buyerLinks.filter(link => link.pathname === account)).toHaveLength(1);
+      expect(buyerLinks.filter(link => link.pathname === "")).toHaveLength(1);
+      expect(buyerLinks).toHaveLength(2);
       const p=products.get(s.id)!;
       const sample=JSON.parse(planCommand({action:"sample",template:s.id},()=>{throw Error("Unexpected mutation")}));
       expect(sample.sample).toBe(true);
