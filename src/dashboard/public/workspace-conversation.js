@@ -117,7 +117,8 @@ const draftKey = selection => selection.id || "new";
 const sameModel = (a, b) => (a ?? null) === (b ?? null) || Boolean(a && b && a.provider === b.provider && a.model === b.model);
 const matches = (request, receipt) => receipt.id === request.id && uuid(receipt.conversationId) &&
   (request.route.kind === "automatic" || receipt.conversationId === request.route.conversationId);
-const matchesReceipt = (request, receipt) => matches(request, receipt) && receipt.text === request.text && Object.hasOwn(receipt, "modelSelection") &&
+const matchesReceipt = (request, receipt) => matches(request, receipt) &&
+  (!request.command || receipt.scope?.kind === "portfolio") && receipt.text === request.text && Object.hasOwn(receipt, "modelSelection") &&
   receipt.workMode === request.workMode && sameModel(receipt.modelSelection, request.modelSelection) &&
   JSON.stringify(receipt.route) === JSON.stringify(request.route);
 
@@ -137,14 +138,14 @@ export function conversationUrl(base, { id, automatic }) {
   return url.pathname + url.search + url.hash;
 }
 
-function makeRequest({ id, text, workMode = "text", modelSelection, origin, route, create = false, draft, draftText = text, retryRejection }) {
-  return Object.freeze({ id, text, workMode, modelSelection: modelSelection == null ? null : Object.freeze({ ...modelSelection }),
+function makeRequest({ id, text, command = false, workMode = "text", modelSelection, origin, route, create = false, draft, draftText = text, retryRejection }) {
+  return Object.freeze({ id, text, ...(command ? { command: true } : {}), workMode, modelSelection: modelSelection == null ? null : Object.freeze({ ...modelSelection }),
     origin: Object.freeze({ ...origin }), route: Object.freeze({ ...route }), create, draft, draftText,
     ...(typeof retryRejection === "string" ? { retryRejection } : {}) });
 }
 
 function validRequest(request) {
-  return request && uuid(request.id) && typeof request.text === "string" &&
+  return request && (request.command === undefined || request.command === true) && uuid(request.id) && typeof request.text === "string" &&
     (request.workMode === "files" || request.workMode === "text") &&
     request.origin && (request.origin.id === null || uuid(request.origin.id)) && typeof request.origin.automatic === "boolean" &&
     (request.route?.kind === "automatic" ? request.route.contextConversationId === null || uuid(request.route.contextConversationId)
@@ -311,7 +312,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
     },
   };
 
-  function composer({ ready, observed, paused, allowPaused, canSend, canRetry, canCheck = canRetry, canAuthorize, subscriptionFirst }) {
+  function composer({ ready, observed, local = false, paused, allowPaused, canSend, canRetry, canCheck = canRetry, canAuthorize, subscriptionFirst }) {
     const here = pendingHere();
     const archived = Boolean(conversation?.archived);
     const active = Boolean(conversation?.messages.some(message => ["queued", "running"].includes(message.state)));
@@ -324,8 +325,8 @@ export function createConversation({ agentId, base, initialSelection, changed })
       editorDisabled, editorReadOnly: Boolean(here), modeLocked: Boolean(editorDisabled || here),
       workMode, blockedWork, active, recoveryNotice,
       retryAllowed: Boolean(recoveryNotice.retryVisible && (recoveryNotice.checkOnly ? canCheck : canRetry && !pauseBlocks)),
-      sendAllowed: Boolean(ready && observed && canSend && !pauseBlocks && !historyError && (!selection.id || conversation) && !archived &&
-        !blockedWork && !busy && !stored.pending.length && !awaiting && (selection.automatic || !active) && state.draft.trim()),
+      sendAllowed: Boolean(ready && observed && (local || canSend && !pauseBlocks) && !historyError && (!selection.id || conversation) && !archived &&
+        (local || !blockedWork) && !busy && !stored.pending.length && !awaiting && (local || selection.automatic || !active) && state.draft.trim()),
     };
   }
 
@@ -522,7 +523,8 @@ export function createConversation({ agentId, base, initialSelection, changed })
 
   async function lookup(request) {
     try {
-      const receipt = await get(`${base}/messages/${encodeURIComponent(request.id)}`);
+      const path = request.command ? "/api/chief/commands" : `${base}/messages`;
+      const receipt = await get(`${path}/${encodeURIComponent(request.id)}`);
       if (receipt.status === "accepted") return matchesReceipt(request, receipt) ? receipt : { status: "mismatch" };
       if (receipt.status === "absent") return receipt;
     } catch {}
@@ -590,11 +592,15 @@ export function createConversation({ agentId, base, initialSelection, changed })
         }
       }
       postingMessage = true;
-      const accepted = await post(request.route.kind === "automatic" ? `${base}/messages` : `${base}/${encodeURIComponent(request.route.conversationId)}/messages`,
+      const accepted = request.command ? await post("/api/chief/commands", {
+        requestId: request.id, text: request.text, workMode: request.workMode, modelSelection: request.modelSelection,
+        scope: { kind: "portfolio" }, conversationId: request.route.conversationId ?? null,
+        contextConversationId: request.route.contextConversationId ?? null,
+      }) : await post(request.route.kind === "automatic" ? `${base}/messages` : `${base}/${encodeURIComponent(request.route.conversationId)}/messages`,
         { id: request.id, text: request.text, workMode: request.workMode, modelSelection: request.modelSelection,
           ...(request.route.kind === "automatic" ? { contextConversationId: request.route.contextConversationId } : {}) });
       if (departed()) return;
-      if (!matches(request, accepted)) throw new Error("Message acceptance unconfirmed.");
+      if (!(request.command ? matchesReceipt(request, accepted) : matches(request, accepted))) throw new Error("Message acceptance unconfirmed.");
       confirm(request, accepted, version, true);
     } catch (error) {
       if (departed()) return;
@@ -622,14 +628,14 @@ export function createConversation({ agentId, base, initialSelection, changed })
     }
   }
 
-  async function submit({ text, workMode, modelSelection }) {
+  async function submit({ text, workMode, modelSelection, command = false }) {
     if (busy || suspended || recoveryTask || !text.trim()) return;
     if (!reloadStorage() || stored.pending.length || state.draft !== text) { notify("draft"); return; }
     const origin = selection;
     const create = !origin.automatic && !origin.id;
     const route = origin.automatic ? { kind: "automatic", contextConversationId: origin.id }
       : { kind: "selected", conversationId: origin.id || crypto.randomUUID() };
-    const request = makeRequest({ id: crypto.randomUUID(), text, workMode, modelSelection, origin, route, create,
+    const request = makeRequest({ id: crypto.randomUUID(), text, workMode, modelSelection, origin, route, create, command,
       draft: draftKey(origin) });
     if (!commit(next => {
       next.drafts[request.draft] = text;

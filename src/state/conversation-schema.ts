@@ -70,3 +70,26 @@ export function initializeDelegations(db: Database.Database) {
         ON chief_delegations(parentId) WHERE requestedBy='chief' AND parentId IS NOT NULL;`);
   }).immediate();
 }
+
+/** Local answers have no dispatchable message, prompt or Job. */
+export function initializeCommandHistory(db: Database.Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS cc_turns (
+      id TEXT PRIMARY KEY, conversationId TEXT NOT NULL REFERENCES chief_conversations(id),
+      request TEXT NOT NULL, kind TEXT NOT NULL, createdAt INTEGER NOT NULL, answer TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS cc_turn_history ON cc_turns(conversationId,createdAt);
+    CREATE TABLE IF NOT EXISTS cc_operations (
+      id TEXT PRIMARY KEY, turnId TEXT NOT NULL REFERENCES cc_turns(id), ordinal INTEGER NOT NULL,
+      type TEXT NOT NULL, canonicalArgs TEXT NOT NULL, dependsOn TEXT NOT NULL DEFAULT '[]',
+      state TEXT NOT NULL, revision INTEGER NOT NULL, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+      decisionKey TEXT, proposalId TEXT, jobId TEXT, receiptRef TEXT, reason TEXT, UNIQUE(turnId,ordinal)
+    );
+    CREATE TABLE IF NOT EXISTS cc_events (
+      eventId TEXT PRIMARY KEY, operationId TEXT NOT NULL REFERENCES cc_operations(id),
+      sequence INTEGER NOT NULL, type TEXT NOT NULL, actorRef TEXT NOT NULL, at INTEGER NOT NULL,
+      revision INTEGER NOT NULL, payload TEXT NOT NULL, sourceEventId TEXT,
+      UNIQUE(operationId,sequence), UNIQUE(operationId,sourceEventId)
+    );
+  `);
+}
