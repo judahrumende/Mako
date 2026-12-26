@@ -15,6 +15,7 @@ import { pathToFileURL } from "node:url";
 import { firstChatGptSignInUrl } from "../inference/chatgpt-session.js";
 import { agentIds } from "../fleet-paths.js";
 import { checkoutSandbox } from "./checkout-sandbox.js";
+import { commandRoutes } from "./command-routes.js";
 import { conversationRoutes } from "./conversation-routes.js";
 import { connectionRoutes } from "./connection-routes.js";
 import { jobRoutes } from "./job-routes.js";
@@ -31,7 +32,7 @@ export function createDashboardServer(options?:{onStartupReviewComplete?:(errors
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
-  const routes: RouteHandler[] = [storefrontDesignRoutes, notificationRoutes, conversationRoutes, connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
+  const routes: RouteHandler[] = [storefrontDesignRoutes, notificationRoutes, commandRoutes, conversationRoutes, connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
   async function handleRequest(context: RouteContext) {
     for (const route of routes) if (await route(context) !== false) return;
     await pageRoutes(context);
