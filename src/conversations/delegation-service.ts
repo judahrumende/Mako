@@ -1,3 +1,4 @@
+import { minimiseEvidence } from "./command-evidence.js";
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
@@ -278,7 +279,7 @@ function enqueueDelegationResult(db: Database.Database, delegation: DelegationRe
     `Do not claim any unconfirmed action or expand the original authority.\nDelegation ID: ${delegation.id}\n` +
     `Originating owner request:\n${excerpt(origin?.text ?? "Unavailable", 1200)}\n` +
     (delegation.parentId ? `Original assignment:\n${excerpt(origin?.task ?? "Unavailable", 1200)}\n` : "") +
-    `${taskLabel}:\n${task}\nObserved state: ${state}\nRecorded outcome:\n${excerpt(result, 4500)}`;
+    `${taskLabel}:\n${task}\nObserved state: ${state}\nRecorded outcome:\n${excerpt(minimiseEvidence(result), 4500)}`;
   // The result notification and its bounded follow-up job are committed in the Chief's database together.
   persistConversationTurn(db, chief, {
     id, conversationId, text: message, prompt, createdAt: Date.now(), delegationId: delegation.id,
