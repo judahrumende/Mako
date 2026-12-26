@@ -1,3 +1,4 @@
+import {backfillBuyingRequestsInStore,buyingRequestSchema,buyingRequestWriter,buyingRequestsInStore,buyingRequestHistoryInStore} from "./buying-request-records.js";
 import {currentFinderGrant,recordFinderContribution,revokeFinderGrants} from "./finder-grants.js";
 import {channelResearchSummary} from "./channel-evidence.js";
 import {channelDisposition} from "./channel-discovery.js";
@@ -66,6 +67,7 @@ function schema(db:Store) {
      !db.prepare("SELECT 1 FROM portfolio_buyer_migrations WHERE version=1").get())
     recordBuyerObservationsInStore(db,"migration",[]);
   acquisitionSchema(db);
+  buyingRequestSchema(db);
 }
 function identity(businessId:string,generation:number) {
   return "finder-"+createHash("sha256").update(JSON.stringify([businessId,generation])).digest("hex").slice(0,24);
@@ -116,6 +118,7 @@ export function reconcileCustomerFinders(includeStatus=true):FinderAssignment[] 
     const teams=operatingTeams(db);
     return db.transaction(()=>{
       for (const team of teams) {
+        backfillBuyingRequestsInStore(db,team.businessId);
         const existing=db.prepare<[string],Assignment>("SELECT * FROM customer_finders WHERE businessId=?").get(team.businessId);
         if (!existing) {
           const row={...team,id:identity(team.businessId,1),generation:1,paused:0};
@@ -248,6 +251,7 @@ export function handoffProspects(businessId:string,finderId:string,prospects:Pro
           (excluded.observedAt=finder_qualification_sources.observedAt AND
            json_extract(finder_qualification_sources.evidence,'$.sourceKind') IS NULL AND
            json_extract(excluded.evidence,'$.sourceKind') IS NOT NULL)`);
+      const recordRequest=buyingRequestWriter(db,businessId);
       const matches=recordBuyerObservationsInStore(db,businessId,prospects);
       let inserted=0;
       for (const [i,p] of prospects.entries()) {
@@ -256,7 +260,9 @@ export function handoffProspects(businessId:string,finderId:string,prospects:Pro
         const evidence=JSON.stringify({...p,disposition:match.disposition});
         if(match.disposition==="review")continue;
         qualification.run(businessId,match.buyer,p.source,p.observedAt,evidence);
-        if (!event.run(businessId,match.buyer,p.source,p.observedAt,finderId,evidence).changes) continue;
+        const replay=!event.run(businessId,match.buyer,p.source,p.observedAt,finderId,evidence).changes;
+        recordRequest(match.buyer,p,{sourceId:origin?.sourceId,replay});
+        if(replay)continue;
         if (current.run(businessId,match.buyer,finderId,evidence).changes) inserted++;
         else refresh.run(finderId,evidence,businessId,match.buyer,p.observedAt);
       }
@@ -460,4 +466,23 @@ export function managerFinderContext(managerId:string):string {
       return json;
     });
   } catch { return ""; }
+}
+
+function readBuyingRequests<T>(businessId:string,managerId:string,offset:number,read:(db:Store)=>T){
+  if(!Number.isSafeInteger(offset) || offset<0)throw Error("Invalid page.");
+  return operationStore(false,db=>{
+    if(!operatingTeams(db).some(t=>t.businessId===businessId && t.managerId===managerId))
+      throw Error("Manager scope denied.");
+    return read(db);
+  });
+}
+
+export function managerBuyingRequests(businessId:string,managerId:string,offset=0){
+  return readBuyingRequests(businessId,managerId,offset,db=>buyingRequestsInStore(db,businessId,offset));
+}
+export function managerBuyingRequestById(businessId:string,managerId:string,requestId:string){
+  return readBuyingRequests(businessId,managerId,0,db=>buyingRequestsInStore(db,businessId,0,requestId)[0]);
+}
+export function managerBuyingRequestHistory(businessId:string,managerId:string,requestId?:string,offset=0){
+  return readBuyingRequests(businessId,managerId,offset,db=>buyingRequestHistoryInStore(db,businessId,offset,requestId));
 }

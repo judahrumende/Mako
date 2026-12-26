@@ -1,3 +1,9 @@
+import { readSales } from "../sales-store.js";
+import { managerAcquisition } from "../commerce/acquisition-measures.js";
+import { operationStore } from "../commerce/commercial-store.js";
+import { backfillBuyingRequests } from "../commerce/buying-request-records.js";
+import { importPublicRequest, requestsSource } from "../commerce/discovery-source-requests.js";
+import { selectServices, catalogueRevision } from "../commerce/service-mandate.js";
 import { buyerCounts } from "../commerce/portfolio-buyers.js";
 import { mkdtempSync,rmSync,readFileSync,writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -6,7 +12,8 @@ import { expect,it,vi } from "vitest";
 import { createConfiguredAgent } from "../local-config.js";
 import { withFinanceDatabase } from "../manual-finance.js";
 import { reconcileVentures } from "../commerce/ventures.js";
-import { reconcileCustomerFinders, managerProspects, managerProspectHistory, pauseCustomerFinder } from "../commerce/customer-finder.js";
+import { reconcileCustomerFinders, managerProspects, managerProspectHistory, handoffProspects,
+  managerBuyingRequests, managerBuyingRequestById, managerBuyingRequestHistory } from "../commerce/customer-finder.js";
 import { runDiscoverySchedules, discoveryScheduleStatus, type DiscoverySource } from "../commerce/discovery-scheduler.js";
 
 vi.mock("../commerce/commercial-launch-clock.js",()=>({startCommercialClockIfReady:()=>{}}));
@@ -34,9 +41,6 @@ async function fixture(){
   return {now,finders:reconcileCustomerFinders()};
 }
 
-import { selectServices, catalogueRevision } from "../commerce/service-mandate.js";
-import { importPublicRequest, requestsSource } from "../commerce/discovery-source-requests.js";
-
 it("imports only permitted, relevant public requests and retires withdrawn windows",async()=>{
   const home=mkdtempSync(join(tmpdir(),"requests-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);
@@ -60,7 +64,7 @@ it("imports only permitted, relevant public requests and retires withdrawn windo
     expect(managerProspects(finders[1].businessId,finders[1].managerId)).toHaveLength(0);
     importPublicRequest({...record,status:"withdrawn",observedAt:now});
     expect(managerProspects(businessId,finders[0].managerId)[0]).toMatchObject({disposition:"withdrawn"});
-    importPublicRequest({...record,window:"next",observedAt:now,deadline:new Date(now+172800000).toISOString()});
+    importPublicRequest({...record,window:"next",observedAt:now,deadline:new Date(now+172800000).toISOString()},now);
     await runDiscoverySchedules(now+1000,[requestsSource]);
     expect(managerProspects(businessId,finders[0].managerId)[0]).toMatchObject({contact:"unknown",disposition:"eligible"});
     expect(managerProspectHistory(businessId,finders[0].managerId)).toHaveLength(2);
@@ -94,5 +98,195 @@ it("resumes an interrupted public request page without duplicate evidence",async
     expect(managerProspects(f.businessId,f.managerId)).toHaveLength(1);
     await runDiscoverySchedules(now+86400000,[source]);
     expect(managerProspectHistory(f.businessId,f.managerId)).toHaveLength(1);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+function snapshot(businessId:string,now:number){
+  return {businessId,serviceId:"csv-cleanup",url:"https://buyer.example/requests/42",
+    organizationUrl:"https://buyer.example",window:"inventory",observedAt:now-2000,
+    deadline:new Date(now+86400000).toISOString(),text:"Please quote to clean our CSV file of inventory.",
+    permission:"Buyer site permits research only",status:"open",confirmed:true};
+}
+
+it("keeps two purchasing occasions for one buyer through scheduler admission and restart",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"buying-requests-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a,b]}=await fixture();
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    const first=snapshot(a.businessId,now);
+    const second={...first,window:"suppliers",observedAt:now-1000,text:"Looking for help to clean our CSV file of suppliers."};
+    for(const row of [first,second])expect(importPublicRequest(row).disposition).toBe("eligible");
+    await runDiscoverySchedules(now,[requestsSource]);
+    const scope=[a.businessId,a.managerId] as const;
+    const requests=managerBuyingRequests(...scope);
+    expect(requests).toHaveLength(2);
+    expect(new Set(requests.map(r=>r.buyerId)).size).toBe(1);
+    expect(new Set(requests.map(r=>r.requestId)).size).toBe(2);
+    expect(managerProspects(...scope)).toHaveLength(1);
+    expect(buyerCounts()).toEqual({businesses:1,union:1});
+    for(const [index,row] of [second,first].entries()){
+      const request=requests[index];
+      expect(request).toMatchObject({publishedAt:null,firstDiscoveredAt:row.observedAt,observationCount:1});
+      expect(managerBuyingRequestById(...scope,request.requestId)).toEqual(request);
+      expect(managerBuyingRequestHistory(...scope,request.requestId)).toMatchObject([{
+        requestId:request.requestId,role:"origin",observedAt:row.observedAt,need:row.text,sourceId:requestsSource.id
+      }]);
+      expect(managerBuyingRequestById(b.businessId,b.managerId,request.requestId)).toBeUndefined();
+      expect(managerBuyingRequestHistory(b.businessId,b.managerId,request.requestId)).toEqual([]);
+    }
+    expect(()=>managerBuyingRequests(a.businessId,b.managerId)).toThrow(/scope denied/);
+    expect(()=>managerBuyingRequestHistory(a.businessId,b.managerId,requests[0].requestId)).toThrow(/scope denied/);
+    expect(()=>managerBuyingRequestById(a.businessId,b.managerId,requests[0].requestId)).toThrow(/scope denied/);
+    vi.resetModules();
+    const reopened=await import("../commerce/customer-finder.js");
+    reopened.reconcileCustomerFinders();
+    expect(reopened.managerBuyingRequests(...scope)).toEqual(requests);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},30000);
+
+it("resumes bounded legacy migration without turning a directory or unsupported history into demand",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"buying-legacy-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a]}=await fixture();
+    const scope=[a.businessId,a.managerId] as const;
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    const first=snapshot(a.businessId,now);
+    importPublicRequest(first);
+    await runDiscoverySchedules(now,[requestsSource]);
+    const ambiguous={identity:"org:buyer.example",source:"https://buyer.example/unknown",observedAt:now-300,
+      fit:"Possible CSV work",need:"Possibly needs help",contact:"unknown" as const,sourceKind:"request" as const,
+      intentKey:"legacy",offerId:"csv-cleanup",fitEvidence:"supported" as const};
+    handoffProspects(a.businessId,a.id,[ambiguous,{...ambiguous,source:"directory:buyer",sourceKind:"directory"}]);
+    const at=Date.now(),before=managerAcquisition(...scope,at,[requestsSource]);
+    const buyers=buyerCounts(a.businessId),history=managerProspectHistory(...scope);
+    const original=managerBuyingRequests(...scope);
+    restoreLegacyStore();
+    expect(managerBuyingRequests(...scope)).toEqual([]);
+    expect(backfillBuyingRequests(a.businessId,1)).toEqual({processed:1,complete:false});
+    expect(managerBuyingRequests(...scope)).toEqual(original);
+    expect(backfillBuyingRequests(a.businessId,1)).toEqual({processed:1,complete:false});
+    reconcileCustomerFinders();
+    expect(backfillBuyingRequests(a.businessId,1)).toEqual({processed:0,complete:true});
+    expect(managerBuyingRequests(...scope)).toEqual(original);
+    expect(managerBuyingRequestHistory(...scope)).toEqual(expect.arrayContaining([
+      expect.objectContaining({source:ambiguous.source,requestId:null,role:"possible",reasonCode:"historical_unverified"}),
+      expect.objectContaining({source:"directory:buyer",requestId:null,role:"rejected",reasonCode:"directory_only"}),
+      expect.objectContaining({requestId:original[0].requestId,role:"origin",need:first.text})
+    ]));
+    expect(managerBuyingRequestHistory(...scope)).toHaveLength(3);
+    expect(managerAcquisition(...scope,at,[requestsSource])).toEqual(before);
+    expect(buyerCounts(a.businessId)).toEqual(buyers);
+    expect(managerProspectHistory(...scope)).toEqual(history);
+    expect(before).toMatchObject({contactable:0,contacted:0,sourceCostCents:0,sourceReservedCents:0});
+    expect(readSales(()=>true)).toBeUndefined();
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("replays the saved page across lost acknowledgement and a later duplicate delivery without new credit",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"buying-replay-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a]}=await fixture();
+    const scope=[a.businessId,a.managerId] as const;
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    importPublicRequest(snapshot(a.businessId,now));
+    let reads=0;
+    const source:DiscoverySource={...requestsSource,localBulk:false,async read(input){
+      const page=await requestsSource.read({...input,cursor:null});
+      // Simulate process loss precisely between Finder commit and cursor acknowledgement.
+      if(++reads===1)operationStore(true,db=>db.exec(`
+        CREATE TRIGGER lose_ack BEFORE UPDATE OF cursor ON discovery_jobs
+        WHEN OLD.state='received' BEGIN SELECT RAISE(ABORT,'lost acknowledgement'); END;`));
+      return {...page,exhausted:false,nextCursor:String(reads)};
+    }};
+    const status=()=>discoveryScheduleStatus(...scope,now,[source]);
+    await runDiscoverySchedules(now,[source]);
+    const original=managerBuyingRequests(...scope),observations=managerBuyingRequestHistory(...scope);
+    expect(original).toHaveLength(1);
+    expect(status().sources[0]).toMatchObject({state:"received",cursor:null,completedPages:0});
+    const first=status().contributions;
+    expect(first).toHaveLength(1);
+    operationStore(true,db=>db.exec("DROP TRIGGER lose_ack"));
+    reconcileCustomerFinders();
+    await runDiscoverySchedules(now+2000,[source]);
+    expect(reads).toBe(1);
+    expect(status().contributions).toEqual(first);
+    expect(status().sources[0]).toMatchObject({state:"ready",cursor:"1",completedPages:1});
+    await runDiscoverySchedules(now+4000,[source]);
+    expect(reads).toBe(2);
+    expect(status().sources[0]).toMatchObject({cursor:"2",completedPages:2,costTodayCents:0});
+    expect(managerBuyingRequests(...scope)).toEqual(original);
+    expect(managerBuyingRequestHistory(...scope)).toEqual(observations);
+    expect(managerProspectHistory(...scope)).toMatchObject([{contact:"unknown"}]);
+    expect(managerAcquisition(...scope,Date.now(),[source])).toMatchObject({
+      raw:1,distinctRelevant:1,contactable:0,contacted:0,sourceCostCents:0,sourceReservedCents:0});
+    expect(buyerCounts(a.businessId)).toEqual({firstSeen:1,renewed:0});
+    expect(readSales(()=>true)).toBeUndefined();
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("keeps a shared original window private and rejects a changed payload under its existing revision",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"buying-revisions-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a,b]}=await fixture();
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    const first=snapshot(a.businessId,now);
+    importPublicRequest(first);
+    await runDiscoverySchedules(now,[requestsSource]);
+    const [original]=managerBuyingRequests(a.businessId,a.managerId);
+    const changed={...first,observedAt:now-500,text:"Please quote to clean our CSV file of inventory including fixtures."};
+    importPublicRequest(changed,now);
+    importPublicRequest({...changed,businessId:b.businessId},now);
+    await runDiscoverySchedules(now+2000,[requestsSource]);
+    expect(managerBuyingRequests(a.businessId,a.managerId)).toEqual([{...original,observationCount:2}]);
+    expect(managerBuyingRequests(b.businessId,b.managerId)).toEqual([{...original,firstDiscoveredAt:changed.observedAt}]);
+    expect(managerBuyingRequestHistory(b.businessId,b.managerId)).toMatchObject([{role:"support",need:changed.text}]);
+    const history=managerBuyingRequestHistory(a.businessId,a.managerId);
+    expect(history).toMatchObject([{role:"support",need:changed.text},{role:"origin",need:first.text}]);
+    const [latest]=managerProspectHistory(a.businessId,a.managerId);
+    const extra={...latest,source:"directory:extra",identity:"org:extra.example",sourceKind:"directory" as const};
+    expect(()=>handoffProspects(a.businessId,a.id,[extra,{...latest,need:"Altered evidence"}])).toThrow(/conflicting/i);
+    expect(buyerCounts()).toEqual({businesses:2,union:1});
+    expect(managerBuyingRequestHistory(a.businessId,a.managerId)).toEqual(history);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+function restoreLegacyStore(){
+  // Recreate the pre-upgrade commercial store, retaining all source and Finder evidence.
+  operationStore(true,db=>db.exec(`
+    DROP TABLE buying_request_observations;
+    DROP TABLE buying_requests;
+    DROP TABLE buying_request_migrations;
+    DROP TABLE IF EXISTS buying_request_backfill;`));
+}
+
+it("retains the original discovery when a later revision arrives during backfill",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"buying-catchup-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a]}=await fixture();
+    const scope=[a.businessId,a.managerId] as const;
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    handoffProspects(a.businessId,a.id,[{sourceKind:"directory",identity:"org:buyer.example",
+      source:"directory:buyer",observedAt:now-3000,fit:"Listing",need:"Unknown",contact:"unknown"}]);
+    const first=snapshot(a.businessId,now);
+    importPublicRequest(first,now);
+    await runDiscoverySchedules(now,[requestsSource]);
+    const [original]=managerBuyingRequests(...scope);
+    restoreLegacyStore();
+    expect(backfillBuyingRequests(a.businessId,1)).toEqual({processed:1,complete:false});
+    const latest={...first,observedAt:now-200,text:"Looking for help to clean our CSV file of inventory. Updated quantity."};
+    importPublicRequest(latest,now);
+    await runDiscoverySchedules(now+2000,[requestsSource]);
+    expect(managerBuyingRequests(...scope)).toHaveLength(1);
+    expect(backfillBuyingRequests(a.businessId)).toMatchObject({complete:true});
+    expect(managerBuyingRequests(...scope)).toEqual([{...original,observationCount:2}]);
+    expect(managerBuyingRequestHistory(...scope,original.requestId)).toMatchObject([
+      {role:"support",need:latest.text},{role:"origin",need:first.text}
+    ]);
+    expect(buyerCounts(a.businessId)).toEqual({firstSeen:1,renewed:0});
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
