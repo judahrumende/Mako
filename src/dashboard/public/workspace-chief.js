@@ -1,3 +1,4 @@
+import { isLocalChiefQuestion } from "./command-routing.js";
 import { metricText } from "./workspace-dom.js";
 import { chatMain, chiefElement as $, avatar, createChiefPanels, createChiefProfile, empty, error, focusKey, label, text, time, update } from "./workspace-chief-panels.js";
 import { el, link, button, get, jobPath, proposalPath, fileWorkPath, ownerResolutionLabel, retainJobEvidence } from "./workspace-ui.js";
@@ -564,7 +565,7 @@ function renderNotice() {
 }
 
 function localQuestion() {
-  return overview?.localCommands && /^what are my operating funds[?.]?$/i.test(editor.value.trim().replace(/\s+/g, " "));
+  return isLocalChiefQuestion(editor.value);
 }
 
 function renderComposer() {
@@ -576,7 +577,8 @@ function renderComposer() {
   const canAuthorize = models?.canAuthorizeWork && modelPicker.selection?.provider !== "chatgpt";
   const ready = Boolean(overview?.profile);
   const observed = !overviewError && !overview?.conversationsUnavailable;
-  const eligibility = controller.composer({ ready, observed, local: localQuestion(), paused: overview?.paused, allowPaused: false,
+  const local = localQuestion();
+  const eligibility = controller.composer({ ready, observed, local, paused: overview?.paused, allowPaused: false,
     canSend: overview?.canSend !== false, canRetry: ready && observed, canCheck: ready && !overviewError, canAuthorize, subscriptionFirst });
   const { recoveryNotice, blockedWork, active } = eligibility;
   $("pending").hidden = !pending.length;
@@ -596,9 +598,12 @@ function renderComposer() {
     locked: eligibility.modeLocked,
     pending: pendingHere, workMode: mode.value,
   });
-  updateComposer(model, !eligibility.sendAllowed || !localQuestion() && !modelPicker.available);
+  updateComposer(model, !eligibility.sendAllowed || !local && !modelPicker.available);
   $("new").disabled = !overview?.profile || creatingChat;
-  const hint = conversation?.archived ? "This chat is read-only." : overview?.paused ? "Work is paused." :
+  const hint = conversation?.archived ? "This chat is read-only." :
+    local && !overview?.localCommands ? "Local answers are disabled. Your question stays on this device." :
+    local && modelPicker.selection ? "Choose Auto to check local records." :
+    local ? "Local records only. No AI request." : overview?.paused ? "Work is paused." :
     overview?.canSend === false ? "" :
     overview?.profile && !modelPicker.available ? "Choose an available model to send a message." :
     blockedWork ? "Authorized work needs an available bounded model. Choose another model or Text reply." :
