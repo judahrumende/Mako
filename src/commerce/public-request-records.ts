@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { operationStore } from "./commercial-mandate.js";
 import { publicSource } from "../sales-store.js";
-import { matchService } from "./service-discovery.js";
+import { assessDemand, demandExcerpt } from "./buying-request-demand.js";
 import { approvedServiceIds } from "./service-mandate.js";
 import { finderAssignment } from "./customer-finder.js";
 import type Database from "better-sqlite3";
@@ -16,6 +16,7 @@ function schema(db:Database.Database){
     source TEXT NOT NULL,identity TEXT NOT NULL,windowId TEXT NOT NULL,serviceId TEXT NOT NULL,observedAt INTEGER NOT NULL,
     deadline INTEGER NOT NULL,text TEXT NOT NULL,permission TEXT NOT NULL,disposition TEXT NOT NULL,
     UNIQUE(businessId,requestKey,observedAt));
+    CREATE INDEX IF NOT EXISTS public_rejected_history ON public_request_observations(businessId,observedAt DESC,seq) WHERE disposition='rejected';
     CREATE INDEX IF NOT EXISTS public_request_latest ON public_request_observations(businessId,requestKey,seq);`);
 }
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex").slice(0,24);
@@ -39,9 +40,7 @@ function publicUrl(value:unknown){
 function classify(text:string,serviceId:string,observedAt:number,deadline:number,status:string,now:number){
   if(status==="withdrawn")return "withdrawn";
   if(deadline<=now || observedAt<now-30*day)return "expired";
-  const explicit=/\b(request for (?:quote|proposal)|rfq|r(f|F)p|looking for|seeking|need(?:ing)? (?:help|someone|a |an |our |to )|please (?:quote|provide|submit))\b/i;
-  if(!explicit.test(text) || matchService(text,[serviceId])!==serviceId)return "rejected";
-  return "eligible";
+  return assessDemand(text,serviceId).decision==="verified"?"eligible":"rejected";
 }
 export function importPublicRequest(input:Record<string,unknown>,now=Date.now()){
   if(input.confirmed!==true || typeof input.businessId!=="string" || !finderAssignment(input.businessId))
@@ -60,7 +59,7 @@ export function importPublicRequest(input:Record<string,unknown>,now=Date.now())
   const source=url+"#window="+requestKey;
   const identity="org:"+org;
   const permission=clean(input.permission,300,"permitted-use evidence");
-  const text=clean(input.text,1000,"public request excerpt");
+  const text=demandExcerpt(clean(input.text,1000,"public request excerpt"));
   const deadline=date(input.deadline);
   const observedAt=input.observedAt;
   if(!Number.isSafeInteger(observedAt) || Number(observedAt)<=0 || Number(observedAt)>now)
@@ -105,7 +104,7 @@ export function recentPublicRequests(businessId:string){
     return db.prepare<[string],RecordRow>(`SELECT o.* FROM public_request_observations o
       WHERE o.businessId=? AND NOT EXISTS(SELECT 1 FROM public_request_observations n
         WHERE n.businessId=o.businessId AND n.requestKey=o.requestKey AND n.seq>o.seq)
-      ORDER BY o.seq DESC LIMIT 20`).all(businessId);
+      ORDER BY o.seq DESC LIMIT 20`).all(businessId).map(r=>({...r,text:demandExcerpt(r.text),demand:assessDemand(r.text,r.serviceId)}));
   });
 }
 export function publicRequestCurrent(row:RecordRow,now=Date.now()){

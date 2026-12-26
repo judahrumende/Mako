@@ -4,7 +4,7 @@ import type Database from "better-sqlite3";
 import {operationStore} from "./commercial-mandate.js";
 import {finderAssignment} from "./customer-finder.js";
 import {approvedServiceIds} from "./service-mandate.js";
-import {matchService} from "./service-discovery.js";
+import {assessDemand,demandExcerpt} from "./buying-request-demand.js";
 import {publicSource} from "../sales-store.js";
 import type {DiscoverySource} from "./discovery-scheduler.js";
 
@@ -20,6 +20,7 @@ function schema(db:Database.Database){
     observedAt INTEGER NOT NULL,deadline INTEGER NOT NULL,text TEXT NOT NULL,permission TEXT NOT NULL,
     response TEXT NOT NULL,listingType TEXT NOT NULL,status TEXT NOT NULL,disposition TEXT NOT NULL,
     UNIQUE(businessId,recordKey,observedAt));
+    CREATE INDEX IF NOT EXISTS marketplace_rejected_history ON marketplace_observations(businessId,observedAt DESC,seq) WHERE disposition='rejected';
     CREATE INDEX IF NOT EXISTS marketplace_latest ON marketplace_observations(businessId,recordKey,seq);`);
 }
 const exists=(db:Database.Database)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name='marketplace_observations'").get();
@@ -53,7 +54,7 @@ export function importMarketplaceSnapshot(input:Record<string,unknown>,now=Date.
   const buyer=clean(input.buyerId,100,"platform buyer identifier");
   const windowId=clean(input.window,80,"buying window");
   const permission=clean(input.permission,300,"export authorisation and permitted use");
-  const text=clean(input.text,1000,"request excerpt");
+  const text=demandExcerpt(clean(input.text,1000,"request excerpt"));
   const observedAt=input.observedAt;
   if(!Number.isSafeInteger(observedAt) || Number(observedAt)<=0 || Number(observedAt)>now)
     throw Error("Provide a past observation time.");
@@ -61,10 +62,9 @@ export function importMarketplaceSnapshot(input:Record<string,unknown>,now=Date.
   const recordKey=hash(JSON.stringify(["upwork",url,windowId]));
   const source=url+"#marketplace="+recordKey,identity="upwork:"+hash(buyer);
   const listingType=input.listingType,status=input.status,response=input.response;
-  const explicit=/\b(request for (?:quote|proposal)|rfq|rfp|looking for|seeking|need(?:ing)? (?:help|someone|a |an |our |to )|please (?:quote|provide|submit))\b/i;
-  const sellerLanguage=/\b(?:i|we) (?:offer|provide|sell|speciali[sz]e in)|\b(?:my|our) (?:gig|services|portfolio)\b|\blooking for (?:clients|customers|work)\b/i;
+  const demand=assessDemand(text,serviceId,listingType);
   const disposition=status==="withdrawn"?"withdrawn":due<=now || Number(observedAt)<now-30*day?"expired":
-    listingType!=="buyer-request" || sellerLanguage.test(text) || !explicit.test(text) || matchService(text,[serviceId])!==serviceId?"rejected":"eligible";
+    demand.decision==="verified"?"eligible":"rejected";
   const row={businessId,recordKey,source,identity,windowId,serviceId,observedAt:Number(observedAt),
     deadline:due,text,permission,response,listingType,status,disposition};
   return operationStore(true,db=>{
@@ -86,12 +86,12 @@ export function importMarketplaceSnapshot(input:Record<string,unknown>,now=Date.
     }).immediate();
   });
 }
-export function marketplaceRows(businessId:string,after=0,limit=100,descending=false):Row[]{
+export function marketplaceRows(businessId:string,after=0,limit=100,descending=false){
   return operationStore(false,db=>!exists(db)?[]:db.prepare<[string,number,number],Row>(
     `SELECT o.* FROM marketplace_observations o WHERE o.businessId=? AND o.seq>?
       AND NOT EXISTS(SELECT 1 FROM marketplace_observations n WHERE n.businessId=o.businessId
         AND n.recordKey=o.recordKey AND n.seq>o.seq) ORDER BY o.seq ${descending?"DESC":"ASC"} LIMIT ?`
-  ).all(businessId,after,limit));
+  ).all(businessId,after,limit).map(r=>({...r,text:demandExcerpt(r.text),demand:assessDemand(r.text,r.serviceId,r.listingType)})));
 }
 export function marketplaceDisposition(businessId:string,source:string,now=Date.now()){
   if(!/#marketplace=[a-f0-9]{24}$/.test(source))return;
@@ -147,9 +147,9 @@ export const marketplaceSource:DiscoverySource={
     const rows=marketplaceRows(businessId,Number(cursor??0),101),page=rows.slice(0,100);
     const approved=new Set(approvedServiceIds());
     return {nextCursor:rows.length>100?String(page[page.length-1].seq):null,costCents:0,
-      prospects:page.filter(r=>r.disposition==="eligible" && r.deadline>Date.now() && r.observedAt>=Date.now()-30*day && approved.has(r.serviceId))
+      prospects:page.filter(r=>r.disposition==="eligible" && r.demand.decision==="verified" && r.deadline>Date.now() && r.observedAt>=Date.now()-30*day && approved.has(r.serviceId))
         .map(r=>({identity:r.identity,intentKey:r.source,source:r.source,observedAt:r.observedAt,deadline:r.deadline,
-          fit:"Explicit platform buyer request for "+r.serviceId,need:r.text,sourceKind:"request" as const,
+          fit:"Explicit platform buyer request for "+r.serviceId,need:r.text,demand:r.demand,sourceKind:"request" as const,
           offerId:r.serviceId,fitEvidence:"supported" as const,contact:"unknown" as const,permission:r.permission+" · "+r.response}))};
   }
 };

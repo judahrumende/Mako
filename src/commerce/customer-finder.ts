@@ -1,4 +1,4 @@
-import {backfillBuyingRequestsInStore,buyingRequestSchema,buyingRequestWriter,buyingRequestsInStore,buyingRequestHistoryInStore} from "./buying-request-records.js";
+import {rejectedDemandInStore,backfillBuyingRequestsInStore,buyingRequestSchema,buyingRequestWriter,buyingRequestsInStore,buyingRequestHistoryInStore} from "./buying-request-records.js";
 import {currentFinderGrant,recordFinderContribution,revokeFinderGrants} from "./finder-grants.js";
 import {channelResearchSummary} from "./channel-evidence.js";
 import {channelDisposition} from "./channel-discovery.js";
@@ -389,6 +389,8 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
     const raw=JSON.parse(row.evidence) as ProspectHandoff;
     const {changes}=JSON.parse(row.assessment) as {changes:Partial<ProspectHandoff>};
     const evidence={...raw,...changes};
+    const currentDemand=rejectedDemandInStore(db,businessId,evidence);
+    if(currentDemand)evidence.currentDemand=currentDemand;
     return {buyerId:row.buyer,firstSeenAt:row.firstAt??raw.observedAt,evidence,
       buyerDisposition:raw.disposition??"repeat",qualification:qualifyProspect(evidence,now,offerId)};
   });
@@ -430,7 +432,11 @@ export function managerProspectHistory(businessId:string,managerId:string,offset
     const channelState=channelDisposition(businessId,Date.now());
     return db.prepare<[string,number],{evidence:string}>(
       "SELECT evidence FROM finder_handoff_events WHERE businessId=? ORDER BY rowid DESC LIMIT 100 OFFSET ?")
-      .all(businessId,offset).map(r=>describeEvidence(businessId,r.evidence,globalState,channelState));
+      .all(businessId,offset).map(r=>{
+        const evidence=describeEvidence(businessId,r.evidence,globalState,channelState);
+        const currentDemand=rejectedDemandInStore(db,businessId,evidence);
+        return currentDemand?{...evidence,currentDemand}:evidence;
+      });
   });
 }
 
