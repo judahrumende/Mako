@@ -1,3 +1,4 @@
+import { commandEvidenceEnabled } from "../conversations/command-disclosure.js";
 import { localCommandsEnabled } from "../conversations/command-records.js";
 import { chiefOverview, chiefProfile, chiefConversations, saveChiefProfile } from "./chief-service.js";
 import { agentConversations, agentConversation, searchChiefConversations } from "../conversations/history.js";
@@ -37,7 +38,7 @@ export async function conversationRoutes({ request, response, pathname, searchPa
   });
   try {
     if (chiefAlias && pathname === "/api/chief/overview" && request.method === "GET") {
-      return sendJson(response, 200, { ...chiefOverview(), localCommands: localCommandsEnabled(), canSend: dashboardRunsEnabled() });
+      return sendJson(response, 200, { ...chiefOverview(), commandEvidence: commandEvidenceEnabled(), localCommands: localCommandsEnabled(), canSend: dashboardRunsEnabled() });
     }
     if (chiefAlias && pathname === "/api/chief/conversations/search" && request.method === "POST") {
       return sendJson(response, 200, searchChiefConversations(await readJsonBody(request)));

@@ -20,7 +20,7 @@ const destinations = {
   view_jobs: ["View Jobs", "/jobs"],
 };
 
-function money(cents, currency) {
+export function money(cents, currency) {
   if (!Number.isSafeInteger(cents) || !/^[A-Z]{3}$/.test(currency)) return "Unknown";
   const units = Math.trunc(Math.abs(cents) / 100).toLocaleString("en-AU");
   const fraction = Math.abs(cents % 100);
@@ -28,7 +28,7 @@ function money(cents, currency) {
   return (cents < 0 ? "−" : "") + symbol + units + (fraction ? "." + String(fraction).padStart(2, "0") : "");
 }
 
-function observed(at) {
+export function observed(at) {
   if (!Number.isFinite(at) || !Number.isFinite(new Date(at).getTime())) return null;
   const date = new Date(at);
   const time = el("time", "", date.toLocaleString("en-AU", {
@@ -115,11 +115,13 @@ function fullTable(title, build) {
       event.preventDefault();
       history.back();
     });
-    window.addEventListener("popstate", () => {
+    window.addEventListener("popstate", function dismissTable(event) {
+      if (event.state?.commandTable) return;
+      window.removeEventListener("popstate", dismissTable);
       dialog.close();
       dialog.remove();
       if (show.isConnected) show.focus({ preventScroll: true });
-    }, { once: true });
+    });
     dialog.showModal();
   }, "command-link");
   show.setAttribute("aria-haspopup", "dialog");

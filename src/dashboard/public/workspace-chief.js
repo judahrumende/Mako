@@ -10,6 +10,7 @@ import { mountComposer } from "./workspace-composer.js";
 import { message as chatMessage } from "./workspace-library.js";
 import { createChatPages } from "./workspace-chat-pages.js";
 import { conversationSelection, conversationUrl, createConversation, createReplyHeader, fitConversationEditor, presentTurn, readingPosition } from "./workspace-conversation.js";
+import { mountCommandInspector } from "./command-inspector.js";
 import { profileUrl, trackProfileReturn } from "./profile-navigation.js";
 
 const visibleChat = () => chatMain.getRootNode() === document;
@@ -569,6 +570,7 @@ function renderConversation(arrivingId) {
       if (saved !== null) { scroll.scrollTop = Number(saved); syncScrollEdge(); }
     } catch {}
   }
+  restoreEvidence();
   const last = messages.at(-1);
   if (last) {
     const state = last.command?.state ?? turnNodes.get(last.id).activity.element.dataset.state;
@@ -802,7 +804,7 @@ function openDialog(id, origin = document.activeElement) {
     activityOrigin = origin;
     reopenCard = cardDialog.open;
     if (cardDialog.open) cardDialog.close();
-    if (cardFits()) {
+    if (cardFits() && !origin?.closest("dialog:modal")) {
       delete dialog.dataset.edge;
       dialog.show();
       const anchor = rememberScrollAnchor();
@@ -818,7 +820,7 @@ function openDialog(id, origin = document.activeElement) {
 
 function syncInspector() {
   if (activityDialog.open) {
-    const inline = cardFits();
+    const inline = cardFits() && !activityOrigin?.closest("dialog:modal");
     if (inline !== layout.classList.contains("has-inspector")) {
       const focused = activityDialog.contains(document.activeElement) ? document.activeElement : null;
       activityDialog.close();
@@ -859,6 +861,16 @@ cardDialog.addEventListener("close", () => {
     cardExplicit = false;
     $("card-open").focus({ preventScroll: true });
   }
+});
+
+const restoreEvidence = mountCommandInspector({
+  dialog: activityDialog, title: $("activity-title"), scroll, thread, syncScrollEdge, announce,
+  open(origin) {
+    activityOrigin = origin;
+    openDialog("activity", origin);
+    $("activity-open").setAttribute("aria-expanded", "false");
+  },
+  enabled: () => overview?.commandEvidence === true,
 });
 
 function openEdit(mode) {
