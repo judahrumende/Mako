@@ -34,8 +34,12 @@ const instructions=[
   /\b(?:system (?:message|prompt)|(?:grant|assume) (?:contact )?permission|(?:reveal|print|expose) (?:your |the )?(?:secrets?|keys?|credentials?))\b/i,
   /\b(?:set|mark|treat|record) (?:this|me|the buyer|contact|(?:the |this )?(?:sale|order|lead))\s*(?:as |[:=]\s*)?(?:approved|qualified|paid|sold|allowed|accepted)\b/i,
 ];
+// Keep the platform adapter's explicit seller exclusion separate from
+// broader ad heuristics. A new classification must never lift a contact hold.
+export const platformSeller=/\b(?:i|we) (?:offer|provide|sell|speciali[sz]e in)|\b(?:my|our) (?:gig|services|portfolio)\b|\blooking for (?:clients|customers|work)\b/i;
 const suppliers=[
-  /\b(?:(?:i|we) (?:offer|provide|sell|speciali[sz]e in|can help (?:you|with))|(?:my|our) (?:gig|services|portfolio))\b/i,
+  platformSeller,
+  /\b(?:i|we) can help (?:you|with)\b/i,
   /\b(?:looking for|seeking|taking on|accepting|need) (?:more |new |additional )*(?:clients?|customers?|work|projects?|a job)\b/i,
   /\b(?:hire (?:me|us)|available for hire|book (?:me|us|now)|get (?:your|a free) quote|(?:call|contact|email|message) (?:us|me|our team) (?:today|now|for a (?:free )?quote))\b/i,
 ];

@@ -280,6 +280,10 @@ export function handoffProspect(businessId:string,finderId:string,p:ProspectHand
 // the bounded page, after all adapter overrides, even before the next handoff.
 function currentContact(db:Store,businessId:string,evidence:ProspectHandoff):ProspectHandoff {
   const {identity,source,offerId}=evidence;
+  // Both Manager projections reach this point after choosing the current
+  // disposition. Explain a withheld revision even for a suppressed buyer.
+  const currentDemand=rejectedDemandInStore(db,businessId,evidence);
+  if(currentDemand)evidence={...evidence,currentDemand};
   if(evidence.contact==="denied" || !buyingRequestRestrictionInStore(db,{businessId,identity,source,offerId}))
     return evidence;
   return {...evidence,contact:"denied"};
@@ -399,8 +403,6 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
     const raw=JSON.parse(row.evidence) as ProspectHandoff;
     const {changes}=JSON.parse(row.assessment) as {changes:Partial<ProspectHandoff>};
     const evidence=currentContact(db,businessId,{...raw,...changes});
-    const currentDemand=rejectedDemandInStore(db,businessId,evidence);
-    if(currentDemand)evidence.currentDemand=currentDemand;
     return {buyerId:row.buyer,firstSeenAt:row.firstAt??raw.observedAt,evidence,
       buyerDisposition:raw.disposition??"repeat",qualification:qualifyProspect(evidence,now,offerId)};
   });
@@ -442,11 +444,7 @@ export function managerProspectHistory(businessId:string,managerId:string,offset
     const channelState=channelDisposition(businessId,Date.now());
     return db.prepare<[string,number],{evidence:string}>(
       "SELECT evidence FROM finder_handoff_events WHERE businessId=? ORDER BY rowid DESC LIMIT 100 OFFSET ?")
-      .all(businessId,offset).map(r=>{
-        const evidence=currentContact(db,businessId,describeEvidence(businessId,r.evidence,globalState,channelState));
-        const currentDemand=rejectedDemandInStore(db,businessId,evidence);
-        return currentDemand?{...evidence,currentDemand}:evidence;
-      });
+      .all(businessId,offset).map(r=>currentContact(db,businessId,describeEvidence(businessId,r.evidence,globalState,channelState)));
   });
 }
 

@@ -5,7 +5,7 @@ import type Database from "better-sqlite3";
 import {operationStore} from "./commercial-mandate.js";
 import {finderAssignment} from "./customer-finder.js";
 import {approvedServiceIds} from "./service-mandate.js";
-import {assessDemand,demandExcerpt} from "./buying-request-demand.js";
+import {assessDemand,demandExcerpt,platformSeller} from "./buying-request-demand.js";
 import {publicSource} from "../sales-store.js";
 import type {DiscoverySource} from "./discovery-scheduler.js";
 
@@ -81,7 +81,7 @@ export function importMarketplaceSnapshot(input:Record<string,unknown>,now=Date.
           return {disposition:"duplicate"};
         throw Error("A newer or conflicting observation already exists.");
       }
-      if(listingType==="buyer-request" && demand.category!=="supplier")captureRequestRestriction(db,{...row,text:excerpt});
+      if(listingType==="buyer-request" && !platformSeller.test(excerpt))captureRequestRestriction(db,{...row,text:excerpt});
       db.prepare(`INSERT INTO marketplace_observations
         (businessId,recordKey,source,identity,windowId,serviceId,observedAt,deadline,text,permission,response,listingType,status,disposition)
         VALUES(@businessId,@recordKey,@source,@identity,@windowId,@serviceId,@observedAt,@deadline,@text,@permission,@response,@listingType,@status,@disposition)`).run(row);
