@@ -30,11 +30,17 @@ export function createWorkSession(db: Database.Database, conversationId: string,
 
 type SessionHistory = { turns: string; hasActivity: boolean };
 
+function hasLocalTurns(db: Database.Database) {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cc_turns'").get());
+}
+
 function sessions(db: Database.Database, prefix: string, conversationId: string | null = null, history?: SessionHistory): Session[] {
+  const localActivity = prefix === "chief-chat-" && hasLocalTurns(db)
+    ? "COALESCE((SELECT MAX(createdAt) FROM cc_turns WHERE conversationId=c.id),0)" : "0";
   const activity = history?.hasActivity === false ? "0" : "COALESCE((SELECT MAX(at) FROM chief_activity WHERE job_id=m.jobId),0)";
   const rows = db.prepare<[string | null, string | null], Omit<Session, "active"> & { active: number }>(`
     SELECT s.id,s.conversationId,s.workIdentity,s.relatedSessionId,s.grouping,c.archived,prior.conversationId AS relatedConversationId,
-      NULLIF(MAX(MAX(COALESCE(m.createdAt,0), COALESCE(m.lastEventAt,0), COALESCE(m.startedAt,0),
+      NULLIF(MAX(MAX(${localActivity}, COALESCE(m.createdAt,0), COALESCE(m.lastEventAt,0), COALESCE(m.startedAt,0),
         COALESCE(m.finishedAt,0), ${activity})),0) AS lastActivityAt,
       MAX(CASE WHEN m.id IS NOT NULL AND ${activeSessionTurn} THEN 1 ELSE 0 END) AS active
     FROM work_sessions s JOIN chief_conversations c ON c.id=s.conversationId
@@ -94,7 +100,8 @@ function relatedSessions(db: Database.Database, candidates: Session[], route: Ex
   }
   if (!workTopic(text)) return [];
   const matches = new Set<string>();
-  for (const row of db.prepare<[], { conversationId: string; text: string }>("SELECT conversationId,text FROM chief_messages").iterate()) {
+  const local = hasLocalTurns(db) ? " UNION ALL SELECT conversationId,json_extract(request,'$.text') AS text FROM cc_turns" : "";
+  for (const row of db.prepare<[], { conversationId: string; text: string }>("SELECT conversationId,text FROM chief_messages" + local).iterate()) {
     if (matches.has(row.conversationId)) continue;
     if (relatedWorkTopic(row.text, text, row.conversationId === route.contextConversationId)) {
       matches.add(row.conversationId);

@@ -1,0 +1,195 @@
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, renameSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createConfiguredAgent, stateFile } from "../local-config.js";
+import { createDashboardServer } from "../dashboard/server.js";
+import { withFinance } from "../manual-finance.js";
+import { fileWorkEvidence } from "../state/conversation-files.js";
+import { mailEvidence } from "../state/conversation-mail.js";
+import { researchEvidence } from "../state/conversation-research.js";
+import { readUsage, spendingTotals } from "../state/provider-usage.js";
+import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
+
+const chief = "chief-of-staff";
+const question = "What are my operating funds?";
+let home: string, file: string, origin: string;
+let server: ReturnType<typeof createDashboardServer> | undefined;
+const outgoing: string[] = [];
+
+async function start() {
+  const dashboard = server = createDashboardServer();
+  await new Promise<void>(resolve => dashboard.listen(0, "127.0.0.1", resolve));
+  const address = dashboard.address();
+  if (!address || typeof address === "string") throw new Error("Missing dashboard address.");
+  origin = `http://127.0.0.1:${address.port}`;
+}
+
+async function stop() {
+  const running = server;
+  if (running) await new Promise<void>(resolve => running.close(() => resolve()));
+  server = undefined;
+}
+
+beforeEach(async () => {
+  home = mkdtempSync(join(tmpdir(), "mako-command-history-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", undefined);
+  vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_LOCAL", "1");
+  outgoing.length = 0;
+  const original = fetch;
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname !== "127.0.0.1" || url.pathname.startsWith("/unexpected")) {
+      outgoing.push(url.hostname);
+      throw new Error("External request blocked.");
+    }
+    return original(input, { ...init, redirect: "error" });
+  });
+  file = stateFile(await createConfiguredAgent({ id: chief, name: "Coral", instructions: "Fixture", openRouterKey: "fixture" }));
+});
+afterEach(async () => {
+  await stop();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  rmSync(home, { recursive: true, force: true });
+  expect(outgoing).toEqual([]);
+});
+
+function budget(seedCents: number) {
+  withFinance(store => store.saveBudget({ seedCents, reserveCents: 5000, reinvestPercent: 25, minimumReturnPercent: 200 }));
+}
+function command(conversationId: string | null = null) {
+  return { requestId: randomUUID(), conversationId, text: question, scope: { kind: "portfolio" }, modelSelection: null };
+}
+async function api(path: string, body?: unknown, status = 200) {
+  const response = await fetch(`${origin}/api/chief/${path}`, body === undefined ? {} : {
+    method: "POST", headers: { origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const result = await response.json();
+  expect(response.status, JSON.stringify(result)).toBe(status);
+  return result;
+}
+
+function expectNoDispatch() {
+  expect(dispatchAgentMessage(chief)).toBeUndefined();
+  const db = new Database(file, { readonly: true });
+  try {
+    // Neither a provider attempt nor a reservation is observable from an empty transcript.
+    expect(readUsage(db).attempts).toBe(0);
+    expect(spendingTotals(db, 1).lifetime).toBe(0);
+    expect(fileWorkEvidence(db, chief)).toEqual([]);
+    expect(mailEvidence(db, chief)).toEqual([]);
+    expect(researchEvidence(chief)).toEqual([]);
+  } finally { db.close(); }
+}
+
+it("recovers one dated answer by its original identity after restart and rollback without dispatch", async () => {
+  budget(20000);
+  await start();
+  const input = command();
+  const wallet = () => fetch(origin + "/api/pay-wallet").then(response => response.json());
+  const jobs = () => fetch(origin + "/api/jobs").then(response => response.json());
+  const before = await wallet();
+  expect(before).toMatchObject({ seedCents: 20000, entries: [] });
+  expect(await jobs()).toMatchObject({ jobs: [], partial: [] });
+  expect(await api("commands/" + input.requestId)).toEqual({ status: "absent" });
+  const answer = await api("commands", input);
+  expect(answer).toMatchObject({ status: "accepted", rows: [{ recorded: 20000 }], currency: "AUD", jobId: null, approvalId: null });
+  expectNoDispatch();
+  expect(await wallet()).toEqual(before);
+  expect(await jobs()).toMatchObject({ jobs: [], partial: [] });
+  budget(30000);
+  expect(await api("commands", input)).toEqual(answer);
+  await api("commands", { ...input, text: "Another question" }, 409);
+  await api("commands", { ...input, scope: { kind: "business", businessId: "other" } }, 409);
+  await api("commands", { ...input, conversationId: answer.conversationId }, 409);
+  await api("commands", { ...input, modelSelection: { provider: "openai", model: "example" } }, 409);
+  await api("commands", { ...input, attachments: ["changed"] }, 409);
+  expectNoDispatch();
+  await stop();
+  vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_LOCAL", "0");
+  await start();
+  expect(await api("commands/" + input.requestId)).toEqual(answer);
+  expect(await api("commands", input)).toEqual(answer);
+  await api("commands", command(), 403);
+  const chat = await api("conversations/" + answer.conversationId);
+  expect(chat.messages).toMatchObject([{ id: input.requestId, command: answer, jobId: null, output: answer.output }]);
+  expect(chat.workSession.active).toBe(false);
+  expect((await api("overview")).active).toEqual([]);
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", origin + "/unexpected");
+  await api("conversations/messages", { id: input.requestId, text: "Changed" }, 400);
+  await api("conversations/messages", { id: randomUUID(), text: question }, 400);
+  expect(await jobs()).toMatchObject({ jobs: [], partial: [] });
+  expect(await wallet()).toMatchObject({ seedCents: 30000, entries: [] });
+  expectNoDispatch();
+});
+
+it("keeps missing funds distinct from explicitly recorded zero, including after a read failure", async () => {
+  await start();
+  const unknown = await api("commands", command());
+  expect(unknown.rows).toMatchObject([{ recorded: null, reason: "budget_not_configured" }]);
+  expect(unknown.output).not.toContain("A$0");
+  expect(unknown.coverage).toEqual({ assessed: 0, missing: 1, total: 1 });
+  budget(0);
+  const zero = await api("commands", command());
+  expect(zero.output).toContain("A$0");
+  expect(zero.rows).toMatchObject([{ recorded: 0 }]);
+  expect(zero.conversationId).toEqual(unknown.conversationId);
+  expect((await api("conversations/" + zero.conversationId)).messages.map((m: { output: string }) => m.output))
+    .toEqual([unknown.output, zero.output]);
+  const ledger = join(home, "manual-finance.db");
+  renameSync(ledger, ledger + ".offline");
+  mkdirSync(ledger);
+  const failed = await api("commands", command());
+  expect(failed.rows).toMatchObject([{ recorded: null, reason: "budget_unavailable" }]);
+  expect(failed.output).not.toContain("A$0");
+  expectNoDispatch();
+});
+
+it("upgrades v13 and pages mixed history once across ties, archive and late imports", async () => {
+  const id = randomUUID();
+  const legacy = Array.from({ length: 53 }, () => randomUUID());
+  function importMessages(ids: string[]) {
+    const db = new Database(file);
+    try {
+      const insert = db.prepare(`INSERT INTO chief_messages(id,conversationId,text,prompt,createdAt,dispatchError)
+        VALUES (?,?,?,'Private prompt',42,'Recorded block')`);
+      db.transaction(() => ids.forEach((message, i) => insert.run(message, id, "Earlier question " + i)))();
+    } finally { db.close(); }
+  }
+  const db = new Database(file);
+  try {
+    db.exec("DROP TABLE cc_events; DROP TABLE cc_operations; DROP TABLE cc_turns; DELETE FROM schema_version WHERE version=14;");
+    db.prepare("INSERT INTO chief_conversations(id,title,updatedAt) VALUES (?,'Earlier chat',42)").run(id);
+    db.prepare("INSERT INTO work_sessions(id,conversationId,grouping) VALUES (?,?,'historical')").run(randomUUID(), id);
+  } finally { db.close(); }
+  importMessages(legacy);
+  budget(20000);
+  await start();
+  await api("commands", { ...command(id), requestId: legacy[0] }, 409);
+  const first = await api("commands", command(id));
+  const second = await api("commands", command(id));
+  const path = "conversations/" + id;
+  const latest = await api(path);
+  expect(latest.messages).toHaveLength(50);
+  importMessages([randomUUID()]);
+  const older = await api(path + "?before=" + encodeURIComponent(latest.next));
+  expect(older.next).toBeNull();
+  expect([...older.messages, ...latest.messages].map(message => message.id)).toEqual([...legacy, first.id, second.id]);
+  const legacyPage = await api(path + "?before=" + legacy[2]);
+  expect(legacyPage.messages.map((m: { id: string }) => m.id)).toEqual(legacy.slice(0, 2));
+  await api("conversations", { id, archive: true });
+  expect((await api("conversations")).archivedConversations).toMatchObject([{ id, workSession: { active: false } }]);
+  expect((await api(path)).messages.at(-1).command).toEqual(second);
+  for (const query of ["Earlier question", "operating FUNDS", "A$200"]) {
+    expect(await api("conversations/search", { query, archived: true })).toMatchObject({ rows: [{ id }], next: null });
+  }
+  expect((await api("conversations/search", { query: "Private prompt", archived: true })).rows).toEqual([]);
+  expect((await api("conversations/search", { query: "A$200", archived: false })).rows).toEqual([]);
+  await api("commands", command(id), 400);
+  expectNoDispatch();
+});

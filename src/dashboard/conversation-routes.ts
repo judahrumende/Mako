@@ -1,5 +1,6 @@
+import { localCommandsEnabled } from "../conversations/command-records.js";
 import { chiefOverview, chiefProfile, chiefConversations, saveChiefProfile } from "./chief-service.js";
-import { agentConversations, agentConversation } from "../conversations/history.js";
+import { agentConversations, agentConversation, searchChiefConversations } from "../conversations/history.js";
 import { updateAgentConversation, submitAgentMessage, submitAutomaticAgentMessage } from "../conversations/conversation-admission.js";
 import { ConversationInputError, ConversationRejected, ownerMessageReceipt, unconfirmedConversationChange } from "../conversations/conversation-records.js";
 import { dashboardRunsEnabled, localReadOrMutation, readJsonBody, sendJson, type RouteContext } from "./dashboard-http.js";
@@ -36,7 +37,10 @@ export async function conversationRoutes({ request, response, pathname, searchPa
   });
   try {
     if (chiefAlias && pathname === "/api/chief/overview" && request.method === "GET") {
-      return sendJson(response, 200, { ...chiefOverview(), canSend: dashboardRunsEnabled() });
+      return sendJson(response, 200, { ...chiefOverview(), localCommands: localCommandsEnabled(), canSend: dashboardRunsEnabled() });
+    }
+    if (chiefAlias && pathname === "/api/chief/conversations/search" && request.method === "POST") {
+      return sendJson(response, 200, searchChiefConversations(await readJsonBody(request)));
     }
     if (chiefAlias && pathname === "/api/chief/profile") {
       if (request.method === "GET") return sendJson(response, 200, chiefProfile());
@@ -50,7 +54,7 @@ export async function conversationRoutes({ request, response, pathname, searchPa
         if (kind === "receipt") return sendJson(response, 200, ownerMessageReceipt(agentId, route.id));
         if (kind === "selected") return sendJson(response, 200, agentConversation(agentId, route.id, before));
         if (kind === "list") return sendJson(response, 200, chiefAlias
-          ? chiefConversations(before, archivedBefore)
+          ? { ...chiefConversations(before, archivedBefore), localCommands: localCommandsEnabled() }
           : { ...agentConversations(agentId, before, archivedBefore), canSend: dashboardRunsEnabled() });
       }
       if (request.method === "POST") {
