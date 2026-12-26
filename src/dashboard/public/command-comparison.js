@@ -5,7 +5,7 @@ import { el } from "./workspace-ui.js";
 // financial follow-ups on the local route even when no model is connected.
 export function fundingQuestion(text, conversation) {
   if (/^(?:yes(?:,? do it)?|do it|go ahead(?: with that)?|let['’]s do that|proceed with that)[.!?]*$/i.test(text)) {
-    return conversation?.messages.some(message => message.command?.kind === "simulation") ?? false;
+    return conversation?.messages.at(-1)?.command?.kind === "simulation";
   }
   return /(?:\$|\bAUD\b)/i.test(text) &&
     /^(?:chief,? )?(?:please )?(?:what|how|if|suppose|imagine|simulate|model|compare|would|(?:now )?try|and|use|recalculate)\b/i.test(text);

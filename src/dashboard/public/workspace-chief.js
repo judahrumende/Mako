@@ -130,7 +130,9 @@ scroll.addEventListener("toggle", syncScrollEdge, true);
 scroll.addEventListener("transitionend", event => {
   if (event.pseudoElement === "::details-content") syncScrollEdge();
 });
-new ResizeObserver(() => restoreScrollAnchor(scrollAnchor)).observe(scroll);
+// Showing the jump control can also change the transcript height. Restore the
+// reading position on the next frame, outside the current resize delivery.
+new ResizeObserver(() => requestAnimationFrame(() => restoreScrollAnchor(scrollAnchor))).observe(scroll);
 $("jump").addEventListener("click", () => {
   scroll.focus({ preventScroll: true });
   scroll.scrollTo({ top: scroll.scrollHeight, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
@@ -595,7 +597,7 @@ function renderNotice() {
 
 function localQuestion() {
   const question = editor.value.trim().replace(/\s+/g, " ");
-  return overview?.localCommands && (/^what are my operating funds[?.]?$/i.test(question) || fundingQuestion(question, thread.conversation));
+  return overview?.localCommands && (/^what are my operating funds[?.]?$/i.test(question) || fundingQuestion(question, overview.localComparisons ? thread.conversation : null));
 }
 
 function renderComposer() {

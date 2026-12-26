@@ -16,7 +16,9 @@ export function fitConversationEditor(editor) {
     const next = `${entry.contentRect.width}:${getComputedStyle(editor).fontSize}`;
     if (measure === next) return;
     measure = next;
-    resize();
+    // WebKit measures the composer again when comparison reflow changes its width.
+    // Don't change the observed box during the same resize delivery.
+    requestAnimationFrame(() => { if (editor.isConnected && measure === next) resize(); });
   }).observe(editor);
   return resize;
 }
