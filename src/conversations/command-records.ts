@@ -4,7 +4,7 @@ import { parseChiefModelSelection, type ChiefModelSelection } from "../inference
 import { chiefChatJobPrefix } from "../state/jobs.js";
 import { conversationIdentifier, ConversationRejected, getConversation, readConversationAgent, withConversationAgent } from "./conversation-records.js";
 import { conversationTitle, createWorkSession, decideWorkSession, type SessionRoute } from "./work-sessions.js";
-import { operatingFunds } from "./command-funds.js";
+import { answerChiefCommand } from "./command-reads.js";
 
 const chief = "chief-of-staff";
 export const localCommandsEnabled = () => process.env.ARCHIPELAGO_COMMAND_CENTRE_LOCAL === "1";
@@ -76,7 +76,7 @@ function parseRequest(input: unknown): CommandRequest {
   return { requestId, route, scope: { kind: "portfolio" }, text: data.text, workMode: "text", modelSelection: selection ?? null };
 }
 
-export function submitChiefCommand(input: unknown, handle: LocalCommandHandler = operatingFunds) {
+export function submitChiefCommand(input: unknown, handle: LocalCommandHandler = answerChiefCommand) {
   const requestId = conversationIdentifier(input && typeof input === "object" && "requestId" in input ? input.requestId : null);
   return withConversationAgent(chief, db => db.transaction(() => {
     const prior = findCommand(db, requestId);
@@ -91,9 +91,13 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     }
     if (!localCommandsEnabled()) throw new CommandRejection(403, "disabled", "Local answers are disabled.");
     const { route, text } = request;
+    const contextId = route.kind === "selected" ? route.conversationId : route.contextConversationId;
+    if (contextId && getConversation(db, contextId).archived) {
+      throw new ConversationRejected("Open a current conversation to continue.");
+    }
     const now = Date.now();
     const answer = handle(request, now);
-    if (!answer) throw new CommandRejection(422, "unsupported", "This question needs an AI connection. Your draft is saved.");
+    if (!answer) throw new CommandRejection(422, "unsupported", "I couldn’t answer this locally. Edit your question and try again.");
     const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now);
     const conversationId = decision.kind === "continue" ? decision.conversationId : randomUUID();
     if (decision.kind === "start") {

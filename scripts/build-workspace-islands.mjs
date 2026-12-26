@@ -70,3 +70,11 @@ await build({
   loader: { ".svg": "text", ".txt": "text" },
   jsx: "automatic", bundle: true, minify: true,
 });
+
+// Bundle the same pure catalogue that protects legacy admission. The optional server
+// interpreter is unreachable from this entry and must never ship to the browser.
+await build({
+  entryPoints: ["src/conversations/command-routing.ts"],
+  outfile: outdir + "/command-routing.js",
+  bundle: true, format: "esm", minify: true, external: ["node:util"],
+});
