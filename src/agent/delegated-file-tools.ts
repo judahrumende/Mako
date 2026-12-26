@@ -45,7 +45,7 @@ export function delegatedFileTools(db: Database.Database, scope: FileWorkScope) 
   }
   return [
     tool("list_delegated_files",
-      "Discover recorded Worker-produced files from Chief of Staff assignments, prioritizing this conversation. " +
+      "Discover recorded Worker-produced files from Chief of Staff assignments, in this conversation. " +
       "References identify the owning Worker and originating job, not copies. The current file is checked when opened. " +
       "Pass a specific delegation ID to narrow results, and use the returned next offset for further pages.",
       { delegationId, offset: { type: "integer" } }, [],
@@ -57,7 +57,7 @@ export function delegatedFileTools(db: Database.Database, scope: FileWorkScope) 
       { delegationId, path: { type: "string", description: "Exact file path from the delegated output list." } }, ["delegationId", "path"], input => {
         if (!input.delegationId || typeof input.path !== "string") return { error: "Choose an exact delegation and output path." };
         const filename = validateWorkspacePath(input.path);
-        const result = inspectDelegatedFile(db, input.delegationId, filename);
+        const result = inspectDelegatedFile(db, input.delegationId, filename, scope.conversationId);
         if (!result.reference) return { status: result.status, error: result.status === "restricted"
           ? "This file is not authorized by the recorded assignment." : "The Worker output record is unavailable." };
         const { reference } = result;
