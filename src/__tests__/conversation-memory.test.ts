@@ -106,9 +106,10 @@ it("recalls earlier work in a later conversation without sharing another Busines
     await send("chief-of-staff", supervisory);
     const chief = requests.find(({ messages }) => messages.at(-1)?.content.endsWith(supervisory));
     const chiefPrompt = chief?.messages.at(-1)?.content ?? "";
-    expect(chiefPrompt).toContain("MANGO-442");
+    expect(chiefPrompt).not.toContain("MANGO-442");
+    expect(chiefPrompt).not.toContain("PEER-PRIVATE-193");
     expect(chiefPrompt).toContain("alpha");
-    expect(chiefPrompt).toContain("CHIEF-PRIVATE-DECISION");
+    expect(chiefPrompt).not.toContain("CHIEF-PRIVATE-DECISION");
     expect(chiefPrompt).not.toContain("UNRELATED-PASTRY");
     expect(chiefPrompt).not.toContain("UNRELATED-TRAVEL");
     expect(requests).toHaveLength(8);
