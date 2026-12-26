@@ -252,7 +252,7 @@ export function handoffProspects(businessId:string,finderId:string,prospects:Pro
         recordAcquisition(db,businessId,match.buyer,p,match.disposition,Date.now(),origin);
         // The buyer's discovery decision must never overwrite an adapter's
         // negative source disposition (for example, a withdrawal).
-        const evidence=JSON.stringify({...p,buyerDisposition:match.disposition});
+        const evidence=JSON.stringify({...p,buyerDisposition:match.disposition,adapterId:origin?.sourceId});
         if(match.disposition==="review")continue;
         qualification.run(businessId,match.buyer,p.source,p.observedAt,evidence);
         const replay=!event.run(businessId,match.buyer,p.source,p.observedAt,finderId,evidence).changes;
@@ -279,8 +279,6 @@ function currentContact(db:Store,businessId:string,evidence:ProspectHandoff):Pro
   return {...evidence,contact:"denied"};
 }
 
-// This is the Manager's scoped read. The Finder has no cross-Business read,
-// sending, quoting, purchasing or publication interface.
 // Before separate buyer decisions were stored, disposition held "first",
 // "repeat" or "renewed". Never interpret those as source authority.
 function buyerDisposition(p:ProspectHandoff & {buyerDisposition?:string}){
@@ -381,11 +379,12 @@ export function managerProspectHistory(businessId:string,managerId:string,offset
     // Page events first. A legacy handoff can lack an event even after
     // reconciliation creates the event table. Include it once after the events.
     const history=[];
-    if(events)history.push(`SELECT * FROM (SELECT businessId,identity,source,evidence,
+    if(events)history.push(`SELECT * FROM (SELECT businessId,identity,source,observedAt,evidence,
       EXISTS(SELECT 1 FROM finder_handoff_events newer WHERE newer.businessId=e.businessId
         AND newer.identity=e.identity AND newer.source=e.source AND newer.observedAt>e.observedAt) superseded
       FROM finder_handoff_events e WHERE businessId=@business ORDER BY rowid DESC)`);
-    if(handoffs)history.push(`SELECT * FROM (SELECT businessId,identity,json_extract(evidence,'$.source') source,evidence,
+    if(handoffs)history.push(`SELECT * FROM (SELECT businessId,identity,json_extract(evidence,'$.source') source,
+      json_extract(evidence,'$.observedAt') observedAt,evidence,
       0 superseded FROM finder_handoffs h WHERE businessId=@business
       ${events?`AND NOT EXISTS(SELECT 1 FROM finder_handoff_events e WHERE e.businessId=h.businessId
         AND e.identity=h.identity AND e.source=json_extract(h.evidence,'$.source')
@@ -403,6 +402,7 @@ export function managerProspectHistory(businessId:string,managerId:string,offset
       if(row.suppressed)changes.contact="denied";
       const evidence=currentContact(db,businessId,{...original,...changes});
       return {...evidence,buyerId:row.buyerId,buyerDisposition:buyerDisposition(original),
+        observedDeadline:original.deadline,observedPermission:original.permission,
         qualification:qualifyProspect(evidence,now)};
     });
   });

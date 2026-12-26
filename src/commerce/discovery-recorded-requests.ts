@@ -102,6 +102,8 @@ const plain=(s:string,max:number)=>s.replace(/[\x00-\x1f\x7f]+/g," ").trim().sli
 // legacy handoffs which stored only the public URL and observation time.
 // The (experimentId, recordedAt) index bounds the lookup to that instant.
 export function recordedRequestCurrent(trialId:number,p:ProspectEvidence,now:number){
+  const offerId=p.offerId;
+  if(!offerId)return false;
   return readSales(db=>{
     if(!["demand_experiments","demand_observations","sales_leads","demand_organizations","sales_suppressed"]
       .every(table=>hasSqliteTable(db,table)))return false;
@@ -113,7 +115,7 @@ export function recordedRequestCurrent(trialId:number,p:ProspectEvidence,now:num
         AND o.kind='buyer-request' AND o.recordedAt=? AND coalesce(org.organizationId,l.id)=?
         AND l.stage NOT IN ('declined','invoiced')
         AND NOT EXISTS(SELECT 1 FROM sales_suppressed x WHERE x.email=l.email)`);
-    for(const row of match.iterate(trialId,p.offerId!,now,now-14*day,p.observedAt,p.identity)){
+    for(const row of match.iterate(trialId,offerId,now,now-14*day,p.observedAt,p.identity)){
       try{if(publicSource(row.sourceUrl)===p.source && plain(row.evidence,1000)===p.need)return true;}
       catch{/* An invalid legacy URL cannot prove authority. */}
     }

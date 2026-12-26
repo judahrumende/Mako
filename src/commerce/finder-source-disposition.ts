@@ -11,7 +11,7 @@ import { publicSignalState } from "./discovery-source-signals.js";
 type Store=Database.Database;
 type SourceFact={
   identity:string; observedAt:number; disposition:string; serviceId?:string;
-  deadline?:number; permission?:string; text?:string;
+  deadline?:number; permission?:string; interrupted?:number;
   signal?:Parameters<typeof publicSignalState>[0];
 };
 
@@ -21,7 +21,7 @@ type SourceFact={
 function sourceFactsSql(db:Store){
   const adapters=[
     ["window","public_request_observations","requestKey","seq",
-      "'serviceId',o.serviceId,'deadline',o.deadline,'permission',o.permission,'text',o.text"],
+      "'serviceId',o.serviceId,'deadline',o.deadline,'permission',o.permission"],
     ["marketplace","marketplace_observations","recordKey","seq",
       "'serviceId',o.serviceId,'deadline',o.deadline,'permission',o.permission || ' · ' || o.response"],
     ["directory","directory_observations","recordKey","seq",
@@ -40,8 +40,15 @@ function sourceFactsSql(db:Store){
       AND g.partnerId=o.partnerId AND g.purpose=o.purpose` : "";
     const status=kind==="referral" ? `CASE WHEN g.enabled=1 AND g.revision=o.revision
       THEN o.disposition ELSE 'withdrawn' END` : "o.disposition";
-    return [`WHEN substr(s.source,-${kind.length+26},${kind.length+2})='#${kind}=' THEN
-      (SELECT json_object('identity',o.identity,'observedAt',o.observedAt,'disposition',${status},${fields})
+    // Public and marketplace corrections take effect immediately. Never
+    // carry a pre-withdrawal handoff across a gap in eligible revisions.
+    const continuity=kind==="window" || kind==="marketplace" ? `,
+       'interrupted',o.observedAt>s.observedAt AND EXISTS(
+         SELECT 1 FROM ${table} gap WHERE gap.businessId=o.businessId AND gap.${key}=o.${key}
+           AND gap.observedAt>s.observedAt AND gap.disposition!='eligible')` : "";
+    const marker="#"+kind+"=";
+    return [`WHEN substr(s.source,-${marker.length+24},${marker.length})='${marker}' THEN
+      (SELECT json_object('identity',o.identity,'observedAt',o.observedAt,'disposition',${status},${fields}${continuity})
        FROM ${table} o ${grant} WHERE o.businessId=s.businessId AND o.${key}=substr(s.source,-24)
          AND o.source=s.source ORDER BY o.${revision} DESC LIMIT 1)`];
   });
@@ -64,7 +71,7 @@ export function finderSourceDisposition(db:Store,now:number){
   function scope(businessId:string){
     return {global:globalDisposition(businessId,now),channel:channelDisposition(businessId,now)};
   }
-  function changes(businessId:string,p:ProspectEvidence,raw:string|null):Partial<ProspectEvidence>{
+  function changes(businessId:string,p:ProspectEvidence & {adapterId?:string},raw:string|null):Partial<ProspectEvidence>{
     const kind=sourceRef.exec(p.source)?.[1];
     if(kind){
       const row=raw && JSON.parse(raw) as SourceFact;
@@ -74,12 +81,16 @@ export function finderSourceDisposition(db:Store,now:number){
       if(disposition==="eligible"){
         if(row.observedAt<now-lifetime || (row.deadline!==undefined && row.deadline<=now))disposition="expired";
         else if(row.serviceId && !approved.includes(row.serviceId))disposition="service no longer approved";
-        else if(row.observedAt>p.observedAt && !(kind==="window" && row.text===p.need))disposition="superseded";
+        else if(row.observedAt>p.observedAt && (row.interrupted || (kind!=="window" && kind!=="marketplace")))
+          disposition="superseded";
       }
       return {disposition,...(row.deadline!==undefined?{deadline:row.deadline}:{}),
         ...(row.permission!==undefined?{permission:row.permission}:{})};
     }
-    if(p.sourceKind==="request" && p.fit==="Recorded supported request for "+p.offerId){
+    // Older trial handoffs predate adapterId. Their generated fit label
+    // triggers the same exact Sales check and never establishes authority.
+    if(p.adapterId==="recorded-requests" ||
+      (!p.adapterId && p.sourceKind==="request" && p.fit==="Recorded supported request for "+p.offerId)){
       if(!p.offerId || !approved.includes(p.offerId))return {disposition:"service no longer approved"};
       if(p.observedAt<now-lifetime || (p.deadline!==undefined && p.deadline<=now))return {disposition:"expired"};
       return {disposition:raw && recordedRequestCurrent(Number(raw),p,now)?"eligible":"withdrawn"};
@@ -88,7 +99,7 @@ export function finderSourceDisposition(db:Store,now:number){
       return {disposition:"service no longer approved"};
     let current=scopes.get(businessId);
     if(!current){current=scope(businessId);scopes.set(businessId,current);}
-    return inboundDisposition(businessId,p.source,now)??current.global(p)??current.channel(p)??{};
+    return inboundDisposition(businessId,p.source,now,p)??current.global(p)??current.channel(p)??{};
   }
   return {facts:sourceFactsSql(db),changes};
 }
