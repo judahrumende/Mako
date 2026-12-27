@@ -93,7 +93,11 @@ export function trackProfileReturn(id, controller, scroll, turns, syncScrollEdge
       if (thread.cursor === cursor) break;
     }
     const anchor = turns.get(position.message)?.node;
-    if (anchor) scroll.scrollTop += anchor.getBoundingClientRect().top - scroll.getBoundingClientRect().top - position.offset;
+    // A previous pixel offset can land below the terms when text size or
+    // review layout changes. Reopen that review at its heading.
+    const review = anchor?.querySelector(".command-review");
+    if (review) scroll.scrollTop += review.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 12;
+    else if (anchor) scroll.scrollTop += anchor.getBoundingClientRect().top - scroll.getBoundingClientRect().top - position.offset;
     else scroll.scrollTop = position.top;
     syncScrollEdge();
     if (!position.focus && !position.control) return;

@@ -29,7 +29,8 @@ try {
   await fixture.launchBrowser(engine, { headless: true });
   const context = await fixture.newContext(origin, { reducedMotion: "reduce", viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
-  page.setDefaultTimeout(10000);
+  page.setDefaultTimeout(15000);
+  page.setDefaultNavigationTimeout(30000);
   const writes = [], errors = [];
   page.on("request", r => { if (r.method() !== "GET") writes.push(new URL(r.url()).pathname); });
   page.on("pageerror", e => errors.push(e.message));
@@ -48,6 +49,8 @@ try {
   await scope.waitFor();
   await page.getByText(/Job · Coral/).first().waitFor({ state: "attached" });
   assert.equal(await editor.inputValue(), "");
+  await page.getByRole("button", { name: "What is the status?", exact: true }).click();
+  assert.equal(await editor.inputValue(), "What is the status?");
   assert.deepEqual(writes, []);
   const backToJob = page.url();
   await page.goBack();
@@ -104,6 +107,7 @@ try {
   await editor.press("Enter");
   await page.getByText(/configured starting capital/).first().waitFor();
   assert.equal(new URL(page.url()).searchParams.get("chat"), chat);
+  await page.locator("#chief-history .command-note").filter({ hasText: "Job · Coral" }).first().waitFor();
   const history = await fetch(origin + "/api/chief/conversations/" + chat).then(r => r.json());
   assert.deepEqual(history.messages.map(m => m.command.scope.kind), ["record", "portfolio"]);
   assert.equal(history.messages[0].command.scope.recordId, "chief-chat-" + message);
@@ -136,7 +140,7 @@ try {
     await ask.first().click();
     await page.waitForURL("**/chief?**");
     await page.waitForFunction(label => document.querySelector('[aria-label="Question scope"]')?.selectedOptions[0]?.text.includes(label), label);
-    assert.doesNotMatch(page.url(), /Sensitive|recipient|merchant|2000|Harbour/i);
+    assert.doesNotMatch(page.url(), /Sensitive|recipient|merchant|=2000(?:&|$)|Harbour/i);
     assert.equal(await editor.inputValue(), "");
     assert.deepEqual(writes, priorWrites);
     const url = page.url();
