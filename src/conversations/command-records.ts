@@ -5,11 +5,12 @@ import { chiefChatJobPrefix } from "../state/jobs.js";
 import { conversationIdentifier, ConversationRejected, getConversation, readConversationAgent, withConversationAgent } from "./conversation-records.js";
 import { conversationTitle, createWorkSession, decideWorkSession, type SessionRoute } from "./work-sessions.js";
 import { answerChiefCommand } from "./command-reads.js";
+import { compareOperatingFunds, isFundingSimulation } from "./command-comparison.js";
 
 const chief = "chief-of-staff";
 export const localCommandsEnabled = () => process.env.ARCHIPELAGO_COMMAND_CENTRE_LOCAL === "1";
 export type CommandRequest = {
-  requestId: string; route: SessionRoute; scope: { kind: "portfolio" }; text: string;
+  requestId: string; referenceId?: string; route: SessionRoute; scope: { kind: "portfolio" }; text: string;
   modelSelection: ChiefModelSelection | null; workMode: "text";
 };
 export type CommandAnswer = {
@@ -58,7 +59,7 @@ function parseRequest(input: unknown): CommandRequest {
   if (!input || typeof input !== "object") throw new ConversationRejected("Enter valid command details.");
   const data = input as Record<string, unknown>;
   const requestId = conversationIdentifier(data.requestId);
-  const keys = ["requestId", "conversationId", "contextConversationId", "scope", "text", "workMode", "modelSelection"];
+  const keys = ["requestId", "referenceId", "conversationId", "contextConversationId", "scope", "text", "workMode", "modelSelection"];
   if (Object.keys(data).some(key => !keys.includes(key)) || data.workMode !== undefined && data.workMode !== "text" ||
       data.conversationId !== null && data.contextConversationId != null ||
       data.modelSelection != null && Object.keys(data.modelSelection).some(key => !["provider", "model"].includes(key))) {
@@ -73,7 +74,8 @@ function parseRequest(input: unknown): CommandRequest {
   let selection;
   try { selection = parseChiefModelSelection(data.modelSelection); }
   catch { throw new ConversationRejected("Choose a valid model."); }
-  return { requestId, route, scope: { kind: "portfolio" }, text: data.text, workMode: "text", modelSelection: selection ?? null };
+  const reference = data.referenceId === undefined ? {} : { referenceId: conversationIdentifier(data.referenceId) };
+  return { requestId, ...reference, route, scope: { kind: "portfolio" }, text: data.text, workMode: "text", modelSelection: selection ?? null };
 }
 
 export function submitChiefCommand(input: unknown, handle: LocalCommandHandler = answerChiefCommand) {
@@ -96,10 +98,13 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
       throw new ConversationRejected("Open a current conversation to continue.");
     }
     const now = Date.now();
-    const answer = handle(request, now);
-    if (!answer) throw new CommandRejection(422, "unsupported", "I couldn’t answer this locally. Edit your question and try again.");
-    const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now);
+    const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now, {
+      continueContext: route.kind === "automatic" && Boolean(route.contextConversationId) && isFundingSimulation(text, db, route),
+    });
     const conversationId = decision.kind === "continue" ? decision.conversationId : randomUUID();
+    const answer = compareOperatingFunds(request, now, db, conversationId) ?? (request.referenceId ? undefined : handle(request, now));
+    if (answer && "clarification" in answer) throw new CommandRejection(422, "clarify", answer.clarification);
+    if (!answer) throw new CommandRejection(422, "unsupported", "I couldn’t answer this locally. Edit your question and try again.");
     if (decision.kind === "start") {
       db.prepare("INSERT INTO chief_conversations(id,title,updatedAt) VALUES (?,?,?)").run(conversationId, conversationTitle(text), now);
       createWorkSession(db, conversationId, decision.grouping, decision.workIdentity, decision.relatedSessionId);
