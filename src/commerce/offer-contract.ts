@@ -1,3 +1,4 @@
+import { readBusinessPlan } from "./business-plan-store.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { compareOrderCatalog } from "../skills/catalog-report.js";
@@ -118,9 +119,9 @@ export type OfferContract = ReturnType<typeof offerContractForPlan>;
 type PlanReader = (workspaceId: string, planId: string, revision: number) => Proposal | null;
 
 // A pinned historical read does not select a new offer or confer authority.
-export function resolveOfferContract(ref: OfferRef, read?: PlanReader): OfferContract | null {
-  const plan = read?.(ref.workspaceId, ref.planId, ref.revision);
-  if (!plan || plan.workspaceId !== ref.workspaceId || plan.planId !== ref.planId
+export function resolveOfferContract(ref: OfferRef, read: PlanReader = readBusinessPlan): OfferContract | null {
+  const plan = read(ref.workspaceId, ref.planId, ref.revision);
+  if (!plan || !plan.steps.length || plan.offerId === plan.templateId || plan.workspaceId !== ref.workspaceId || plan.planId !== ref.planId
       || plan.revision !== ref.revision || (ref.versionDigest !== undefined && plan.versionDigest !== ref.versionDigest))
     return null;
   return offerContractForPlan(plan);
