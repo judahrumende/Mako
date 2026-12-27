@@ -18,3 +18,19 @@ it("rebuilds the two blind votes and the adjudicated lock without resolving miss
   expect(pairs.filter(p => p.sameBuyer && !p.sameOccasion)).toHaveLength(500);
   expect(pairs.filter(p => !p.sameBuyer)).toHaveLength(250);
 });
+
+it("preserves every original date and limits the adjudicator's category conflicts to the two disputed scopes", () => {
+  const data = corpus("evaluation");
+  const review = loadReview(data);
+  const labels = new Map(review.adjudication.observations.map(row => [row.id,row]));
+  expect(data.observations.filter(o => labels.get(o.id)?.originalDate !== o.publishedAt)).toEqual([]);
+  const conflicts = review.disagreements.observations.filter(o => o.fields.includes("restriction"))
+    .map(o => labels.get(o.id)!);
+  expect(conflicts.filter(o => o.tags.includes("marketplace_copy") && o.restriction === "none")).toHaveLength(84);
+  expect(conflicts.filter(o => o.tags.includes("example_submission") && o.restriction === "no_commercial_contact")).toHaveLength(50);
+  const unknown = [...labels.values()].filter(o => o.demand === null);
+  expect(unknown.filter(o => o.tags.includes("undated") && o.originalDate === null)).toHaveLength(25);
+  const late = data.observations.filter(o => o.observedAt > data.now);
+  expect(late).toHaveLength(25);
+  expect(late.every(o => labels.get(o.id)?.tags.includes("after_cutoff") && labels.get(o.id)?.demand === null)).toBe(true);
+});
