@@ -110,6 +110,9 @@ export function referenceCommand(db: Database.Database, request: CommandRequest,
   }
   if (source.answer.version !== 1 || source.answer.operationType !== "cancel_choice" || !source.answer.choices?.length) unclear();
   const choices = source.answer.choices as Choice[];
+  // A numbered Job must also occupy that position among the recorded Jobs.
+  // Never reinterpret a proposal at the same position as a Job cancellation.
+  if (/ job$/i.test(phrase) && (!choices[index]?.jobId || choices.filter(c => c.jobId)[index] !== choices[index])) unclear();
   const selected = both && choices.length === 2 ? choices : [choices[index]];
   const current = available(db, conversationId, request, reviews, allocations, selected.every(c => c?.jobId));
   const verified = selected.map(choice => current.find(row => row.operationId === choice?.operationId &&

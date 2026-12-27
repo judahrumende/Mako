@@ -139,6 +139,12 @@ it("uses the recorded choice order and rechecks scope, permission and target bef
   await withWorkerLock(directory, async () => {
     const work = await api("chief/commands", command(mixed));
     const [, a, b, funding] = work.children;
+    const all = await api("chief/commands", command("Cancel that", work.conversationId));
+    expect(all.choices.map((choice: { operationId: string }) => choice.operationId)).toEqual([
+      a.operationId, b.operationId, funding.operationId,
+    ]);
+    await api("chief/commands", command("Cancel the third job", work.conversationId), 422);
+    expect(await api("chief/operations/" + funding.operationId)).toMatchObject({ state: "needs_approval" });
     const ask = await api("chief/commands", command("Cancel those jobs", work.conversationId));
     expect(ask).toMatchObject({ kind: "clarification", choices: [
       { label: "Beacon", operationId: a.operationId }, { label: "Harbour", operationId: b.operationId },
