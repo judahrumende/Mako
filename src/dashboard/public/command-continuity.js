@@ -1,15 +1,17 @@
 // A link is a position in authorised history, never a request or a capability.
 const uuid = value => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
-const fields = ["chat", "turn", "operation", "source"];
+const fields = ["chat", "turn", "operation", "source", "claim"];
 
 export function chiefPosition(params) {
   const chat = params.get("chat"), turn = params.get("turn");
   const operation = params.get("operation"), source = params.get("source");
-  if (chat === null && turn === null && operation === null) return;
+  const claim = params.get("claim");
+  if (chat === null && turn === null && operation === null && claim === null) return;
   if (!uuid(chat) || fields.some(key => params.getAll(key).length > 1) || params.get("new") === "1" ||
       (turn !== null && !uuid(turn)) || (operation !== null && (!turn || !uuid(operation))) ||
+      (claim !== null && (!source || !/^(?:0|[1-9]\d{0,5})$/.test(claim))) ||
       (source !== null && (!turn || !/^[a-z][a-z0-9_-]{0,63}$/i.test(source)))) return null;
-  return { chat, turn, operation, source };
+  return { chat, turn, operation, source, claim };
 }
 
 export function withChiefPosition(path, position) {
@@ -35,6 +37,7 @@ export function selectedTurn(conversation, position) {
   if (answer && (answer.conversationId !== position.chat || answer.requestId !== position.turn)) return;
   if (position.operation && answer?.operationId !== position.operation) return;
   if (position.source && !answer?.sources?.some(source => source.id === position.source)) return;
+  if (position.claim != null && answer?.rows?.[position.claim]?.source !== position.source) return;
   return message;
 }
 
