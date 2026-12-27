@@ -1,4 +1,6 @@
 import { isLocalChiefQuestion } from "./command-routing.js";
+import { bindComparisonEditor, fundingQuestion } from "./command-comparison.js";
+import { renderAllocation } from "./command-approval.js";
 import { metricText } from "./workspace-dom.js";
 import { chatMain, chiefElement as $, avatar, createChiefPanels, createChiefProfile, empty, error, focusKey, label, text, time, update } from "./workspace-chief-panels.js";
 import { el, link, button, get, jobPath, proposalPath, fileWorkPath, ownerResolutionLabel, retainJobEvidence } from "./workspace-ui.js";
@@ -13,6 +15,11 @@ import { createChatPages } from "./workspace-chat-pages.js";
 import { conversationSelection, conversationUrl, createConversation, createReplyHeader, fitConversationEditor, presentTurn, readingPosition } from "./workspace-conversation.js";
 import { profileUrl, trackProfileReturn } from "./profile-navigation.js";
 
+chatMain.addEventListener("command-review", event => {
+  const { container, operationId } = event.detail;
+  if (event.target === container && container.isConnected) renderAllocation(container, operationId);
+});
+
 const visibleChat = () => chatMain.getRootNode() === document;
 const params = new URLSearchParams(visibleChat() ? location.search : "");
 const agentsWorkspace = document.body.classList.contains("ws-agents-workspace");
@@ -20,6 +27,7 @@ const launched = !agentsWorkspace && params.get("launch") === "1";
 const controller = createConversation({ agentId: "chief-of-staff", base: "/api/chief/conversations",
   initialSelection: conversationSelection(params), changed: conversationChanged });
 const thread = controller.state;
+bindComparisonEditor(chatMain, controller, () => overview?.localComparisons && !overviewError);
 let overview = null;
 let overviewError = "";
 let historyRefresh;
@@ -129,7 +137,9 @@ scroll.addEventListener("toggle", syncScrollEdge, true);
 scroll.addEventListener("transitionend", event => {
   if (event.pseudoElement === "::details-content") syncScrollEdge();
 });
-new ResizeObserver(() => restoreScrollAnchor(scrollAnchor)).observe(scroll);
+// Showing the jump control can also change the transcript height. Restore the
+// reading position on the next frame, outside the current resize delivery.
+new ResizeObserver(() => requestAnimationFrame(() => restoreScrollAnchor(scrollAnchor))).observe(scroll);
 $("jump").addEventListener("click", () => {
   scroll.focus({ preventScroll: true });
   scroll.scrollTo({ top: scroll.scrollHeight, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
@@ -601,7 +611,8 @@ function renderNotice() {
 }
 
 function localQuestion() {
-  return isLocalChiefQuestion(editor.value);
+  const question = editor.value.trim().replace(/\s+/g, " ");
+  return isLocalChiefQuestion(question) || fundingQuestion(question, overview?.localComparisons ? thread.conversation : null);
 }
 
 function renderComposer() {

@@ -134,6 +134,36 @@
   }
   .command-answer .command-link { transition: text-decoration-color 160ms var(--ease-out); }
 }
+/* Keep the comparison and its editor in the same theme as the transcript. */
+:root.ac-scope body.workspace-ui dialog.command-detail {
+  container-type: inline-size;
+  background: var(--cloud-panel);
+  & .command-table { overflow-wrap: anywhere; }
+  & .command-link { text-align: start; white-space: normal; }
+  &:has(.command-assumptions) {
+    width: min(26rem, 100% - 24px); height: fit-content; min-height: 0;
+    max-height: calc(100dvh - 32px); padding: 20px; border-radius: 18px;
+  }
+  & .command-assumptions {
+    display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr);
+    font: 400 1rem/1.5 var(--ac-font); overflow-wrap: anywhere;
+    & :is(h3, p) { margin: 0; }
+    & h3 { font-size: 1.125rem; font-weight: 600; }
+    & .ar-field { display: grid; gap: 6px; }
+    & .ar-input {
+      min-width: 0; width: 100%; min-height: 44px; font: inherit; font-variant-numeric: tabular-nums;
+      color-scheme: inherit; background: var(--cloud-field); color: var(--cloud-ink); border: 1px solid var(--ac-line); box-shadow: none;
+    }
+    & .command-actions { justify-content: end; }
+    & .ar-action { min-height: 44px; box-shadow: none; color: var(--cloud-ink); background: none; }
+    & .ar-action[data-variant=primary] { color: var(--cloud-sky); background: var(--cloud-ink); }
+    & :focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 2px; }
+    & .command-note:empty { display: none; }
+  }
+}
+@container (max-width: 30rem) {
+  .command-detail .command-table thead { position: absolute; }
+}
 
 /* Keep the jump control in the footer, clear of the amounts and warnings. */
 #chief-layout[data-commands] .chief-page > .chief-footer .chief-jump-row {

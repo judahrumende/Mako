@@ -1,5 +1,7 @@
 import { fundingOwner } from "./command-decision-routes.js";
 import { fundingDecisions, linkFundingDecisions } from "../conversations/command-decisions.js";
+import { comparisonsEnabled } from "../conversations/command-comparison.js";
+import { allocationStatus, type AllocationAuthority } from "../conversations/command-approval.js";
 import { localCommandsEnabled } from "../conversations/command-records.js";
 import { chiefOverview, chiefProfile, chiefConversations, saveChiefProfile } from "./chief-service.js";
 import { agentConversations, agentConversation, searchChiefConversations } from "../conversations/history.js";
@@ -30,7 +32,7 @@ function conversationRoute(pathname: string, chiefAlias: boolean): ConversationR
   return { agentId: worker[1], kind: messages ? "automatic" : "list" };
 }
 
-export async function conversationRoutes(context: RouteContext): Promise<void | false> {
+export async function conversationRoutes(context: RouteContext, authority?: AllocationAuthority): Promise<void | false> {
   const { request, response, pathname, searchParams } = context;
   const chiefAlias = pathname.startsWith("/api/chief/");
   const route = conversationRoute(pathname, chiefAlias);
@@ -46,7 +48,7 @@ export async function conversationRoutes(context: RouteContext): Promise<void | 
         overview.summary.review += rows.length;
         overview.attention.push(...rows.map(({ title, action, reviewPath }) => ({ title, action, href: reviewPath })));
       } catch { overview.partial = true; overview.summary.complete = false; }
-      return sendJson(response, 200, { ...overview, localCommands: localCommandsEnabled(), canSend: dashboardRunsEnabled() });
+      return sendJson(response, 200, { ...overview, localCommands: localCommandsEnabled(), localComparisons: localCommandsEnabled() && comparisonsEnabled(), canSend: dashboardRunsEnabled() });
     }
     if (chiefAlias && pathname === "/api/chief/conversations/search" && request.method === "POST") {
       return sendJson(response, 200, searchChiefConversations(await readJsonBody(request)));
@@ -64,6 +66,15 @@ export async function conversationRoutes(context: RouteContext): Promise<void | 
         if (kind === "selected") {
           const chat = agentConversation(agentId, route.id, before);
           if (agentId === "chief-of-staff") linkFundingDecisions(fundingOwner(context), chat.messages);
+          for (const message of chat.messages) {
+            if (!("command" in message) || message.command.operationType !== "wallet_allocation") continue;
+            try {
+              const allocation = allocationStatus(message.command.operationId, { request, authority });
+              Object.assign(message.command, { allocation });
+            } catch {
+              Object.assign(message.command, { allocation: { state: "unavailable", canConfirm: false } });
+            }
+          }
           return sendJson(response, 200, chat);
         }
         if (kind === "list") return sendJson(response, 200, chiefAlias

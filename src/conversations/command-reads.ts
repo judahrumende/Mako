@@ -2,7 +2,6 @@ import { financeSubjects } from "./command-routing.js";
 import type { ChiefModelSelection } from "../inference/chief-models.js";
 import { operatingFunds } from "./command-funds.js";
 import type { LocalCommandHandler } from "./command-records.js";
-import { simulateOperatingFunds } from "./command-simulation.js";
 import { readCommandFinance } from "./command-finance.js";
 import { portfolioEnabled, readPortfolio } from "./command-portfolio.js";
 import { resolveCommand, type CommandInput } from "./command-resolver.js";
@@ -40,11 +39,5 @@ export const answerChiefCommand: LocalCommandHandler = (request, observedAt) => 
   if (request.scope.kind !== "portfolio" || request.workMode !== "text" || request.modelSelection !== null) return;
   const funds = operatingFunds(request, observedAt);
   if (funds) return funds;
-  const result = resolveCommand(request);
-  if (result.status !== "resolved") return;
-  const [operation] = result.operations;
-  if (result.operations.length === 1 && operation.kind === "simulation") {
-    return simulateOperatingFunds(operation, observedAt);
-  }
   return answerCommandRead(request, observedAt);
 };
