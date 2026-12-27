@@ -1,3 +1,5 @@
+import { fork } from "node:child_process";
+import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, renameSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +13,12 @@ import { fileWorkEvidence } from "../state/conversation-files.js";
 import { mailEvidence } from "../state/conversation-mail.js";
 import { researchEvidence } from "../state/conversation-research.js";
 import { readUsage, spendingTotals } from "../state/provider-usage.js";
+import { chiefCommandReceipt, submitChiefCommand } from "../conversations/command-records.js";
+import { agentConversation } from "../conversations/history.js";
+import { agentSchemaVersion, createDatabase } from "../state/database.js";
+import { JobStore } from "../state/jobs.js";
+import { SCHEMA_VERSION } from "../state/schema.js";
+import { readAgentSnapshot, upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
 
 const chief = "chief-of-staff";
@@ -87,7 +95,26 @@ function expectNoDispatch() {
   } finally { db.close(); }
 }
 
+function expectUpgradedOnReopen() {
+  const observer = new Database(file, { readonly: true });
+  try {
+    const before = observer.pragma("data_version", { simple: true });
+    expect(readAgentSnapshot(chief, agentSchemaVersion)).toBe(SCHEMA_VERSION);
+    expect(observer.prepare("SELECT version FROM schema_version WHERE version BETWEEN 14 AND 17 ORDER BY version").pluck().all())
+      .toEqual([14, 15, 16, 17]);
+    expect(observer.prepare("SELECT name FROM sqlite_master").pluck().all()).toEqual(expect.arrayContaining([
+      "conversation_attachments", "conversation_attachment_position", "conversation_attachment_stage",
+      "conversation_file_versions", "chief_stop_requests", "cc_turns", "cc_turn_history", "cc_operations", "cc_events",
+    ]));
+    expect(observer.pragma("foreign_key_check")).toEqual([]);
+    createDatabase(file).close();
+    expect(upgradeExistingAgents([chief])).toEqual([]);
+    expect(observer.pragma("data_version", { simple: true })).toBe(before);
+  } finally { observer.close(); }
+}
+
 it("recovers one dated answer by its original identity after restart and rollback without dispatch", async () => {
+  expectUpgradedOnReopen();
   budget(20000);
   await start();
   const input = command();
@@ -128,6 +155,111 @@ it("recovers one dated answer by its original identity after restart and rollbac
   expectNoDispatch();
 });
 
+async function raceUpgrades() {
+  const clients = [1, 2].map(() => fork("src/__tests__/fixtures/command-upgrade.ts", [], {
+    execArgv: ["--import", "tsx"], env: { ...process.env, ARCHIPELAGO_HOME: home, ARCHIPELAGO_ALLOW_PAID: "0" },
+  }));
+  try {
+    // Neither process can begin upgrading until both have observed the colliding version.
+    const ready = await Promise.all(clients.map(client => once(client, "message")));
+    expect(ready.map(([version]) => version)).toEqual([14, 14]);
+    const results = clients.map(client => once(client, "message"));
+    const exits = clients.map(client => once(client, "exit"));
+    clients.forEach(client => client.send("upgrade"));
+    for (const [result] of await Promise.all(results)) expect(result).toEqual({ unavailable: [], version: SCHEMA_VERSION });
+    expect(await Promise.all(exits)).toEqual([[0, null], [0, null]]);
+  } finally {
+    for (const client of clients) if (client.exitCode === null) client.kill();
+  }
+}
+
+it.each([
+  { version: 14, mode: "dashboard" },
+  { version: 14, mode: "concurrent processes" },
+  { version: 16, mode: "command replay" },
+])("repairs the command-only v14 collision at v$version via $mode without dispatch", async ({ version, mode }) => {
+  budget(20000);
+  await start();
+  const request = command();
+  const answer = await api("commands", request);
+  const chat = agentConversation(chief, answer.conversationId);
+  await stop();
+
+  const db = new Database(file);
+  try {
+    // A command-only v14 may have subsequently gained the independent v15 and v16 tables.
+    db.exec("DROP TABLE conversation_attachments");
+    if (version === 14) db.exec("DROP TABLE chief_stop_requests; DROP TABLE conversation_file_versions");
+    db.prepare("DELETE FROM schema_version WHERE version > ?").run(version);
+    const before = db.pragma("data_version", { simple: true });
+    expect(chiefCommandReceipt(request.requestId)).toEqual(answer);
+    expect(agentConversation(chief, answer.conversationId)).toEqual(chat);
+    expect(db.pragma("data_version", { simple: true })).toBe(before);
+    expect(agentSchemaVersion(db)).toBe(version);
+    if (mode === "concurrent processes") await raceUpgrades();
+    if (mode === "command replay") expect(submitChiefCommand(request)).toEqual(answer);
+    if (mode === "dashboard") await start();
+    expectUpgradedOnReopen();
+    if (!server) await start();
+    expect(db.prepare("SELECT * FROM conversation_attachments").all()).toEqual([]);
+    expect(db.prepare("SELECT * FROM conversation_file_versions").all()).toEqual([]);
+    expect(db.prepare("SELECT * FROM chief_stop_requests").all()).toEqual([]);
+    expect(await api("commands", request)).toEqual(answer);
+    expect(db.prepare("SELECT operationId,sequence FROM cc_events").all()).toEqual([{ operationId: answer.operationId, sequence: 1 }]);
+    expectNoDispatch();
+  } finally { db.close(); }
+});
+
+it.each([14, 15, 16])("preserves Mako v%i records through interrupted startup and retry", async version => {
+  const chat = randomUUID(), message = randomUUID(), job = "chief-chat-" + message;
+  const request = command(chat);
+  const db = new Database(file);
+  try {
+    db.exec("DROP TABLE cc_events; DROP TABLE cc_operations; DROP TABLE cc_turns;");
+    if (version < 16) db.exec("DROP TABLE chief_stop_requests");
+    if (version < 15) db.exec("DROP TABLE conversation_file_versions");
+    db.prepare("DELETE FROM schema_version WHERE version > ?").run(version);
+    db.prepare("INSERT INTO chief_conversations(id,title,updatedAt) VALUES (?,'Saved chat',42)").run(chat);
+    db.prepare("INSERT INTO work_sessions(id,conversationId,grouping) VALUES (?,?,'historical')").run(randomUUID(), chat);
+    db.prepare("INSERT INTO chief_messages(id,conversationId,text,prompt,createdAt) VALUES (?,?,'Old question','Old prompt',42)")
+      .run(message, chat);
+    new JobStore(db, false).enqueueOnce(job, "Old prompt", "Saved result");
+    db.prepare(`INSERT INTO conversation_attachments(id,name,mime,bytes,digest,content,stagedAt,messageId,position)
+      VALUES ('attachment','old.txt','text/plain',4,'original','note',40,?,0)`).run(message);
+    if (version >= 15) {
+      db.prepare("INSERT INTO conversation_file_work(jobId,agentId,conversationId) VALUES (?,?,?)").run(job, chief, chat);
+      db.prepare(`INSERT INTO conversation_file_operations(id,jobId,operation,path,at,status,detail)
+        VALUES (1,?,'write_file','old.txt',43,'succeeded','Saved')`).run(job);
+      db.exec("INSERT INTO conversation_file_versions(operationId,digest,bytes,content) VALUES (1,'revision',5,'draft')");
+    }
+    if (version >= 16) db.prepare("INSERT INTO chief_stop_requests(jobId,messageId,requestedAt) VALUES (?,?,44)").run(job, message);
+    db.exec(`CREATE TRIGGER interrupt_upgrade BEFORE INSERT ON schema_version WHEN NEW.version=17
+      BEGIN SELECT RAISE(ABORT,'Interrupted upgrade'); END`);
+    const before = db.pragma("data_version", { simple: true });
+    expect(upgradeExistingAgents([chief])).toEqual([chief]);
+    expect(agentSchemaVersion(db)).toBe(version);
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE name GLOB 'cc_*'").all()).toEqual([]);
+    expect(chiefCommandReceipt(request.requestId)).toEqual({ status: "absent" });
+    expect(agentConversation(chief, chat).messages).toMatchObject([{ id: message, output: "Saved result" }]);
+    expect(db.pragma("data_version", { simple: true })).toBe(before);
+
+    db.exec("DROP TRIGGER interrupt_upgrade");
+    await start();
+    expectUpgradedOnReopen();
+    const answer = await api("commands", request);
+    expect((await api("conversations/" + chat)).messages).toMatchObject([
+      { id: message, output: "Saved result" }, { command: answer, jobId: null },
+    ]);
+    expect(db.prepare("SELECT messageId,position,content FROM conversation_attachments").all())
+      .toEqual([{ messageId: message, position: 0, content: "note" }]);
+    expect(db.prepare("SELECT * FROM conversation_file_versions").all())
+      .toEqual(version >= 15 ? [{ operationId: 1, digest: "revision", bytes: 5, content: "draft" }] : []);
+    expect(db.prepare("SELECT * FROM chief_stop_requests").all())
+      .toEqual(version >= 16 ? [{ jobId: job, messageId: message, requestedAt: 44 }] : []);
+    expect(db.prepare("SELECT id FROM agent_jobs").pluck().all()).toEqual([job]);
+  } finally { db.close(); }
+});
+
 it("keeps missing funds distinct from explicitly recorded zero, including after a read failure", async () => {
   await start();
   const unknown = await api("commands", command());
@@ -163,13 +295,19 @@ it("upgrades v13 and pages mixed history once across ties, archive and late impo
   }
   const db = new Database(file);
   try {
-    db.exec("DROP TABLE cc_events; DROP TABLE cc_operations; DROP TABLE cc_turns; DELETE FROM schema_version WHERE version=14;");
+    db.exec(`DROP TABLE cc_events; DROP TABLE cc_operations; DROP TABLE cc_turns;
+      DROP TABLE chief_stop_requests; DROP TABLE conversation_file_versions; DROP TABLE conversation_attachments;
+      DELETE FROM schema_version WHERE version > 13;`);
     db.prepare("INSERT INTO chief_conversations(id,title,updatedAt) VALUES (?,'Earlier chat',42)").run(id);
     db.prepare("INSERT INTO work_sessions(id,conversationId,grouping) VALUES (?,?,'historical')").run(randomUUID(), id);
   } finally { db.close(); }
   importMessages(legacy);
+  expect(chiefCommandReceipt(legacy[0]!)).toEqual({ status: "absent" });
+  expect(agentConversation(chief, id).messages).toHaveLength(50);
+  expect(readAgentSnapshot(chief, agentSchemaVersion)).toBe(13);
   budget(20000);
   await start();
+  expectUpgradedOnReopen();
   await api("commands", { ...command(id), requestId: legacy[0] }, 409);
   const first = await api("commands", command(id));
   const second = await api("commands", command(id));

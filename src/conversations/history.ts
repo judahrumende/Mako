@@ -23,6 +23,7 @@ function historyRead(agentId: string, db: Database.Database) {
   const messages = columns("chief_messages");
   const jobs = columns("agent_jobs");
   const legacy = agentSchemaVersion(db) < SCHEMA_VERSION;
+  const hasCommands = agentId === chief && tables.has("cc_turns");
   const hasSender = messages.has("sender");
   const hasSessions = tables.has("work_sessions");
   if (!legacy && (!hasSender || !hasSessions)) throw new Error("Conversation schema unavailable.");
@@ -44,7 +45,8 @@ function historyRead(agentId: string, db: Database.Database) {
     const workSession = savedSession && agentId === chief && !hasDelegations && !savedSession.active
       ? { ...savedSession, active: null } : savedSession;
     const observedActivity = workSession?.lastActivityAt ?? row.updatedAt;
-    const origin = hasSender ? firstOrigin ?? (legacy ? null : "owner") : null;
+    // Command-only v14 chats have no chief_messages row to identify their Owner.
+    const origin = hasSender ? firstOrigin ?? (legacy && !hasCommands ? null : "owner") : null;
     return { ...row, updatedAt: sessionActivityComplete ? observedActivity : Math.max(row.updatedAt, observedActivity), workSession, origin,
       evidenceAvailability: {
         origin: origin === null ? "unavailable" : "available",
@@ -54,7 +56,7 @@ function historyRead(agentId: string, db: Database.Database) {
       } satisfies Record<string, EvidenceAvailability>,
     };
   }).sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
-  return { rows, turns, hasCommands: agentId === chief && tables.has("cc_turns"), hasSender, hasDelegations, hasJobTiming, hasFileWork: tables.has("conversation_file_work") };
+  return { rows, turns, hasCommands, hasSender, hasDelegations, hasJobTiming, hasFileWork: tables.has("conversation_file_work") };
 }
 
 function conversationPage(rows: ReturnType<typeof historyRead>["rows"], archived: boolean, before?: string) {
