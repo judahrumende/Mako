@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type Database from "better-sqlite3";
-import type { IncomingMessage } from "node:http";
+import { reviewReader, type CommandAccess } from "./command-visibility.js";
 import { agentDirectory, fleetDirectory, loadAgent } from "../local-config.js";
 import { providerCapabilities } from "../inference/provider-capabilities.js";
 import { OPENAI_MODEL } from "../inference/openai-session.js";
@@ -22,10 +22,10 @@ export const reviewPrefix = chiefChatJobPrefix + "review-";
 // Supplied by the authenticated Owner runtime, never by a request payload.
 // allows must check the saved session, Business permission, lockdown and executor.
 export interface ReviewAuthority {
-  owner(request: IncomingMessage): string | undefined;
+  owner(request: CommandAccess["request"]): string | undefined;
+  canRead(ownerRef: string, businessId: string): boolean;
   allows(ownerRef: string, businessId: string): boolean;
 }
-export type ReviewContext = { request: IncomingMessage; authority?: ReviewAuthority };
 type Review = {
   operationId: string; ownerRef: string; businessId: string; contextRevision?: string;
   subject: "business" | "decline"; modelSelection: ChiefModelSelection | null;
@@ -49,7 +49,7 @@ function terms(input: Review, authority: ReviewAuthority, now: number) {
       process.env.ARCHIPELAGO_COMMAND_CENTRE_PORTFOLIO !== "1" ||
       process.env.ARCHIPELAGO_COMMAND_CENTRE_LOCAL !== "1" || blocked() ||
       !input.ownerRef || !/^[a-zA-Z0-9_-]{1,100}$/.test(input.businessId) ||
-      authority.allows(input.ownerRef, input.businessId) !== true) denied();
+      authority.canRead(input.ownerRef, input.businessId) !== true || authority.allows(input.ownerRef, input.businessId) !== true) denied();
   const directory = agentDirectory(chief);
   const config = loadAgent(directory);
   const { canAuthorizeWork, policy } = providerCapabilities(config, directory);
@@ -94,22 +94,26 @@ export function requiresReviewScope(text: string) {
     .test(text.replace(/\s+/g, " "));
 }
 
-export function reviewCommand(db: Database.Database, request: CommandRequest, context: ReviewContext | undefined,
+export function reviewCommand(db: Database.Database, request: CommandRequest, context: CommandAccess | undefined,
   operationId: string, observedAt: number) {
   if (request.scope.kind !== "business") return;
   const resolution = resolveCommand(request);
   const [op] = resolution.status === "resolved" && resolution.operations.length === 1 ? resolution.operations : [];
   if (op?.kind !== "review" || op.count !== 1 || op.prerequisite) return;
-  const ownerRef = context?.authority?.owner(context.request);
-  if (!ownerRef || !context?.authority) denied();
+  const ownerRef = context?.reviewAuthority?.owner(context.request);
+  if (!ownerRef || !context?.reviewAuthority) denied();
   const binding = admitReview(db, { operationId, ownerRef, businessId: request.scope.businessId,
-    contextRevision: request.contextRevision, subject: op.subject, modelSelection: request.modelSelection }, context.authority, observedAt);
+    contextRevision: request.contextRevision, subject: op.subject, modelSelection: request.modelSelection }, context.reviewAuthority, observedAt);
   return { ...binding, answer: { version: 1 as const, kind: "activity" as const, operationType: "business_review" as const,
     state: "received" as const, observedAt, currency: "AUD", output: "Received", rows: [], sources: [],
     coverage: { assessed: 0, missing: 0, total: 0 }, next: [], jobId: binding.jobId, approvalId: null } };
 }
 
-export function reviewActivity(db: Database.Database, operationId: string) {
+export function reviewActivity(db: Database.Database, operationId: string, access?: CommandAccess) {
+  const args = db.prepare<[string, string], string>(
+    "SELECT canonicalArgs FROM cc_operations WHERE id=? AND jobId=? AND type='business_review'",
+  ).pluck().get(operationId, reviewPrefix + operationId);
+  if (!args || !reviewReader(args, access)) denied();
   const job = new JobStore(db, false).get(reviewPrefix + operationId);
   const execution = job ? executionStatus(job) : "unconfirmed";
   const requested = stopRequested(db, operationId);
@@ -162,20 +166,18 @@ function stopRequested(db: Database.Database, operationId: string) {
 
 /** Record the request under the Job's writer lock. An in-flight provider attempt
  * must settle (or require reconciliation) before the worker acknowledges it. */
-export function stopReview(operationId: string, body: unknown, context: ReviewContext) {
+export function stopReview(operationId: string, body: unknown, context: CommandAccess) {
   conversationIdentifier(operationId);
   if (!body || typeof body !== "object" || !("conversationId" in body) || !("cancellationId" in body) ||
       Object.keys(body).length !== 2) throw new CommandRejection(400, "invalid", "Choose the review to stop.");
   const conversationId = conversationIdentifier(body.conversationId);
   const cancellationId = conversationIdentifier(body.cancellationId);
-  const ownerRef = context.authority?.owner(context.request);
-  if (!ownerRef) denied();
   return withConversationAgent(chief, db => db.transaction(() => {
-    const binding = db.prepare<[string, string, string, string], { jobId: string; revision: number }>(`
-      SELECT o.jobId,o.revision FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId
-      WHERE o.id=? AND t.conversationId=? AND o.type='business_review' AND o.jobId=?
-        AND json_extract(o.canonicalArgs,'$.ownerRef')=?`).get(operationId, conversationId, reviewPrefix + operationId, ownerRef);
-    if (!binding) throw new CommandRejection(404, "missing", "Review unavailable in this chat.");
+    const binding = db.prepare<[string, string, string], { jobId: string; revision: number; canonicalArgs: string }>(`
+      SELECT o.jobId,o.revision,o.canonicalArgs FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId
+      WHERE o.id=? AND t.conversationId=? AND o.type='business_review' AND o.jobId=?`).get(operationId, conversationId, reviewPrefix + operationId);
+    const ownerRef = binding && reviewReader(binding.canonicalArgs, context);
+    if (!binding || !ownerRef) throw new CommandRejection(404, "missing", "Review unavailable in this chat.");
     const prior = db.prepare<[string], { operationId: string; type: string }>(
       "SELECT operationId,type FROM cc_events WHERE eventId=?").get(cancellationId);
     if (prior && (prior.operationId !== operationId || prior.type !== "stop_requested")) {
@@ -192,6 +194,6 @@ export function stopReview(operationId: string, body: unknown, context: ReviewCo
         .run(now, operationId);
       if (job.state === "queued" && job.attempts === 0) jobs.failBeforeStart(job.id, stopped);
     }
-    return { operationId, jobId: binding.jobId, ...reviewActivity(db, operationId) };
+    return { operationId, jobId: binding.jobId, ...reviewActivity(db, operationId, context) };
   }).immediate());
 }

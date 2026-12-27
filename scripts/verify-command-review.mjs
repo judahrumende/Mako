@@ -27,7 +27,8 @@ try {
     netCents: null, pending: false, completed: false, priority: 1, evidence: "private" }], at);
   const businessId = venturePage().items[0].id;
   const origin = await fixture.listen(createDashboardServer({ reviewAuthority: {
-    owner: () => "fixture", allows: (ref, id) => ref === "fixture" && id === businessId,
+    owner: () => "fixture", canRead: (ref, id) => ref === "fixture" && id === businessId,
+    allows: (ref, id) => ref === "fixture" && id === businessId,
   } }));
   await fixture.launchBrowser(process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium, { headless: true });
   const context = await fixture.newContext(origin, { reducedMotion: "reduce" });

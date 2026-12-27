@@ -17,13 +17,15 @@ const result = "Reconcile missing costs before making a growth decision.";
 const at = Date.parse("2026-12-01T00:00:00+08:00");
 let home: string, directory: string, origin: string, businessId: string, contextRevision: string;
 let server: ReturnType<typeof createDashboardServer> | undefined;
-let allowed: boolean, loseResponse: boolean;
+let allowed: boolean, loseResponse: boolean, readable: boolean;
+let viewer: string | undefined;
 let release: () => void;
 let calls: string[];
 const unexpected: string[] = [];
 async function start(withAuthority = true) {
   const dashboard = server = createDashboardServer({ reviewAuthority: !withAuthority ? undefined : {
-    owner: () => "local-owner",
+    owner: () => viewer,
+    canRead: (owner: string, id: string) => readable && owner === viewer && id === businessId,
     allows: (owner, id) => allowed && owner === "local-owner" && id === businessId,
   } });
   await new Promise<void>(resolve => dashboard.listen(0, "127.0.0.1", resolve));
@@ -42,7 +44,8 @@ beforeEach(async () => {
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
   for (const flag of ["LOCAL", "REVIEWS", "PORTFOLIO"]) vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_" + flag, "1");
-  allowed = true;
+  allowed = readable = true;
+  viewer = "local-owner";
   loseResponse = false;
   calls = [];
   unexpected.length = 0;
@@ -246,3 +249,35 @@ it("keeps an unconfirmed provider attempt held across restart and exact replay",
   expect(spend()).toBe(20_000_000);
   expect(calls).toHaveLength(1);
 }, 15000);
+
+it("binds review receipts, replay and Stop to the current reader of the saved Business and Owner", async () => {
+  const input = review();
+  await withWorkerLock(directory, async () => {
+    const saved = await api("chief/commands", input);
+    const receipt = "chief/commands/" + input.requestId;
+    const stop = "chief/operations/" + saved.operationId + "/stop";
+    const cancellation = { cancellationId: randomUUID(), conversationId: saved.conversationId };
+    for (const [owner, access] of [["other-owner", true], ["local-owner", false], [undefined, true]] as const) {
+      viewer = owner;
+      readable = access;
+      expect(await api(receipt)).toEqual({ status: "absent" });
+      for (const denied of [await api("chief/commands", input, 403), await api(stop, cancellation, 404)]) {
+        for (const value of [saved.id, saved.conversationId, saved.operationId, saved.jobId, businessId, input.text]) {
+          expect(JSON.stringify(denied)).not.toContain(value);
+        }
+      }
+    }
+    viewer = "local-owner";
+    readable = true;
+    pauseFleet(true);
+    allowed = false;
+    await close();
+    await start();
+    expect(await api(receipt)).toMatchObject({ jobId: saved.jobId, state: "waiting" });
+    expect(await api("chief/commands", input)).toMatchObject({ jobId: saved.jobId, state: "waiting" });
+    expect((await api("jobs")).jobs).toMatchObject([{ id: saved.jobId }]);
+    expect(await api(stop, cancellation)).toMatchObject({ jobId: saved.jobId, state: "stopped" });
+    expect(calls).toEqual([]);
+    expect(spend()).toBe(0);
+  });
+}, 30000);
