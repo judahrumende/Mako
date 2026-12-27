@@ -4,7 +4,7 @@ import { money, observed } from "./command-answer.js";
 const explanations = {
   seed: "Starting capital saved in the operating budget. Available cash can be lower after reserves and commitments.",
   reserve: "The protected amount stays in the budget and is excluded from spendable cash.",
-  pilotCeiling: "The initial pilot policy caps lifetime spending. Remaining spending authority is unknown.",
+  pilotCeiling: "This simulation assumes the initial pilot ceiling. The current policy is unverified. Remaining spending authority is unknown.",
   additionalProfit: "We can’t attribute additional sales to funding or verify the associated costs and delivery capacity.",
   additionalOwnerPayout: "An additional payout depends on verified profit, settlement and payout timing.",
   spendable: "Available cash after the protected reserve, commitments and holds.",
@@ -29,7 +29,7 @@ const amount = (claim, key) => claim.subcent ? "Under US$0.01" : money(claim[key
 function figures({ claim, source }) {
   const list = el("dl");
   for (const [key, label] of Object.entries(values)) {
-    if (Object.hasOwn(claim, key)) list.append(el("dt", "", label), el("dd", "", amount(claim, key)));
+    if (Object.hasOwn(claim, key)) list.append(el("dt", "", key === "recorded" && source.availability === "assumption" ? "Assumed" : label), el("dd", "", amount(claim, key)));
   }
   if (claim.additionalOperatingCents) {
     list.append(el("dt", "", "Assumed increase"), el("dd", "", money(claim.additionalOperatingCents, claim.currency)));

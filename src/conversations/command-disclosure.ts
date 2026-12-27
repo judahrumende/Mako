@@ -43,7 +43,9 @@ function correctedPayout(row: Row, current: Row, reportedAt: number, now: number
 // Build a fresh allowlisted projection for one claim. Never return the request,
 // source prose, a stored URL, sibling rows, account IDs or raw ledger records.
 function projection(ref: Ref, row: Row) {
-  if (!["current", "partial", "missing", "unavailable"].includes(ref.availability)) return;
+  const pilot = ref.kind === "policy" && ref.id === "pilot" && row.key === "pilotCeiling";
+  if (!["current", "partial", "missing", "unavailable"].includes(ref.availability) &&
+      !(pilot && ref.availability === "assumption")) return;
   if (ref.revision !== null && !/^[a-f0-9]{64}$/.test(ref.revision) &&
       !(ref.kind === "policy" && /^initial-pilot-\d{1,12}-aud-cents$/.test(ref.revision))) return;
   if (ref.observedAt !== null && !Number.isSafeInteger(ref.observedAt)) return;
@@ -62,7 +64,7 @@ function projection(ref: Ref, row: Row) {
   const revision = ref.kind === "portfolio" ? row.revision : ref.revision;
   if (revision !== null && typeof revision !== "string") return;
   if (ref.kind === "portfolio" && (!revision || !/^[a-f0-9]{64}$/.test(revision))) return;
-  const source = { kind: ref.kind, revision, observedAt: ref.observedAt, availability: ref.availability };
+  const source = { kind: ref.kind, revision, observedAt: ref.observedAt, availability: pilot ? "assumption" : ref.availability };
   return { claim, source };
 }
 

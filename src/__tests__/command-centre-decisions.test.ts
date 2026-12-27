@@ -67,6 +67,25 @@ async function review(chat?: string) {
     termsRevision: "price-1", shortfallCents: 30000 };
 }
 
+it("refuses forwarded decision reads and actions before using a local Owner session", async () => {
+  const id = recordFundingObservation(await review());
+  const path = "inbox/funding/" + id;
+  const decision = await api(path);
+  for (const [route, body] of [
+    ["inbox/funding"], [path], ["notifications"], ["chief/overview"],
+    [path + "/decline", { expectedRevision: decision.revision, cancellationId: randomUUID() }],
+    ["notifications", { id: "decision-" + id, action: "dismiss" }],
+  ] as const) {
+    const response = await fetch(origin + "/api/" + route, {
+      headers: { origin, cookie: "fixture=owner", "content-type": "application/json", "x-forwarded-host": "localhost" },
+      ...body && { method: "POST", body: JSON.stringify(body) },
+    });
+    expect(response.status, route).toBe(403);
+    expect(await response.text()).not.toContain(id);
+  }
+  expect(await api(path)).toEqual(decision);
+});
+
 it("shows five verified observations in three chats as one review after a restart, without work on view", async () => {
   const chats = [randomUUID(), randomUUID(), randomUUID()];
   for (const id of chats) await api("chief/conversations", { id });

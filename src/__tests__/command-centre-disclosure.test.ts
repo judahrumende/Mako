@@ -159,7 +159,7 @@ it("explains simulation arithmetic, policy and evidence gaps without trusting so
   expect(seed).toMatchObject({ claim: { recorded: 20_000, calculated: 70_000, additionalOperatingCents: 50_000 } });
   expect(JSON.stringify(seed)).not.toContain("private");
   expect(await api(source(turn, "pilot", "pilotCeiling"))).toMatchObject({
-    source: { kind: "policy", revision: "initial-pilot-10000-aud-cents" }, claim: { recorded: 10_000 } });
+    source: { kind: "policy", revision: "initial-pilot-10000-aud-cents", availability: "assumption" }, claim: { recorded: 10_000 } });
   expect(await api(source(turn, "demand", "additionalProfit"))).toMatchObject({ freshness: "unknown",
     claim: { calculated: null, reason: "insufficient_demand_evidence" }, source: { observedAt: null, revision: null } });
   budget(30_000);

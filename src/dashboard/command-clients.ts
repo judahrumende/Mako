@@ -143,7 +143,7 @@ export function remoteChiefHistory(history: { id: string; messages: readonly unk
 export function restrictForwardedChief(path: string, headers: import("node:http").IncomingHttpHeaders) {
   const forwarded = Object.keys(headers).some(key =>
     key === "x-mako-forwarded" || key === "forwarded" || key.startsWith("x-forwarded-"));
-  return forwarded && /^\/api\/(?:chief|agents\/chief-of-staff\/conversations|pay-wallet|payments)(?:\/|$)/i.test(path);
+  return forwarded && /^\/api\/(?:chief|agents\/chief-of-staff\/conversations|pay-wallet|payments|inbox\/funding|notifications)(?:\/|$)/i.test(path);
 }
 
 export function remoteChiefList(list: { conversations: readonly { id: string }[] }) {
