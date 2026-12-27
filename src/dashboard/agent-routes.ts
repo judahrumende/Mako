@@ -192,7 +192,7 @@ export async function agentRoutes(context: RouteContext): Promise<void | false> 
       return sendJson(response, 400, { error: "Choose a valid work context." });
     }
     try {
-      const data = workspaceAgentWork(agentWork[1], work);
+      const data = workspaceAgentWork(agentWork[1], work, context);
       const decisions = workspaceOwnerDecisions({ agentId: agentWork[1], jobIds: data.jobIds });
       return sendJson(response, 200, { ...data, decisions: decisions.rows, decisionUnavailable: decisions.unavailable });
     } catch {

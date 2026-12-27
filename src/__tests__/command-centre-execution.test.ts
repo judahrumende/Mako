@@ -281,3 +281,50 @@ it("binds review receipts, replay and Stop to the current reader of the saved Bu
     expect(spend()).toBe(0);
   });
 }, 30000);
+
+it("keeps restricted review titles, IDs and results out of overview, aliases, search and linked Job reads", async () => {
+  release();
+  const input = review();
+  const saved = await api("chief/commands", input);
+  const id = saved.conversationId;
+  const local = await api("chief/commands", { requestId: randomUUID(), conversationId: id,
+    scope: { kind: "portfolio" }, text: "What are my operating funds?" });
+  const detail = "jobs/" + chief + "/" + saved.jobId;
+  await vi.waitFor(async () => expect(await api(detail)).toMatchObject({ state: "succeeded", output: result }), { timeout: 10000 });
+  const check = (value: unknown) => {
+    for (const text of [input.text, result, saved.operationId, saved.jobId, input.requestId, businessId]) {
+      expect(JSON.stringify(value)).not.toContain(text);
+    }
+  };
+  for (const archived of [false, true]) {
+    if (archived) await api("chief/conversations", { id, archive: true });
+    for (const [owner, access] of [["other-owner", true], ["local-owner", false]] as const) {
+      viewer = owner;
+      readable = access;
+      for (const path of ["chief/conversations", "agents/chief-of-staff/conversations"]) {
+        check(await api(path));
+        const transcript = await api(path + "/" + id);
+        check(transcript);
+        expect(transcript.messages).toMatchObject([{ id: local.id }]);
+      }
+      expect(await api("chief/conversations/search", { query: "investigate", archived })).toEqual({ rows: [], next: null });
+      check(await api("chief/overview"));
+      check(await api("jobs"));
+      check(await api("jobs?title=investigate"));
+      check(await api("agents/" + chief + "/context"));
+      check(await api("agents/" + chief + "/context?conversation=" + id));
+      check(await api("workspace-sidebar/jobs?ref=" + chief + "/" + saved.jobId));
+      await api(detail, undefined, 404);
+      await api("chief/context?kind=job&agentId=" + chief + "&id=" + saved.jobId, undefined, 404);
+    }
+    viewer = "local-owner";
+    readable = true;
+  }
+  await close();
+  await start();
+  expect(await api(detail)).toMatchObject({ output: result });
+  expect((await api("chief/conversations/" + id)).messages).toMatchObject([{ output: result }, { id: local.id }]);
+  expect((await api("chief/conversations/search", { query: "investigate", archived: true })).rows).toMatchObject([{ id }]);
+  expect(calls).toHaveLength(1);
+  expect(spend()).toBe(1_000_000);
+}, 45000);

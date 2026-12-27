@@ -24,7 +24,7 @@ export async function commandRoutes(access: RouteContext, authority?: Allocation
     if (pathname === "/api/chief/context") {
       if (!localCommandsEnabled()) return sendJson(response, 403, { error: "Local answers are disabled." });
       if (request.method !== "GET") return sendJson(response, 405, { error: "Context is read-only." });
-      return sendJson(response, 200, commandContext(searchParams));
+      return sendJson(response, 200, commandContext(searchParams, access));
     }
     if (operation) {
       const [, id, action] = operation;

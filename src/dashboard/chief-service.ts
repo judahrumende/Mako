@@ -95,7 +95,7 @@ export function chiefOverview(access?: CommandAccess) {
     });
   } catch { identityAvailable = false; }
   const checkedAt = Date.now();
-  const activity = workspaceActivity(checkedAt);
+  const activity = workspaceActivity(checkedAt, access);
   const { reviews, chargeReviews, partial: partialAgents, ...snapshot } = activity;
   let partial = !identityAvailable || partialAgents.length > 0;
   const attention = reviews.map(job => ({
@@ -123,5 +123,5 @@ export function chiefOverview(access?: CommandAccess) {
     archivedConversations: identity?.archivedConversations ?? [], conversationsUnavailable: !identityAvailable,
     conversationsNext: identity?.conversationsNext ?? null, archivedConversationsNext: identity?.archivedConversationsNext ?? null,
     ...snapshot, attention, ...search, searchUnavailable, partial,
-    ...workspaceChiefEvidence(checkedAt), partialAgents, paused: identity?.paused ?? fleetPaused(), operation: undefined };
+    ...workspaceChiefEvidence(checkedAt, access), partialAgents, paused: identity?.paused ?? fleetPaused(), operation: undefined };
 }

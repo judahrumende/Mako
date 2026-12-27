@@ -111,7 +111,7 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
       throw new ConversationRejected("Open a current conversation to continue.");
     }
     const now = Date.now();
-    const context = verifyCommandScope(request);
+    const context = verifyCommandScope(request, access);
     const operationId = randomUUID();
     const review = !request.referenceId ? reviewCommand(db, request, access, operationId, now) : undefined;
     const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now, {

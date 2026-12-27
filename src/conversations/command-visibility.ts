@@ -49,3 +49,15 @@ export function visibleHistory(db: Database.Database, access?: CommandAccess) {
       OR EXISTS (SELECT 1 FROM ${commands} v WHERE v.conversationId=c.id))`;
   return { commands, conversations };
 }
+
+// A review Job is another projection of the same restricted operation.
+// Guard the Job row before projecting its title, evidence or conversation link.
+export function visibleJobs(db: Database.Database, agentId: string, access?: CommandAccess) {
+  if (agentId !== "chief-of-staff") return "1";
+  const ordinary = "agent_jobs.id NOT LIKE 'chief-chat-review-%'";
+  if (!access?.reviewAuthority || !db.prepare("SELECT 1 FROM sqlite_master WHERE name='cc_operations'").get()) return ordinary;
+  db.function("cc_review_reader", (args: string) => Number(Boolean(reviewReader(args, access))));
+  return `(${ordinary} OR EXISTS (SELECT 1 FROM cc_operations o
+    WHERE 'chief-chat-review-'||o.id=agent_jobs.id AND o.jobId=agent_jobs.id
+      AND o.type='business_review' AND cc_review_reader(o.canonicalArgs)))`;
+}
