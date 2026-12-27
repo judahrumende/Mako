@@ -1,5 +1,6 @@
 import { isLocalChiefQuestion } from "./command-routing.js";
 import { bindComparisonEditor, fundingQuestion } from "./command-comparison.js";
+import { renderAllocation } from "./command-approval.js";
 import { metricText } from "./workspace-dom.js";
 import { chatMain, chiefElement as $, avatar, createChiefPanels, createChiefProfile, empty, error, focusKey, label, text, time, update } from "./workspace-chief-panels.js";
 import { el, link, button, get, jobPath, proposalPath, fileWorkPath, ownerResolutionLabel, retainJobEvidence } from "./workspace-ui.js";
@@ -14,6 +15,11 @@ import { createChatPages } from "./workspace-chat-pages.js";
 import { conversationSelection, conversationUrl, createConversation, createReplyHeader, fitConversationEditor, presentTurn, readingPosition } from "./workspace-conversation.js";
 import { mountCommandInspector } from "./command-inspector.js";
 import { profileUrl, trackProfileReturn } from "./profile-navigation.js";
+
+chatMain.addEventListener("command-review", event => {
+  const { container, operationId } = event.detail;
+  if (event.target === container && container.isConnected) renderAllocation(container, operationId);
+});
 
 const visibleChat = () => chatMain.getRootNode() === document;
 const params = new URLSearchParams(visibleChat() ? location.search : "");
