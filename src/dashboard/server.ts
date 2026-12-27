@@ -16,7 +16,8 @@ import { pathToFileURL } from "node:url";
 import { firstChatGptSignInUrl } from "../inference/chatgpt-session.js";
 import { agentIds } from "../fleet-paths.js";
 import { checkoutSandbox } from "./checkout-sandbox.js";
-import type { AllocationAuthority } from "../conversations/command-approval.js";
+import { decisionRoutes } from "./command-decision-routes.js";
+import { fundingDecisionOwner, type AllocationAuthority } from "../conversations/command-approval.js";
 import { commandRoutes } from "./command-routes.js";
 import { conversationRoutes } from "./conversation-routes.js";
 import { connectionRoutes } from "./connection-routes.js";
@@ -34,7 +35,7 @@ export function createDashboardServer(options?:{allocationAuthority?: Allocation
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
-  const routes: RouteHandler[] = [storefrontDesignRoutes, notificationRoutes, context => commandRoutes(context, options?.allocationAuthority),
+  const routes: RouteHandler[] = [storefrontDesignRoutes, notificationRoutes, decisionRoutes, context => commandRoutes(context, options?.allocationAuthority),
     context => conversationRoutes(context, options?.allocationAuthority), connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
   async function handleRequest(context: RouteContext) {
     for (const route of routes) if (await route(context) !== false) return;
@@ -42,7 +43,8 @@ export function createDashboardServer(options?:{allocationAuthority?: Allocation
   }
   const server = createServer((request, response) => {
     const { pathname, searchParams } = new URL(request.url ?? "/", "http://127.0.0.1");
-    void handleRequest({ request, response, pathname, searchParams });
+    void handleRequest({ request, response, pathname, searchParams,
+      decisionOwner: () => fundingDecisionOwner({ request, authority: options?.allocationAuthority }) });
   });
   routes.unshift(commandSourceRoute, commercialProofRoute, subscriptionRoute, dealExceptionRoutes, scoreboardRoute, makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
   server.once("close", sandbox.close);
