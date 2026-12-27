@@ -100,6 +100,22 @@ function propose(text = instruction) {
 const operation = (id: string) => "chief/operations/" + id;
 const history = (id: string) => api("chief/conversations/" + id);
 
+it("refuses forwarded controls on an active local preview even with the Owner cookie", async () => {
+  vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_ALLOCATIONS", "1");
+  deposit("800");
+  const proposal = await propose();
+  const path = operation(proposal.operationId);
+  const preview = await api(path + "/preview", { expectedRevision: 1 });
+  expect(preview.canConfirm).toBe(true);
+  const forwarded = { "x-mako-forwarded": "1" };
+  await api(path, undefined, 403, forwarded);
+  await api(path + "/preview", { expectedRevision: preview.revision }, 403, forwarded);
+  await api(path + "/confirm", { expectedRevision: preview.revision, previewId: preview.previewId, approvalId: randomUUID() }, 403, forwarded);
+  await api(path + "/cancel", { expectedRevision: preview.revision, cancellationId: randomUUID() }, 403, forwarded);
+  expect(await api(path)).toMatchObject({ state: "review", previewId: preview.previewId });
+  expect(await api("pay-wallet")).toMatchObject({ balance: 80000, seedCents: 20000 });
+});
+
 it("reviews and declines the exact Chief proposal with execution disabled, then reopens it without an effect", async () => {
   deposit("800");
   const before = await api("pay-wallet");
@@ -306,6 +322,8 @@ it("links only a verified shortfall, a renewed review and exact cancellation to 
   const items = (await api("inbox/funding")).items;
   expect(items).toMatchObject([{ shortfallCents: 30000, state: "open" }]);
   const detail = "inbox/funding/" + items[0].id;
+  expect((await api(detail)).evidence).toMatchObject([{ conversationId: proposal.conversationId,
+    turnId: proposal.requestId, operationId: proposal.operationId }]);
   deposit("100");
   vi.mocked(Date.now).mockReturnValue(start + 1);
   const newer = await api(path + "/preview", { expectedRevision: gap.revision });
