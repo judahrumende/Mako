@@ -456,7 +456,7 @@ function renderReview(turn, message) {
 }
 
 function currentCommandScope(command) {
-  return !thread.suspended && !thread.conversation?.archived && !thread.historyError && !commandScope?.blocked &&
+  return !pendingPosition && !positionError && !thread.suspended && !thread.conversation?.archived && !thread.historyError && !commandScope?.blocked &&
     thread.selection.id === command.conversationId && JSON.stringify(command.scope) ===
       JSON.stringify(commandScope?.selection?.scope ?? { kind: "portfolio" });
 }
@@ -488,7 +488,7 @@ function renderTurn(turn, message) {
     turn.activity.element.dataset.state = "succeeded";
     turn.received.hidden = false;
     turn.header.update({ state: message.command.state, finishedAt: message.finishedAt, result: { text: message.output } });
-    if (!renderCompound(turn.answer, message.command, respondToChoice, fundingDraft)) {
+    if (!renderCompound(turn.answer, message.command, respondToChoice, fundingDraft, Boolean(pendingPosition || positionError))) {
       renderCommandAnswer(turn.answer, message.command);
     }
     return;
@@ -655,7 +655,7 @@ function renderConversation(arrivingId) {
       changed = true;
     }
     const { checkedAt, ...visible } = message;
-    const reviewBlocked = message.command?.operationType === "wallet_allocation" && Boolean(pendingPosition || positionError);
+    const reviewBlocked = ["proposal", "compound", "clarification"].includes(message.command?.kind) && Boolean(pendingPosition || positionError);
     const signature = JSON.stringify([visible, Boolean(conversationError), profile?.name, profile?.avatar, reviewBlocked]);
     if (rendered.get(node) !== signature) {
       renderTurn(turn, message);

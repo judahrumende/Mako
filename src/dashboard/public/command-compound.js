@@ -6,22 +6,23 @@ const parts = new WeakMap();
 
 // Keep each result mounted while a sibling Job changes. In particular, a
 // background completion must not replace a wallet review or its focused control.
-export function renderCompound(container, command, respond, draft) {
+export function renderCompound(container, command, respond, draft, blocked) {
   if (command.version !== 1 || !["compound", "clarification"].includes(command.kind)) return false;
   const wallet = (cents, notice) => button("Use Owner wallet", () => {
     notice.textContent = draft(command, "Allocate A$" + (cents / 100).toFixed(2) + " from my Owner wallet");
   }, "command-link");
   let view = parts.get(container);
-  if (!view || view.id !== command.requestId) {
+  if (!view || view.id !== command.requestId || view.blocked !== blocked) {
     const root = el("section", "command-answer");
     root.dataset.commandTurn = command.requestId;
     container.replaceChildren(root);
-    view = { id: command.requestId, root, rows: new Map() };
+    view = { id: command.requestId, root, blocked, rows: new Map() };
     parts.set(container, view);
     const scope = command.scopeLabel ?? "All businesses";
     root.append(el("p", "command-note", scope));
     if (command.kind === "clarification") {
       root.append(el("p", "command-lead", command.output));
+      if (blocked) return true;
       const actions = el("div", "command-actions");
       const notice = el("p", "command-note");
       notice.setAttribute("role", "status");
@@ -52,12 +53,12 @@ export function renderCompound(container, command, respond, draft) {
       row = { section, output };
       view.rows.set(child.operationId, row);
       if (child.operationType === "finance") section.append(link("View Finance", "/finance", "command-link"));
-      if (child.operationType === "funding_source" && child.amountCents) {
+      if (!blocked && child.operationType === "funding_source" && child.amountCents) {
         const notice = el("p", "command-note");
         notice.setAttribute("role", "status");
         section.append(wallet(child.amountCents, notice), notice);
       }
-      if (child.proposalId && child.operationType === "wallet_allocation") {
+      if (!blocked && child.proposalId && child.operationType === "wallet_allocation") {
         output.hidden = true;
         const slot = el("div", "command-review-controls");
         section.append(slot);

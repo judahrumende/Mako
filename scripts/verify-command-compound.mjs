@@ -85,6 +85,16 @@ try {
     assert.deepEqual((await history())[0].command.children.map(c => c.state), ["completed", "waiting", "stopped", "needs_approval"]);
     assert.equal((await read("jobs")).jobs.length, 2);
     assert.deepEqual(await read("pay-wallet"), pay);
+    const position = new URLSearchParams({ chat, turn: first.id, operation: crypto.randomUUID() });
+    await page.goto(origin + "/chief?" + position);
+    await page.getByText(/This saved message is unavailable/).first().waitFor();
+    assert.equal(await page.getByRole("region", { name: "Review budget allocation" }).count(), 0);
+    assert.equal(await both.count(), 0);
+    position.set("operation", first.command.children[3].operationId);
+    await page.goto(origin + "/chief?" + position);
+    await page.getByRole("button", { name: /Review A\$500.*allocation/ }).first().waitFor();
+    assert.equal(await page.getByText(/This saved message is unavailable/).count(), 0);
+    assert.deepEqual(await read("pay-wallet"), pay);
     assert.deepEqual(errors, []);
     return true;
   });
