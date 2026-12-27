@@ -79,9 +79,9 @@ export function createReplyHeader(author, activity, received, answer) {
   copy.setAttribute("aria-label", copy.title);
   copy.hidden = timestamp.hidden = true;
   const element = el("div", "chat-reply-header", author, timestamp, copy, feedback);
-  const plain = activity.element.querySelector(".ws-run-plain");
-  const toggle = activity.element.querySelector(".ws-run-toggle");
-  const timeline = activity.element.querySelector(".ws-run-timeline");
+  const plain = activity?.element.querySelector(".ws-run-plain");
+  const toggle = activity?.element.querySelector(".ws-run-toggle");
+  const timeline = activity?.element.querySelector(".ws-run-timeline");
   function update({ state, finishedAt, result, events = [] }) {
     const active = ["queued", "running", "streaming"].includes(state);
     const end = finishedAt == null ? null : new Date(finishedAt);
@@ -97,6 +97,7 @@ export function createReplyHeader(author, activity, received, answer) {
       answer.tabIndex = -1;
       answer.focus({ preventScroll: true });
     }
+    if (!activity) return;
     for (const row of [plain, toggle]) {
       if (active && row === (plain.hidden ? toggle : plain)) row.dataset.cloud = "pending";
       else delete row.dataset.cloud;
@@ -254,14 +255,14 @@ function mergeHistory(previous, incoming) {
   return [...new Map([...prefix, ...updated].map(message => [message.id, message])).values()];
 }
 
-export function createConversation({ agentId, base, initialSelection, changed }) {
+export function createConversation({ agentId, base, initialSelection, changed, followingLatest }) {
   const storageKey = `archipelago.conversation:${agentId}:v1`;
   let stored = { drafts: {}, draftModes: {}, pending: [] };
   const volatileDrafts = new Map();
   let selection = Object.freeze({ ...initialSelection });
   let generation = 0, historyGeneration = 0, initialized = false;
   let suspended = false, lifecycle = 0;
-  let conversation = null, cursor = null, loading = false, loadingEarlier = false;
+  let conversation = null, cursor = null, loading = false, loadingEarlier = false, expanded = false;
   let historyTask, historyError = "", earlierError = "", submissionError = "", storageReadError = "", storageWriteError = "";
   let busy = false, recoveryTask, awaiting = null;
   const outcomes = new Map();
@@ -271,7 +272,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
   const notify = (type, arrivingId) => {
     if (!suspended) changed({ type, arrivingId,
       restoreDraft: ["selection", "accepted", "draft", "settled", "recovery"].includes(type),
-      historyChanged: ["selection", "history", "earlier"].includes(type),
+      historyChanged: ["selection", "history", "earlier"].includes(type) || Boolean(arrivingId),
     });
   };
   const pendingHere = () => stored.pending.find(request => belongsHere(request, selection));
@@ -405,6 +406,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
     generation++;
     conversation = null;
     cursor = null;
+    expanded = false;
     invalidateHistory();
     historyError = earlierError = submissionError = "";
     awaiting = null;
@@ -445,21 +447,27 @@ export function createConversation({ agentId, base, initialSelection, changed })
         if (version !== historyGeneration) return;
         let arrivingId;
         if (earlier) {
+          expanded = true;
           conversation = { ...conversation, messages: [...new Map([...latest.messages, ...previous].map(message => [message.id, message])).values()] };
           cursor = latest.next;
         } else {
           let incoming = latest.messages, next = latest.next;
           const retained = new Set(previous.map(message => message.id));
-          while (previous.length && next && !incoming.some(message => retained.has(message.id))) {
+          // Keep the server page (and its exact high-water cursor) while
+          // following completed local reads. Never evict an expanded page,
+          // a reading anchor, a Job, or a turn with a decision attached.
+          const latestOnly = !expanded && next && followingLatest?.() && previous.every(message =>
+            message.command?.state === "completed" && !message.funding?.length);
+          while (!latestOnly && previous.length && next && !incoming.some(message => retained.has(message.id))) {
             const older = await page(requested, next);
             if (version !== historyGeneration) return;
             incoming = [...older.messages, ...incoming];
             next = older.next;
           }
-          const messages = mergeHistory(previous, incoming);
+          const messages = latestOnly ? incoming : mergeHistory(previous, incoming);
           const last = messages.at(-1);
           if (last && !retained.has(last.id) && (conversation || last.id === awaiting)) arrivingId = last.id;
-          cursor = previous.length && messages[0]?.id === previous[0].id ? before : next;
+          cursor = !latestOnly && previous.length && messages[0]?.id === previous[0].id ? before : next;
           conversation = { ...latest, messages };
           historyError = "";
           awaiting = null;
@@ -517,18 +525,32 @@ export function createConversation({ agentId, base, initialSelection, changed })
     return saved && present;
   }
 
-  function confirm(request, accepted, version, fromPost = false) {
+  function confirm(request, accepted, version, source = "lookup") {
     if (!settle(request, accepted)) return false;
     submissionError = "";
+    let arrivingId;
     if (version === generation && belongsHere(request, selection)) {
       select({ id: accepted.conversationId, automatic: request.origin.automatic });
-      if (fromPost) awaiting = request.id;
+      if (source !== "lookup") awaiting = request.id;
+      // A fresh, matched local read is already committed. Show it while the
+      // authoritative page reconciles order, decisions and current access.
+      // Recovery and proposals always wait for that page.
+      if (source === "post" && request.command && accepted.status === "accepted" &&
+          accepted.requestId === request.id && accepted.version === 1 && accepted.state === "completed" &&
+          ["answer", "simulation"].includes(accepted.kind) && accepted.jobId === null && accepted.approvalId === null &&
+          conversation?.id === accepted.conversationId && !conversation.archived &&
+          !conversation.messages.some(message => message.id === request.id)) {
+        const turn = { id: request.id, text: request.text, sender: "You", command: accepted,
+          createdAt: accepted.createdAt, finishedAt: accepted.observedAt, output: accepted.output, state: "succeeded" };
+        conversation = { ...conversation, messages: [...conversation.messages, turn] };
+        arrivingId = request.id;
+      }
     }
     if (accepted.conversationId === selection.id) {
       invalidateHistory();
       historyError = "Checking the saved conversation…";
     }
-    notify("accepted");
+    notify("accepted", arrivingId);
     return true;
   }
 
@@ -613,7 +635,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
           ...(request.route.kind === "automatic" ? { contextConversationId: request.route.contextConversationId } : {}) });
       if (departed()) return;
       if (!(request.command ? matchesReceipt(request, accepted) : matches(request, accepted))) throw new Error("Message acceptance unconfirmed.");
-      confirm(request, accepted, version, true);
+      confirm(request, accepted, version, retry ? "retry" : "post");
     } catch (error) {
       if (departed()) return;
       if (error.rejection && !retry) {
