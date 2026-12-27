@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { recordFundingObservation, resolveFunding } from "../conversations/command-decisions.js";
 import { withConversationAgent } from "../conversations/conversation-records.js";
@@ -330,3 +331,28 @@ it("holds dependent work even with a Pay receipt until the exact funding gap is 
     return true;
   }).then(result => expect(result).toBe(true));
 }, 20000);
+
+it("keeps dependent Jobs unstarted after an interrupted Pay write, restart and approval replay", async () => {
+  reviews();
+  await withWorkerLock(directory, async () => {
+    const input = command("Allocate A$500 from my Owner wallet and investigate two declines only after approval");
+    const work = await api("chief/commands", input);
+    const endpoint = "chief/operations/" + work.children[0].operationId;
+    const review = await api(endpoint + "/preview", { expectedRevision: 1 });
+    const approval = { expectedRevision: review.revision, previewId: review.previewId, approvalId: randomUUID() };
+    const competing = new Database(join(home, "manual-finance.db"));
+    try {
+      competing.exec("BEGIN IMMEDIATE");
+      expect(await api(endpoint + "/confirm", approval)).toMatchObject({ state: "unconfirmed", canConfirm: false });
+    } finally { competing.close(); }
+    await close();
+    await open();
+    expect((await api(endpoint + "/confirm", approval)).state).toBe("unconfirmed");
+    const recovered = await api("chief/commands", input);
+    expect(recovered.children).toMatchObject([{ state: "unconfirmed" }, { state: "blocked" }, { state: "blocked" }]);
+    expect((await api("chief/conversations/" + work.conversationId)).messages[0].command.children).toEqual(recovered.children);
+    expect((await api("jobs")).jobs).toHaveLength(0);
+    expect(await api("pay-wallet")).toMatchObject({ seedCents: 20_000, balance: 80_000 });
+    return true;
+  }).then(result => expect(result).toBe(true));
+}, 30000);
