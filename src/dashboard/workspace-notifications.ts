@@ -1,3 +1,5 @@
+import { fundingDecisions, fundingDetail } from "../conversations/command-decisions.js";
+import { fundingOwner } from "./command-decision-routes.js";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -184,11 +186,29 @@ function refreshNotifications() {
   return { unread: history.unread, items: history.items.map(item => ({ ...item, payment: payments.get(item.id) })) };
 }
 
-export const notificationRoutes: RouteHandler = async ({ request, response, pathname }) => {
+export const notificationRoutes: RouteHandler = async context => {
+  const { request, response, pathname } = context;
   if (pathname !== "/api/notifications") return false;
   if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });
   try {
-    if (request.method === "GET") return sendJson(response, 200, refreshNotifications());
+    if (request.method === "GET") {
+      const history = refreshNotifications();
+      // Funding content comes only from the authorised Chief snapshot. The
+      // notification store retains read/dismiss preferences, never terms.
+      const saved = new Map(history.items.filter(item => item.id.startsWith("funding:")).map(item => [item.id, item]));
+      const items = history.items.filter(item => !saved.has(item.id));
+      const notices = fundingDecisions(fundingOwner(context), true).map(row => {
+        const id = "funding:" + row.id;
+        const status = saved.get(id);
+        return {
+          id, kind: "decision" as const, message: row.title + " · " + row.action,
+          occurredAt: row.unresolvedAt, reviewUrl: row.reviewPath, resolved: row.state !== "open",
+          read: row.state !== "open" || !!status?.read, dismissed: !!status?.dismissed, decisionState: row.state,
+        };
+      });
+      const combined = [...notices, ...items].sort((a, b) => b.occurredAt - a.occurredAt);
+      return sendJson(response, 200, { unread: combined.filter(item => !item.read).length, items: combined });
+    }
     if (request.method !== "POST") return sendJson(response, 405, { error: "Use GET or POST." });
     const body = await readJsonBody(request).catch(() => null);
     if (!body || typeof body !== "object" || !("id" in body) || typeof body.id !== "string" ||
@@ -196,7 +216,15 @@ export const notificationRoutes: RouteHandler = async ({ request, response, path
       return sendJson(response, 400, { error: "Select a notice to read or dismiss." });
     }
     const column = body.action === "read" ? "read" : "dismissed";
-    const result = withHistory(db => db.prepare(`UPDATE notifications SET ${column} = 1 WHERE id = ?`).run(body.id));
+    const funding = body.id.startsWith("funding:");
+    if (funding) {
+      const owner = fundingOwner(context);
+      if (!owner || !fundingDetail(owner, body.id.slice(8))) return sendJson(response, 404, { error: "Notice not found." });
+    }
+    const result = withHistory(db => funding
+      ? db.prepare(`INSERT INTO notifications(id,kind,message,occurredAt,reviewUrl,${column})
+          VALUES (?,'decision','',0,'/inbox',1) ON CONFLICT(id) DO UPDATE SET ${column}=1`).run(body.id)
+      : db.prepare(`UPDATE notifications SET ${column} = 1 WHERE id = ?`).run(body.id));
     if (!result.changes) return sendJson(response, 404, { error: "Notice not found." });
     sendJson(response, 200, { ok: true });
   } catch {
