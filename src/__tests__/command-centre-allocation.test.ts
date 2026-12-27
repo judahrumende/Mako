@@ -400,3 +400,24 @@ it("omits private wallet requests before history paging, chat titles and search 
   expect((await api("pay-wallet")).entries).toEqual([]);
   expect((await api("jobs")).jobs).toEqual([]);
 }, 60000);
+
+it("finds permitted chats beyond a full page of another Owner’s matching titles", async () => {
+  const reader = access;
+  const first = await propose();
+  access = authority();
+  vi.mocked(Date.now).mockReturnValue(start + 1);
+  for (let i = 0; i < 101; i++) {
+    const conversationId = randomUUID();
+    await api("chief/conversations", { id: conversationId });
+    await api("chief/commands", { requestId: randomUUID(), text: instruction, conversationId, scope: { kind: "portfolio" } });
+  }
+  access = reader;
+  const list = await api("chief/conversations");
+  expect(list.conversations).toMatchObject([{ id: first.conversationId, title: instruction }]);
+  expect(list.conversationsNext).toBeNull();
+  expect(await api("chief/conversations/search", { query: "Allocate", archived: false })).toMatchObject({
+    rows: [{ id: first.conversationId, title: instruction }], next: null,
+  });
+  expect((await api("pay-wallet")).entries).toEqual([]);
+  expect((await api("jobs")).jobs).toEqual([]);
+}, 60000);

@@ -347,6 +347,12 @@ it("keeps restricted review titles, IDs and results out of overview, aliases, se
   expect(await api(detail)).toMatchObject({ output: result });
   expect((await api("chief/conversations/" + id)).messages).toMatchObject([{ output: result }, { id: local.id }, { id: answer.id }]);
   expect((await api("chief/conversations/search", { query: "investigate", archived: true })).rows).toMatchObject([{ id }]);
+  await close();
+  await start(false);
+  expect(await api("chief/commands/" + saved.id)).toEqual({ status: "absent" });
+  expect((await api("chief/conversations/" + id)).messages).toMatchObject([{ id: local.id }]);
+  const question = { requestId: randomUUID(), text: "What are my operating funds?", conversationId: null, scope: { kind: "portfolio" } };
+  expect(await api("chief/commands", question)).toMatchObject({ operationType: "operating_funds", jobId: null });
   expect(calls).toHaveLength(1);
   expect(spend()).toBe(1_000_000);
 }, 45000);
