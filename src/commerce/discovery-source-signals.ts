@@ -1,3 +1,4 @@
+import {problemDemand,demandExcerpt} from "./buying-request-demand.js";
 // Owner-attested public problem evidence. These observations never authorise contact.
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -162,8 +163,8 @@ export const signalsSource:DiscoverySource={
       prospects:page.filter(r=>publicSignalState(r,Date.now(),approved)==="eligible").map(r=>({
         identity:r.identity,source:r.source,intentKey:r.source,observedAt:r.observedAt,sourceKind:"signal" as const,
         offerId:r.serviceId,fitEvidence:"supported" as const,contact:"unknown" as const,
-        fit:("Public problem linked to "+r.organization+" · "+r.problemEvidence).slice(0,1000),
-        need:r.text,permission:r.permission+" · "+r.attribution
+        fit:("Public problem linked to "+r.organization+" · "+demandExcerpt(r.problemEvidence)).slice(0,1000),
+        need:demandExcerpt(r.text),demand:problemDemand(),permission:r.permission+" · "+r.attribution
       }))};
   }
 };

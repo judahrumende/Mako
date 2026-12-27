@@ -1,7 +1,7 @@
 import { hasSqliteTable } from "./sqlite-table.js";
 import { finderSourceDisposition } from "./finder-source-disposition.js";
 import {buyingRequestRestrictionInStore} from "./buying-request-restrictions.js";
-import {backfillBuyingRequestsInStore,buyingRequestSchema,buyingRequestWriter,buyingRequestsInStore,buyingRequestHistoryInStore} from "./buying-request-records.js";
+import {rejectedDemandInStore,backfillBuyingRequestsInStore,buyingRequestSchema,buyingRequestWriter,buyingRequestsInStore,buyingRequestHistoryInStore} from "./buying-request-records.js";
 import {currentFinderGrant,recordFinderContribution,revokeFinderGrants} from "./finder-grants.js";
 import {channelResearchSummary} from "./channel-evidence.js";
 import { acquisitionSchema, recordAcquisition, type AcquisitionOrigin } from "./acquisition-ledger.js";
@@ -274,6 +274,10 @@ export function handoffProspect(businessId:string,finderId:string,p:ProspectHand
 // the bounded page, after all adapter overrides, even before the next handoff.
 function currentContact(db:Store,businessId:string,evidence:ProspectHandoff):ProspectHandoff {
   const {identity,source,offerId}=evidence;
+  // Both Manager projections reach this point after choosing the current
+  // disposition. Explain a withheld revision even for a suppressed buyer.
+  const currentDemand=rejectedDemandInStore(db,businessId,evidence);
+  if(currentDemand)evidence={...evidence,currentDemand};
   if(evidence.contact==="denied" || !buyingRequestRestrictionInStore(db,{businessId,identity,source,offerId}))
     return evidence;
   return {...evidence,contact:"denied"};
