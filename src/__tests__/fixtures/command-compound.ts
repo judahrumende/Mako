@@ -29,4 +29,5 @@ export function seedDeclines(directory: string) {
   updateWallet({ kind: "issue", holder: "Fixture Owner" });
   updateWallet({ kind: "deposit", id: randomUUID(), amount: "800", settled: true, detail: "fixture",
     confirmed: true, version: null, seed: 20_000 });
+  return ids;
 }

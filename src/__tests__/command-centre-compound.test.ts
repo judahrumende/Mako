@@ -13,16 +13,21 @@ import { withFinance } from "../manual-finance.js";
 
 let directory: string, home: string, origin: string, server: ReturnType<typeof createDashboardServer>;
 const scope = { kind: "portfolio" } as const;
-let permitted: boolean, walletAccess: boolean;
+let permitted: boolean, walletAccess: boolean, readable: boolean;
+let businesses: string[];
 const ownerRef = randomUUID();
 const command = (text: string, conversationId: string | null = null) =>
   ({ requestId: randomUUID(), conversationId, scope, text, modelSelection: null });
 const external = vi.fn(() => { throw Error("Unexpected external request"); });
 
 async function open() {
+  const reviewAuthority = {
+    owner: () => ownerRef,
+    canRead: (owner: string, business: string) => readable && owner === ownerRef && businesses.includes(business),
+    allows: (owner: string, business: string) => permitted && owner === ownerRef && businesses.includes(business),
+  };
   server = createDashboardServer({
-    reviewAuthority: { owner: () => ownerRef, allows: (owner, business) => permitted && owner === ownerRef &&
-      ["business-8a62e967fcd6dfa5d75308c3", "business-aa74f6fd03bf68be7e0f4bd0"].includes(business) },
+    reviewAuthority,
     allocationAuthority: { read: () => ({
       ownerRef, localOwner: true, sessionValid: walletAccess, sessionRef: "fixture", authorityRevision: "v1",
       enabled: true, activeExecutor: true, lockdownClear: true, scope, limitCents: 100_000, validUntil: now + 86_400_000,
@@ -54,7 +59,8 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
     new URL(input instanceof Request ? input.url : String(input)).origin === origin
       ? original(input, { ...init, redirect: "error" }) : external());
-  permitted = walletAccess = true;
+  businesses = [];
+  permitted = readable = walletAccess = true;
   vi.spyOn(Date, "now").mockReturnValue(now);
   directory = await createConfiguredAgent({ id: "chief-of-staff", name: "Coral", instructions: "Fixture", openRouterKey: "fixture" });
   withFinance(store => store.saveBudget({ seedCents: 20000, reserveCents: 5000, reinvestPercent: 25, minimumReturnPercent: 200 }));
@@ -107,7 +113,7 @@ it("keeps an unbound cancellation local and refuses ordinal guesses or model sug
 function reviews() {
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
   for (const name of ["REVIEWS", "PORTFOLIO", "ALLOCATIONS"]) vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_" + name, "1");
-  seedDeclines(directory);
+  businesses = seedDeclines(directory);
 }
 
 it("admits two eligible Jobs once and retains an independently reviewable funding request in recorded order", async () => {
@@ -281,7 +287,7 @@ it("checks review and wallet authority independently on saved results, linked ch
     const work = await api("chief/commands", input);
     const ask = await api("chief/commands", command("Cancel that", work.conversationId));
     for (const [allowReview, allowWallet] of [[false, true], [true, false]]) {
-      permitted = allowReview;
+      readable = allowReview;
       walletAccess = allowWallet;
       for (const denied of [
         await api("chief/commands/" + work.requestId, undefined, 403),
@@ -290,7 +296,8 @@ it("checks review and wallet authority independently on saved results, linked ch
         await api("chief/conversations/" + work.conversationId, undefined, 403),
       ]) expect(JSON.stringify(denied)).not.toMatch(/Beacon|Harbour|amountCents|children|choices|allocate/i);
     }
-    permitted = walletAccess = true;
+    readable = walletAccess = true;
+    permitted = false;
     expect((await api("chief/commands", input)).children).toEqual(work.children);
     expect((await api("jobs")).jobs).toHaveLength(2);
     return true;

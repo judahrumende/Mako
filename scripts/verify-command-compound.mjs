@@ -17,10 +17,14 @@ try {
   process.env.ARCHIPELAGO_FIXTURE_URL = "http://127.0.0.1:1";
   const directory = await createConfiguredAgent({ id: "chief-of-staff", name: "Coral", instructions: "Fixture", openRouterKey: "fixture" });
   withFinance(store => store.saveBudget({ seedCents: 20000, reserveCents: 5000, reinvestPercent: 25, minimumReturnPercent: 200 }));
-  seedDeclines(directory);
+  const businesses = seedDeclines(directory);
   const ownerRef = crypto.randomUUID();
   const origin = await fixture.listen(createDashboardServer({
-    reviewAuthority: { owner: () => ownerRef, allows: ref => ref === ownerRef },
+    reviewAuthority: {
+      owner: () => ownerRef,
+      canRead: (ref, id) => ref === ownerRef && businesses.includes(id),
+      allows: (ref, id) => ref === ownerRef && businesses.includes(id),
+    },
     allocationAuthority: { read: () => ({
       ownerRef, localOwner: true, sessionValid: true, sessionRef: "fixture", authorityRevision: "v1",
       enabled: true, activeExecutor: true, lockdownClear: true, scope: { kind: "portfolio" },

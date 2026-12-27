@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
+import { canReadReview } from "./command-references.js";
 import { fundingHold } from "./command-decisions.js";
 import { allocationCommitted, fundingDecisionOwner, prepareAllocation, type AllocationContext } from "./command-approval.js";
 import { admitReview, reviewActivity, type ReviewAuthority, type ReviewContext } from "./command-execution.js";
@@ -38,10 +39,7 @@ export function requireChildAccess(db: Database.Database, conversationId: string
   for (const id of new Set(ids)) {
     const row = lookup.get(id, conversationId, JSON.stringify(scope)) ?? deny();
     if (row.type === "business_review") {
-      const reviews = access?.reviews;
-      if (!row.ownerRef || !row.businessId || !reviews?.authority ||
-          reviews.authority.owner(reviews.request) !== row.ownerRef ||
-          reviews.authority.allows(row.ownerRef, row.businessId) !== true) deny();
+      if (!row.ownerRef || !row.businessId || !canReadReview(access?.reviews, row.ownerRef, row.businessId)) deny();
     } else if (row.type === "wallet_allocation") {
       if (!row.ownerRef || !access?.allocations || fundingDecisionOwner(access.allocations) !== row.ownerRef) deny();
     }
@@ -85,7 +83,7 @@ export function compoundCommand(db: Database.Database, request: CommandRequest, 
       const ids = targets(op, request, now);
       const ownerRef = reviews?.authority?.owner(reviews.request);
       if (!ids.length || !reviews?.authority || !ownerRef ||
-          ids.some(id => !reviews.authority!.allows(ownerRef, id))) {
+          ids.some(id => !canReadReview(reviews, ownerRef, id) || !reviews.authority!.allows(ownerRef, id))) {
         const held = entry();
         held.child.output = "Choose the exact Businesses to investigate and check review permissions.";
         entries.push(held);

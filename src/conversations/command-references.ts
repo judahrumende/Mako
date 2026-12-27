@@ -11,6 +11,14 @@ type Choice = { operationId: string; label: string; revision: number; jobId: str
 type Target = Choice & { businessId: string | null; ownerRef: string; amountCents: number };
 const ordinals = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"];
 
+// Execution permission never supplies disclosure authority. A host without
+// the synchronous read check cannot reveal a saved Business or its Jobs.
+export function canReadReview(context: ReviewContext | undefined, ownerRef: string, businessId: string) {
+  const authority = context?.authority;
+  return !!authority && authority.owner(context.request) === ownerRef && "canRead" in authority &&
+    typeof authority.canRead === "function" && authority.canRead(ownerRef, businessId) === true;
+}
+
 function unclear(): never {
   throw new CommandRejection(422, "clarify", "Choose a current action in this chat and scope. Nothing was cancelled.");
 }
@@ -35,7 +43,8 @@ function available(db: Database.Database, conversationId: string, request: Comma
         AND json_extract(o.canonicalArgs,'$.ownerRef')=?))
     ORDER BY t.createdAt,t.rowid,o.ordinal LIMIT 9`).all(conversationId, JSON.stringify(request.scope), owner ?? null, walletOwner ?? null);
   if (rows.length > 8) return [];
-  return rows.filter(row => !row.jobId || row.businessId && reviews?.authority?.allows(row.ownerRef, row.businessId) === true &&
+  return rows.filter(row => !row.jobId || row.businessId && canReadReview(reviews, row.ownerRef, row.businessId) &&
+    reviews?.authority?.allows(row.ownerRef, row.businessId) === true &&
     reviewActivity(db, row.operationId).cancellable).map(row => ({
       ...row, label: row.jobId ? row.label : "Owner wallet · A$" + (row.amountCents / 100).toLocaleString("en-AU"),
     }));
