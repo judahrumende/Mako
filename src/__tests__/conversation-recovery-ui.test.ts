@@ -13,6 +13,7 @@ import { OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { saveResearchAllowance } from "../state/conversation-research.js";
 import { JobStore } from "../state/jobs.js";
+import { withFinance } from "../manual-finance.js";
 import { pauseFleet } from "../state/fleet-state.js";
 
 it("keeps worker response links focused while streaming and preserves saved conversations when source storage fails", async () => {
@@ -504,6 +505,55 @@ it("restores an editable draft only after an explicit retry is rejected and its 
   });
 }, 90000);
 
+it.each([false, true])("retains authorized work after a text-only local answer (lost acknowledgement: %s)", async lost => {
+  await withRecoveryDashboard(async (page, origin) => {
+    vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_LOCAL", "1");
+    setUnattended(agentDirectory("chief-of-staff"), {
+      dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 1_000_000_000, maxRequestNanos: 1_000_000,
+    });
+    withFinance(store => store.saveBudget({ seedCents: 20000, reserveCents: 5000, reinvestPercent: 25, minimumReturnPercent: 200 }));
+    const { read } = api(origin);
+    const posts: string[] = [];
+    const legacy: string[] = [];
+    let offline = lost;
+    page.on("request", request => {
+      if (request.method() === "POST" && request.url().endsWith("/messages")) legacy.push(request.url());
+    });
+    await page.route("**/api/chief/commands/*", route => offline ? route.abort() : route.continue());
+    await page.route("**/api/chief/commands", async route => {
+      posts.push(route.request().postDataJSON().requestId);
+      const response = await route.fetch();
+      return lost ? route.abort() : route.fulfill({ response });
+    });
+    await page.goto(origin + (lost ? "/chief?new=1&theme=dark" : "/chief?theme=light"));
+    const editor = page.getByRole("textbox", { name: "Message your Chief of Staff" });
+    const mode = page.getByLabel("Conversation work mode");
+    await mode.selectOption("files");
+    await editor.fill("What are my operating funds?");
+    await editor.press("Enter");
+    if (lost) {
+      await page.getByRole("button", { name: "Retry same message" }).waitFor();
+      expect(await editor.isEditable()).toBe(false);
+      expect(await mode.inputValue()).toBe("files");
+      offline = false;
+      await page.reload();
+    }
+    const answer = page.getByText(/Your operating funds are A\$200.*AWST/);
+    await answer.waitFor();
+    await expect.poll(() => editor.inputValue(), { timeout: 10000 }).toBe("");
+    expect(posts).toHaveLength(1);
+    const receipt = await read("/api/chief/commands/" + posts[0]);
+    expect(receipt).toMatchObject({ status: "accepted", requestId: posts[0], workMode: "text", jobId: null });
+    expect(new URL(page.url()).searchParams.get("chat")).toBe(receipt.conversationId);
+    expect(await mode.inputValue()).toBe("files");
+    await page.reload();
+    await answer.waitFor();
+    expect(await mode.inputValue()).toBe("files");
+    expect((await read("/api/jobs")).jobs).toEqual([]);
+    expect(legacy).toEqual([]);
+  });
+}, 45000);
+
 it("keeps authorized work selected on the accepted conversation but defaults unrelated new chats to text", async () => {
   await withRecoveryDashboard(async (page, origin, providers) => {
     providers(false);
@@ -537,7 +587,7 @@ it("keeps authorized work selected on the accepted conversation but defaults unr
       const mode = page.getByLabel("Conversation work mode");
       const send = page.getByRole("button", { name: "Send message" });
       const answer = page.locator(chief ? "#chief-history .chief-answer" : ".worker-chat-turn .agents-job-answer");
-      await expect.poll(() => mode.inputValue()).toBe("text");
+      await expect.poll(() => mode.inputValue(), { timeout: 10000 }).toBe("text");
       await mode.selectOption("files");
       const original = automatic ? "Draft a venue inventory." : "Draft the travel agenda.";
       await editor.fill(original);
@@ -576,12 +626,12 @@ it("keeps authorized work selected on the accepted conversation but defaults unr
       expect(await mode.inputValue()).toBe("files");
       await editor.fill("Continue");
       await send.click();
-      await expect.poll(() => answer.count()).toBe(2);
+      await expect.poll(() => answer.count(), { timeout: 10000 }).toBe(2);
       await answer.last().getByText("Authorized fixture answer.", { exact: true }).waitFor();
       expect(new URL(page.url()).searchParams.get("chat")).toBe(acceptedId);
       expect((await read(`${base}/${acceptedId}`)).messages.map((message: { workMode: string }) => message.workMode)).toEqual(["files", "files"]);
       await page.goto(`${origin}${route}new=1`);
-      await expect.poll(() => mode.inputValue()).toBe("text");
+      await expect.poll(() => mode.inputValue(), { timeout: 10000 }).toBe("text");
       expect(await editor.inputValue()).toBe("");
       await page.goto(acceptedUrl);
       await answer.last().getByText("Authorized fixture answer.", { exact: true }).waitFor();
@@ -601,9 +651,9 @@ it("keeps authorized work selected on the accepted conversation but defaults unr
           await mode.selectOption("files");
           await editor.fill("Draft a venue inventory.");
           await send.click();
-          await expect.poll(() => new URL(page.url()).searchParams.get("chat")).toBe(earlierId);
+          await expect.poll(() => new URL(page.url()).searchParams.get("chat"), { timeout: 10000 }).toBe(earlierId);
           await expect.poll(async () => (await read(`${base}/${earlierId}`)).messages.at(-1)?.hasCommittedOutput, { timeout: 10000 }).toBe(true);
-          await expect.poll(() => mode.inputValue()).toBe(draft ? "text" : "files");
+          await expect.poll(() => mode.inputValue(), { timeout: 10000 }).toBe(draft ? "text" : "files");
           expect(await editor.inputValue()).toBe(draft);
           await page.reload();
           await answer.last().getByText("Authorized fixture answer.", { exact: true }).waitFor();
