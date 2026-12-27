@@ -101,5 +101,11 @@ export function finderSourceDisposition(db:Store,now:number){
     if(!current){current=scope(businessId);scopes.set(businessId,current);}
     return inboundDisposition(businessId,p.source,now,p)??current.global(p)??current.channel(p)??{};
   }
-  return {facts:sourceFactsSql(db),changes};
+  // Legacy handoffs and qualification rows can outlive the source excerpt.
+  // Filter before ranking or paging, checking only the exact scoped revision.
+  const available=`json_extract(s.evidence,'$.need')<>'' ${hasSqliteTable(db,"public_request_observations")?`
+    AND NOT EXISTS(SELECT 1 FROM public_request_observations cleared
+      WHERE cleared.businessId=s.businessId AND cleared.requestKey=substr(s.source,-24)
+        AND cleared.observedAt=s.observedAt AND cleared.source=s.source AND cleared.text='')`:""}`;
+  return {facts:sourceFactsSql(db),changes,available};
 }

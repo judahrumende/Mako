@@ -55,7 +55,7 @@ function cohort(db:Database.Database,business:string|null,now:number){
       scored AS (SELECT s.buyer,acq_qualification(s.businessId,s.evidence,${disposition.facts},b.suppressed) score
         FROM credited f JOIN finder_qualification_sources s ON s.businessId=f.business AND s.buyer=f.buyer
         JOIN portfolio_buyers b ON b.id=s.buyer AND b.review=0
-        WHERE json_extract(s.evidence,'$.sourceKind') IN ('request','inbound')),
+        WHERE json_extract(s.evidence,'$.sourceKind') IN ('request','inbound') AND ${disposition.available}),
       best AS (SELECT buyer,max(score) score FROM scored GROUP BY buyer)
       SELECT coalesce(sum(score>=1),0) qualified,coalesce(sum(score=2),0) contactable FROM best`).get(args)!;
     qualified=q.qualified;contactable=q.contactable;

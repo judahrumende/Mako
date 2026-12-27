@@ -1,5 +1,6 @@
 // The shared index contains only opaque buyer and occasion keys. Evidence stays
 // with the Business that admitted the source revision through its Finder.
+import {acquisitionEventId} from "./acquisition-ledger.js";
 import {assessDemand,demandExcerpt} from "./buying-request-demand.js";
 import {createHash} from "node:crypto";
 import type Database from "better-sqlite3";
@@ -59,12 +60,15 @@ export function buyingRequestWriter(db:Store,businessId:string){
       WHERE excluded.role='origin' AND excluded.requestId=buying_request_observations.requestId`);
   return (buyerId:string,p:ProspectEvidence,options:{sourceId?:string;historical?:boolean;knownBuyer?:boolean;replay?:boolean}={})=>{
     const {sourceId,historical,knownBuyer=true,replay}=options;
+    if(historical && (!p.source || !Number.isSafeInteger(p.observedAt) || p.observedAt<=0 || !p.need))return false;
     const window=/#window=([a-f0-9]{24})$/.exec(p.source)?.[1];
     const row=window ? snapshot?.get(businessId,window,p.observedAt) : undefined;
+    // Never copy an older handoff over a cleared source revision.
+    if(historical && row && !row.text)return false;
     const matches=row && row.source===p.source && row.identity===p.identity && row.serviceId===p.offerId &&
       row.text===p.need && row.deadline===p.deadline;
     if(row && !matches && !historical)throw Error("Conflicting buying request revision.");
-    if(replay)return;
+    if(replay)return false;
     const verified=knownBuyer && matches && p.sourceKind==="request" && row.disposition==="eligible";
     const directory=p.sourceKind==="directory";
     let requestId:string|null=null;
@@ -83,6 +87,7 @@ export function buyingRequestWriter(db:Store,businessId:string){
     const observationId=digest(businessId,buyerId,p.source,p.observedAt);
     observation.run(businessId,observationId,requestId,buyerId,sourceId??(verified?"public-buying-requests":p.sourceKind??"legacy"),
       p.source,p.observedAt,p.observedAt,role,reason);
+    return true;
   };
 }
 
@@ -160,6 +165,33 @@ export function buyingRequestHistoryInStore(db:Store,businessId:string,offset:nu
   });
 }
 
+// A current-only handoff is mutable. Preserve it before replacement as well
+// as during migration, since the new event lies beyond the frozen event scan.
+// Never replace an existing event (including a redacted one) or replay credit.
+export function legacyHandoffWriter(db:Store,businessId:string,write:ReturnType<typeof buyingRequestWriter>){
+  const {currentEnd}=db.prepare<[],{currentEnd:number}>(
+    "SELECT currentEnd FROM buying_request_migrations WHERE version=1").get()!;
+  if(!currentEnd)return ()=>{};
+  const current=db.prepare<[string,string,number],{finderId:string;evidence:string}>(`
+    SELECT h.finderId,h.evidence FROM finder_handoffs h
+    WHERE h.businessId=? AND h.identity=? AND h.rowid<=?
+      AND NOT EXISTS(SELECT 1 FROM finder_handoff_events e WHERE e.businessId=h.businessId
+        AND e.identity=h.identity AND e.source=json_extract(h.evidence,'$.source')
+        AND e.observedAt=json_extract(h.evidence,'$.observedAt'))`);
+  const origin=hasSqliteTable(db,"acquisition_observations") ? db.prepare<[string,string,string],{sourceId:string}>(
+    "SELECT sourceId FROM acquisition_observations WHERE business=? AND buyer=? AND event=?") : undefined;
+  const archive=db.prepare(`INSERT INTO finder_handoff_events
+    (businessId,identity,source,observedAt,finderId,evidence) VALUES(?,?,?,?,?,?)`);
+  return (buyerId:string,knownBuyer=true)=>{
+    const row=current.get(businessId,buyerId,currentEnd);
+    if(!row)return;
+    const p=JSON.parse(row.evidence) as ProspectEvidence;
+    const sourceId=origin?.get(businessId,buyerId,acquisitionEventId(businessId,buyerId,p))?.sourceId;
+    if(write(buyerId,p,{historical:true,knownBuyer,sourceId}))
+      archive.run(businessId,buyerId,p.source,p.observedAt,row.finderId,row.evidence);
+  };
+}
+
 // Freeze both legacy high-water marks when installing v1. Later arrivals use
 // the handoff transaction, so a busy source cannot starve the legacy scan.
 type Progress={eventCursor:number;currentCursor:number;complete:number};
@@ -171,6 +203,7 @@ export function backfillBuyingRequestsInStore(db:Store,businessId:string,limit=1
   const end=db.prepare<[],{eventEnd:number;currentEnd:number}>(
     "SELECT * FROM buying_request_migrations WHERE version=1").get()!;
   const write=buyingRequestWriter(db,businessId);
+  const preserveCurrent=legacyHandoffWriter(db,businessId,write);
   let processed=0;
   for(const [table,cursor,until] of [
     ["finder_handoff_events","eventCursor",end.eventEnd],
@@ -187,9 +220,12 @@ export function backfillBuyingRequestsInStore(db:Store,businessId:string,limit=1
     for(const row of rows.slice(0,remaining)){
       progress[cursor]=row.seq;
       processed++;
+      if(table==="finder_handoffs"){
+        preserveCurrent(row.identity,!!row.known);
+        continue;
+      }
       const p=JSON.parse(row.evidence) as ProspectEvidence;
-      if(p.source && Number.isSafeInteger(p.observedAt) && p.observedAt>0)
-        write(row.identity,p,{historical:true,knownBuyer:!!row.known});
+      write(row.identity,p,{historical:true,knownBuyer:!!row.known});
     }
     if(rows.length<=remaining)progress[cursor]=until;
   }

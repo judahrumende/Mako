@@ -1,7 +1,7 @@
 import { hasSqliteTable } from "./sqlite-table.js";
 import { finderSourceDisposition } from "./finder-source-disposition.js";
 import {buyingRequestRestrictionInStore} from "./buying-request-restrictions.js";
-import {rejectedDemandInStore,backfillBuyingRequestsInStore,buyingRequestSchema,buyingRequestWriter,buyingRequestsInStore,buyingRequestHistoryInStore} from "./buying-request-records.js";
+import {rejectedDemandInStore,backfillBuyingRequestsInStore,buyingRequestSchema,buyingRequestWriter,legacyHandoffWriter,buyingRequestsInStore,buyingRequestHistoryInStore} from "./buying-request-records.js";
 import {currentFinderGrant,recordFinderContribution,revokeFinderGrants} from "./finder-grants.js";
 import {channelResearchSummary} from "./channel-evidence.js";
 import { acquisitionSchema, recordAcquisition, type AcquisitionOrigin } from "./acquisition-ledger.js";
@@ -245,6 +245,7 @@ export function handoffProspects(businessId:string,finderId:string,prospects:Pro
            json_extract(finder_qualification_sources.evidence,'$.sourceKind') IS NULL AND
            json_extract(excluded.evidence,'$.sourceKind') IS NOT NULL)`);
       const recordRequest=buyingRequestWriter(db,businessId);
+      const preserveCurrent=legacyHandoffWriter(db,businessId,recordRequest);
       const matches=recordBuyerObservationsInStore(db,businessId,prospects);
       let inserted=0;
       for (const [i,p] of prospects.entries()) {
@@ -254,6 +255,7 @@ export function handoffProspects(businessId:string,finderId:string,prospects:Pro
         // negative source disposition (for example, a withdrawal).
         const evidence=JSON.stringify({...p,buyerDisposition:match.disposition,adapterId:origin?.sourceId});
         if(match.disposition==="review")continue;
+        preserveCurrent(match.buyer);
         qualification.run(businessId,match.buyer,p.source,p.observedAt,evidence);
         const replay=!event.run(businessId,match.buyer,p.source,p.observedAt,finderId,evidence).changes;
         recordRequest(match.buyer,p,{sourceId:origin?.sourceId,replay});
@@ -324,7 +326,7 @@ function qualificationsInStore(db:Store,businessId:string,now:number,offerId?:st
     assessed AS MATERIALIZED (SELECT s.sourceId,s.buyer,s.source,s.observedAt,v.firstAt,
       finderAssessment(s.evidence,${disposition.facts},v.suppressed) assessment
       FROM sources s LEFT JOIN seen v ON v.buyer=s.buyer
-      WHERE coalesce(v.review,0)=0 ${buyerId===undefined?"":"AND s.buyer=@buyer"}),
+      WHERE coalesce(v.review,0)=0 AND ${disposition.available} ${buyerId===undefined?"":"AND s.buyer=@buyer"}),
     scored AS (SELECT *,json_extract(assessment,'$.score') score,json_extract(assessment,'$.watch') watch,
       ${researchOrder?"json_extract(assessment,'$.research')":"0"} research FROM assessed),
     ranked AS (SELECT *,row_number() OVER(PARTITION BY buyer ORDER BY ${priority},source ASC) rn FROM scored),
@@ -395,7 +397,8 @@ export function managerProspectHistory(businessId:string,managerId:string,offset
         AND e.observedAt=json_extract(h.evidence,'$.observedAt'))`:""} ORDER BY rowid DESC)`);
     type HistoricalRow={buyerId:string;evidence:string;facts:string|null;suppressed:number;superseded:number};
     const rows=db.prepare<[{business:string;offset:number}],HistoricalRow>(`
-      WITH page AS MATERIALIZED (${history.join(" UNION ALL ")} LIMIT 100 OFFSET @offset)
+      WITH page AS MATERIALIZED (SELECT * FROM (${history.join(" UNION ALL ")}) s
+        WHERE ${disposition.available} LIMIT 100 OFFSET @offset)
       SELECT s.identity buyerId,s.evidence,${disposition.facts} facts,s.superseded,
         ${buyers?"b.suppressed":"0"} suppressed
       FROM page s ${buyers?"LEFT JOIN portfolio_buyers b ON b.id=s.identity":""}`).all({business:businessId,offset});
