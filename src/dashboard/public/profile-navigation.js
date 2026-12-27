@@ -1,4 +1,5 @@
 import { keepCommandContext } from "./command-scope.js";
+import { chiefPosition, withChiefPosition } from "./command-continuity.js";
 import { conversationSelection, conversationUrl, uuid } from "./workspace-conversation.js";
 
 const positionKey = id => `archipelago.profile-return:${id}`;
@@ -11,7 +12,8 @@ export function profileUrl(id, inChat = false) {
   if (location.pathname === "/agents" && id === "chief-of-staff") url.searchParams.set("from", "agents");
   if (params.get("launch") === "1" && location.pathname === "/chief") url.searchParams.set("launch", "1");
   if (id === "chief-of-staff" && location.pathname === "/chief") keepCommandContext(url, params);
-  return url.pathname + url.search;
+  const position = id === "chief-of-staff" && chiefPosition(params);
+  return position ? withChiefPosition(url, position) : url.pathname + url.search;
 }
 
 export function profileChatUrl(id) {
@@ -23,7 +25,8 @@ export function profileChatUrl(id) {
   const launch = base === "/chief" && params.get("launch") === "1";
   const url = new URL(conversationUrl(launch ? "/chief?launch=1" : base, selection), location.origin);
   if (base === "/chief") keepCommandContext(url, params);
-  return url.pathname + url.search;
+  const position = chief && chiefPosition(params);
+  return position ? withChiefPosition(url, position) : url.pathname + url.search;
 }
 
 export function trackProfileReturn(id, controller, scroll, turns, syncScrollEdge) {

@@ -1,4 +1,5 @@
 import { commandSourceRoute } from "./command-source-route.js";
+import { restrictForwardedChief } from "./command-clients.js";
 import {commercialProofRoute} from "./commercial-proof-route.js";
 import {subscriptionRoute} from "./subscription-routes.js";
 import {dealExceptionRoutes} from "./deal-exception-routes.js";
@@ -17,7 +18,8 @@ import { firstChatGptSignInUrl } from "../inference/chatgpt-session.js";
 import { agentIds } from "../fleet-paths.js";
 import { checkoutSandbox } from "./checkout-sandbox.js";
 import type { ReviewAuthority } from "../conversations/command-execution.js";
-import type { AllocationAuthority } from "../conversations/command-approval.js";
+import { decisionRoutes } from "./command-decision-routes.js";
+import { fundingDecisionOwner, type AllocationAuthority } from "../conversations/command-approval.js";
 import { commandRoutes } from "./command-routes.js";
 import { conversationRoutes } from "./conversation-routes.js";
 import { connectionRoutes } from "./connection-routes.js";
@@ -27,7 +29,7 @@ import { agentRoutes } from "./agent-routes.js";
 import { pageRoutes } from "./page-routes.js";
 import { notificationRoutes } from "./workspace-notifications.js";
 import { startDashboardRuntime } from "./dashboard-runtime.js";
-import type { RouteContext, RouteHandler } from "./dashboard-http.js";
+import { sendJson, type RouteContext, type RouteHandler } from "./dashboard-http.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { upgradeFinanceHistory } from "../manual-finance.js";
 
@@ -35,15 +37,18 @@ export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthorit
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
-  const routes: RouteHandler[] = [storefrontDesignRoutes, notificationRoutes, context => commandRoutes(context, options?.allocationAuthority, options?.reviewAuthority),
+  const routes: RouteHandler[] = [storefrontDesignRoutes, notificationRoutes, decisionRoutes, context => commandRoutes(context, options?.allocationAuthority, options?.reviewAuthority),
     context => conversationRoutes(context, options?.allocationAuthority), connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
   async function handleRequest(context: RouteContext) {
+    if (restrictForwardedChief(context.pathname, context.request.headers))
+      return sendJson(context.response, 403, { error: "Review on your Mac. Use your paired device for Chief chat." });
     for (const route of routes) if (await route(context) !== false) return;
     await pageRoutes(context);
   }
   const server = createServer((request, response) => {
     const { pathname, searchParams } = new URL(request.url ?? "/", "http://127.0.0.1");
-    void handleRequest({ request, response, pathname, searchParams });
+    void handleRequest({ request, response, pathname, searchParams,
+      decisionOwner: () => fundingDecisionOwner({ request, authority: options?.allocationAuthority }) });
   });
   routes.unshift(commandSourceRoute, commercialProofRoute, subscriptionRoute, dealExceptionRoutes, scoreboardRoute, makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
   server.once("close", sandbox.close);

@@ -1,4 +1,6 @@
 import { commandEvidenceEnabled } from "../conversations/command-disclosure.js";
+import { fundingOwner } from "./command-decision-routes.js";
+import { fundingDecisions, linkFundingDecisions } from "../conversations/command-decisions.js";
 import { comparisonsEnabled } from "../conversations/command-comparison.js";
 import { allocationStatus, type AllocationAuthority } from "../conversations/command-approval.js";
 import { localCommandsEnabled } from "../conversations/command-records.js";
@@ -31,7 +33,8 @@ function conversationRoute(pathname: string, chiefAlias: boolean): ConversationR
   return { agentId: worker[1], kind: messages ? "automatic" : "list" };
 }
 
-export async function conversationRoutes({ request, response, pathname, searchParams }: RouteContext, authority?: AllocationAuthority): Promise<void | false> {
+export async function conversationRoutes(context: RouteContext, authority?: AllocationAuthority): Promise<void | false> {
+  const { request, response, pathname, searchParams } = context;
   const chiefAlias = pathname.startsWith("/api/chief/");
   const route = conversationRoute(pathname, chiefAlias);
   if (!chiefAlias && !route) return false;
@@ -40,7 +43,13 @@ export async function conversationRoutes({ request, response, pathname, searchPa
   });
   try {
     if (chiefAlias && pathname === "/api/chief/overview" && request.method === "GET") {
-      return sendJson(response, 200, { ...chiefOverview(), commandEvidence: commandEvidenceEnabled(), localCommands: localCommandsEnabled(), localComparisons: localCommandsEnabled() && comparisonsEnabled(), canSend: dashboardRunsEnabled() });
+      const overview = chiefOverview();
+      try {
+        const rows = fundingDecisions(fundingOwner(context));
+        overview.summary.review += rows.length;
+        overview.attention.push(...rows.map(({ title, action, reviewPath }) => ({ title, action, href: reviewPath })));
+      } catch { overview.partial = true; overview.summary.complete = false; }
+      return sendJson(response, 200, { ...overview, commandEvidence: commandEvidenceEnabled(), localCommands: localCommandsEnabled(), localComparisons: localCommandsEnabled() && comparisonsEnabled(), canSend: dashboardRunsEnabled() });
     }
     if (chiefAlias && pathname === "/api/chief/conversations/search" && request.method === "POST") {
       return sendJson(response, 200, searchChiefConversations(await readJsonBody(request)));
@@ -57,6 +66,7 @@ export async function conversationRoutes({ request, response, pathname, searchPa
         if (kind === "receipt") return sendJson(response, 200, ownerMessageReceipt(agentId, route.id));
         if (kind === "selected") {
           const chat = agentConversation(agentId, route.id, before);
+          if (agentId === "chief-of-staff") linkFundingDecisions(fundingOwner(context), chat.messages);
           for (const message of chat.messages) {
             if (!("command" in message) || message.command.operationType !== "wallet_allocation") continue;
             try {

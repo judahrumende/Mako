@@ -1,3 +1,4 @@
+import { syncAllocationDecision } from "./command-decisions.js";
 import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { IncomingMessage } from "node:http";
@@ -42,6 +43,16 @@ function owner({ request, authority }: AllocationContext) {
 
 export function allocationOwner(context: AllocationContext) {
   return owner(context).ownerRef;
+}
+
+// Use the same authenticated local Owner for all funding disclosures. Reading
+// a decision needs no execution authority and cannot confer it.
+export function fundingDecisionOwner(context: AllocationContext) {
+  if (!context.authority) return;
+  try {
+    const access = owner(context);
+    if (access.lockdownClear === true) return access.ownerRef;
+  } catch { /* An unavailable or revoked session cannot disclose a decision. */ }
 }
 
 function policy(access: Access) {
@@ -106,6 +117,7 @@ function record(db: Database.Database, op: Saved, actor: string, state: string, 
   if (changed.changes !== 1) conflict();
   db.prepare(`INSERT INTO cc_events(eventId,operationId,sequence,type,actorRef,at,revision,payload,sourceEventId)
     VALUES (?,?,?,?,?,?,?,?,?)`).run(randomUUID(), op.id, revision, state, actor, at, revision, JSON.stringify(payload), sourceId ?? null);
+  if (state === "shortfall" || state === "review" || state === "cancelled") syncAllocationDecision(db, op.id);
 }
 
 function preview(op: Saved, access: Access) {
