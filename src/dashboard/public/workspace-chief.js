@@ -58,7 +58,7 @@ const updateComposer = mountComposer($("composer"), editor, $("composer").queryS
 const commandScope = agentsWorkspace ? null : mountCommandScope($("composer"), params, () => {
   syncProfileLinks();
   renderComposer();
-}, announce);
+}, announce, () => thread.selection.id);
 const initialReviewPath = jobPath("chief-of-staff", "initial-review");
 let initialReview, initialReviewRequest, initialReviewError;
 const initialReviewView = launched ? createInitialReview() : null;

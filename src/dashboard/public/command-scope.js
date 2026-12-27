@@ -34,7 +34,7 @@ function contextUrl(choice) {
   return url;
 }
 
-export function mountCommandScope(form, params, update, announce) {
+export function mountCommandScope(form, params, update, announce, currentChat) {
   if (!reference(params).size && !document.querySelector('meta[name="chief-local-commands"]')) return;
   const select = el("select", "chief-control");
   select.id = "chief-command-scope";
@@ -119,7 +119,16 @@ export function mountCommandScope(form, params, update, announce) {
   }
   window.addEventListener("popstate", () => {
     if (location.pathname !== "/chief" || form.getRootNode() !== document) return;
-    const next = new URLSearchParams(location.search);
+    const url = new URL(location.href);
+    const next = url.searchParams;
+    // Scope history can predate the first message. It still belongs to the
+    // conversation admitted in this document, even after another reload.
+    const chat = currentChat();
+    if (chat && next.get("new") === "1" && !next.has("chat")) {
+      next.delete("new");
+      next.set("chat", chat);
+      history.replaceState(history.state, "", url);
+    }
     if (reference(next).toString() !== lastReference) void load(next);
   });
   void load(params);

@@ -161,6 +161,18 @@ try {
   await editor.press("Enter");
   await page.getByText("This business is active.", { exact: false }).first().waitFor();
   const answered = page.url();
+  // The first accepted turn assigns an ID after the scope history was created.
+  // Going back a level must not turn its restored URL into an unrelated blank chat.
+  await editor.fill("Keep this draft with the business chat");
+  await page.goBack();
+  await page.waitForFunction(() => document.querySelector("#chief-command-scope")?.selectedOptions[0]?.text === "All businesses");
+  assert.equal(new URL(page.url()).searchParams.get("chat"), new URL(answered).searchParams.get("chat"));
+  await page.reload();
+  await page.getByText("This business is active.", { exact: false }).first().waitFor();
+  assert.equal(await editor.inputValue(), "Keep this draft with the business chat");
+  await page.goForward();
+  await page.waitForFunction(() => document.querySelector("#chief-command-scope")?.selectedOptions[0]?.text === "Harbour Analytics");
+  assert.equal(await editor.inputValue(), "Keep this draft with the business chat");
   await page.getByRole("button", { name: "New chat", exact: true }).first().click();
   await page.waitForURL(next => next.href !== answered);
   await scope.waitFor();
