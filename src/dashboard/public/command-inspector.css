@@ -1,0 +1,23 @@
+#chief-activity-dialog[data-evidence] {
+  color: var(--cloud-ink);
+  background: var(--cloud-panel);
+  overscroll-behavior: contain;
+  & > :not(.chief-dialog-header, .command-evidence) { display: none; }
+  & .chief-dialog-header { background: var(--cloud-panel); padding-top: env(safe-area-inset-top); }
+  & .chief-control { min-height: 44px; }
+  & .command-evidence { display: grid; gap: 16px; padding: 20px 18px max(24px, env(safe-area-inset-bottom)); font: 400 1rem/1.5 var(--ac-font); overflow-wrap: anywhere; }
+  & h3 { font-size: 1.0625rem; margin: 0; font-weight: 600; }
+  & p, & dl, & dd { margin: 0; }
+  & dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin-bottom: 10px; }
+  & dd { text-align: end; font-variant-numeric: tabular-nums; font-weight: 500; }
+  & .command-note, & .command-revision { font-size: .875rem; color: var(--cloud-dim); }
+  & summary, & .ws-link { display: flex; align-items: center; min-height: 44px; width: fit-content; cursor: pointer; }
+  & summary::after { content: "＋"; padding-inline-start: 6px; }
+  & details[open] summary::after { content: "−"; }
+  & .command-correction { border-block-start: 1px solid var(--ac-line); padding-top: 16px; }
+  & .command-equation { font-size: 1.0625rem; font-weight: 500; font-variant-numeric: tabular-nums; }
+  & :focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 2px; }
+}
+@media (max-width: 600px) {
+  #chief-activity-dialog[data-evidence][data-edge] { width: 100%; height: 100dvh; border-radius: 0; }
+}
