@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
+import { fleetPaused } from "../state/fleet-state.js";
 import { agentIds, isAgentId } from "../fleet-paths.js";
-import { operationStore } from "../commerce/commercial-store.js";
+import { operationStore, withOperationReadSnapshot } from "../commerce/commercial-store.js";
 import type { Venture } from "../commerce/ventures.js";
 import { readFinanceProjection, readFinanceRecords } from "../manual-finance.js";
 import { salesLead } from "../sales.js";
@@ -27,8 +28,9 @@ const revisionOf = (value: unknown) => createHash("sha256").update(JSON.stringif
 // is not evidence of an assignment to a particular commercial venture.
 function workspace(): Context {
   const label = process.env.ARCHIPELAGO_BUSINESS_NAME || "Main business";
-  return { scope: { kind: "business", businessId: "workspace" }, label, contextRevision: revisionOf(label),
-    summary: "This is the current workspace business. Ask about a specific job or decision to check its status." };
+  const paused = fleetPaused();
+  return { scope: { kind: "business", businessId: "workspace" }, label, contextRevision: revisionOf([label, paused]),
+    summary: paused ? "Automation is paused for this business." : "Automation is not paused for this business. Check Jobs for current activity." };
 }
 
 type Business = Pick<Venture, "id" | "name" | "managerId" | "state" | "reason" | "evidence" | "netCents" | "retiredAt">;
@@ -90,13 +92,28 @@ function resolveRecord(kind: string, id: string, agent: string | null): Context 
       !/^[a-zA-Z0-9-]{1,128}$/.test(id)) unavailable();
   const job = workspaceJob(agent, id);
   if (!job) unavailable();
-  const label = `Job · ${job.agentName} · ${id}`;
-  const contextRevision = revisionOf([parent.contextRevision, agent, id, job.state, job.dueAt,
+  // The commerce dispatcher records an explicit, admitted assignment. Never
+  // infer a Business from a manager name, a Job prompt or a URL hint.
+  const owner = id.startsWith("commercial-venture-") ? withOperationReadSnapshot(() => {
+    if (agent !== "chief-of-staff") unavailable();
+    const assignment = operationStore(false, db => db.prepare<[string], { business: string }>(
+      "SELECT business FROM venture_assignments WHERE jobId=? AND admitted=1").get(id));
+    if (!assignment) unavailable();
+    return businesses(assignment.business)[0] ?? unavailable();
+  }) : parent;
+  if (owner.scope.kind !== "business") unavailable();
+  const label = `Job · ${job.agentName} · ${id.length > 20 ? "…" + id.slice(-10) : id}`;
+  const contextRevision = revisionOf([owner.contextRevision, agent, id, job.state, job.dueAt,
     job.agentName, job.ownerResolved, job.fresh, job.prompt, job.output]);
-  const scope: CommandScope = { kind: "record", businessId: "workspace", recordType: "job", recordId: id };
-  const summary = job.state === "running" && !job.fresh ? "Current execution could not be confirmed."
-    : job.state === "needs_review" ? "This job needs review." : `This job is ${job.state}.`;
-  return { scope, contextAgent: agent, contextRevision, label, parent, summary };
+  const scope: CommandScope = { kind: "record", businessId: owner.scope.businessId, recordType: "job", recordId: id };
+  const summary = {
+    queued: "This job is queued.",
+    running: job.fresh ? "This job is running." : "Current execution could not be confirmed.",
+    succeeded: "This job finished successfully.",
+    needs_review: "This job needs review.",
+    failed: "This job failed.",
+  }[job.state];
+  return { scope, contextAgent: agent, contextRevision, label, parent: owner, summary };
 }
 
 function resolve(kind: string, id: string, agent: string | null, expected: string | null) {
@@ -161,7 +178,11 @@ export function answerSelectedRecord(request: CommandRequest, context: Context, 
     if (answer) return answer;
   }
   const budget = context.scope.kind === "record" && context.scope.recordType === "budget";
-  if (!(budget && /^what are my operating funds[?.]?$/i.test(request.text.trim())) && !/^what(?: is|’s|'s) (?:the |this |this job[’']s |its )?status[?.]?$/i.test(request.text.trim())) return;
+  const question = request.text.trim().replace(/\s+/g, " ");
+  const status = /^what(?: is|[’']s) (?:the |its )?status[?.]?$/i.test(question);
+  const jobStatus = context.scope.kind === "record" && context.scope.recordType === "job" &&
+    /^what(?: is|[’']s) (?:this job[’']s status|the status of this job)[?.]?$/i.test(question);
+  if (!status && !jobStatus && !(budget && /^what are my operating funds[?.]?$/i.test(question))) return;
   return { version: 1, kind: "answer", operationType: "record_status", state: "completed", observedAt,
     output: context.summary, currency: "AUD", rows: [],
     sources: [{ id: "context", kind: context.scope.kind, observedAt, availability: "current", revision: context.contextRevision! }],

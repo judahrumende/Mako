@@ -1,5 +1,5 @@
 import type { AllocationContext } from "./command-approval.js";
-import { requiresCompoundCommand } from "./command-routing.js";
+import { normal, position } from "./command-routing.js";
 import { referenceCommand } from "./command-references.js";
 import { compoundCommand, compoundsEnabled, projectChildren, recordChildren, requireChildAccess, type ChildAccess, type Child } from "./command-compound.js";
 import { answerSelectedRecord, parseCommandScope, verifyCommandScope } from "./command-scope.js";
@@ -11,7 +11,7 @@ import { conversationIdentifier, ConversationRejected, getConversation, readConv
 import { conversationTitle, createWorkSession, decideWorkSession, type SessionRoute } from "./work-sessions.js";
 import { reviewActivity, reviewCommand, type ReviewContext } from "./command-execution.js";
 import { answerChiefCommand } from "./command-reads.js";
-import { compareOperatingFunds, isFundingSimulation } from "./command-comparison.js";
+import { compareOperatingFunds } from "./command-comparison.js";
 
 const chief = "chief-of-staff";
 export const localCommandsEnabled = () => process.env.ARCHIPELAGO_COMMAND_CENTRE_LOCAL === "1";
@@ -83,7 +83,10 @@ function parseRequest(input: unknown): CommandRequest {
   let selection;
   try { selection = parseChiefModelSelection(data.modelSelection); }
   catch { throw new ConversationRejected("Choose a valid model."); }
-  return { requestId, ...(data.referenceId !== undefined && { referenceId: conversationIdentifier(data.referenceId) }), route, ...selectionScope, text: data.text, workMode: "text", modelSelection: selection ?? null };
+  const reference = data.referenceId === undefined ? {} : { referenceId: conversationIdentifier(data.referenceId) };
+  if (data.referenceId !== undefined && selectionScope.scope.kind !== "portfolio" &&
+      !(compoundsEnabled() && position.test(normal(data.text)))) throw new ConversationRejected("Choose the original scope to use this reference.");
+  return { requestId, ...reference, route, ...selectionScope, text: data.text, workMode: "text", modelSelection: selection ?? null };
 }
 
 export function submitChiefCommand(input: unknown, handle: LocalCommandHandler = answerChiefCommand, reviewContext?: ReviewContext, allocationContext?: AllocationContext) {
@@ -107,9 +110,8 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     }
     const now = Date.now();
     const context = verifyCommandScope(request);
-    const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now, {
-      continueContext: route.kind === "automatic" && Boolean(route.contextConversationId) && (isFundingSimulation(text, db, route) || requiresCompoundCommand(text)),
-    });
+    // A local follow-up can change subject in the same active conversation.
+    const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now, { continueContext: true });
     const conversationId = decision.kind === "continue" ? decision.conversationId : randomUUID();
     if (decision.kind === "start") {
       db.prepare("INSERT INTO chief_conversations(id,title,updatedAt) VALUES (?,?,?)").run(conversationId, conversationTitle(text), now);
