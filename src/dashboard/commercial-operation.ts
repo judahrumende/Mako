@@ -16,7 +16,7 @@ import { importPublicRequest, recentPublicRequests } from "../commerce/public-re
 import { bindRecordedRequests, unbindRecordedRequests, recordedRequestChoices } from "../commerce/discovery-recorded-requests.js";
 import { discoveryScheduleStatus } from "../commerce/discovery-scheduler.js";
 import { businessSellerSummary, configureBusinessInbox, recordBusinessSupport } from "../commerce/business-sellers.js";
-import { reconcileCustomerFinders, finderStatus, finderAssignment, managerProspects, managerProspectHistory, pauseCustomerFinder, replaceCustomerFinder } from "../commerce/customer-finder.js";
+import { reconcileCustomerFinders, finderStatus, finderAssignment, managerProspects, managerProspectHistory, managerBuyingRequestHistory, pauseCustomerFinder, replaceCustomerFinder } from "../commerce/customer-finder.js";
 import { approvedServiceIds } from "../commerce/service-mandate.js";
 import { createHmac,randomBytes } from "node:crypto";
 import { publicOffer } from "../commerce/public-offer.js";
@@ -148,7 +148,7 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
           if(finder.status!=="active")return sendJson(response,403,{error:"An active Finder is required."});
           return sendJson(response,200,organisationPage(businessId,offset,searchParams.get("q")??"",searchParams.get("country")??"",Date.now(),changes));
         }
-        return sendJson(response,200,{finder,acquisition:managerAcquisition(businessId,finder.managerId),schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},directory:{records:recentDirectoryRows(businessId)},tenders:{records:recentTenderRows(businessId)},signals:{records:recentSignalRows(businessId)},marketplace:{services:approvedServiceIds(),records:marketplaceRows(businessId,0,20,true)},referrals:referralPanelData(businessId),prospects:managerProspects(businessId,finder.managerId,offset),history:managerProspectHistory(businessId,finder.managerId,offset),introductions:introductionReview(businessId,offset),deliveryLessons:commercialDeliveryLessons(businessId,finder.managerId)});
+        return sendJson(response,200,{finder,acquisition:managerAcquisition(businessId,finder.managerId),schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},directory:{records:recentDirectoryRows(businessId)},tenders:{records:recentTenderRows(businessId)},signals:{records:recentSignalRows(businessId)},marketplace:{services:approvedServiceIds(),records:marketplaceRows(businessId,0,20,true)},referrals:referralPanelData(businessId),prospects:managerProspects(businessId,finder.managerId,offset),history:managerProspectHistory(businessId,finder.managerId,offset),buyingRequestHistory:managerBuyingRequestHistory(businessId,finder.managerId,undefined,offset),introductions:introductionReview(businessId,offset),deliveryLessons:commercialDeliveryLessons(businessId,finder.managerId)});
       }
       const offset=Number(searchParams.get("offset")??0);
       return sendJson(response,200,{...finderStatus(offset),acquisition:portfolioAcquisition()});

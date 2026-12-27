@@ -1,3 +1,4 @@
+import {directoryDemand} from "./buying-request-demand.js";
 // Owner-authorised local directory extracts. No public bulk endpoint or contact access.
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -137,7 +138,7 @@ export const directorySource:DiscoverySource={
     return {nextCursor:rows.length>100?String(page[page.length-1].seq):null,costCents:0,
       prospects:page.filter(r=>r.disposition==="eligible" && r.observedAt>=Date.now()-30*day).map(r=>({
         identity:r.identity,source:r.source,observedAt:r.observedAt,sourceKind:"directory" as const,
-        fitEvidence:"unverified" as const,fit:("Organisation and domain matched: "+r.organization+" · "+r.verificationUrl).slice(0,1000),need:"Identity only. No buying need recorded.",
+        demand:directoryDemand(),fitEvidence:"unverified" as const,fit:("Organisation and domain matched: "+r.organization+" · "+r.verificationUrl).slice(0,1000),need:"Identity only. No buying need recorded.",
         permission:r.permission+" · "+r.attribution,contact:"unknown" as const
       }))};
   }

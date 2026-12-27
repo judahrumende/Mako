@@ -1,3 +1,4 @@
+import {assessDemand} from "./buying-request-demand.js";
 import {buyingRequestRestrictionInStore} from "./buying-request-restrictions.js";
 import {operationStore} from "./commercial-mandate.js";
 import { approvedServiceIds,serviceMandate } from "./service-mandate.js";
@@ -46,8 +47,10 @@ export const requestsSource:DiscoverySource={
     return {exhausted:rows.length<=500,nextCursor:page.length?String(page[page.length-1].seq):cursor,costCents:0,
       prospects:operationStore(false,db=>page.flatMap(r=>{
         if(!publicRequestCurrent(r) || !allowed.includes(r.serviceId))return [];
+        const demand=assessDemand(r.text,r.serviceId);
+        if(demand.decision!=="verified")return [];
         return [{identity:r.identity,intentKey:r.source,source:r.source,observedAt:r.observedAt,
-          fit:"Explicit public request for "+r.serviceId,need:r.text,sourceKind:"request" as const,
+          fit:"Explicit public request for "+r.serviceId,demand,need:r.text,sourceKind:"request" as const,
           offerId:r.serviceId,fitEvidence:"supported" as const,deadline:r.deadline,contact:buyingRequestRestrictionInStore(db,r)?.contact??"unknown" as const}];
       }))};
   }

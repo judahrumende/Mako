@@ -51,7 +51,7 @@ export function requestNeed(text:string){
   return text.replace(/(?:^|(?<=[.!?;]))\s*(?:please )?(?:do not|don['’]t) (?:e-?mail|call|contact|dm|message) (?:me|us)[.!]?\s*$/i,"").trim();
 }
 export function recommendationRequest(text:string){
-  return /\b(?:who can|can (?:anyone|someone|you) recommend|looking for recommendations? for)\b/i.test(text);
+  return /\b(?:(?:can|could|would) (?:anyone|someone|you) recommend|who (?:can|would|do) (?:you |we |anyone )?recommend|(?:looking for|need|seeking|any) recommendations? (?:for|on)|who can (?:help|clean|build|convert|create|analyse|analyze|deduplicate))\b/i.test(text);
 }
 
 // Append only. An omitted clause, a new grant and an elapsed request are
