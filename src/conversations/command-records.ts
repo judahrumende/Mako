@@ -1,5 +1,5 @@
 import type { AllocationContext } from "./command-approval.js";
-import { cancellationCommand } from "./command-references.js";
+import { cancellationCommand, requiresCompoundCommand } from "./command-references.js";
 import { compoundCommand, compoundsEnabled, projectChildren, recordChildren, type Child } from "./command-compound.js";
 import { answerSelectedRecord, parseCommandScope, verifyCommandScope } from "./command-scope.js";
 import { randomUUID } from "node:crypto";
@@ -10,6 +10,7 @@ import { conversationIdentifier, ConversationRejected, getConversation, readConv
 import { conversationTitle, createWorkSession, decideWorkSession, type SessionRoute } from "./work-sessions.js";
 import { reviewActivity, reviewCommand, type ReviewContext } from "./command-execution.js";
 import { answerChiefCommand } from "./command-reads.js";
+import { compareOperatingFunds, isFundingSimulation } from "./command-comparison.js";
 
 const chief = "chief-of-staff";
 export const localCommandsEnabled = () => process.env.ARCHIPELAGO_COMMAND_CENTRE_LOCAL === "1";
@@ -104,7 +105,9 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     }
     const now = Date.now();
     const context = verifyCommandScope(request);
-    const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now);
+    const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now, {
+      continueContext: route.kind === "automatic" && Boolean(route.contextConversationId) && (isFundingSimulation(text, db, route) || requiresCompoundCommand(text)),
+    });
     const conversationId = decision.kind === "continue" ? decision.conversationId : randomUUID();
     if (decision.kind === "start") {
       db.prepare("INSERT INTO chief_conversations(id,title,updatedAt) VALUES (?,?,?)").run(conversationId, conversationTitle(text), now);
@@ -117,7 +120,9 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     const reference = compoundsEnabled() ? cancellationCommand(db, request, now, conversationId, reviewContext, allocationContext) : undefined;
     const review = request.referenceId || compound || reference ? undefined : reviewCommand(db, request, reviewContext, operationId, now);
     const answer = compound?.answer ?? reference ?? review?.answer ?? (request.referenceId ? undefined :
-      context ? answerSelectedRecord(request, context, now) : handle(request, now));
+      context ? answerSelectedRecord(request, context, now) : handle(request, now)) ??
+      (context ? undefined : compareOperatingFunds(request, now, db, conversationId));
+    if (answer && "clarification" in answer) throw new CommandRejection(422, "clarify", answer.clarification);
     if (context && !answer) throw new CommandRejection(422, "unsupported_scope", "I can’t answer that for this record. Try “What is the status?” or change the scope.");
 
     if (!answer) throw new CommandRejection(422, "unsupported", "I couldn’t answer this locally. Edit your question and try again.");
