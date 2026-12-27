@@ -730,7 +730,7 @@ async function sendMessage() {
   if ($("send").disabled) return;
   const command = localQuestion();
   await controller.submit({ text: editor.value, modelSelection: modelPicker.selection, command,
-    workMode: command ? "text" : $("work-mode").value });
+    workMode: $("work-mode").value });
   if (thread.suspended) return;
   if (!thread.pendingHere && !editor.disabled) editor.focus({ preventScroll: true });
   await refresh();
