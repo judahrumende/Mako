@@ -233,3 +233,35 @@ it("starts dependent Jobs once from the exact confirmed Pay receipt and rechecks
     return true;
   }).then(result => expect(result).toBe(true));
 }, 20000);
+
+it("resolves a frozen comparison ordinal to a funding question, never to an approval or a Job", async () => {
+  for (const name of ["SIMULATIONS", "COMPARISONS"]) vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_" + name, "1");
+  const initial = await api("chief/commands", command("What if I gave you A$500 more?"));
+  const chat = initial.conversationId;
+  const list = await api("chief/commands", command("Compare A$250, A$750 and A$500", chat));
+  const ordinal = await api("chief/commands", command("The second one", chat));
+  expect(ordinal).toMatchObject({ kind: "clarification", parentRequestId: list.requestId,
+    amountCents: 75_000, jobId: null, approvalId: null });
+  await api("chief/commands", { ...command("Cancel the second one", chat), referenceId: list.requestId }, 422);
+  await api("chief/commands", { ...command("Yes, do it", chat), referenceId: list.requestId }, 422);
+  const answer = await api("chief/commands", { ...command("Yes, do it", chat), referenceId: initial.requestId });
+  expect(answer).toMatchObject({ kind: "clarification", parentRequestId: initial.requestId, amountCents: 50_000 });
+  expect(answer.output).toContain("Owner wallet");
+  expect((await api("chief/commands/" + list.requestId)).alternatives).toEqual(list.alternatives);
+  expect(await api("pay-wallet")).toMatchObject({ seedCents: 20_000, entries: [] });
+  expect((await api("jobs")).jobs).toHaveLength(0);
+});
+
+it("clarifies Cancel that and stops Both only for the two named choices", async () => {
+  reviews();
+  await withWorkerLock(directory, async () => {
+    const work = await api("chief/commands", command("Investigate two declines"));
+    const choice = await api("chief/commands", command("Cancel that", work.conversationId));
+    expect(choice.choices).toMatchObject([{ label: "Beacon" }, { label: "Harbour" }]);
+    const receipt = await api("chief/commands", command("Both", work.conversationId));
+    expect(receipt.targets).toMatchObject(work.children.map((child: { operationId: string }) =>
+      ({ operationId: child.operationId, state: "stopped" })));
+    expect((await api("jobs")).jobs).toHaveLength(2);
+    return true;
+  }).then(result => expect(result).toBe(true));
+}, 20000);

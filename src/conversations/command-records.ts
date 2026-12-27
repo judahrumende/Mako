@@ -1,6 +1,6 @@
 import type { AllocationContext } from "./command-approval.js";
 import { requiresCompoundCommand } from "./command-routing.js";
-import { cancellationCommand } from "./command-references.js";
+import { referenceCommand } from "./command-references.js";
 import { compoundCommand, compoundsEnabled, projectChildren, recordChildren, type Child } from "./command-compound.js";
 import { answerSelectedRecord, parseCommandScope, verifyCommandScope } from "./command-scope.js";
 import { randomUUID } from "node:crypto";
@@ -118,7 +118,7 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     if (conversation.archived) throw new ConversationRejected("Open a new chat to send a message.");
     const operationId = randomUUID();
     const compound = compoundCommand(db, request, now, conversationId, reviewContext, allocationContext);
-    const reference = compoundsEnabled() ? cancellationCommand(db, request, now, conversationId, reviewContext, allocationContext) : undefined;
+    const reference = compoundsEnabled() ? referenceCommand(db, request, now, conversationId, reviewContext, allocationContext) : undefined;
     const review = request.referenceId || compound || reference ? undefined : reviewCommand(db, request, reviewContext, operationId, now);
     const answer = compound?.answer ?? reference ?? review?.answer ?? (request.referenceId ? undefined :
       context ? answerSelectedRecord(request, context, now) : handle(request, now)) ??

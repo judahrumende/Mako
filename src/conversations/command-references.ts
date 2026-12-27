@@ -1,3 +1,5 @@
+import { comparisonsEnabled, scenario } from "./command-comparison.js";
+import { resolveCommand } from "./command-resolver.js";
 import { cancel, normal, position } from "./command-routing.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -49,20 +51,46 @@ function question(db: Database.Database, request: CommandRequest, conversationId
   if (!row || row.scope !== JSON.stringify(request.scope) ||
       !request.referenceId && db.prepare("SELECT 1 FROM chief_messages WHERE conversationId=? AND createdAt>=? LIMIT 1")
         .get(conversationId, row.createdAt)) unclear();
-  const answer = JSON.parse(row.answer);
-  if (answer.version !== 1 || answer.operationType !== "cancel_choice" || !answer.choices?.length) unclear();
-  return { id: row.id, choices: answer.choices as Choice[] };
+  return { id: row.id, answer: JSON.parse(row.answer) };
 }
 
-export function cancellationCommand(db: Database.Database, request: CommandRequest, now: number, conversationId: string,
+function fundingChoice(db: Database.Database, request: CommandRequest, conversationId: string, index: number,
+  selectedId?: string) {
+  if (request.scope.kind !== "portfolio" || !comparisonsEnabled()) return;
+  const source = scenario(db, conversationId, selectedId ?? request.referenceId);
+  if (!source || source.mode === "to") return;
+  const { id, alternatives, assumptions } = source;
+  if (index < 0) {
+    const resolved = resolveCommand({ ...request, reference: { id, scope: request.scope, mode: "by" } });
+    const [intent] = resolved.status === "resolved" && resolved.operations.length === 1 ? resolved.operations : [];
+    if (intent?.kind !== "proposal" || intent.subject !== "reference" || intent.referenceId !== id ||
+        alternatives && alternatives.length !== 1) return;
+  }
+  const amountCents = index < 0 ? assumptions.additionalOperatingCents : alternatives?.[index]?.additionalCents;
+  if (!amountCents || !Number.isSafeInteger(amountCents) || amountCents < 0) return;
+  const amount = (amountCents / 100).toLocaleString("en-AU", { minimumFractionDigits: amountCents % 100 ? 2 : 0 });
+  return { kind: "clarification", operationType: "funding_source", parentRequestId: id, amountCents,
+    output: `Allocate A$${amount} from your Owner wallet, or review another funding source? No funds have moved.` };
+
+}
+
+export function referenceCommand(db: Database.Database, request: CommandRequest, now: number, conversationId: string,
   reviews?: ReviewContext, allocations?: AllocationContext) {
   const phrase = normal(request.text);
   const choosing = position.test(phrase);
-  if (!cancel.test(phrase) && !choosing) return;
+  const prepare = /^(?:yes(?:,? do it)?|do it|go ahead(?: with that)?|let['’]s do that|proceed with that|prepare (?:the |a )?(?:funding )?proposal)$/i.test(phrase);
+  if (!cancel.test(phrase) && !choosing && !prepare) return;
   const chat = request.route.kind === "selected" ? request.route.conversationId : request.route.contextConversationId;
-  if (request.modelSelection || chat !== conversationId) unclear();
+  if (request.modelSelection || chat !== conversationId) {
+    if (prepare) return;
+    unclear();
+  }
   const base = { version: 1 as const, state: "completed" as const, observedAt: now, currency: "AUD",
     rows: [], sources: [], next: [], coverage: { assessed: 0, missing: 0, total: 0 }, jobId: null, approvalId: null };
+  if (prepare) {
+    const choice = fundingChoice(db, request, conversationId, -1);
+    return choice && { ...base, ...choice };
+  }
   if (!choosing) {
     if (request.referenceId) unclear();
     const rows = available(db, conversationId, request, reviews, allocations, /jobs$/i.test(phrase));
@@ -76,7 +104,13 @@ export function cancellationCommand(db: Database.Database, request: CommandReque
   const source = question(db, request, conversationId);
   const both = /\bboth$/i.test(phrase);
   const index = ordinals.findIndex(word => phrase.toLowerCase().split(" ").includes(word));
-  const selected = both && source.choices.length === 2 ? source.choices : [source.choices[index]];
+  if (source.answer.kind === "simulation" && index >= 0 && !/^(?:cancel|stop|halt) | job$/i.test(phrase)) {
+    const choice = fundingChoice(db, request, conversationId, index, source.id);
+    if (choice) return { ...base, ...choice };
+  }
+  if (source.answer.version !== 1 || source.answer.operationType !== "cancel_choice" || !source.answer.choices?.length) unclear();
+  const choices = source.answer.choices as Choice[];
+  const selected = both && choices.length === 2 ? choices : [choices[index]];
   const current = available(db, conversationId, request, reviews, allocations, selected.every(c => c?.jobId));
   const verified = selected.map(choice => current.find(row => row.operationId === choice?.operationId &&
     row.revision === choice.revision && row.jobId === choice.jobId) ?? unclear());

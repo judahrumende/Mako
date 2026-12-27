@@ -8,6 +8,9 @@ const parts = new WeakMap();
 // background completion must not replace a wallet review or its focused control.
 export function renderCompound(container, command, respond, draft) {
   if (command.version !== 1 || !["compound", "clarification"].includes(command.kind)) return false;
+  const wallet = (cents, notice) => button("Use Owner wallet", () => {
+    notice.textContent = draft(command, "Allocate A$" + (cents / 100).toFixed(2) + " from my Owner wallet");
+  }, "command-link");
   let view = parts.get(container);
   if (!view || view.id !== command.requestId) {
     const root = el("section", "command-answer");
@@ -34,6 +37,7 @@ export function renderCompound(container, command, respond, draft) {
         actions.append(choose(choice.label, "The " + ordinals[i] + " one"));
       }
       if (command.choices?.length === 2) actions.append(choose("Both", "Both"));
+      if (command.operationType === "funding_source" && command.amountCents) actions.append(wallet(command.amountCents, notice));
       if (actions.childElementCount) root.append(actions, notice);
     }
   }
@@ -51,10 +55,7 @@ export function renderCompound(container, command, respond, draft) {
       if (child.operationType === "funding_source" && child.amountCents) {
         const notice = el("p", "command-note");
         notice.setAttribute("role", "status");
-        const amount = (child.amountCents / 100).toFixed(2);
-        section.append(button("Use Owner wallet", () => {
-          notice.textContent = draft(command, "Allocate A$" + amount + " from my Owner wallet");
-        }, "command-link"), notice);
+        section.append(wallet(child.amountCents, notice), notice);
       }
       if (child.proposalId && child.operationType === "wallet_allocation") {
         output.hidden = true;
