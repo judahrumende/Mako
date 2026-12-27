@@ -145,8 +145,8 @@ function makeRequest({ id, text, command = false, referenceId, scope, contextRev
   // A local command is always text-only. Keep the originating composer choice
   // separately so acknowledgement and recovery can restore it without upgrading the request.
   return Object.freeze({ id, text, ...(referenceId && { referenceId }),
-    ...(command ? { command: true, workMode: "text", draftMode,
-      scope: Object.freeze({ ...(scope ?? { kind: "portfolio" }) }), contextRevision, contextAgent } : { workMode, draftMode: workMode }),
+    ...(command ? { command: true, scope: Object.freeze({ ...(scope ?? { kind: "portfolio" }) }),
+      contextRevision, contextAgent, workMode: "text", draftMode } : { workMode, draftMode: workMode }),
     modelSelection: modelSelection == null ? null : Object.freeze({ ...modelSelection }),
     origin: Object.freeze({ ...origin }), route: Object.freeze({ ...route }), create, draft, draftText,
     ...(typeof retryRejection === "string" ? { retryRejection } : {}) });
