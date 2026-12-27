@@ -34,13 +34,15 @@ function keyOf({ ownerRef, businessId, beneficiaryId, commitmentId }: FundingObl
 }
 
 function summary(row: Decision) {
-  const { businessId, beneficiaryId, commitmentId, shortfallCents, observedAt }: Observation = JSON.parse(row.canonicalArgs);
+  const { businessId, beneficiaryId, commitmentId, shortfallCents, observedAt, allocationChat }:
+    Observation & { allocationChat?: string } = JSON.parse(row.canonicalArgs);
   const value = "A$" + (shortfallCents / 100).toLocaleString("en-AU", { minimumFractionDigits: shortfallCents % 100 ? 2 : 0 });
   return {
     id: row.id, revision: row.revision, state: row.state, held: row.state !== "resolved", unresolvedAt: row.createdAt, observedAt,
     businessId, beneficiaryId, commitmentId, shortfallCents, reason: row.reason,
     impactCode: "authority" as const, reviewPath: "/inbox?group=funding&review=" + row.id,
-    title: "Funding gap · " + value, action: [businessId ?? "Portfolio", beneficiaryId, commitmentId].join(" · "),
+    title: "Funding gap · " + value, allocationChat,
+    action: allocationChat ? "Owner wallet · Operating budget" : [businessId ?? "Portfolio", beneficiaryId, commitmentId].join(" · "),
   };
 }
 
@@ -59,10 +61,16 @@ export function observeFunding(db: Database.Database, input: Observation) {
         .every(value => typeof value === "string" && value.trim() === value && value.length > 0 && value.length <= 256)) {
     throw Error("Invalid funding observation.");
   }
-  const turn = db.prepare<[string], { id: string; conversationId: string; scope: string }>(`
-    SELECT t.id,t.conversationId,json_extract(t.request,'$.scope') AS scope
+  const turn = db.prepare<[string], { id: string; conversationId: string; scope: string; type: string; sourceOwner: string | null; proposalId: string | null }>(`
+    SELECT t.id,t.conversationId,json_extract(t.request,'$.scope') AS scope,o.type,o.proposalId,
+      json_extract(o.canonicalArgs,'$.ownerRef') AS sourceOwner
     FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId WHERE o.id=? AND o.type!='funding_decision'`).get(operationId);
   if (!turn) throw Error("Missing funding source.");
+  if (turn.sourceOwner && turn.sourceOwner !== ownerRef) throw Error("Funding owner changed.");
+  const allocationChat = turn.type === "wallet_allocation" ? turn.conversationId : undefined;
+  if (allocationChat && (turn.proposalId !== commitmentId || businessId !== null || beneficiaryId !== chief)) {
+    throw Error("Funding proposal changed.");
+  }
   const scope = JSON.parse(turn.scope);
   if (scope.kind !== "portfolio" && (scope.kind !== "business" || scope.businessId !== businessId)) throw Error("Funding scope changed.");
   const key = keyOf(input);
@@ -81,7 +89,7 @@ export function observeFunding(db: Database.Database, input: Observation) {
   const current = latest?.state === "resolved" ? undefined : latest;
   const id = current?.id ?? randomUUID();
   const revision = (current?.revision ?? 0) + 1;
-  const args = JSON.stringify({ ownerRef, businessId, beneficiaryId, commitmentId, observedAt, shortfallCents, termsRevision });
+  const args = JSON.stringify({ ownerRef, businessId, beneficiaryId, commitmentId, observedAt, shortfallCents, termsRevision, allocationChat });
   if (current) {
     db.prepare("UPDATE cc_operations SET revision=?,updatedAt=?,canonicalArgs=? WHERE id=?").run(revision, now, args, id);
   } else {
@@ -153,6 +161,9 @@ export function declineFunding(owner: string, id: string, body: unknown) {
     if (db.prepare("SELECT 1 FROM cc_events WHERE operationId=? AND sourceEventId=? AND type='declined' AND revision=?+1")
       .get(id, cancellationId, expectedRevision)) return;
     if (!decisionsEnabled() || !localCommandsEnabled()) throw new CommandRejection(403, "disabled", "Funding reviews are read-only.");
+    if (JSON.parse(row.canonicalArgs).allocationChat) {
+      throw new CommandRejection(409, "proposal", "Cancel the original proposal in Chief.");
+    }
     if (row.state !== "open" || row.revision !== expectedRevision) {
       throw new CommandRejection(409, "conflict", "This review has changed. Check the latest figures.");
     }
@@ -191,4 +202,39 @@ export function resolveFunding(db: Database.Database, event: Recovery) {
       event.observedAt <= JSON.parse(row.canonicalArgs).observedAt) return false;
   closeReview(db, row, "resolved", explanations[event.outcome], chief, digest(["recovery", event.sourceEventId]), event.observedAt);
   return true;
+}
+
+// #488 calls this immediately after appending its event, in the same Chief
+// transaction. Read only what the authority-checked allocation writer saved.
+// A shortfall is not a preview. A newly affordable preview is not a receipt.
+export function syncAllocationDecision(db: Database.Database, operationId: string) {
+  if (!db.inTransaction) throw Error("Funding updates require the allocation transaction.");
+  const event = db.prepare<[string], {
+    state: string; proposalId: string; canonicalArgs: string; eventId: string; at: number; payload: string;
+  }>(`SELECT o.state,o.proposalId,o.canonicalArgs,e.eventId,e.at,e.payload
+    FROM cc_operations o JOIN cc_events e ON e.operationId=o.id AND e.sequence=o.revision
+    WHERE o.type='wallet_allocation' AND o.id=? AND e.type=o.state
+      AND o.state IN ('shortfall','review','cancelled')`).get(operationId);
+  if (!event) return;
+  const { ownerRef, amountCents } = JSON.parse(event.canonicalArgs);
+  const obligation = { ownerRef, businessId: null, beneficiaryId: chief, commitmentId: event.proposalId };
+  if (event.state === "shortfall") {
+    if (!decisionsEnabled() || !localCommandsEnabled()) return;
+    const { shortfallCents, walletCents } = JSON.parse(event.payload);
+    if (!Number.isSafeInteger(walletCents) || walletCents < 0 || walletCents + shortfallCents !== amountCents) {
+      throw Error("Invalid allocation shortfall.");
+    }
+    observeFunding(db, { ...obligation, operationId, sourceEventId: event.eventId, observedAt: event.at,
+      shortfallCents, termsRevision: digest([operationId, amountCents, walletCents]) });
+    return;
+  }
+  const row = latestDecision(db, keyOf(obligation));
+  if (row?.state !== "open") return;
+  // Even equal millisecond timestamps are ordered by the authenticated
+  // proposal's event sequence. Cancellation remains available on rollback.
+  if (event.state === "cancelled") {
+    closeReview(db, row, "declined", "You cancelled the original allocation proposal.", ownerRef, event.eventId, event.at);
+  } else {
+    closeReview(db, row, "resolved", explanations.funds_available, chief, event.eventId, event.at);
+  }
 }

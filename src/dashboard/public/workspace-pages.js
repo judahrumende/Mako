@@ -281,7 +281,8 @@ export function mountWorkspaceView(root, route, background = false) {
     const back = link("Back to Inbox", "/inbox");
     show(heading(item.title, item.action, back),
       card(el("h2", "", item.state === "open" ? "Needs review" : item.state === "resolved" ? "Resolved" : "Declined"),
-        status, item.state === "open" ? el("div", "ws-actions", link("Open Pay", "/pay"), decline) : null),
+        status, item.state === "open" ? el("div", "ws-actions", link("Open Pay", "/pay"),
+          item.allocationChat ? link("Review or cancel in Chief", "/chief?chat=" + encodeURIComponent(item.allocationChat)) : decline) : null),
       card(el("h2", "", "Recent evidence"), rowList(evidence, "No evidence available.")));
     if (active) back.focus({ preventScroll: true });
   }
