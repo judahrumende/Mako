@@ -37,7 +37,7 @@ export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthorit
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
-  const routes: RouteHandler[] = [storefrontDesignRoutes, notificationRoutes, decisionRoutes, context => commandRoutes(context, options?.allocationAuthority, options?.reviewAuthority),
+  const routes: RouteHandler[] = [storefrontDesignRoutes, notificationRoutes, decisionRoutes, context => commandRoutes(context, options?.allocationAuthority),
     context => conversationRoutes(context, options?.allocationAuthority), connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
   async function handleRequest(context: RouteContext) {
     if (restrictForwardedChief(context.pathname, context.request.headers))
@@ -47,7 +47,7 @@ export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthorit
   }
   const server = createServer((request, response) => {
     const { pathname, searchParams } = new URL(request.url ?? "/", "http://127.0.0.1");
-    void handleRequest({ request, response, pathname, searchParams,
+    void handleRequest({ request, response, pathname, searchParams, reviewAuthority: options?.reviewAuthority,
       decisionOwner: () => fundingDecisionOwner({ request, authority: options?.allocationAuthority }) });
   });
   routes.unshift(commandSourceRoute, commercialProofRoute, subscriptionRoute, dealExceptionRoutes, scoreboardRoute, makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);

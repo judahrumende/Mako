@@ -1,3 +1,4 @@
+import type { CommandAccess } from "../conversations/command-visibility.js";
 import fs from "node:fs";
 import type Database from "better-sqlite3";
 import { agentDirectory, loadAgent } from "../local-config.js";
@@ -37,8 +38,8 @@ function profile(): Profile {
 }
 
 export function chiefProfile() { return profile(); }
-export function chiefConversations(before?: string, archivedBefore?: string) {
-  return withChief(db => conversationLists(chief, db, before, archivedBefore));
+export function chiefConversations(before?: string, archivedBefore?: string, access?: CommandAccess) {
+  return withChief(db => conversationLists(chief, db, before, archivedBefore, access));
 }
 export function chiefConversation(id: string, before?: string) { return agentConversation(chief, id, before); }
 
@@ -83,13 +84,13 @@ export function workspaceOwnerDecisions({ agentId, jobIds, finance }: {
   return { rows, unavailable };
 }
 
-export function chiefOverview() {
+export function chiefOverview(access?: CommandAccess) {
   let identity;
   let identityAvailable = true;
   if (chiefExists()) try {
     identity = withChief(db => {
     const jobs = new JobStore(db, false);
-    return { profile: profile(), ...conversationLists(chief, db),
+    return { profile: profile(), ...conversationLists(chief, db, undefined, undefined, access),
       paused: fleetPaused() || !!jobs.pauseReason() || jobs.reviews().length > 0 };
     });
   } catch { identityAvailable = false; }

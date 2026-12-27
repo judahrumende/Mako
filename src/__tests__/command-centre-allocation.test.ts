@@ -176,8 +176,7 @@ it("blocks forwarded or unauthenticated requests, a lost lease, revoked access, 
     await api(path + "/confirm", approval, 403);
   }
   access = { ...initial, sessionValid: false };
-  const view = (await history(proposal.conversationId)).messages[0].command.allocation;
-  expect(view).toEqual({ state: "unavailable", canConfirm: false });
+  await api("chief/conversations/" + proposal.conversationId, undefined, 400);
   expect((await api("pay-wallet")).entries).toHaveLength(1);
   expect((await api("jobs")).jobs).toEqual([]);
   const db = new Database(stateFile(agentDirectory("chief-of-staff")), { readonly: true });
@@ -327,3 +326,59 @@ it("links only a verified shortfall, a renewed review and exact cancellation to 
   expect((await api("inbox/funding/" + next.id)).state).toBe("resolved");
   expect((await api("pay-wallet")).seedCents).toBe(20000);
 });
+
+it("omits private wallet requests before history paging, chat titles and search while preserving local turns", async () => {
+  const input = { requestId: randomUUID(), text: instruction, conversationId: null, scope: { kind: "portfolio" } };
+  const proposal = await api("chief/commands", input);
+  const id = proposal.conversationId;
+  const paths = ["chief/conversations", "agents/chief-of-staff/conversations"];
+  const local = async () => api("chief/commands", { requestId: randomUUID(), conversationId: id,
+    text: "What are my operating funds?", scope: { kind: "portfolio" } });
+  const initial = access;
+  access = authority();
+  expect((await api("chief/conversations")).conversations).toEqual([]);
+  for (const path of paths) await api(path + "/" + id, undefined, 400);
+  access = initial;
+  const visible: string[] = [];
+  for (let i = 0; i < 51; i++) visible.push((await local()).id);
+  const later = await api("chief/commands", { ...input, conversationId: id, requestId: randomUUID() });
+  for (const archived of [false, true]) {
+    access = initial;
+    if (archived) await api("chief/conversations", { id, archive: true });
+    for (const denied of [authority(), { ...initial, sessionValid: false }]) {
+      access = denied;
+      const hidden = [instruction, "A$500", "wallet_allocation", proposal.id, proposal.operationId, proposal.proposalId,
+        later.id, later.operationId, later.proposalId];
+      const check = (value: unknown) => {
+        for (const text of hidden) expect(JSON.stringify(value)).not.toContain(text);
+      };
+      expect(await api("chief/commands/" + input.requestId)).toEqual({ status: "absent" });
+      check(await api("chief/commands", input, 403));
+      for (const path of paths) {
+        const list = await api(path);
+        check(list);
+        expect(list[archived ? "archivedConversations" : "conversations"]).toMatchObject([{ id }]);
+        const page = await api(path + "/" + id);
+        check(page);
+        expect(page.messages).toHaveLength(50);
+        const older = await api(path + "/" + id + "?before=" + encodeURIComponent(page.next));
+        check(older);
+        expect(older.next).toBeNull();
+        expect([...older.messages, ...page.messages].map(row => row.id)).toEqual(visible);
+        await api(path + "/" + id + "?before=" + later.id, undefined, 400);
+      }
+      check(await api("chief/overview"));
+      expect(await api("chief/conversations/search", { query: "Allocate", archived })).toEqual({ rows: [], next: null });
+      const hits = await api("chief/conversations/search", { query: "operating funds", archived });
+      check(hits);
+      expect(hits.rows).toMatchObject([{ id }]);
+    }
+  }
+  access = initial;
+  await stop();
+  await listen();
+  expect((await history(id)).messages.at(-1).command.operationId).toBe(later.operationId);
+  expect((await api("chief/commands", input)).operationId).toBe(proposal.operationId);
+  expect((await api("pay-wallet")).entries).toEqual([]);
+  expect((await api("jobs")).jobs).toEqual([]);
+}, 60000);

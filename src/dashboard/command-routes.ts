@@ -1,16 +1,16 @@
 import { commandContext, ScopeRejected } from "../conversations/command-scope.js";
-import { stopReview, type ReviewAuthority } from "../conversations/command-execution.js";
+import { stopReview } from "../conversations/command-execution.js";
 import { allocationProposal, allocationStatus, changeAllocation, type AllocationAuthority } from "../conversations/command-approval.js";
 import { answerChiefCommand } from "../conversations/command-reads.js";
 import { chiefCommandReceipt, localCommandsEnabled, CommandRejection, submitChiefCommand } from "../conversations/command-records.js";
 import { ConversationRejected, unconfirmedConversationChange } from "../conversations/conversation-records.js";
 import { localReadOrMutation, readJsonBody, sendJson, type RouteContext } from "./dashboard-http.js";
 
-export async function commandRoutes({ request, response, pathname, searchParams }: RouteContext, authority?: AllocationAuthority, reviewAuthority?: ReviewAuthority): Promise<void | false> {
+export async function commandRoutes(access: RouteContext, authority?: AllocationAuthority): Promise<void | false> {
+  const { request, response, pathname, searchParams } = access;
   const receipt = /^\/api\/chief\/commands\/([a-f0-9-]{36})$/i.exec(pathname);
   const operation = /^\/api\/chief\/operations\/([a-f0-9-]{36})(?:\/(preview|confirm|cancel))?$/.exec(pathname);
   const context = { request, authority };
-  const access = { request, reviewAuthority };
   const stop = /^\/api\/chief\/operations\/([a-f0-9-]{36})\/stop$/i.exec(pathname);
   if (pathname !== "/api/chief/context" && !stop && !receipt && !operation && pathname !== "/api/chief/commands") return false;
   if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });

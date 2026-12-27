@@ -28,15 +28,16 @@ export function createWorkSession(db: Database.Database, conversationId: string,
     .run(randomUUID(), conversationId, workIdentity, relatedSessionId, grouping);
 }
 
-type SessionHistory = { turns: string; hasActivity: boolean };
+type SessionHistory = { turns: string; hasActivity: boolean; commands?: string };
 
 function hasLocalTurns(db: Database.Database) {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cc_turns'").get());
 }
 
 function sessions(db: Database.Database, prefix: string, conversationId: string | null = null, history?: SessionHistory): Session[] {
+  const commands = history?.commands ?? "cc_turns";
   const localActivity = prefix === "chief-chat-" && hasLocalTurns(db)
-    ? "COALESCE((SELECT MAX(createdAt) FROM cc_turns WHERE conversationId=c.id),0)" : "0";
+    ? `COALESCE((SELECT MAX(createdAt) FROM ${commands} WHERE conversationId=c.id),0)` : "0";
   const activity = history?.hasActivity === false ? "0" : "COALESCE((SELECT MAX(at) FROM chief_activity WHERE job_id=m.jobId),0)";
   const rows = db.prepare<[string | null, string | null], Omit<Session, "active"> & { active: number }>(`
     SELECT s.id,s.conversationId,s.workIdentity,s.relatedSessionId,s.grouping,c.archived,prior.conversationId AS relatedConversationId,
@@ -51,7 +52,7 @@ function sessions(db: Database.Database, prefix: string, conversationId: string 
   if (prefix === "chief-chat-" && hasLocalTurns(db)) {
     const reviews = db.prepare<[], { conversationId: string; active: number; at: number }>(`
       SELECT t.conversationId,MAX(j.state IN ('queued','running','needs_review')) AS active,MAX(j.transition_at) AS at
-      FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId JOIN agent_jobs j ON j.id=o.jobId
+      FROM cc_operations o JOIN ${commands} t ON t.id=o.turnId JOIN agent_jobs j ON j.id=o.jobId
       WHERE o.type='business_review' GROUP BY t.conversationId`).all();
     const byId = new Map(rows.map(row => [row.conversationId, row]));
     for (const review of reviews) {

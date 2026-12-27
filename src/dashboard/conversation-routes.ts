@@ -43,7 +43,7 @@ export async function conversationRoutes(context: RouteContext, authority?: Allo
   });
   try {
     if (chiefAlias && pathname === "/api/chief/overview" && request.method === "GET") {
-      const overview = chiefOverview();
+      const overview = chiefOverview(context);
       try {
         const rows = fundingDecisions(fundingOwner(context));
         overview.summary.review += rows.length;
@@ -52,7 +52,7 @@ export async function conversationRoutes(context: RouteContext, authority?: Allo
       return sendJson(response, 200, { ...overview, commandEvidence: commandEvidenceEnabled(), localCommands: localCommandsEnabled(), localComparisons: localCommandsEnabled() && comparisonsEnabled(), canSend: dashboardRunsEnabled() });
     }
     if (chiefAlias && pathname === "/api/chief/conversations/search" && request.method === "POST") {
-      return sendJson(response, 200, searchChiefConversations(await readJsonBody(request)));
+      return sendJson(response, 200, searchChiefConversations(await readJsonBody(request), context));
     }
     if (chiefAlias && pathname === "/api/chief/profile") {
       if (request.method === "GET") return sendJson(response, 200, chiefProfile());
@@ -65,7 +65,7 @@ export async function conversationRoutes(context: RouteContext, authority?: Allo
         const archivedBefore = searchParams.get("archivedBefore") ?? undefined;
         if (kind === "receipt") return sendJson(response, 200, ownerMessageReceipt(agentId, route.id));
         if (kind === "selected") {
-          const chat = agentConversation(agentId, route.id, before);
+          const chat = agentConversation(agentId, route.id, before, 50, context);
           if (agentId === "chief-of-staff") linkFundingDecisions(fundingOwner(context), chat.messages);
           for (const message of chat.messages) {
             if (!("command" in message) || message.command.operationType !== "wallet_allocation") continue;
@@ -73,14 +73,14 @@ export async function conversationRoutes(context: RouteContext, authority?: Allo
               const allocation = allocationStatus(message.command.operationId, { request, authority });
               Object.assign(message.command, { allocation });
             } catch {
-              Object.assign(message.command, { allocation: { state: "unavailable", canConfirm: false } });
+              throw new ConversationRejected("Conversation unavailable.");
             }
           }
           return sendJson(response, 200, chat);
         }
         if (kind === "list") return sendJson(response, 200, chiefAlias
-          ? { ...chiefConversations(before, archivedBefore), localCommands: localCommandsEnabled() }
-          : { ...agentConversations(agentId, before, archivedBefore), canSend: dashboardRunsEnabled() });
+          ? { ...chiefConversations(before, archivedBefore, context), localCommands: localCommandsEnabled() }
+          : { ...agentConversations(agentId, before, archivedBefore, context), canSend: dashboardRunsEnabled() });
       }
       if (request.method === "POST") {
         if (kind === "list") return sendJson(response, 200, updateAgentConversation(agentId, await readJsonBody(request)));
