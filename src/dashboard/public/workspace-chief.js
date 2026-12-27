@@ -2,6 +2,7 @@ import { isLocalChiefQuestion } from "./command-routing.js";
 import { bindComparisonEditor, fundingQuestion } from "./command-comparison.js";
 import { renderAllocation } from "./command-approval.js";
 import { keepCommandContext, mountCommandScope } from "./command-scope.js";
+import { chiefPosition, revealChiefPosition } from "./command-continuity.js";
 import { metricText } from "./workspace-dom.js";
 import { chatMain, chiefElement as $, avatar, createChiefPanels, createChiefProfile, empty, error, focusKey, label, text, time, update } from "./workspace-chief-panels.js";
 import { el, link, button, get, jobPath, proposalPath, fileWorkPath, ownerResolutionLabel, retainJobEvidence } from "./workspace-ui.js";
@@ -14,6 +15,7 @@ import { mountComposer } from "./workspace-composer.js";
 import { message as chatMessage } from "./workspace-library.js";
 import { createChatPages } from "./workspace-chat-pages.js";
 import { conversationSelection, conversationUrl, createConversation, createReplyHeader, fitConversationEditor, presentTurn, readingPosition } from "./workspace-conversation.js";
+import { mountCommandInspector } from "./command-inspector.js";
 import { profileUrl, trackProfileReturn } from "./profile-navigation.js";
 
 chatMain.addEventListener("command-review", event => {
@@ -27,10 +29,13 @@ chatMain.addEventListener("command-review", event => {
 
 const visibleChat = () => chatMain.getRootNode() === document;
 const params = new URLSearchParams(visibleChat() ? location.search : "");
+const position = chiefPosition(params);
+let pendingPosition = position?.turn ? position : undefined;
+let positionError = position === null ? "This saved message is unavailable." : "";
 const agentsWorkspace = document.body.classList.contains("ws-agents-workspace");
 const launched = !agentsWorkspace && params.get("launch") === "1";
 const controller = createConversation({ agentId: "chief-of-staff", base: "/api/chief/conversations",
-  initialSelection: conversationSelection(params), changed: conversationChanged });
+  initialSelection: position === null ? { id: null, automatic: false } : conversationSelection(params), changed: conversationChanged });
 const thread = controller.state;
 bindComparisonEditor(chatMain, controller, () => overview?.localComparisons && !overviewError);
 let overview = null;
@@ -171,6 +176,7 @@ async function post(path, data) {
 function chatUrl(id, automatic = false, blank = false) {
   const base = agentsWorkspace ? new URL(location.href) : new URL("/chief", location.origin);
   if (agentsWorkspace) base.searchParams.set("bot", "chief-of-staff");
+  if (agentsWorkspace) for (const key of ["turn", "operation", "source"]) base.searchParams.delete(key);
   return conversationUrl(base, { id, automatic: id ? automatic : !blank });
 }
 
@@ -271,6 +277,7 @@ function renderChats() {
 function createTurn(message) {
   const node = el("article", "chief-turn");
   node.setAttribute("aria-label", "Message and response");
+  node.dataset.messageId = message.id;
   const stamp = el("time", "chief-date-stamp", dateStamp(message.createdAt));
   stamp.dateTime = new Date(message.createdAt).toISOString();
   stamp.title = time(message.createdAt);
@@ -625,6 +632,14 @@ function renderConversation(arrivingId) {
     const signature = JSON.stringify([visible, Boolean(conversationError), profile?.name, profile?.avatar]);
     if (rendered.get(node) !== signature) {
       renderTurn(turn, message);
+      if (turn.funding || message.funding?.length) {
+        turn.funding ??= el("div", "ws-actions");
+        turn.funding.hidden = !message.funding?.length;
+        turn.funding.replaceChildren(...(message.funding ?? []).map(item => focusKey(
+          link(item.title + (item.state === "open" ? "" : " · " + item.state), item.reviewPath),
+          "funding-" + item.id)));
+        if (!turn.received.contains(turn.funding)) turn.received.append(turn.funding);
+      }
       presentTurn(turn, message.id === arrivingId, nearBottom);
       rendered.set(node, signature);
       changed = true;
@@ -638,6 +653,7 @@ function renderConversation(arrivingId) {
       if (saved !== null) { scroll.scrollTop = Number(saved); syncScrollEdge(); }
     } catch {}
   }
+  restoreEvidence();
   const last = messages.at(-1);
   if (last) {
     const state = last.command?.state ?? turnNodes.get(last.id).activity.element.dataset.state;
@@ -655,7 +671,7 @@ function renderConversation(arrivingId) {
 }
 
 function renderNotice() {
-  const message = [overviewError, thread.historyError, overview?.partial ? "Some workspace records are unavailable." : ""].filter(Boolean).join(" ");
+  const message = [overviewError, thread.historyError, positionError, overview?.partial ? "Some workspace records are unavailable." : ""].filter(Boolean).join(" ");
   text("notice-text", message);
   $("notice").hidden = !message;
 }
@@ -673,7 +689,7 @@ function renderComposer() {
   const subscriptionFirst = models?.defaultProvider === "chatgpt";
   const canAuthorize = models?.canAuthorizeWork && modelPicker.selection?.provider !== "chatgpt";
   const ready = Boolean(overview?.profile);
-  const observed = !overviewError && !overview?.conversationsUnavailable;
+  const observed = !positionError && !overviewError && !overview?.conversationsUnavailable;
   const local = localQuestion();
   const eligibility = controller.composer({ ready, observed, local, paused: overview?.paused, allowPaused: false,
     canSend: overview?.canSend !== false, canRetry: ready && observed, canCheck: ready && !overviewError, canAuthorize, subscriptionFirst });
@@ -734,10 +750,20 @@ function acceptOverview(data) {
   renderComposer();
   renderInitialReview();
   void refreshInitialReview();
-  historyRefresh = controller.refresh().then(() => {
+  historyRefresh = controller.refresh().then(async () => {
     if (thread.suspended) return;
     renderConversation();
     renderNotice();
+    if (pendingPosition && thread.conversation && !thread.historyError) {
+      const target = pendingPosition;
+      pendingPosition = undefined;
+      const found = await revealChiefPosition(target, controller, turnNodes, scroll, syncScrollEdge);
+      if (found === false) {
+        positionError = "This saved message is unavailable.";
+        renderNotice();
+        renderComposer();
+      }
+    }
     return restorePosition?.();
   });
 }
@@ -762,6 +788,8 @@ function syncProfileLinks() {
 let lastControllerError = "";
 function conversationChanged({ type: event, restoreDraft: draftChanged, historyChanged, arrivingId }) {
   if (event === "selection" && visibleChat()) {
+    pendingPosition = undefined;
+    positionError = "";
     const { id, automatic } = thread.selection;
     const url = new URL(chatUrl(id, automatic, !automatic), location.origin);
     if (launched) url.searchParams.set("launch", "1");
@@ -878,7 +906,7 @@ function openDialog(id, origin = document.activeElement) {
     activityOrigin = origin;
     reopenCard = cardDialog.open;
     if (cardDialog.open) cardDialog.close();
-    if (cardFits()) {
+    if (cardFits() && !origin?.closest("dialog:modal")) {
       delete dialog.dataset.edge;
       dialog.show();
       const anchor = rememberScrollAnchor();
@@ -894,7 +922,7 @@ function openDialog(id, origin = document.activeElement) {
 
 function syncInspector() {
   if (activityDialog.open) {
-    const inline = cardFits();
+    const inline = cardFits() && !activityOrigin?.closest("dialog:modal");
     if (inline !== layout.classList.contains("has-inspector")) {
       const focused = activityDialog.contains(document.activeElement) ? document.activeElement : null;
       activityDialog.close();
@@ -935,6 +963,16 @@ cardDialog.addEventListener("close", () => {
     cardExplicit = false;
     $("card-open").focus({ preventScroll: true });
   }
+});
+
+const restoreEvidence = mountCommandInspector({
+  dialog: activityDialog, title: $("activity-title"), scroll, thread, syncScrollEdge, announce,
+  open(origin) {
+    activityOrigin = origin;
+    openDialog("activity", origin);
+    $("activity-open").setAttribute("aria-expanded", "false");
+  },
+  enabled: () => overview?.commandEvidence === true,
 });
 
 function openEdit(mode) {

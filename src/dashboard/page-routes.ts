@@ -164,9 +164,12 @@ for (const file of ["claude", "codex", "coral", "scout", "review", "ledger", "br
 for (const file of ["openai", "openrouter"]) {
   assets.set(`/design-system/assets/${file}.svg`, { file: `design-system/assets/${file}.svg`, type: "image/svg+xml" });
 }
+assets.set("/command-inspector.js", { file: "command-inspector.js", type: "text/javascript; charset=utf-8" });
+assets.set("/command-inspector.css", { file: "command-inspector.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-chief-models.js", { file: "workspace-chief-models.js", type: "text/javascript; charset=utf-8" });
 assets.set("/workspace-worker-chat.js", { file: "workspace-worker-chat.js", type: "text/javascript; charset=utf-8" });
 assets.set("/workspace-chat-pages.js", { file: "workspace-chat-pages.js", type: "text/javascript; charset=utf-8" });
+assets.set("/command-continuity.js", { file: "command-continuity.js", type: "text/javascript; charset=utf-8" });
 assets.set("/workspace-conversation.js", { file: "workspace-conversation.js", type: "text/javascript; charset=utf-8" });
 
 function workspaceRoute(pathname: string, query: URLSearchParams): {

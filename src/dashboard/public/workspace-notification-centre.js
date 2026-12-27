@@ -136,7 +136,7 @@ export function notificationBell() {
     review.dataset.notice = item.id;
     const states = [item.read ? "Read" : "Unread"];
     if (item.dismissed) states.push("Dismissed");
-    if (item.resolved) states.push("Resolved");
+    if (item.resolved) states.push(item.decisionState === "declined" ? "Declined" : "Resolved");
     else if (item.kind === "decision") states.push("Pending");
     return el("article", "", stack(review, meta(`${localTime(item.occurredAt)} · ${states.join(" · ")}`),
       row(item.read ? null : control("Mark as read", "read"),
@@ -200,7 +200,9 @@ export function notificationBell() {
           if (!initial && !previous.has(item.id) && !item.dismissed && !item.read && !item.resolved) discovered.push(item);
           continue;
         }
-        if (item.dismissed || item.resolved) {
+        // Funding has a single action in Inbox. Its bell entry updates in
+        // place without another persistent prompt on each navigation.
+        if (item.decisionState || item.dismissed || item.resolved) {
           if (visible.delete(id)) hideNotice(id);
         } else if (!visible.has(id) && !(location.pathname === "/inbox" && item.reviewUrl?.startsWith("/inbox/worker-proposals/") && ["all","proposals"].includes(new URLSearchParams(location.search).get("group") || "all"))) {
           visible.add(id);

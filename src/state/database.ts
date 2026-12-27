@@ -30,6 +30,9 @@ import {
   MIGRATION_V9_ALTER_CHILDREN_ROLE,
   MIGRATION_V10,
   MIGRATION_V11,
+  MIGRATION_V14,
+  MIGRATION_V15,
+  MIGRATION_V16,
 } from "./schema.js";
 import { initializeRoleLearning } from "../skills/role-learning.js";
 import { initializeCommandHistory } from "./conversation-schema.js";
@@ -171,7 +174,18 @@ function applyMigrations(db: DatabaseType): void {
       version: 13,
       apply: () => initializeRoleLearning(db),
     },
-    { version: 14, apply: () => initializeCommandHistory(db) },
+    { version: 14, apply: () => db.exec(MIGRATION_V14) },
+    { version: 15, apply: () => db.exec(MIGRATION_V15) },
+    { version: 16, apply: () => db.exec(MIGRATION_V16) },
+    {
+      version: 17,
+      apply: () => {
+        // Early Command Centre stores used v14 for commands instead of attachments.
+        // They may already have passed through the v15 and v16 migrations.
+        if (currentVersion >= 14) db.exec(MIGRATION_V14);
+        initializeCommandHistory(db);
+      },
+    },
   ];
 
   for (const m of migrations) {
