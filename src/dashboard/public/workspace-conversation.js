@@ -141,8 +141,13 @@ export function conversationUrl(base, { id, automatic }) {
   return url.pathname + url.search + url.hash;
 }
 
-function makeRequest({ id, text, command = false, referenceId, scope, contextRevision, contextAgent, workMode = "text", modelSelection, origin, route, create = false, draft, draftText = text, retryRejection }) {
-  return Object.freeze({ id, text, ...(referenceId && { referenceId }), ...(command ? { command: true, scope: Object.freeze({ ...(scope ?? { kind: "portfolio" }) }), contextRevision, contextAgent } : {}), workMode, modelSelection: modelSelection == null ? null : Object.freeze({ ...modelSelection }),
+function makeRequest({ id, text, command = false, referenceId, scope, contextRevision, contextAgent, workMode = "text", draftMode = workMode, modelSelection, origin, route, create = false, draft, draftText = text, retryRejection }) {
+  // A local command is always text-only. Keep the originating composer choice
+  // separately so acknowledgement and recovery can restore it without upgrading the request.
+  return Object.freeze({ id, text, ...(referenceId && { referenceId }),
+    ...(command ? { command: true, scope: Object.freeze({ ...(scope ?? { kind: "portfolio" }) }),
+      contextRevision, contextAgent, workMode: "text", draftMode } : { workMode, draftMode: workMode }),
+    modelSelection: modelSelection == null ? null : Object.freeze({ ...modelSelection }),
     origin: Object.freeze({ ...origin }), route: Object.freeze({ ...route }), create, draft, draftText,
     ...(typeof retryRejection === "string" ? { retryRejection } : {}) });
 }
@@ -150,7 +155,8 @@ function makeRequest({ id, text, command = false, referenceId, scope, contextRev
 function validRequest(request) {
   return request && (request.referenceId === undefined || request.command && uuid(request.referenceId)) &&
     (request.command === undefined || request.command === true) && uuid(request.id) && typeof request.text === "string" &&
-    (request.workMode === "files" || request.workMode === "text") &&
+    (request.command ? request.workMode === "text" : request.workMode === "files" || request.workMode === "text") &&
+    (request.draftMode === undefined || request.draftMode === "files" || request.draftMode === "text") &&
     request.origin && (request.origin.draftId === undefined || uuid(request.origin.draftId)) && (request.origin.id === null || uuid(request.origin.id)) && typeof request.origin.automatic === "boolean" &&
     (request.route?.kind === "automatic" ? request.route.contextConversationId === null || uuid(request.route.contextConversationId)
       : request.route?.kind === "selected" && uuid(request.route.conversationId)) &&
@@ -292,7 +298,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
       return pendingHere()?.text ?? volatileDrafts.get(draftKey(selection))?.text ?? stored.drafts[draftKey(selection)] ?? "";
     },
     get workMode() {
-      return pendingHere()?.workMode ?? volatileDrafts.get(draftKey(selection))?.workMode ?? stored.draftModes[draftKey(selection)];
+      return pendingHere()?.draftMode ?? volatileDrafts.get(draftKey(selection))?.workMode ?? stored.draftModes[draftKey(selection)];
     },
     get recoveryNotice() {
       const here = pendingHere();
@@ -483,7 +489,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
       next.pending = next.pending.filter(item => item.id !== request.id);
       if (request.referenceId) return; // The assumptions editor owns no composer draft.
       const draftUnchanged = next.drafts[request.draft] === request.draftText &&
-        (next.draftModes[request.draft] === undefined || next.draftModes[request.draft] === request.workMode);
+        (next.draftModes[request.draft] === undefined || next.draftModes[request.draft] === request.draftMode);
       if (accepted) {
         if (draftUnchanged) {
           delete next.drafts[request.draft];
@@ -491,14 +497,14 @@ export function createConversation({ agentId, base, initialSelection, changed })
         }
         const target = accepted.conversationId;
         if (!next.drafts[target] && !volatileDrafts.has(target)) {
-          next.draftModes[target] = request.workMode;
+          next.draftModes[target] = request.draftMode;
         }
       } else {
         const target = request.create && request.route.conversationId === selection.id
           ? request.route.conversationId : request.draft;
         if (!Object.hasOwn(next.drafts, target) || target === request.draft && draftUnchanged) {
           next.drafts[target] = request.draftText;
-          next.draftModes[target] = request.workMode;
+          next.draftModes[target] = request.draftMode;
           if (target !== request.draft && draftUnchanged) {
             delete next.drafts[request.draft];
             delete next.draftModes[request.draft];

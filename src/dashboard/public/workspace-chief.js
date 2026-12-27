@@ -831,7 +831,7 @@ async function sendMessage() {
   if (context && !thread.selection.id && !await commandScope.confirmCurrent()) return;
   if (thread.suspended || $("send").disabled || editor.value !== text || modelPicker.selection !== modelSelection) return;
   await controller.submit({ text, modelSelection, command, context,
-    workMode: command ? "text" : $("work-mode").value });
+    workMode: $("work-mode").value });
   if (thread.suspended) return;
   if (commandScope?.selection && thread.composerError) await commandScope.recheck();
   if (!thread.pendingHere && !editor.disabled) editor.focus({ preventScroll: true });
