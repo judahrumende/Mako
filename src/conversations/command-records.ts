@@ -4,17 +4,19 @@ import type Database from "better-sqlite3";
 import { parseChiefModelSelection, type ChiefModelSelection } from "../inference/chief-models.js";
 import { chiefChatJobPrefix } from "../state/jobs.js";
 import { conversationIdentifier, ConversationRejected, getConversation, readConversationAgent, withConversationAgent } from "./conversation-records.js";
-import { conversationTitle, createWorkSession, decideWorkSession, sessionInactivityMs, workSessionEvidence, type SessionRoute } from "./work-sessions.js";
+import { conversationTitle, createWorkSession, decideWorkSession, type SessionRoute } from "./work-sessions.js";
 import { answerChiefCommand } from "./command-reads.js";
+import { compareOperatingFunds } from "./command-comparison.js";
 
 const chief = "chief-of-staff";
 export const localCommandsEnabled = () => process.env.ARCHIPELAGO_COMMAND_CENTRE_LOCAL === "1";
 export type CommandRequest = ReturnType<typeof parseCommandScope> & {
-  requestId: string; route: SessionRoute; text: string;
+  requestId: string; referenceId?: string; route: SessionRoute; text: string;
   modelSelection: ChiefModelSelection | null; workMode: "text";
 };
 export type CommandAnswer = {
-  scopeLabel?: string; version: 1; kind: string; operationType: string; state: "completed"; observedAt: number;
+  scopeLabel?: string; version: 1; kind: string; operationType: string; state: "completed" | "needs_approval"; observedAt: number;
+  proposalId?: string; ownerRef?: string; amountCents?: number; revision?: number;
   currency: string; output: string; rows: Record<string, unknown>[];
   sources: { id: string; kind: string; observedAt: number | null; revision: string | null; availability: string }[];
   coverage: { assessed: number; missing: number; total: number }; next: string[]; jobId: null; approvalId: null;
@@ -59,7 +61,7 @@ function parseRequest(input: unknown): CommandRequest {
   if (!input || typeof input !== "object") throw new ConversationRejected("Enter valid command details.");
   const data = input as Record<string, unknown>;
   const requestId = conversationIdentifier(data.requestId);
-  const keys = ["requestId", "conversationId", "contextConversationId", "scope", "contextRevision", "contextAgent", "text", "workMode", "modelSelection"];
+  const keys = ["requestId", "referenceId", "conversationId", "contextConversationId", "scope", "contextRevision", "contextAgent", "text", "workMode", "modelSelection"];
   if (Object.keys(data).some(key => !keys.includes(key)) || data.workMode !== undefined && data.workMode !== "text" ||
       data.conversationId !== null && data.contextConversationId != null ||
       data.modelSelection != null && Object.keys(data.modelSelection).some(key => !["provider", "model"].includes(key))) {
@@ -73,7 +75,9 @@ function parseRequest(input: unknown): CommandRequest {
   let selection;
   try { selection = parseChiefModelSelection(data.modelSelection); }
   catch { throw new ConversationRejected("Choose a valid model."); }
-  return { requestId, route, ...selectionScope, text: data.text, workMode: "text", modelSelection: selection ?? null };
+  const reference = data.referenceId === undefined ? {} : { referenceId: conversationIdentifier(data.referenceId) };
+  if (data.referenceId !== undefined && selectionScope.scope.kind !== "portfolio") throw new ConversationRejected("Choose the original scope to use this reference.");
+  return { requestId, ...reference, route, ...selectionScope, text: data.text, workMode: "text", modelSelection: selection ?? null };
 }
 
 export function submitChiefCommand(input: unknown, handle: LocalCommandHandler = answerChiefCommand) {
@@ -97,32 +101,32 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     }
     const now = Date.now();
     const context = verifyCommandScope(request);
-    const answer = context ? answerSelectedRecord(request, context, now) : handle(request, now);
-    if (context && !answer) throw new CommandRejection(422, "unsupported_scope", "I can’t answer that for this record. Try “What is the status?” or change the scope.");
-    if (context && answer) answer.scopeLabel = context.label;
-    if (!answer) throw new CommandRejection(422, "unsupported", "I couldn’t answer this locally. Edit your question and try again.");
-    // A local follow-up can change subject without moving to another chat.
-    // Keep legacy work grouping for new and inactive automatic sessions.
-    const current = route.kind === "automatic" && route.contextConversationId;
-    const session = current && workSessionEvidence(db, chiefChatJobPrefix, current).get(current);
-    const decision = session && (session.active || session.lastActivityAt !== null && now - session.lastActivityAt < sessionInactivityMs)
-      ? { kind: "continue" as const, conversationId: session.conversationId }
-      : decideWorkSession(db, chiefChatJobPrefix, route, text, now);
+    // A local follow-up can change subject in the same active conversation.
+    const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now, { continueContext: true });
     const conversationId = decision.kind === "continue" ? decision.conversationId : randomUUID();
+    const answer: CommandAnswer | { clarification: string } | undefined =
+      context ? answerSelectedRecord(request, context, now)
+        : (request.referenceId ? undefined : handle(request, now)) ?? compareOperatingFunds(request, now, db, conversationId);
+    if (context && !answer) throw new CommandRejection(422, "unsupported_scope", "I can’t answer that for this record. Try “What is the status?” or change the scope.");
+    if (answer && "clarification" in answer) throw new CommandRejection(422, "clarify", answer.clarification);
+    if (!answer) throw new CommandRejection(422, "unsupported", "I couldn’t answer this locally. Edit your question and try again.");
+    if (context) answer.scopeLabel = context.label;
     if (decision.kind === "start") {
       db.prepare("INSERT INTO chief_conversations(id,title,updatedAt) VALUES (?,?,?)").run(conversationId, conversationTitle(text), now);
       createWorkSession(db, conversationId, decision.grouping, decision.workIdentity, decision.relatedSessionId);
     }
     const conversation = getConversation(db, conversationId);
     if (conversation.archived) throw new ConversationRejected("Open a new chat to send a message.");
-    const row = { id: requestId, conversationId, request: JSON.stringify(request), answer: JSON.stringify(answer),
+    const { ownerRef, ...visible } = answer;
+    const args = ownerRef ? { ownerRef, amountCents: answer.amountCents } : {};
+    const row = { id: requestId, conversationId, request: JSON.stringify(request), answer: JSON.stringify(visible),
       createdAt: now, operationId: randomUUID() };
     db.prepare("INSERT INTO cc_turns(id,conversationId,request,kind,createdAt,answer) VALUES (?,?,?,?,?,?)")
       .run(requestId, conversationId, row.request, answer.kind, now, row.answer);
-    db.prepare(`INSERT INTO cc_operations(id,turnId,ordinal,type,canonicalArgs,state,revision,createdAt,updatedAt)
-      VALUES (?,?,0,?,'{}',?,1,?,?)`).run(row.operationId, requestId, answer.operationType, answer.state, now, now);
+    db.prepare(`INSERT INTO cc_operations(id,turnId,ordinal,type,canonicalArgs,state,revision,createdAt,updatedAt,proposalId)
+      VALUES (?,?,0,?,?,?,1,?,?,?)`).run(row.operationId, requestId, answer.operationType, JSON.stringify(args), answer.state, now, now, answer.proposalId ?? null);
     db.prepare(`INSERT INTO cc_events(eventId,operationId,sequence,type,actorRef,at,revision,payload)
-      VALUES (?,?,1,'completed','chief-of-staff',?,1,'{}')`).run(randomUUID(), row.operationId, now);
+      VALUES (?,?,1,?,?,?,1,'{}')`).run(randomUUID(), row.operationId, answer.state, ownerRef ?? chief, now);
     db.prepare("UPDATE chief_conversations SET title=?, updatedAt=? WHERE id=?")
       .run(conversation.title === "New chat" ? conversationTitle(text) : conversation.title, now, conversationId);
     return acceptedCommand(row);
