@@ -20,7 +20,7 @@ import { profileUrl, trackProfileReturn } from "./profile-navigation.js";
 chatMain.addEventListener("command-review", event => {
   const { container, operationId, requestId, conversationId } = event.detail;
   const command = thread.conversation?.messages.find(message => message.id === requestId)?.command;
-  if (event.target !== container || !container.isConnected || conversationId !== thread.selection.id ||
+  if (pendingPosition || positionError || event.target !== container || !container.isConnected || conversationId !== thread.selection.id ||
       command?.kind !== "proposal" || command.operationType !== "wallet_allocation" ||
       command.operationId !== operationId || !command.allocation) return;
   renderAllocation(container, operationId);
@@ -30,6 +30,7 @@ const visibleChat = () => chatMain.getRootNode() === document;
 const params = new URLSearchParams(visibleChat() ? location.search : "");
 const position = chiefPosition(params);
 let pendingPosition = position?.turn ? position : undefined;
+let revealingPosition = false;
 let positionError = position === null ? "This saved message is unavailable." : "";
 const agentsWorkspace = document.body.classList.contains("ws-agents-workspace");
 const launched = !agentsWorkspace && params.get("launch") === "1";
@@ -55,7 +56,6 @@ let stampDay = "";
 let restoredAgentsScroll = false;
 const scroll = $("scroll");
 const restorePosition = trackProfileReturn("chief-of-staff", controller, scroll, turnNodes, syncScrollEdge);
-const profileLinks = chatMain.querySelectorAll(".chief-identity, .chief-card-identity, #chief-welcome-avatar");
 const editor = $("message");
 const fitEditor = fitConversationEditor(editor);
 const updateComposer = mountComposer($("composer"), editor, $("composer").querySelector(".chief-composer-tools"));
@@ -171,7 +171,7 @@ async function post(path, data) {
 function chatUrl(id, automatic = false, blank = false) {
   const base = agentsWorkspace ? new URL(location.href) : new URL("/chief", location.origin);
   if (agentsWorkspace) base.searchParams.set("bot", "chief-of-staff");
-  if (agentsWorkspace) for (const key of ["turn", "operation", "source"]) base.searchParams.delete(key);
+  if (agentsWorkspace) for (const key of ["turn", "operation", "source", "claim"]) base.searchParams.delete(key);
   return conversationUrl(base, { id, automatic: id ? automatic : !blank });
 }
 
@@ -575,7 +575,8 @@ function renderConversation(arrivingId) {
       changed = true;
     }
     const { checkedAt, ...visible } = message;
-    const signature = JSON.stringify([visible, Boolean(conversationError), profile?.name, profile?.avatar]);
+    const reviewBlocked = message.command?.operationType === "wallet_allocation" && Boolean(pendingPosition || positionError);
+    const signature = JSON.stringify([visible, Boolean(conversationError), profile?.name, profile?.avatar, reviewBlocked]);
     if (rendered.get(node) !== signature) {
       renderTurn(turn, message);
       if (turn.funding || message.funding?.length) {
@@ -599,7 +600,7 @@ function renderConversation(arrivingId) {
       if (saved !== null) { scroll.scrollTop = Number(saved); syncScrollEdge(); }
     } catch {}
   }
-  restoreEvidence();
+  if (!pendingPosition && !positionError) restoreEvidence();
   const last = messages.at(-1);
   if (last) {
     const state = last.command?.state ?? turnNodes.get(last.id).activity.element.dataset.state;
@@ -635,7 +636,7 @@ function renderComposer() {
   const subscriptionFirst = models?.defaultProvider === "chatgpt";
   const canAuthorize = models?.canAuthorizeWork && modelPicker.selection?.provider !== "chatgpt";
   const ready = Boolean(overview?.profile);
-  const observed = !positionError && !overviewError && !overview?.conversationsUnavailable;
+  const observed = !pendingPosition && !positionError && !overviewError && !overview?.conversationsUnavailable;
   const local = localQuestion();
   const eligibility = controller.composer({ ready, observed, local, paused: overview?.paused, allowPaused: false,
     canSend: overview?.canSend !== false, canRetry: ready && observed, canCheck: ready && !overviewError, canAuthorize, subscriptionFirst });
@@ -700,15 +701,16 @@ function acceptOverview(data) {
     if (thread.suspended) return;
     renderConversation();
     renderNotice();
-    if (pendingPosition && thread.conversation && !thread.historyError) {
+    if (pendingPosition && !revealingPosition && thread.conversation && !thread.historyError) {
       const target = pendingPosition;
-      pendingPosition = undefined;
+      revealingPosition = true;
       const found = await revealChiefPosition(target, controller, turnNodes, scroll, syncScrollEdge);
-      if (found === false) {
-        positionError = "This saved message is unavailable.";
-        renderNotice();
-        renderComposer();
-      }
+      revealingPosition = false;
+      if (pendingPosition !== target || found === undefined) return;
+      pendingPosition = undefined;
+      if (!found) positionError = "This saved message is unavailable.";
+      renderConversation();
+      renderNotice();
     }
     return restorePosition?.();
   });
@@ -725,7 +727,7 @@ function overviewInterval(data) {
 
 function syncProfileLinks() {
   const href = profileUrl("chief-of-staff", true);
-  for (const item of profileLinks) {
+  for (const item of chatMain.querySelectorAll(".chief-identity, .chief-card-identity, #chief-welcome-avatar, a.chief-byline")) {
     if (overview?.profile) item.href = href;
     else item.removeAttribute("href");
   }
@@ -916,7 +918,8 @@ const restoreEvidence = mountCommandInspector({
     openDialog("activity", origin);
     $("activity-open").setAttribute("aria-expanded", "false");
   },
-  enabled: () => overview?.commandEvidence === true,
+  enabled: () => overview?.commandEvidence === true && !positionError && !thread.suspended,
+  positionChanged: syncProfileLinks,
 });
 
 function openEdit(mode) {
