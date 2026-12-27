@@ -46,6 +46,22 @@ credible window can raise their priority while the portfolio identity index
 retains the original first-seen count. Replays preserve the original record.
 The optional offer ID restricts supported fit to that offer. Paging uses a
 stable score, observation time and buyer ID order for a fixed snapshot.
+A current watch entry wins a zero-score tie against rejected or expired
+evidence. Source references break ties within one buyer. The direct
+`managerQualificationById` read applies the same selection before returning
+one buyer. The Manager research brief still orders its own sample by research
+priority.
+
+`managerProspectHistory(businessId, managerId, offset, now)` returns at most
+100 handoffs in reverse admission order, followed by legacy handoffs that
+lack an event. Each row retains its original observation time, need,
+`observedDeadline` and `observedPermission`. The current source disposition,
+deadline and qualification reflect the latest authoritative evidence.
+`buyerDisposition` describes discovery, repeat or renewal separately.
+Superseded observations stay in history. A revoked grant or unavailable
+registered source cannot qualify the old handoff. Current restrictions and
+portfolio suppression apply to historical reads too. A permission field
+describes source use only.
 
 Contact status is a separate field. A qualified buyer with unknown or denied
 contact has no permission to receive a message. The existing communication

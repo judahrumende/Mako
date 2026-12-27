@@ -319,3 +319,59 @@ it("stops fresh Finder grants while draining and retains a paid source obligatio
     expect(readManagedDrain("retail",business,peer)?.state).toBe("draining");
   }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 },30000);
+
+it("admits repeated and renewed fixture pages through the commercial cycle once per Business",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"finder-cycle-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL",undefined);
+  vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN",undefined);
+  try{
+    const {commercialTick}=await import("../commerce/commercial-cycle.js");
+    const {decideOperation,commercialMandate}=await import("../commerce/commercial-mandate.js");
+    const sources=await import("../commerce/discovery-sources.js");
+    const {catalogueRevision,selectServices}=await import("../commerce/service-mandate.js");
+    const now=Date.now(),{finders}=await fleet(now,false,true);
+    withFinanceDatabase((_,finance)=>finance.saveBank({name:"Fixture",bsb:"123456",accountNumber:"123456789"}));
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    decideOperation(true,0,true,now);
+    const source:DiscoverySource={id:"fixture-pages",kind:"requests",
+      inventory:()=>({key:"v1",permission:"Fixture research only",dailyPages:4,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      async read({businessId,cursor}){
+        const p={identity:"same-buyer",source:"original",intentKey:"original",observedAt:now-3000,
+          sourceKind:"request" as const,offerId:"csv-cleanup",fitEvidence:"supported" as const,
+          fit:"CSV cleanup",need:"Requested CSV cleanup for "+businessId,contact:"unknown" as const};
+        const next={...p,source:"next",intentKey:"next",observedAt:now-2000};
+        if(cursor==="withdraw")return {nextCursor:null,costCents:0,
+          prospects:[{...next,observedAt:now-1000,disposition:"withdrawn"}]};
+        return {nextCursor:cursor?"withdraw":"repeat",costCents:0,prospects:cursor?[p,next]:[p]};
+      }};
+    vi.spyOn(sources,"discoverySources").mockReturnValue([source]);
+    const tick=async(at:number)=>{
+      await commercialTick(at);
+      expect(JSON.parse(commercialMandate()!.report!).error).toBeUndefined();
+    };
+    await tick(now);
+    await tick(now+2000);
+    expect(finders).toHaveLength(2);
+    for(const {businessId,managerId} of finders){
+      const [row]=finderService.managerQualifications(businessId,managerId);
+      expect(row).toMatchObject({buyerDisposition:"renewed",firstSeenAt:now-3000,
+        evidence:{source:"next",need:"Requested CSV cleanup for "+businessId},qualification:{state:"qualified",contact:"unknown"}});
+      expect(managerAcquisition(businessId,managerId,Date.now(),[source])).toMatchObject({
+        raw:2,distinctRelevant:1,duplicates:1,renewed:1,qualified:1,contactable:0,contacted:0,sourceCostCents:0});
+    }
+    await tick(now+4000);
+    for(const {businessId,managerId} of finders){
+      const [row]=finderService.managerQualifications(businessId,managerId);
+      expect(row).toMatchObject({buyerDisposition:"first",firstSeenAt:now-3000,evidence:{source:"original"}});
+      expect(finderService.managerProspectHistory(businessId,managerId)).toMatchObject([
+        {disposition:"withdrawn",observedAt:now-1000,qualification:{state:"rejected",contact:"unknown"}},
+        {disposition:"superseded",observedAt:now-2000,qualification:{state:"expired"}},
+        {observedAt:now-3000,qualification:{state:"qualified",contact:"unknown"}}
+      ]);
+      expect(buyerCounts(businessId)).toEqual({firstSeen:1,renewed:1});
+      expect(()=>finderService.managerProspectHistory(businessId,finders.find(f=>f.businessId!==businessId)!.managerId)).toThrow("Manager scope denied");
+    }
+    expect(buyerCounts()).toEqual({businesses:2,union:1});
+  }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},30000);

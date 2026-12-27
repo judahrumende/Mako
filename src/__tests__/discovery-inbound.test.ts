@@ -104,6 +104,17 @@ it("discovers only original scoped enquiries and never grants contact authority"
     expect(rows.find(r=>r.fit.includes("buyer share"))?.contact).toBe("unknown");
     await runDiscoverySchedules(now+6000,discoverySources());
     expect(managerProspectHistory(finders[0].businessId,finders[0].managerId)).toHaveLength(2);
+    const {managerQualifications,managerQualificationById}=await import("../commerce/customer-finder.js");
+    const scope=[finders[0].businessId,finders[0].managerId] as const;
+    const [original]=managerQualifications(...scope).filter(r=>r.evidence.identity===msg.from);
+    recordBusinessInbound("seller@example.com",{...msg,id:"restriction",text:"No commercial contact.",receivedAt:Date.now()});
+    const checked=Date.now();
+    const [current]=managerQualifications(...scope,0,checked,"csv-cleanup").filter(r=>r.buyerId===original.buyerId);
+    expect(current.qualification).toMatchObject({state:"qualified",contact:"denied"});
+    expect(managerQualificationById(...scope,original.buyerId,"csv-cleanup",checked)).toEqual(current);
+    expect(managerProspectHistory(...scope,0,checked).find(r=>r.identity===msg.from)).toMatchObject({
+      observedAt:msg.receivedAt,need:msg.text,contact:"denied",qualification:current.qualification});
+    expect(managerProspects(...scope).find(r=>r.identity===shared.from)?.contact).toBe("unknown");
     const {operationStore}=await import("../commerce/commercial-mandate.js");
     operationStore(true,db=>{
       for(const enabled of [1,0])db.prepare("INSERT INTO introduction_sellers(businessId,body) VALUES(?,?)")

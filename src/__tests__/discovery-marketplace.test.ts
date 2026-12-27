@@ -82,3 +82,45 @@ it("hands off authorised platform requests and preserves withdrawal through repl
     expect(managerProspects(f.businessId,f.managerId)[0]).toMatchObject({disposition:"withdrawn"});
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
+
+it("keeps a legacy platform observation readable without inferring missing platform or offer authority",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"legacy-marketplace-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[{businessId,managerId}]}=await fixture();
+    const {managerQualifications,managerQualificationById}=await import("../commerce/customer-finder.js");
+    const {operationStore}=await import("../commerce/commercial-store.js");
+    const offer="csv-cleanup",observedAt=now-1000,deadline=now+86400000;
+    selectServices([offer],0,catalogueRevision,true);
+    const record={businessId,confirmed:true,platform:"upwork",serviceId:offer,
+      url:"https://www.upwork.com/jobs/~0123456789abcdef",buyerId:"buyer-42",window:"job-42",
+      observedAt,deadline:new Date(deadline).toISOString(),text:"Looking for help to clean our CSV file.",
+      permission:"Approved export",response:"platform-only",status:"open",listingType:"buyer-request"};
+    importMarketplaceSnapshot(record,now);
+    await runDiscoverySchedules(now,[marketplaceSource]);
+    const scope=[businessId,managerId] as const;
+    const [original]=managerQualifications(...scope,0,now,offer);
+    const read=(at=now)=>{
+      const rows=managerQualifications(...scope,0,at,offer);
+      expect(rows).toHaveLength(1);
+      expect(managerQualificationById(...scope,original.buyerId,offer,at)).toEqual(rows[0]);
+      const history=managerProspectHistory(...scope,0,at);
+      expect(history).toMatchObject([{buyerId:original.buyerId,observedAt,need:record.text,
+        disposition:rows[0].evidence.disposition,qualification:rows[0].qualification}]);
+      return rows[0];
+    };
+    expect(read(deadline).qualification.state).toBe("expired");
+    selectServices([],1,catalogueRevision,true);
+    expect(read().evidence.disposition).toBe("service no longer approved");
+    // Restore a pre-event store. The single handoff is the only surviving
+    // record and cannot by itself establish platform authority.
+    operationStore(true,db=>db.exec(`
+      UPDATE finder_handoffs SET evidence=json_set(json_remove(evidence,'$.buyerDisposition'),'$.disposition','first');
+      DROP TABLE finder_qualification_sources;
+      DROP TABLE finder_handoff_events;
+      DROP TABLE marketplace_observations;`));
+    selectServices([offer],2,catalogueRevision,true);
+    expect(read()).toMatchObject({buyerDisposition:"first",qualification:{state:"rejected",contact:"unknown"}});
+    expect(managerProspectHistory(...scope,100,now)).toEqual([]);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
