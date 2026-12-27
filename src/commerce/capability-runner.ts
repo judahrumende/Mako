@@ -26,21 +26,30 @@ export type CapabilityRequest = {
 const unavailable = { state: "unavailable", reason: "Isolated testing unavailable on this runtime." } as const;
 const busy = { state: "unavailable", reason: "Build capacity occupied." } as const;
 
+// The shared pause check follows links. Only a definitely absent directory
+// entry is clear here, including when a control is a dangling symlink.
+function absent(path: string) {
+  try { lstatSync(path); return false; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
+}
+
 export async function runIsolatedCapability(input: CapabilityRequest, beforeDispatch?: () => Promise<void>) {
   try {
     if (os.platform() !== "darwin" || process.arch !== "arm64") return unavailable;
     const home = fleetDirectory();
-    const root = lstatSync(home, { bigint: true });
-    const business = /\/businesses\/[a-f0-9]{64}$/i;
-    if (!root.isDirectory() || business.test(home) || business.test(realpathSync(home))) return unavailable;
-    // The local pause API only reads automation.paused. Honor emergency and
-    // transfer markers on restored fleets and retain the original lock scope.
+    // Pin the existing fleet before the execution lock can create directories.
+    // A system ancestor such as /tmp may be a link, the fleet itself may not.
+    const original = lstatSync(home, { bigint: true });
+    if (!original.isDirectory()) return unavailable;
+    const root = realpathSync.native(home);
+    if ([home, root].some(path => /\/businesses\/[a-f0-9]{64}(?:\/|$)/i.test(path))) return unavailable;
+    const controls = [join(root, "automation.paused"), join(root, "emergency-lock.json"), root + ".migration-freeze.json"];
     const allowed = () => {
       try {
         const current = lstatSync(home, { bigint: true });
-        return fleetDirectory() === home && current.dev === root.dev && current.ino === root.ino &&
-          !fleetPaused() && [join(home, "automation.paused"), join(home, "emergency-lock.json"), home + ".migration-freeze.json"]
-            .every(path => lstatSync(path, { throwIfNoEntry: false }) === undefined);
+        return fleetDirectory() === home && realpathSync.native(home) === root && current.isDirectory() &&
+          current.dev === original.dev && current.ino === original.ino &&
+          !fleetPaused() && controls.every(absent);
       } catch { return false; }
     };
     if (!allowed()) return unavailable;
@@ -77,8 +86,8 @@ export async function runIsolatedCapability(input: CapabilityRequest, beforeDisp
       return Object.freeze({ ...identity, buildDigest: digest(JSON.stringify(identity)) });
     };
     const matches = (artifact: string) => !expectedBuildDigest || identify(artifact).buildDigest === expectedBuildDigest;
-    const result = await withExecutionSlot(home, async () => ({
-      exit: await runDarwin(home, allowed, Buffer.concat([header, source, bytes]), matches, beforeDispatch),
+    const result = await withExecutionSlot(root, async () => ({
+      exit: await runDarwin(root, allowed, Buffer.concat([header, source, bytes]), matches, beforeDispatch),
     }));
     if (result?.exit === "changed") return { state: "unavailable", reason: "The requested build changed." } as const;
     if (!result || result.exit?.code === 11) return busy;

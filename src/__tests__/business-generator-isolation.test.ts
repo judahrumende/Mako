@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runIsolatedCapability } from "../commerce/capability-runner.js";
@@ -21,32 +21,45 @@ const request = {
   program: "sku A price B signed", fixture: "credits",
 } as const;
 
+const nativeMac = process.platform === "darwin" && process.arch === "arm64";
 it("holds unsupported runtimes without compiling or returning synthetic results", async () => {
-  const platform = process.platform === "darwin" && process.arch === "arm64"
+  const platform = nativeMac
     ? vi.spyOn(os, "platform").mockReturnValue("linux") : undefined;
+  const dispatch = vi.fn(async () => {});
   try {
-    expect(await runIsolatedCapability(request)).toEqual({
+    expect(await runIsolatedCapability(request, dispatch)).toEqual({
       state: "unavailable", reason: "Isolated testing unavailable on this runtime.",
     });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(readdirSync(home)).toEqual([]);
   } finally { platform?.mockRestore(); }
 });
 
-const mac = it.runIf(process.platform === "darwin" && process.arch === "arm64");
-mac.each(["lockdown", "transfer"] as const)("holds a %s both at entry and immediately before dispatch", async control => {
-  const marker = control === "lockdown" ? join(home, "emergency-lock.json") : home + ".migration-freeze.json";
-  const hold = () => writeFileSync(marker, "{}");
-  hold();
-  const unavailable = { state: "unavailable", reason: "Isolated testing unavailable on this runtime." };
-  expect(await runIsolatedCapability(request)).toEqual(unavailable);
-  rmSync(marker);
-  expect(await runIsolatedCapability(request, async () => { hold(); })).toEqual(unavailable);
-});
+const mac = it.runIf(nativeMac);
+mac.each(["pause", "lockdown", "transfer", "dangling pause", "dangling lockdown", "dangling transfer"] as const)(
+  "holds %s at dispatch and before entering again", async control => {
+    const marker = control.endsWith("transfer") ? home + ".migration-freeze.json"
+      : join(home, control.endsWith("pause") ? "automation.paused" : "emergency-lock.json");
+    const hold = vi.fn(async () => {
+      if (control.startsWith("dangling")) symlinkSync("absent", marker);
+      else if (control === "pause") (await import("../state/fleet-state.js")).pauseFleet(true);
+      else writeFileSync(marker, "{}");
+    });
+    const unavailable = { state: "unavailable", reason: "Isolated testing unavailable on this runtime." };
+    expect(await runIsolatedCapability(request, hold)).toEqual(unavailable);
+    expect(hold).toHaveBeenCalledOnce();
+    const dispatch = vi.fn(async () => {});
+    expect(await runIsolatedCapability(request, dispatch)).toEqual(unavailable);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
 
-mac("does not create a missing fleet or follow an ambiguous pause marker", async () => {
-  symlinkSync(join(home, "missing"), join(home, "automation.paused"));
-  expect((await runIsolatedCapability(request)).state).toBe("unavailable");
-  vi.stubEnv("ARCHIPELAGO_HOME", join(dir, "absent"));
-  expect((await runIsolatedCapability(request)).state).toBe("unavailable");
+mac("does not create a missing fleet or reach prototype dispatch", async () => {
+  const missing = join(dir, "absent");
+  vi.stubEnv("ARCHIPELAGO_HOME", missing);
+  const dispatch = vi.fn(async () => {});
+  expect((await runIsolatedCapability(request, dispatch)).state).toBe("unavailable");
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(existsSync(missing)).toBe(false);
 });
 
 mac("refuses a separate build pool inside a Business directory or an alias of one", async () => {
@@ -56,7 +69,10 @@ mac("refuses a separate build pool inside a Business directory or an alias of on
   symlinkSync(business, alias);
   for (const path of [business, alias]) {
     vi.stubEnv("ARCHIPELAGO_HOME", path);
-    expect((await runIsolatedCapability(request)).state).toBe("unavailable");
+    const dispatch = vi.fn(async () => {});
+    expect((await runIsolatedCapability(request, dispatch)).state).toBe("unavailable");
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(readdirSync(business)).toEqual([]);
   }
 });
 
@@ -69,11 +85,54 @@ mac("does not dispatch when ordinary fleet execution slots are occupied", async 
 });
 
 mac("holds dispatch when the directory owning the execution slot is replaced", async () => {
-  const result = await runIsolatedCapability(request, async () => {
+  const swap = vi.fn(async () => {
     renameSync(home, join(dir, "retired"));
     mkdirSync(home);
   });
+  const result = await runIsolatedCapability(request, swap);
+  expect(swap).toHaveBeenCalledOnce();
   expect(result).toEqual({ state: "unavailable", reason: "Isolated testing unavailable on this runtime." });
+});
+
+mac("refuses nested Business paths even through a linked ancestor", async () => {
+  const business = join(home, "businesses", "d".repeat(64));
+  const nested = join(business, "workspace");
+  mkdirSync(nested, { recursive: true });
+  const alias = join(dir, "alias");
+  symlinkSync(business, alias, "dir");
+  for (const path of [nested, join(alias, "workspace")]) {
+    vi.stubEnv("ARCHIPELAGO_HOME", path);
+    const dispatch = vi.fn(async () => {});
+    expect((await runIsolatedCapability(request, dispatch)).state).toBe("unavailable");
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(readdirSync(nested)).toEqual([]);
+  }
+});
+
+mac("holds when the original directory moves behind its linked ancestor", async () => {
+  const parent = join(dir, "parent"), moved = join(dir, "moved"), alias = join(dir, "alias");
+  mkdirSync(parent);
+  renameSync(home, join(parent, "fleet"));
+  symlinkSync(parent, alias, "dir");
+  vi.stubEnv("ARCHIPELAGO_HOME", join(alias, "fleet"));
+  const move = vi.fn(async () => {
+    renameSync(parent, moved);
+    rmSync(alias);
+    symlinkSync(moved, alias, "dir");
+  });
+  const result = await runIsolatedCapability(request, move);
+  expect(move).toHaveBeenCalledOnce();
+  expect(result).toEqual({ state: "unavailable", reason: "Isolated testing unavailable on this runtime." });
+});
+
+mac("accepts a linked ancestor but refuses a link as the fleet root", async () => {
+  const parent = join(dir, "parent"), alias = join(dir, "alias");
+  symlinkSync(dir, parent, "dir");
+  vi.stubEnv("ARCHIPELAGO_HOME", join(parent, "fleet"));
+  expect((await runIsolatedCapability(request)).state).toBe("tested");
+  symlinkSync(home, alias, "dir");
+  vi.stubEnv("ARCHIPELAGO_HOME", alias);
+  expect((await runIsolatedCapability(request)).state).toBe("unavailable");
 });
 
 mac("returns exact signed dollar values only after a disposable sandbox has exited", async () => {
