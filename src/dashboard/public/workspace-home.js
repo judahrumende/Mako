@@ -1,3 +1,4 @@
+import { askChief, askDecision, withAsk } from "./command-entry.js";
 import { metricText } from "./workspace-dom.js";
 import {businessCard,folderPicker,businessName} from "./coast.js";
 import { orderLabel } from "./workspace-ui.js";
@@ -343,7 +344,7 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
   switcher.hidden = true;
   const heading = el("h1", "", businessView ? businessName : "Home");
   const header = el("header", "home-top", el("div", "home-identity",
-    el("div", "business-heading", heading, switcher), operating), autopilotControl);
+    el("div", "business-heading", heading, switcher, businessView ? askChief("business", "workspace") : null), operating), autopilotControl);
   const setup = el("div", "");
   const headline = el("dl", "owner-home-metrics");
   const receipts = el("span");
@@ -501,13 +502,17 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
       const ownerId=item.agentId ?? /^\/agents\/([^/]+)/.exec(href.pathname)?.[1] ??
         (href.pathname.startsWith("/inbox/worker-proposals/")?"chief-of-staff":null);
       const agent=workers.find(a=>a.id===ownerId);
-      return [row({ identity:agent?.id, avatarSelection:agent?.avatar, title: jobTitle(item.title ?? ""), subtitle: item.action, href: path, end: status("Review", "attention", "attention-dot") })];
+      const job = /^\/jobs\/([a-z][a-z0-9-]*)\/([a-zA-Z0-9-]+)$/.exec(href.pathname);
+      const proposal = /^\/inbox\/worker-proposals\/([a-zA-Z0-9-]+)$/.exec(href.pathname);
+      const ask = job ? askChief("job", job[2], job[1]) : proposal ? askDecision("proposal", proposal[1]) :
+        href.pathname === "/jobs/sales" && href.searchParams.has("lead") ? askDecision("sales", href.searchParams.get("lead")) : null;
+      return [withAsk(row({ identity:agent?.id, avatarSelection:agent?.avatar, title: jobTitle(item.title ?? ""), subtitle: item.action, href: path, end: status("Review", "attention", "attention-dot") }), ask)];
     });
-    attention.push(...purchases.map(purchase => row({
+    attention.push(...purchases.map(purchase => withAsk(row({
       identity: purchase.agent, avatarSelection: workers.find(a=>a.id===purchase.agent)?.avatar, title: `Purchase from ${purchase.merchant}`,
       subtitle: [aud(purchase.amountCents), purchase.reason, stale("purchases") ? "Last confirmed request" : ""].filter(Boolean).join(" · "),
       href: `/finance?tab=purchases&agent=${encodeURIComponent(purchase.agent)}`, end: status("Review", "attention", "attention-dot"),
-    })));
+    }), stale("purchases") ? null : askDecision("purchase", purchase.id))));
     const growth = value("growth");
     if (!stale("growth")) {
       for (const reference of growth.missingTax ?? []) attention.push(row({

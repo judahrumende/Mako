@@ -120,7 +120,8 @@ const sameModel = (a, b) => (a ?? null) === (b ?? null) || Boolean(a && b && a.p
 const matches = (request, receipt) => receipt.id === request.id && uuid(receipt.conversationId) &&
   (request.route.kind === "automatic" || receipt.conversationId === request.route.conversationId);
 const matchesReceipt = (request, receipt) => matches(request, receipt) &&
-  (!request.command || receipt.scope?.kind === "portfolio" && receipt.referenceId === request.referenceId) && receipt.text === request.text && Object.hasOwn(receipt, "modelSelection") &&
+  (!request.command || receipt.referenceId === request.referenceId && JSON.stringify(receipt.scope) === JSON.stringify(request.scope ?? { kind: "portfolio" }) &&
+    receipt.contextRevision === request.contextRevision && receipt.contextAgent === request.contextAgent) && receipt.text === request.text && Object.hasOwn(receipt, "modelSelection") &&
   receipt.workMode === request.workMode && sameModel(receipt.modelSelection, request.modelSelection) &&
   JSON.stringify(receipt.route) === JSON.stringify(request.route);
 
@@ -140,8 +141,8 @@ export function conversationUrl(base, { id, automatic }) {
   return url.pathname + url.search + url.hash;
 }
 
-function makeRequest({ id, text, command = false, referenceId, workMode = "text", modelSelection, origin, route, create = false, draft, draftText = text, retryRejection }) {
-  return Object.freeze({ id, text, ...(referenceId && { referenceId }), ...(command ? { command: true } : {}), workMode, modelSelection: modelSelection == null ? null : Object.freeze({ ...modelSelection }),
+function makeRequest({ id, text, command = false, referenceId, scope, contextRevision, contextAgent, workMode = "text", modelSelection, origin, route, create = false, draft, draftText = text, retryRejection }) {
+  return Object.freeze({ id, text, ...(referenceId && { referenceId }), ...(command ? { command: true, scope: Object.freeze({ ...(scope ?? { kind: "portfolio" }) }), contextRevision, contextAgent } : {}), workMode, modelSelection: modelSelection == null ? null : Object.freeze({ ...modelSelection }),
     origin: Object.freeze({ ...origin }), route: Object.freeze({ ...route }), create, draft, draftText,
     ...(typeof retryRejection === "string" ? { retryRejection } : {}) });
 }
@@ -598,7 +599,8 @@ export function createConversation({ agentId, base, initialSelection, changed })
       postingMessage = true;
       const accepted = request.command ? await post("/api/chief/commands", {
         requestId: request.id, referenceId: request.referenceId, text: request.text, workMode: request.workMode, modelSelection: request.modelSelection,
-        scope: { kind: "portfolio" }, conversationId: request.route.conversationId ?? null,
+        scope: request.scope, contextRevision: request.contextRevision, contextAgent: request.contextAgent,
+        conversationId: request.route.conversationId ?? null,
         contextConversationId: request.route.contextConversationId ?? null,
       }) : await post(request.route.kind === "automatic" ? `${base}/messages` : `${base}/${encodeURIComponent(request.route.conversationId)}/messages`,
         { id: request.id, text: request.text, workMode: request.workMode, modelSelection: request.modelSelection,
@@ -632,7 +634,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
     }
   }
 
-  async function submit({ text, workMode, modelSelection, command = false, referenceId }) {
+  async function submit({ text, workMode, modelSelection, command = false, referenceId, context }) {
     if (busy || suspended || recoveryTask || !text.trim()) return;
     if (referenceId && (!command || !uuid(referenceId) || !selection.id || conversation?.archived || historyError ||
         !conversation?.messages.some(message => message.command?.requestId === referenceId))) return;
@@ -641,7 +643,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
     const create = !origin.automatic && !origin.id;
     const route = origin.automatic && !referenceId ? { kind: "automatic", contextConversationId: origin.id }
       : { kind: "selected", conversationId: origin.id || crypto.randomUUID() };
-    const request = makeRequest({ id: crypto.randomUUID(), text, workMode, modelSelection, origin, route, create, command, referenceId,
+    const request = makeRequest({ id: crypto.randomUUID(), text, workMode, modelSelection, origin, route, create, command, referenceId, ...context,
       draft: draftKey(origin) });
     if (!commit(next => {
       if (!referenceId) {

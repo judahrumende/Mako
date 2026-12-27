@@ -1,6 +1,7 @@
 import { isLocalChiefQuestion } from "./command-routing.js";
 import { bindComparisonEditor, fundingQuestion } from "./command-comparison.js";
 import { renderAllocation } from "./command-approval.js";
+import { keepCommandContext, mountCommandScope } from "./command-scope.js";
 import { metricText } from "./workspace-dom.js";
 import { chatMain, chiefElement as $, avatar, createChiefPanels, createChiefProfile, empty, error, focusKey, label, text, time, update } from "./workspace-chief-panels.js";
 import { el, link, button, get, jobPath, proposalPath, fileWorkPath, ownerResolutionLabel, retainJobEvidence } from "./workspace-ui.js";
@@ -50,6 +51,10 @@ const profileLinks = chatMain.querySelectorAll(".chief-identity, .chief-card-ide
 const editor = $("message");
 const fitEditor = fitConversationEditor(editor);
 const updateComposer = mountComposer($("composer"), editor, $("composer").querySelector(".chief-composer-tools"));
+const commandScope = agentsWorkspace ? null : mountCommandScope($("composer"), params, () => {
+  syncProfileLinks();
+  renderComposer();
+}, announce);
 const initialReviewPath = jobPath("chief-of-staff", "initial-review");
 let initialReview, initialReviewRequest, initialReviewError;
 const initialReviewView = launched ? createInitialReview() : null;
@@ -389,7 +394,57 @@ function refreshInitialReview() {
   return initialReviewRequest;
 }
 
+function renderReview(turn, message) {
+  const { command } = message;
+  const stale = Boolean(thread.historyError) && command.cancellable;
+  const output = stale ? "Review status unconfirmed." : command.output;
+  const name = overview?.profile?.name || "Chief of Staff";
+  turn.author.textContent = name;
+  avatar(turn.authorAvatar, name, overview?.profile?.avatar);
+  turn.activity.element.hidden = true;
+  turn.activity.element.dataset.state = stale || command.state === "unconfirmed" ? "unconfirmed" : message.state;
+  turn.received.hidden = turn.details.hidden = false;
+  turn.header.update({ state: message.state, finishedAt: message.finishedAt, result: { text: output } });
+  if (!turn.review) {
+    turn.received.prepend(el("p", "chief-meta chief-turn-scope",
+      [command.scopeLabel, "Received " + time(command.createdAt)].filter(Boolean).join(" · ")));
+    const record = link("View Job", jobPath("chief-of-staff", command.jobId), "button button-quiet");
+    const notice = el("span", "chief-meta");
+    notice.setAttribute("role", "status");
+    const cancellationId = crypto.randomUUID();
+    const stop = button("Stop review", async () => {
+      if (stop.getAttribute("aria-disabled") === "true") return;
+      stop.setAttribute("aria-disabled", "true");
+      notice.textContent = "Requesting stop…";
+      try {
+        await post("/operations/" + encodeURIComponent(command.operationId) + "/stop", {
+          conversationId: command.conversationId, cancellationId,
+        });
+        notice.textContent = "";
+      } catch {
+        notice.textContent = "Stop unconfirmed. Check the Job before trying again.";
+        if (turn.review.cancellable) stop.setAttribute("aria-disabled", "false");
+      }
+      if (!thread.suspended && thread.selection.id === command.conversationId) await controller.refresh();
+    });
+    stop.addEventListener("blur", () => { if (!turn.review.cancellable) stop.hidden = true; });
+    turn.details.append(record, stop, notice);
+    turn.review = { stop, notice, record };
+    turn.answer.setAttribute("role", "status");
+  }
+  const { stop, notice, record } = turn.review;
+  record.hidden = !message.jobExists;
+  turn.review.cancellable = command.cancellable;
+  if (!command.cancellable) {
+    notice.textContent = "";
+    stop.setAttribute("aria-disabled", "true");
+    stop.hidden = document.activeElement !== stop;
+  }
+  renderConversationAnswer(turn, output, []);
+}
+
 function renderTurn(turn, message) {
+  if (message.command?.operationType === "business_review") return renderReview(turn, message);
   if (message.command) {
     const name = overview?.profile?.name || "Chief of Staff";
     turn.author.textContent = name;
@@ -513,7 +568,6 @@ function renderConversation(arrivingId) {
   $("prompts").hidden = disconnected || !profile || Boolean(conversation?.archived || conversationError || (chatId && !conversation));
   const local = Boolean(overview?.localCommands && profile && !overviewError);
   $("layout").toggleAttribute("data-commands", local || messages.some(message => message.command));
-  $("command-scope").hidden = !local;
   const suggest = local && !launched && !conversation?.archived && !conversationError && !(chatId && !conversation);
   $("command-prompts").hidden = !suggest;
   if (suggest) {
@@ -604,7 +658,7 @@ function renderNotice() {
 
 function localQuestion() {
   const question = editor.value.trim().replace(/\s+/g, " ");
-  return isLocalChiefQuestion(question) || fundingQuestion(question, overview?.localComparisons ? thread.conversation : null);
+  return Boolean(commandScope?.selection) || isLocalChiefQuestion(question) || fundingQuestion(question, overview?.localComparisons ? thread.conversation : null);
 }
 
 function renderComposer() {
@@ -637,7 +691,7 @@ function renderComposer() {
     locked: eligibility.modeLocked,
     pending: pendingHere, workMode: mode.value,
   });
-  updateComposer(model, !eligibility.sendAllowed || !local && !modelPicker.available);
+  updateComposer(model, commandScope?.blocked || Boolean(commandScope?.selection && !overview?.localCommands) || !eligibility.sendAllowed || !local && !modelPicker.available);
   $("new").disabled = !overview?.profile || creatingChat;
   const hint = conversation?.archived ? "This chat is read-only." :
     local && !overview?.localCommands ? "Local answers are disabled. Your question stays on this device." :
@@ -695,7 +749,7 @@ function overviewInterval(data) {
 
 function syncProfileLinks() {
   const href = profileUrl("chief-of-staff", true);
-  for (const item of profileLinks) {
+  for (const item of [...profileLinks, ...$("history").querySelectorAll("a[data-profile-key]")]) {
     if (overview?.profile) item.href = href;
     else item.removeAttribute("href");
   }
@@ -707,6 +761,7 @@ function conversationChanged({ type: event, restoreDraft: draftChanged, historyC
     const { id, automatic } = thread.selection;
     const url = new URL(chatUrl(id, automatic, !automatic), location.origin);
     if (launched) url.searchParams.set("launch", "1");
+    if (commandScope) keepCommandContext(url);
     history.replaceState(history.state, "", url);
     syncProfileLinks();
     if (agentsWorkspace) document.dispatchEvent(new CustomEvent("chief-chat-selected"));
@@ -727,11 +782,12 @@ function conversationChanged({ type: event, restoreDraft: draftChanged, historyC
 }
 
 async function sendMessage() {
-  if ($("send").disabled) return;
+  if ($("send").disabled || commandScope?.blocked) return;
   const command = localQuestion();
-  await controller.submit({ text: editor.value, modelSelection: modelPicker.selection, command,
+  await controller.submit({ text: editor.value, modelSelection: modelPicker.selection, command, context: commandScope?.selection,
     workMode: command ? "text" : $("work-mode").value });
   if (thread.suspended) return;
+  if (commandScope?.selection && thread.composerError) await commandScope.recheck();
   if (!thread.pendingHere && !editor.disabled) editor.focus({ preventScroll: true });
   await refresh();
 }

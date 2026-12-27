@@ -102,16 +102,27 @@ export function hasConversationMessages(db: Database.Database): boolean {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chief_messages'").get());
 }
 
+const reviewJobPrefix = chiefChatJobPrefix + "review-";
+
 export function messageForJob(db: Database.Database, jobId: string) {
   const messageId = conversationMessageId(jobId);
+  if (jobId.startsWith(reviewJobPrefix) && db.prepare("SELECT 1 FROM sqlite_master WHERE name='cc_operations'").get()) {
+    return db.prepare<[string, string], Pick<Message, "conversationId" | "text">>(`SELECT t.conversationId,json_extract(t.request,'$.text') AS text
+      FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId WHERE o.id=? AND o.jobId=? AND o.type='business_review'`)
+      .get(jobId.slice(reviewJobPrefix.length), jobId);
+  }
   return messageId && hasConversationMessages(db)
     ? db.prepare<[string], Pick<Message, "conversationId" | "text">>("SELECT conversationId,text FROM chief_messages WHERE id=?").get(messageId)
     : undefined;
 }
 
 export function conversationJobTitleExpression(db: Database.Database): string {
+  const review = db.prepare("SELECT 1 FROM sqlite_master WHERE name='cc_operations'").get()
+    ? `CASE WHEN agent_jobs.id LIKE '${reviewJobPrefix}%' THEN
+        (SELECT json_extract(t.request,'$.text') FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId
+         WHERE o.id=substr(agent_jobs.id,${reviewJobPrefix.length + 1}) AND o.jobId=agent_jobs.id AND o.type='business_review') END,` : "";
   return hasConversationMessages(db)
-    ? `COALESCE((SELECT text FROM chief_messages WHERE id=CASE
+    ? `COALESCE(${review}(SELECT text FROM chief_messages WHERE id=CASE
         WHEN agent_jobs.id LIKE '${chiefChatJobPrefix}%' THEN substr(agent_jobs.id,${chiefChatJobPrefix.length + 1})
         WHEN agent_jobs.id LIKE '${workerChatJobPrefix}%' THEN substr(agent_jobs.id,${workerChatJobPrefix.length + 1}) END),prompt)`
     : "prompt";
@@ -144,10 +155,14 @@ export function countUndispatchedConversationMessages(db: Database.Database, age
 }
 
 export function countOutstandingTurns(db: Database.Database, agentId: string, conversationId?: string) {
-  return db.prepare<[string | null, string | null], { count: number }>(`
+  const reviews = agentId === "chief-of-staff" && db.prepare("SELECT 1 FROM sqlite_master WHERE name='cc_operations'").get()
+    ? db.prepare<[string | null], number>(`SELECT COUNT(*) FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId
+      JOIN agent_jobs j ON j.id=o.jobId WHERE o.type='business_review' AND j.state IN ('queued','running')
+      AND t.conversationId=coalesce(?,t.conversationId)`).pluck().get(conversationId ?? null) ?? 0 : 0;
+  return reviews + (db.prepare<[string | null, string | null], { count: number }>(`
     SELECT COUNT(*) AS count FROM ${conversationTurnRelation(db, conversationJobPrefix(agentId))}
     WHERE ${outstandingTurn} AND (? IS NULL OR conversationId=?)
-  `).get(conversationId ?? null, conversationId ?? null)?.count ?? 0;
+  `).get(conversationId ?? null, conversationId ?? null)?.count ?? 0);
 }
 
 type NewMessage = Pick<Message, "id" | "conversationId" | "text" | "prompt" | "createdAt"> &

@@ -1,3 +1,4 @@
+import { localCommandsEnabled } from "../conversations/command-records.js";
 import { readFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
@@ -143,6 +144,9 @@ assets.set("/command-answer.js", { file: "command-answer.js", type: "text/javasc
 assets.set("/command-answer.css", { file: "command-answer.css", type: "text/css; charset=utf-8" });
 assets.set("/command-approval.js", { file: "command-approval.js", type: "text/javascript; charset=utf-8" });
 assets.set("/command-approval.css", { file: "command-approval.css", type: "text/css; charset=utf-8" });
+for (const file of ["command-entry.js", "command-scope.js"]) {
+  assets.set("/" + file, { file, type: "text/javascript; charset=utf-8" });
+}
 assets.set("/workspace-chief.js", { file: "workspace-chief.js", type: "text/javascript; charset=utf-8" });
 assets.set("/workspace-chief.css", { file: "workspace-chief.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-finance.css", { file: "workspace-finance.css", type: "text/css; charset=utf-8" });
@@ -252,7 +256,8 @@ export async function pageRoutes({ request, response, pathname, searchParams }: 
       const document = page.module
         ? workspacePage(page.section, html, page.module, guided)
         : existingWorkspacePage(page.section, html, guided);
-      return send(response, 200, document.replace("<main ", `<main nonce="${nonce}" `), "text/html; charset=utf-8", nonce);
+      const markup = localCommandsEnabled() ? document.replace("</head>", '<meta name="chief-local-commands"></head>') : document;
+      return send(response, 200, markup.replace("<main ", `<main nonce="${nonce}" `), "text/html; charset=utf-8", nonce);
     } catch {
       return send(response, 500, "Dashboard assets are unavailable. Run this command from the project root.");
     }
