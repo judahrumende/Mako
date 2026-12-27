@@ -1,5 +1,6 @@
 import type { AllocationContext } from "./command-approval.js";
-import { cancellationCommand, requiresCompoundCommand } from "./command-references.js";
+import { requiresCompoundCommand } from "./command-routing.js";
+import { cancellationCommand } from "./command-references.js";
 import { compoundCommand, compoundsEnabled, projectChildren, recordChildren, type Child } from "./command-compound.js";
 import { answerSelectedRecord, parseCommandScope, verifyCommandScope } from "./command-scope.js";
 import { randomUUID } from "node:crypto";

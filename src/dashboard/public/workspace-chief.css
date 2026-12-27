@@ -702,3 +702,11 @@ a.chief-byline { width: fit-content; }
 @media (max-width: 650px) {
   .chief-scope .chief-control { min-height: 44px; }
 }
+
+.chief-answer .command-child {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding-block: 6px;
+}
+.command-child .command-link { justify-self: start; }

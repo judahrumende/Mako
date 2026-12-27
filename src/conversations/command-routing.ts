@@ -2,9 +2,23 @@ import { resolveCommand, type CommandSubject } from "./command-resolver.js";
 
 export const financeSubjects = new Set<CommandSubject>(["earnings", "payments", "spendable", "payouts", "goals"]);
 
+export const cancel = /^(?:please )?(?:cancel|stop|halt) (?:that|it|those|these|the jobs|those jobs|both jobs)$/i;
+export const position = /^(?:(?:cancel|stop|halt) )?(?:(?:the )?(?:first|second|third|fourth|fifth|sixth|seventh|eighth)(?: one| job)?|both)$/i;
+export const normal = (text: string) => text.trim().replace(/\s+/g, " ").replace(/[.!]+$/, "");
+
+// This broad check is a one-way guard against dispatching an unresolved command.
+// Only the full scoped resolver can admit a child.
+export function requiresCompoundCommand(text: string) {
+  const phrase = normal(text);
+  if (cancel.test(phrase) || position.test(phrase) || /\bonly after approval\b/i.test(phrase)) return true;
+  const result = resolveCommand({ text, scope: { kind: "business", businessId: "scope" } });
+  return result.status === "resolved" && result.operations.some(op => op.kind === "review" || op.kind === "stop");
+}
+
 // Routing is independent of rollout flags and AI availability. It grants no authority.
 // Even an incomplete amount, disabled capability or mixed request must not become a paid Job.
 export function isLocalChiefQuestion(text: string): boolean {
+  if (requiresCompoundCommand(text)) return true;
   const result = resolveCommand({ text, scope: { kind: "portfolio" } });
   if (result.status === "resolved" && result.operations.some(op =>
       op.kind === "simulation" || op.kind === "proposal" ||

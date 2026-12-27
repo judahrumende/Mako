@@ -1,22 +1,9 @@
-import { resolveCommand } from "./command-resolver.js";
+import { cancel, normal, position } from "./command-routing.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { allocationOwner, cancelBoundProposal, type AllocationContext } from "./command-approval.js";
 import { reviewActivity, stopBoundReview, type ReviewContext } from "./command-execution.js";
 import { CommandRejection, type CommandRequest } from "./command-records.js";
-
-const cancel = /^(?:please )?(?:cancel|stop|halt) (?:that|it|those|these|the jobs|those jobs|both jobs)$/i;
-const position = /^(?:(?:cancel|stop|halt) )?(?:(?:the )?(?:first|second|third|fourth|fifth|sixth|seventh|eighth)(?: one| job)?|both)$/i;
-const normal = (text: string) => text.trim().replace(/\s+/g, " ").replace(/[.!]+$/, "");
-
-// This broad check is a one-way guard against dispatching an unresolved command.
-// Only the full scoped resolver can admit a child.
-export function requiresCompoundCommand(text: string) {
-  const phrase = normal(text);
-  if (cancel.test(phrase) || position.test(phrase) || /\bonly after approval\b/i.test(phrase)) return true;
-  const result = resolveCommand({ text, scope: { kind: "business", businessId: "scope" } });
-  return result.status === "resolved" && result.operations.length > 1 && result.operations.some(op => op.kind !== "read");
-}
 
 type Choice = { operationId: string; label: string; revision: number; jobId: string | null };
 type Target = Choice & { businessId: string | null; ownerRef: string; amountCents: number };

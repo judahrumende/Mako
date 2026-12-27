@@ -1,3 +1,4 @@
+import { renderCompound } from "./command-compound.js";
 import { keepCommandContext, mountCommandScope } from "./command-scope.js";
 import { isLocalChiefQuestion } from "./command-routing.js";
 import { bindComparisonEditor, fundingQuestion } from "./command-comparison.js";
@@ -443,6 +444,29 @@ function renderReview(turn, message) {
   renderConversationAnswer(turn, output, []);
 }
 
+function currentCommandScope(command) {
+  return !thread.suspended && !thread.conversation?.archived && !thread.historyError && !commandScope?.blocked &&
+    thread.selection.id === command.conversationId && JSON.stringify(command.scope) ===
+      JSON.stringify(commandScope?.selection?.scope ?? { kind: "portfolio" });
+}
+
+async function respondToChoice(command, text) {
+  if (!currentCommandScope(command)) return "Return to the original chat and scope to choose this action.";
+  if (!navigator.onLine || !overview?.localCommands || thread.pending.length) return "Check the connection and pending message first.";
+  const id = await controller.submit({ text, command: true, workMode: "text", referenceId: command.requestId,
+    context: commandScope?.selection });
+  if (!id || thread.composerError) return thread.composerError || "Check the conversation before trying again.";
+}
+
+function fundingDraft(command, text) {
+  if (!currentCommandScope(command) || command.scope.kind !== "portfolio") return "Return to the original chat and scope.";
+  if (editor.value || editor.readOnly || editor.disabled) return "Finish your current draft first.";
+  editor.value = text;
+  editor.dispatchEvent(new Event("input", { bubbles: true }));
+  editor.focus({ preventScroll: true });
+  return "Review the draft before sending. No funds have moved.";
+}
+
 function renderTurn(turn, message) {
   if (message.command?.operationType === "business_review") return renderReview(turn, message);
   if (message.command) {
@@ -453,7 +477,9 @@ function renderTurn(turn, message) {
     turn.activity.element.dataset.state = "succeeded";
     turn.received.hidden = false;
     turn.header.update({ state: message.command.state, finishedAt: message.finishedAt, result: { text: message.output } });
-    renderCommandAnswer(turn.answer, message.command);
+    if (!renderCompound(turn.answer, message.command, respondToChoice, fundingDraft)) {
+      renderCommandAnswer(turn.answer, message.command);
+    }
     return;
   }
   const presentation = executionPresentation(message, { stale: Boolean(thread.historyError) });
@@ -568,7 +594,6 @@ function renderConversation(arrivingId) {
   $("prompts").hidden = disconnected || !profile || Boolean(conversation?.archived || conversationError || (chatId && !conversation));
   const local = Boolean(overview?.localCommands && profile && !overviewError);
   $("layout").toggleAttribute("data-commands", local || messages.some(message => message.command));
-  $("command-scope").hidden = !local;
   const suggest = local && !launched && !conversation?.archived && !conversationError && !(chatId && !conversation);
   $("command-prompts").hidden = !suggest;
   if (suggest) {
