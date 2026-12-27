@@ -76,7 +76,7 @@ it("delegates real routine work, links both chats and returns an actual Worker r
     await page.route("**/*", route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
     await page.goto(`${origin}/chief`);
     await expect.poll(async () => page.getByLabel("Conversation work mode").inputValue()).toBe("files");
-    await page.getByLabel("Message your Chief of Staff").fill("Ask Alpha to prepare our stocktake checklist outline.");
+    await page.getByLabel("Message your Chief of Staff").fill("Ask Alpha, Beta and Gamma to prepare our stocktake checklist outline.");
     await page.getByRole("button", { name: "Send message", exact: true }).click();
     await vi.waitFor(async () => {
       expect(requests.some(raw => raw.includes("You are Alpha."))).toBe(true);

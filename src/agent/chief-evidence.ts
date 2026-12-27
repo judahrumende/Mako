@@ -1,3 +1,5 @@
+import { agentIds } from "../fleet-paths.js";
+import { agentDirectory, loadAgent } from "../local-config.js";
 import { minimiseEvidence, ownerDirection } from "../conversations/command-evidence.js";
 import { delegationContext, ownerTaskEvidence } from "../conversations/delegation-records.js";
 import type { ConversationExecutionContext } from "./conversation-tools.js";
@@ -5,6 +7,35 @@ import type { ConversationExecutionContext } from "./conversation-tools.js";
 function named(direction: string, value: unknown) {
   return typeof value === "string" && value.length > 0 &&
     direction.split(/[\s,;()]+/).some(token => token.replace(/[.!?]$/, "") === value);
+}
+
+// Read only the addressee of the outer imperative. Names inside the task
+// (including a summary or a quotation) cannot authorise another Worker.
+function assignedWorker(direction: string, workerId: unknown) {
+  if (typeof workerId !== "string") return false;
+  const direct = direction.replace(/^review (?:past work|worker conversations) and /i, "");
+  const assignment = /^(ask|assign|delegate)\s+(.+?)\s+(to|for)\s+(.+)$/i.exec(direct);
+  // Only an explicitly open assignment leaves Worker selection to the Chief.
+  if (!assignment) return /^(?:assign|delegate) routine (?:tasks|work)[.!]?$/i.test(direct);
+  const [, verb, subject, preposition, task] = assignment;
+  if (/^a worker$/i.test(subject)) return true;
+
+  const workers = agentIds().filter(id => id !== "chief-of-staff").map(id => {
+    try { return { id, name: loadAgent(agentDirectory(id)).name.trim().toLowerCase() }; }
+    catch { return { id, name: id }; }
+  });
+  function resolve(list: string) {
+    return list.toLowerCase().split(/\s*,\s*(?:and\s+)?|\s+and\s+/).map(target => {
+      const matches = workers.filter(worker => worker.id === target || worker.name === target);
+      return matches.length === 1 ? matches[0].id : undefined;
+    });
+  }
+  const targets = resolve(subject);
+  if (targets.every(Boolean)) return targets.includes(workerId);
+  // "Assign the report to Alpha" places the addressee after the task.
+  if (/^ask$/i.test(verb) || !/^to$/i.test(preposition) || targets.some(Boolean)) return false;
+  const recipients = resolve(task.replace(/[.!?]$/, ""));
+  return recipients.every(Boolean) && recipients.includes(workerId);
 }
 
 /** Restrict the legacy authorised-work surface using the admitted message, never the assembled prompt. */
@@ -20,7 +51,6 @@ export function chiefToolPermission({ db, scope }: ConversationExecutionContext,
   try { args = JSON.parse(raw); } catch { return false; }
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
   const summary = /\b(?:summari[sz]e|summary|explain|explanation|paraphrase|translate)\b/i.test(direction);
-  const assignment = !summary && (/^(?:ask|assign|delegate)\s/i.test(direction) || /\band assign\b/i.test(direction));
   const mail = /^(?:send|email|mail|reply|respond|notify|write back|(?:prepare|draft|write|compose) (?:an? )?(?:ordinary )?(?:email|reply|message))\b/i.test(direction);
   switch (name) {
     case "read_file": return named(direction, args.path);
@@ -41,9 +71,9 @@ export function chiefToolPermission({ db, scope }: ConversationExecutionContext,
     case "cite_source": return /\b(?:web|public|website|research|search)\b/i.test(direction);
     case "gmail_prepare_draft": return !summary && mail && (named(direction, args.to) || named(direction, args.threadId));
     case "gmail_send": return (!summary && mail) || (/^check the outcome of draft\b/i.test(direction) && named(direction, args.draftId));
-    case "delegate_work":
+    case "delegate_work": return assignedWorker(direction, args.workerId);
     case "spawn_subagent":
-    case "collect_subagent": return assignment;
+    case "collect_subagent": return /^(?:assign|delegate)\s/i.test(direction) && !summary;
     case "list_worker_conversations":
     case "read_worker_conversation": return /\b(?:past work|worker conversations)\b/i.test(direction);
     case "list_delegated_files":

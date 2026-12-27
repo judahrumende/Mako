@@ -13,7 +13,9 @@ body.workspace-ui { letter-spacing: var(--ac-heading-track); line-height: var(--
 
 /* Keep the outgoing frame over the live destination only during bootstrap.
    No crossfade. Release immediately on readiness, with a slow-network cap. */
-@view-transition { navigation: auto; }
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition { navigation: auto; }
+}
 ::view-transition-group(root),
 ::view-transition-new(root),
 ::view-transition-old(root) {
