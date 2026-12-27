@@ -331,3 +331,41 @@ it("upgrades v13 and pages mixed history once across ties, archive and late impo
   await api("commands", command(id), 400);
   expectNoDispatch();
 });
+
+it("keeps deterministic and incomplete local requests out of both legacy message routes, even after rollback", async () => {
+  budget(20000);
+  await start();
+  const chat = (await api("commands", command())).conversationId;
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", origin + "/unexpected");
+  vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_LOCAL", "0");
+  for (const text of [
+    "What would happen if I gave you A$500 more?", "What would happen if I gave you A$500.001 more?",
+    "What would happen if I gave you USD 500 more?", "What would happen if I gave you more?",
+    "What if the budget went up to A$500?", "What are my operating funds?",
+    "What are my operating funds and send the report?", "Yes, do it", "Compare A$200 and A$500",
+    "Which Businesses qualify?", "Which Businesses are operating, declining or eligible for growth?",
+    "What have I earned, what can I spend and what have I actually received?", "What have I earned this month?",
+    "Show earnings and allocate A$500", "Show earnings and sources",
+  ]) {
+    for (const path of ["conversations/messages", "conversations/" + chat + "/messages"]) {
+      const result = await api(path, { id: randomUUID(), text }, 400);
+      expect(result.rejection, text).toBe(true);
+    }
+  }
+  expect((await api("conversations/" + chat)).messages).toHaveLength(1);
+  expectNoDispatch();
+});
+
+it("rejects an absent or archived automatic context before opening a new local conversation", async () => {
+  await start();
+  const existing = await api("commands", command());
+  await api("conversations", { id: existing.conversationId, archive: true });
+  for (const contextConversationId of [existing.conversationId, randomUUID()]) {
+    const request = { ...command(), contextConversationId };
+    await api("commands", request, 400);
+    expect(await api("commands/" + request.requestId)).toEqual({ status: "absent" });
+  }
+  expect((await api("conversations")).conversations).toEqual([]);
+  expect(await api("commands/" + existing.id)).toEqual(existing);
+  expectNoDispatch();
+});
