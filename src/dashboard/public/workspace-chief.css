@@ -697,9 +697,10 @@ a.chief-byline { width: fit-content; }
   background: var(--chat-glass);
   text-overflow: ellipsis;
 }
+.chief-scope select.chief-control { appearance: auto; }
 .chief-scope :focus-visible { outline: 2px solid var(--focus, #6298ff); outline-offset: 2px; }
 .chief-scope-notice:empty { display: none; }
-.chief-scope-notice, .chief-turn-scope { overflow-wrap: anywhere; }
+.chief-scope-notice { overflow-wrap: anywhere; }
 @media (max-width: 650px) {
   .chief-scope .chief-control { min-height: 44px; }
 }

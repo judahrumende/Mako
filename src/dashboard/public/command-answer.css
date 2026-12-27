@@ -71,7 +71,7 @@
   & #chief-history { gap: 24px; }
   & .chief-welcome h1 { font: 500 1.75rem/1.25 var(--ac-font); letter-spacing: -.035em; }
   & .chief-avatar-large { width: 76px; height: 76px; }
-  & #chief-command-scope { margin: 0 0 6px 14px; }
+  & #chief-default-scope { margin: 0 0 6px 14px; }
   & .chief-prompts .chief-control { min-height: 44px; white-space: normal; }
   & .chief-welcome .chief-footer { padding: 8px 0 0; }
   & .chief-received[data-cloud="answer"]:has(.command-answer) {
@@ -175,7 +175,7 @@
   align-items: center;
   & > * { grid-column: 1 / -1; }
   & .chief-jump-row { grid-column: 2; grid-row: 1; }
-  & #chief-command-scope { grid-column: 1; grid-row: 1; }
+  & :is(.chief-scope, #chief-default-scope) { grid-column: 1; grid-row: 1; }
 }
 @media (max-width: 480px) {
   #chief-layout[data-commands] .chief-page > .chief-footer .chief-jump-row .chief-jump {

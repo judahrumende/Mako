@@ -4,6 +4,22 @@ import { conversationSelection, conversationUrl, uuid } from "./workspace-conver
 
 const positionKey = id => `archipelago.profile-return:${id}`;
 
+// Keep the unrelated New chat draft separate from each contextual entry.
+// Only a tab-local draft key travels through history and profile return.
+export function chiefSelection(params) {
+  const selection = conversationSelection(params);
+  if (location.pathname !== "/chief" || selection.id || selection.automatic) return selection;
+  let draftId = history.state?.chiefDraft;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(positionKey("chief-of-staff")));
+    if (saved?.profile === profileUrl("chief-of-staff", true) && uuid(saved.draftId)) draftId = saved.draftId;
+  } catch {}
+  if (!uuid(draftId) && !params.has("contextKind")) return selection;
+  draftId = uuid(draftId) ? draftId : crypto.randomUUID();
+  history.replaceState({ ...history.state, chiefDraft: draftId }, "");
+  return { ...selection, draftId };
+}
+
 export function profileUrl(id, inChat = false) {
   const path = `/agents/${encodeURIComponent(id)}/profile`;
   if (!inChat) return path;
@@ -36,7 +52,7 @@ export function trackProfileReturn(id, controller, scroll, turns, syncScrollEdge
     const top = scroll.getBoundingClientRect().top;
     const anchor = thread.conversation?.messages.find(message => turns.get(message.id)?.node.getBoundingClientRect().bottom > top);
     return {
-      profile: profileUrl(id, true), focus, top: scroll.scrollTop,
+      profile: profileUrl(id, true), draftId: thread.selection.draftId, focus, top: scroll.scrollTop,
       message: anchor?.id, offset: anchor && turns.get(anchor.id).node.getBoundingClientRect().top - top,
       first: thread.conversation?.messages[0]?.id, count: turns.size,
     };
@@ -80,7 +96,11 @@ export function trackProfileReturn(id, controller, scroll, turns, syncScrollEdge
       if (thread.cursor === cursor) break;
     }
     const anchor = turns.get(position.message)?.node;
-    if (anchor) scroll.scrollTop += anchor.getBoundingClientRect().top - scroll.getBoundingClientRect().top - position.offset;
+    // A previous pixel offset can land below the terms when text size or
+    // review layout changes. Reopen that review at its heading.
+    const review = anchor?.querySelector(".command-review");
+    if (review) scroll.scrollTop += review.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 12;
+    else if (anchor) scroll.scrollTop += anchor.getBoundingClientRect().top - scroll.getBoundingClientRect().top - position.offset;
     else scroll.scrollTop = position.top;
     syncScrollEdge();
     if (!position.focus && !position.control) return;

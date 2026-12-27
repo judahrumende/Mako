@@ -16,7 +16,7 @@ import { message as chatMessage } from "./workspace-library.js";
 import { createChatPages } from "./workspace-chat-pages.js";
 import { conversationSelection, conversationUrl, createConversation, createReplyHeader, fitConversationEditor, presentTurn, readingPosition } from "./workspace-conversation.js";
 import { mountCommandInspector } from "./command-inspector.js";
-import { profileUrl, trackProfileReturn } from "./profile-navigation.js";
+import { chiefSelection, profileUrl, trackProfileReturn } from "./profile-navigation.js";
 
 chatMain.addEventListener("command-review", event => {
   const { container, operationId, requestId, conversationId } = event.detail;
@@ -35,7 +35,8 @@ let positionError = position === null ? "This saved message is unavailable." : "
 const agentsWorkspace = document.body.classList.contains("ws-agents-workspace");
 const launched = !agentsWorkspace && params.get("launch") === "1";
 const controller = createConversation({ agentId: "chief-of-staff", base: "/api/chief/conversations",
-  initialSelection: position === null ? { id: null, automatic: false } : conversationSelection(params), changed: conversationChanged });
+  initialSelection: position === null ? { id: null, automatic: false } : agentsWorkspace ? conversationSelection(params) : chiefSelection(params),
+  changed: conversationChanged });
 const thread = controller.state;
 bindComparisonEditor(chatMain, controller, () => overview?.localComparisons && !overviewError);
 let overview = null;
@@ -63,7 +64,7 @@ const updateComposer = mountComposer($("composer"), editor, $("composer").queryS
 const commandScope = agentsWorkspace ? null : mountCommandScope($("composer"), params, () => {
   syncProfileLinks();
   renderComposer();
-}, announce);
+}, announce, () => thread.selection.id);
 const initialReviewPath = jobPath("chief-of-staff", "initial-review");
 let initialReview, initialReviewRequest, initialReviewError;
 const initialReviewView = launched ? createInitialReview() : null;
@@ -579,6 +580,7 @@ function renderConversation(arrivingId) {
   $("prompts").hidden = disconnected || !profile || Boolean(conversation?.archived || conversationError || (chatId && !conversation));
   const local = Boolean(overview?.localCommands && profile && !overviewError);
   $("layout").toggleAttribute("data-commands", local || messages.some(message => message.command));
+  $("default-scope").hidden = !agentsWorkspace || !local;
   const suggest = local && !launched && !conversation?.archived && !conversationError && !(chatId && !conversation);
   $("command-prompts").hidden = !suggest;
   if (suggest) {
@@ -730,6 +732,13 @@ function renderComposer() {
   $("previous").disabled = !conversation?.olderConversationId;
   $("next").disabled = !conversation?.newerConversationId;
   $("prompt-menu").hidden = editor.disabled || editor.readOnly;
+  const suggestion = $("command-prompts").querySelector("[data-prompt]");
+  const prompt = commandScope?.selection ? "What is the status?" : "What are my operating funds?";
+  suggestion.hidden = Boolean(commandScope?.blocked);
+  if (suggestion.dataset.prompt !== prompt) {
+    suggestion.dataset.prompt = prompt;
+    suggestion.firstChild.textContent = prompt + " ";
+  }
 }
 
 async function refresh() {
@@ -815,8 +824,11 @@ function conversationChanged({ type: event, restoreDraft: draftChanged, historyC
 
 async function sendMessage() {
   if ($("send").disabled || commandScope?.blocked) return;
-  const command = localQuestion();
-  await controller.submit({ text: editor.value, modelSelection: modelPicker.selection, command, context: commandScope?.selection,
+  const command = localQuestion(), context = commandScope?.selection;
+  const text = editor.value, modelSelection = modelPicker.selection;
+  if (context && !thread.selection.id && !await commandScope.confirmCurrent()) return;
+  if (thread.suspended || $("send").disabled || editor.value !== text || modelPicker.selection !== modelSelection) return;
+  await controller.submit({ text, modelSelection, command, context,
     workMode: command ? "text" : $("work-mode").value });
   if (thread.suspended) return;
   if (commandScope?.selection && thread.composerError) await commandScope.recheck();

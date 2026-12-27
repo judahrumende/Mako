@@ -34,7 +34,7 @@ function contextUrl(choice) {
   return url;
 }
 
-export function mountCommandScope(form, params, update, announce) {
+export function mountCommandScope(form, params, update, announce, currentChat) {
   if (!reference(params).size && !document.querySelector('meta[name="chief-local-commands"]')) return;
   const select = el("select", "chief-control");
   select.id = "chief-command-scope";
@@ -46,7 +46,9 @@ export function mountCommandScope(form, params, update, announce) {
   const region = el("div", "chief-scope", select, remove, refresh, notice);
   form.before(region);
   let selected, choices, blocked, generation = 0;
+  let lastReference = reference(params).toString();
   function render() {
+    lastReference = reference(new URLSearchParams(location.search)).toString();
     choices = selected?.parent ? [selected.parent, selected] : [all, ...businesses];
     if (selected && !choices.includes(selected)) choices.push(selected);
     select.replaceChildren(...choices.map((choice, index) => new Option(choice.label, String(index))));
@@ -59,20 +61,36 @@ export function mountCommandScope(form, params, update, announce) {
     blocked = false;
     update();
   }
+  function unavailable(message) {
+    select.replaceChildren(new Option("Context unavailable"));
+    select.disabled = true;
+    remove.hidden = refresh.hidden = false;
+    notice.textContent = message;
+    selected = null;
+    blocked = true;
+  }
   let businesses = [];
   function choose(choice) {
     generation++;
     selected = choice;
-    history.pushState({ ...history.state, chiefScope: true }, "", contextUrl(choice));
+    history.pushState(history.state, "", contextUrl(choice));
     render();
     announce("Now viewing " + selected.label + ".");
     if (remove.hidden || document.activeElement !== remove) select.focus({ preventScroll: true });
-    if (selected === all && !businesses.length) void load(new URLSearchParams(location.search));
+    if (selected === all && !businesses.length) {
+      const token = generation;
+      get("/api/chief/context").then(result => {
+        if (generation !== token) return;
+        businesses = result.businesses;
+        render();
+      }).catch(() => { if (generation === token) notice.textContent = "Business list unavailable."; });
+    }
   }
   select.addEventListener("change", () => choose(choices[select.selectedIndex]));
   async function load(params, fresh = false) {
     const token = ++generation;
     const query = reference(params);
+    lastReference = query.toString();
     if (fresh) query.delete("revision");
     blocked = Boolean(query.size);
     selected = blocked ? null : all;
@@ -94,16 +112,24 @@ export function mountCommandScope(form, params, update, announce) {
       }
     } catch (error) {
       if (generation !== token) return;
-      if (blocked) {
-        select.replaceChildren(new Option("Context unavailable"));
-        remove.hidden = refresh.hidden = false;
-        notice.textContent = error.message;
-      } else notice.textContent = "Business list unavailable.";
+      if (blocked) unavailable(error.message);
+      else notice.textContent = "Business list unavailable.";
       update();
     }
   }
   window.addEventListener("popstate", () => {
-    if (location.pathname === "/chief" && form.isConnected) void load(new URLSearchParams(location.search));
+    if (location.pathname !== "/chief" || form.getRootNode() !== document) return;
+    const url = new URL(location.href);
+    const next = url.searchParams;
+    // Scope history can predate the first message. It still belongs to the
+    // conversation admitted in this document, even after another reload.
+    const chat = currentChat();
+    if (chat && next.get("new") === "1" && !next.has("chat")) {
+      next.delete("new");
+      next.set("chat", chat);
+      history.replaceState(history.state, "", url);
+    }
+    if (reference(next).toString() !== lastReference) void load(next);
   });
   void load(params);
   return {
@@ -112,6 +138,24 @@ export function mountCommandScope(form, params, update, announce) {
       if (selected && selected !== all) {
         const { scope, contextRevision, contextAgent } = selected;
         return { scope, contextRevision, contextAgent };
+      }
+    },
+    // The existing New chat path creates an empty conversation before admission.
+    // Check the exact revision first. Admission repeats this check after replay lookup.
+    async confirmCurrent() {
+      const token = generation;
+      const query = reference(contextUrl(selected).searchParams);
+      blocked = true;
+      update();
+      try {
+        await get("/api/chief/context?" + query);
+        return generation === token;
+      } catch (error) {
+        if (generation === token) unavailable(error.message);
+        return false;
+      } finally {
+        if (generation === token && selected) blocked = false;
+        update();
       }
     },
     recheck() { return load(new URLSearchParams(location.search)); },
