@@ -1,10 +1,18 @@
-import { resolveCommand, type CommandSubject } from "./command-resolver.js";
+import { mentionsStop, resolveCommand, type CommandSubject } from "./command-resolver.js";
 
 export const financeSubjects = new Set<CommandSubject>(["earnings", "payments", "spendable", "payouts", "goals"]);
+
+// Recognition here can only block a legacy provider fallback. Admission resolves
+// the complete instruction against the authenticated scope.
+export function requiresReviewScope(text: string) {
+  return mentionsStop(text) || /\b(?:(?:investigate|review|look into|check into) (?:this |the )?(?:(?:(?:two|both|2) )?declines?|business(?:['’]s)?(?: performance)?))(?=$|[.!?,;]| (?:and|only after approval|please)\b)/i
+    .test(text.replace(/\s+/g, " "));
+}
 
 // Routing is independent of rollout flags and AI availability. It grants no authority.
 // Even an incomplete amount, disabled capability or mixed request must not become a paid Job.
 export function isLocalChiefQuestion(text: string): boolean {
+  if (requiresReviewScope(text)) return true;
   const result = resolveCommand({ text, scope: { kind: "portfolio" } });
   if (result.status === "resolved" && result.operations.some(op =>
       op.kind === "simulation" || op.kind === "proposal" ||

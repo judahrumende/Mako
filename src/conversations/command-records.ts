@@ -1,3 +1,4 @@
+import { mentionsStop } from "./command-resolver.js";
 import { answerSelectedRecord, parseCommandScope, verifyCommandScope } from "./command-scope.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -112,6 +113,7 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     }
     const now = Date.now();
     const context = verifyCommandScope(request, access);
+    if (mentionsStop(text)) throw new CommandRejection(422, "clarify", "Use Stop on the review you want to stop.");
     const operationId = randomUUID();
     const review = !request.referenceId ? reviewCommand(db, request, access, operationId, now) : undefined;
     const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now, {

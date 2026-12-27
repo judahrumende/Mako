@@ -1,7 +1,6 @@
 import { isLocalChiefQuestion } from "./command-routing.js";
 import { isFundingSimulation } from "./command-comparison.js";
 import { fundingInstruction } from "./command-approval.js";
-import { requiresReviewScope } from "./command-execution.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { agentDirectory, loadAgent } from "../local-config.js";
@@ -103,9 +102,6 @@ function admitMessage(agentId: string, route: SessionRoute, input: unknown, assi
         throw new ConversationRejected("This message ID belongs to another request.");
       }
       return { id, conversationId: prior.conversationId };
-    }
-    if (agentId === chief && requiresReviewScope(message)) {
-      throw new ConversationRejected("Choose a Business to investigate or use Stop on the selected review.");
     }
     if (agentId === chief && (db.prepare("SELECT 1 FROM cc_turns WHERE id=?").get(id) ||
         isLocalChiefQuestion(message) || isFundingSimulation(message, db, route) || fundingInstruction(message))) {

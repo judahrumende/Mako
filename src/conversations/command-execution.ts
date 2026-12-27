@@ -87,13 +87,6 @@ export function admitReview(db: Database.Database, input: Review, authority: Rev
   return { jobId, canonicalArgs: JSON.stringify(saved) };
 }
 
-// Recognition here can only block a legacy provider fallback. Admission always
-// resolves the complete instruction against the authenticated scope below.
-export function requiresReviewScope(text: string) {
-  return /\b(?:(?:investigate|review|look into|check into) (?:this |the )?(?:(?:(?:two|both|2) )?declines?|business(?:['’]s)?(?: performance)?)|(?:stop(?: working on)?|cancel|halt) (?:this|the) (?:job|task))(?=$|[.!?,;]| (?:and|only after approval|please)\b)/i
-    .test(text.replace(/\s+/g, " "));
-}
-
 export function reviewCommand(db: Database.Database, request: CommandRequest, context: CommandAccess | undefined,
   operationId: string, observedAt: number) {
   if (request.scope.kind !== "business") return;

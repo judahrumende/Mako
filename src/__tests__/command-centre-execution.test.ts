@@ -209,9 +209,20 @@ it("holds queued work across restart and checks revoked authority before any res
 }, 15000);
 
 it("never downgrades a review or stop to ordinary Chief chat when scope or the executor is missing", async () => {
-  for (const text of ["Investigate this business", "Stop this job", "Only after approval review the decline"]) {
-    await api("chief/conversations/messages", { id: randomUUID(), text }, 400);
+  const id = randomUUID();
+  await api("chief/conversations", { id });
+  for (const text of ["Investigate this business", "Stop this job", "Only after approval review the decline",
+    "Stop this job now", "Cancel the task now", "Please halt the task now.", "Stop working on this job now!"]) {
+    for (const base of ["chief/conversations", "agents/chief-of-staff/conversations"]) {
+      await api(base + "/messages", { id: randomUUID(), text }, 400);
+      await api(base + "/" + id + "/messages", { id: randomUUID(), text }, 400);
+    }
+    const command = { requestId: randomUUID(), text, scope: { kind: "portfolio" }, conversationId: id };
+    await api("chief/commands", command, 422);
+    expect(await api("chief/commands/" + command.requestId)).toEqual({ status: "absent" });
   }
+  expect((await api("chief/conversations/" + id)).messages).toEqual([]);
+  expect(spend()).toBe(0);
   await close();
   await start(false);
   await api("chief/commands", review(), 403);

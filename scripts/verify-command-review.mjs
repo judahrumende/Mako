@@ -41,6 +41,18 @@ try {
   const editor = page.getByRole("textbox", { name: "Message your Chief of Staff" });
   await page.goto(origin + "/chief?new=1&theme=light");
   const scope = page.getByRole("combobox", { name: "Question scope" });
+  for (const text of ["Stop this job now", "Cancel the task now"]) {
+    await editor.fill(text);
+    const submission = page.waitForResponse(r => r.request().method() === "POST" &&
+      /\/(commands|messages)$/.test(new URL(r.url()).pathname));
+    await editor.press("Enter");
+    const response = await submission;
+    assert.equal(response.url(), origin + "/api/chief/commands");
+    assert.equal(response.status(), 422);
+    assert.match((await response.json()).message, /Stop .*review/i);
+    assert.equal(attempts, 0);
+    assert.deepEqual((await (await context.request.get(origin + "/api/jobs")).json()).jobs, []);
+  }
   await scope.selectOption({ label: "Test" });
   await editor.fill("Investigate this business");
   const admission = page.waitForResponse(r => r.url() === origin + "/api/chief/commands");
