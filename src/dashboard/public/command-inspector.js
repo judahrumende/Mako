@@ -1,4 +1,5 @@
 import { button, el, get, link } from "./workspace-ui.js";
+import { chiefPosition, selectedTurn } from "./command-continuity.js";
 import { money, observed } from "./command-answer.js";
 
 const explanations = {
@@ -84,7 +85,7 @@ function render(data, label, recalculate) {
 
 // Reuse the Chief inspector host. Its existing dock, modal, swipe, profile and
 // focus management continue to own presentation at every width.
-export function mountCommandInspector({ dialog, title, scroll, thread, open, syncScrollEdge, announce, enabled }) {
+export function mountCommandInspector({ dialog, title, scroll, thread, open, syncScrollEdge, announce, enabled, positionChanged }) {
   const body = el("div", "chief-dialog-body command-evidence");
   body.hidden = true;
   body.setAttribute("aria-live", "polite");
@@ -168,6 +169,7 @@ export function mountCommandInspector({ dialog, title, scroll, thread, open, syn
     const state = { ...history.state, commandEvidence: { index, offset: position } };
     if (active) history.replaceState(state, "", url);
     else history.pushState(state, "", url);
+    positionChanged();
     show(command, index, origin, position);
   });
 
@@ -185,24 +187,24 @@ export function mountCommandInspector({ dialog, title, scroll, thread, open, syn
     if (url.searchParams.get("turn") === previous.requestId && url.searchParams.has("source")) {
       if (history.state?.commandEvidence) history.back();
       else {
-        for (const key of ["turn", "operation", "source", "claim"]) url.searchParams.delete(key);
+        for (const key of ["source", "claim"]) url.searchParams.delete(key);
         history.replaceState(history.state, "", url);
       }
     }
+    positionChanged();
     restoreTarget(previous);
   }
   dialog.addEventListener("close", close);
   function restore() {
     if (!scroll.isConnected) return;
-    const params = new URLSearchParams(location.search);
-    const id = params.get("turn");
-    const source = params.get("source");
-    if (active && (!enabled() || !source || active.requestId !== id || active.conversationId !== thread.selection.id)) dialog.close();
-    if (!enabled() || !id || !source || active) return;
-    const command = turn(id);
-    if (!command || command.conversationId !== params.get("chat") ||
-        (params.has("operation") && params.get("operation") !== command.operationId)) return;
-    const index = params.has("claim") ? Number(params.get("claim")) : command.rows.findIndex(row => row.source === source);
+    const position = chiefPosition(new URLSearchParams(location.search));
+    const command = position?.source && thread.conversation && selectedTurn(thread.conversation, position)?.command;
+    const id = position?.turn;
+    const source = position?.source;
+    if (active && (!enabled() || !command || active.requestId !== id || active.sourceId !== source ||
+        active.conversationId !== thread.selection.id || position.claim != null && active.index !== Number(position.claim))) dialog.close();
+    if (!enabled() || !command || active || command.conversationId !== thread.selection.id) return;
+    const index = position.claim != null ? Number(position.claim) : command.rows.findIndex(row => row.source === source);
     const row = command.rows[index];
     if (!row || row.source !== source) return;
     const answer = section(id);
@@ -215,14 +217,17 @@ export function mountCommandInspector({ dialog, title, scroll, thread, open, syn
       origin?.scrollIntoView({ block: "nearest", behavior: "instant" });
     }
     if (!origin) return;
-    const position = history.state?.commandEvidence?.offset ?? 16;
+    const savedOffset = history.state?.commandEvidence?.offset ?? 16;
     if (scroll.contains(origin)) {
-      scroll.scrollTop += offset(origin) - position;
+      scroll.scrollTop += offset(origin) - savedOffset;
       syncScrollEdge();
     }
-    show(command, index, origin, position);
+    show(command, index, origin, savedOffset);
   }
-  window.addEventListener("popstate", restore);
+  window.addEventListener("popstate", () => {
+    positionChanged();
+    restore();
+  });
   window.addEventListener("pagehide", () => {
     active?.abort.abort();
     body.replaceChildren();
