@@ -72,8 +72,26 @@ try {
   assert.equal((await api("inbox/funding")).items.length, 0);
   assert.deepEqual(await api("pay-wallet"), wallet);
   assert.deepEqual((await api("jobs")).jobs, []);
+  // Exercise the integrated proposal writer too. It alone owns cancellation.
+  await page.goto(origin + "/chief?new=1&theme=light");
+  const editor = page.getByRole("textbox", { name: "Message your Chief of Staff" });
+  await editor.fill("Allocate A$500 from my Owner wallet");
+  await editor.press("Enter");
+  await page.getByRole("button", { name: "Review A$500 allocation" }).click();
+  await page.getByText("A$500 more is needed.", { exact: true }).waitFor();
+  await page.goto(origin + "/inbox");
+  const walletLink = page.getByRole("main").getByRole("link", { name: /Funding gap · A\$500/ });
+  const walletPath = await walletLink.getAttribute("href");
+  await walletLink.click();
+  await page.getByRole("link", { name: "Review or cancel in Chief" }).click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByText("Allocation cancelled.", { exact: true }).waitFor();
+  await page.goto(origin + walletPath);
+  await page.getByText("You cancelled the original allocation proposal.").waitFor();
+  assert.deepEqual(await api("pay-wallet"), wallet);
+  assert.deepEqual((await api("jobs")).jobs, []);
   assert.deepEqual(errors, []);
-  console.log("One funding review across Chief, Home, Inbox and Notifications. Reload, keyboard, decline and unchanged Pay/Jobs verified.");
+  console.log("One funding review across Chief, Home, Inbox and Notifications. Reload, keyboard, decline, proposal cancellation and unchanged Pay/Jobs verified.");
 } finally {
   await fixture.dispose();
 }
