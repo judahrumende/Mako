@@ -18,8 +18,12 @@ import { conversationSelection, conversationUrl, createConversation, createReply
 import { profileUrl, trackProfileReturn } from "./profile-navigation.js";
 
 chatMain.addEventListener("command-review", event => {
-  const { container, operationId } = event.detail;
-  if (event.target === container && container.isConnected) renderAllocation(container, operationId);
+  const { container, operationId, requestId, conversationId } = event.detail;
+  const command = thread.conversation?.messages.find(message => message.id === requestId)?.command;
+  if (event.target !== container || !container.isConnected || conversationId !== thread.selection.id ||
+      command?.kind !== "proposal" || command.operationType !== "wallet_allocation" ||
+      command.operationId !== operationId || !command.allocation) return;
+  renderAllocation(container, operationId);
 });
 
 const visibleChat = () => chatMain.getRootNode() === document;

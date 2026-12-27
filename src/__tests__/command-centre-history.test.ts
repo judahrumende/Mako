@@ -241,7 +241,7 @@ it("keeps deterministic and incomplete local requests out of both legacy message
     "What are my operating funds and send the report?", "Yes, do it", "Compare A$200 and A$500",
     "Which Businesses qualify?", "Which Businesses are operating, declining or eligible for growth?",
     "What have I earned, what can I spend and what have I actually received?", "What have I earned this month?",
-    "Show earnings and allocate A$500", "Show earnings and sources",
+    "Show earnings and allocate A$500", "Show earnings and sources", "Allocate it", "Please allocate 500",
   ]) {
     for (const path of ["conversations/messages", "conversations/" + chat + "/messages"]) {
       const result = await api(path, { id: randomUUID(), text }, 400);

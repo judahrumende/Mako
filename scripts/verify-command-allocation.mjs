@@ -6,6 +6,8 @@ import { createBrowserFixture } from "./verification-fixture.mjs";
 const fixture = await createBrowserFixture({ prefix: "mako-command-allocation-", allowPaid: "0" });
 process.env.ARCHIPELAGO_COMMAND_CENTRE_LOCAL = "1";
 process.env.ARCHIPELAGO_COMMAND_CENTRE_ALLOCATIONS = "1";
+process.env.ARCHIPELAGO_COMMAND_CENTRE_SIMULATIONS = "1";
+process.env.ARCHIPELAGO_COMMAND_CENTRE_COMPARISONS = "1";
 try {
   const { createConfiguredAgent } = await import("../src/local-config.ts");
   const { withFinance } = await import("../src/manual-finance.ts");
@@ -52,6 +54,25 @@ try {
     assert.equal(walletOverview().balance, 80000);
   };
   await page.goto(origin + "/chief?new=1&theme=light");
+  const simulate = async (question, result) => {
+    await editor.fill(question);
+    await editor.press("Enter");
+    await page.getByRole("table", { name: "Simulation · No changes made" })
+      .getByRole("cell", { name: result, exact: true }).waitFor();
+  };
+  await simulate("What would happen if I gave you A$500 more?", "A$700");
+  await page.reload();
+  await simulate("What about A$750?", "A$950");
+  await page.getByRole("cell", { name: "A$700", exact: true }).scrollIntoViewIfNeeded();
+  await editor.fill("Yes, do it");
+  const rejected = page.waitForResponse(r => r.url() === origin + "/api/chief/commands" && r.request().method() === "POST");
+  await editor.press("Enter");
+  assert.equal((await rejected).status(), 422);
+  await page.locator("#chief-send-error").waitFor();
+  assert.equal(await control("Allocate A$500").count(), 0);
+  assert.equal(await control("Review A$500 allocation").count(), 0);
+  assert.deepEqual(submissions, []);
+  assert.equal(walletOverview().balance, 80000);
   await request();
   const confirmation = "**/operations/*/confirm";
   // Change a material commitment between the displayed review and the server's final check.
