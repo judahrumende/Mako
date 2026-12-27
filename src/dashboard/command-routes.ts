@@ -40,7 +40,7 @@ export async function commandRoutes({ request, response, pathname, searchParams 
       return sendJson(response, 200, result);
     }
     if (receipt && request.method === "GET") {
-      const saved = chiefCommandReceipt(receipt[1]);
+      const saved = chiefCommandReceipt(receipt[1], { reviews: { request, authority: reviewAuthority }, allocations: context });
       return sendJson(response, 200, "operationType" in saved && saved.operationType === "wallet_allocation"
         ? { ...saved, allocation: allocationStatus(saved.operationId, context) } : saved);
     }

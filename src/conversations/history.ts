@@ -1,3 +1,4 @@
+import type { ChildAccess } from "./command-compound.js";
 import { acceptedCommand, commandRows, type CommandRow } from "./command-records.js";
 import type Database from "better-sqlite3";
 import { fileWorkScope } from "../state/conversation-files.js";
@@ -186,8 +187,8 @@ function turnPage(db: Database.Database, history: ReturnType<typeof historyRead>
   return { jobs, local: [], page: jobs, next: rows.length > size ? jobs.at(-1)!.id : null };
 }
 
-function publicCommand(row: CommandRow, db: Database.Database) {
-  const command = acceptedCommand(row, db);
+function publicCommand(row: CommandRow, db: Database.Database, access?: ChildAccess) {
+  const command = acceptedCommand(row, db, access);
   const review = "jobState" in command ? command : null;
   return { id: row.id, text: command.text, sender: "You", createdAt: row.createdAt, command,
     state: review ? review.jobState ?? "needs_review" : "succeeded", jobId: command.jobId,
@@ -199,7 +200,7 @@ function publicCommand(row: CommandRow, db: Database.Database) {
     sources: [], attempts: [], subagents: [], delegations: [] };
 }
 
-export function agentConversation(agentId: string, id: string, before?: string, pageSize: 3 | 50 = 50) {
+export function agentConversation(agentId: string, id: string, before?: string, pageSize: 3 | 50 = 50, access?: ChildAccess) {
   return readConversationAgent(agentId, db => {
     conversationIdentifier(id);
     const history = historyRead(agentId, db);
@@ -211,7 +212,7 @@ export function agentConversation(agentId: string, id: string, before?: string, 
     const reader = jobExecutionEvidence(db, agentId);
     const records = jobs.map(projectTurn);
     reader.prepareDetails(records.flatMap(turn => turn.kind === "linked" ? [turn.job.id] : []));
-    const results = new Map([...records.map(turn => publicJob(agentId, db, turn, reader, history)), ...local.map(row => publicCommand(row, db))]
+    const results = new Map([...records.map(turn => publicJob(agentId, db, turn, reader, history)), ...local.map(row => publicCommand(row, db, access))]
       .map(message => [message.id, message]));
     return { ...conversation, archived: Boolean(conversation.archived),
       messages: page.reverse().map(key => {

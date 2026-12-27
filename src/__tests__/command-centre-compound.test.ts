@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { recordFundingObservation, resolveFunding } from "../conversations/command-decisions.js";
+import { withConversationAgent } from "../conversations/conversation-records.js";
 import { withWorkerLock } from "../dispatch-lock.js";
 import { seedDeclines, now, mixed } from "./fixtures/command-compound.js";
 import { createConfiguredAgent } from "../local-config.js";
@@ -11,7 +13,7 @@ import { withFinance } from "../manual-finance.js";
 
 let directory: string, home: string, origin: string, server: ReturnType<typeof createDashboardServer>;
 const scope = { kind: "portfolio" } as const;
-let permitted: boolean;
+let permitted: boolean, walletAccess: boolean;
 const ownerRef = randomUUID();
 const command = (text: string, conversationId: string | null = null) =>
   ({ requestId: randomUUID(), conversationId, scope, text, modelSelection: null });
@@ -22,7 +24,7 @@ async function open() {
     reviewAuthority: { owner: () => ownerRef, allows: (owner, business) => permitted && owner === ownerRef &&
       ["business-8a62e967fcd6dfa5d75308c3", "business-aa74f6fd03bf68be7e0f4bd0"].includes(business) },
     allocationAuthority: { read: () => ({
-      ownerRef, localOwner: true, sessionValid: true, sessionRef: "fixture", authorityRevision: "v1",
+      ownerRef, localOwner: true, sessionValid: walletAccess, sessionRef: "fixture", authorityRevision: "v1",
       enabled: true, activeExecutor: true, lockdownClear: true, scope, limitCents: 100_000, validUntil: now + 86_400_000,
     }), withExecutor: run => run() },
   });
@@ -52,7 +54,7 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
     new URL(input instanceof Request ? input.url : String(input)).origin === origin
       ? original(input, { ...init, redirect: "error" }) : external());
-  permitted = true;
+  permitted = walletAccess = true;
   vi.spyOn(Date, "now").mockReturnValue(now);
   directory = await createConfiguredAgent({ id: "chief-of-staff", name: "Coral", instructions: "Fixture", openRouterKey: "fixture" });
   withFinance(store => store.saveBudget({ seedCents: 20000, reserveCents: 5000, reinvestPercent: 25, minimumReturnPercent: 200 }));
@@ -268,6 +270,56 @@ it("clarifies Cancel that and stops Both only for the two named choices", async 
     expect(receipt.targets).toMatchObject(work.children.map((child: { operationId: string }) =>
       ({ operationId: child.operationId, state: "stopped" })));
     expect((await api("jobs")).jobs).toHaveLength(2);
+    return true;
+  }).then(result => expect(result).toBe(true));
+}, 20000);
+
+it("checks review and wallet authority independently on saved results, linked choices and history", async () => {
+  reviews();
+  await withWorkerLock(directory, async () => {
+    const input = command(mixed);
+    const work = await api("chief/commands", input);
+    const ask = await api("chief/commands", command("Cancel that", work.conversationId));
+    for (const [allowReview, allowWallet] of [[false, true], [true, false]]) {
+      permitted = allowReview;
+      walletAccess = allowWallet;
+      for (const denied of [
+        await api("chief/commands/" + work.requestId, undefined, 403),
+        await api("chief/commands", input, 403),
+        await api("chief/commands/" + ask.requestId, undefined, 403),
+        await api("chief/conversations/" + work.conversationId, undefined, 403),
+      ]) expect(JSON.stringify(denied)).not.toMatch(/Beacon|Harbour|amountCents|children|choices|allocate/i);
+    }
+    permitted = walletAccess = true;
+    expect((await api("chief/commands", input)).children).toEqual(work.children);
+    expect((await api("jobs")).jobs).toHaveLength(2);
+    return true;
+  }).then(result => expect(result).toBe(true));
+}, 20000);
+
+it("holds dependent work even with a Pay receipt until the exact funding gap is resolved", async () => {
+  reviews();
+  vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_DECISIONS", "1");
+  await withWorkerLock(directory, async () => {
+    const work = await api("chief/commands", command(mixed + " and investigate two declines only after approval"));
+    const funding = work.children[3];
+    const endpoint = "chief/operations/" + funding.operationId;
+    const review = await api(endpoint + "/preview", { expectedRevision: 1 });
+    const obligation = { ownerRef, businessId: null, beneficiaryId: "chief-of-staff", commitmentId: funding.proposalId };
+    const decisionId = recordFundingObservation({ ...obligation, operationId: funding.operationId, sourceEventId: randomUUID(),
+      observedAt: now, shortfallCents: 100, termsRevision: "verified-fixture" });
+    const approval = { expectedRevision: review.revision, previewId: review.previewId, approvalId: randomUUID() };
+    expect(await api(endpoint + "/confirm", approval)).toMatchObject({ state: "completed" });
+    expect((await api("jobs")).jobs).toHaveLength(2);
+    expect((await api("chief/commands/" + work.requestId)).children.slice(4)).toMatchObject([
+      { state: "waiting_approval" }, { state: "waiting_approval" },
+    ]);
+    vi.mocked(Date.now).mockReturnValue(now + 1);
+    withConversationAgent("chief-of-staff", db => db.transaction(() => expect(resolveFunding(db, {
+      ...obligation, decisionId, expectedRevision: 1, observedAt: now + 1, sourceEventId: randomUUID(), outcome: "funds_available",
+    })).toBe(true)).immediate());
+    await api(endpoint + "/confirm", approval);
+    expect((await api("jobs")).jobs).toHaveLength(4);
     return true;
   }).then(result => expect(result).toBe(true));
 }, 20000);

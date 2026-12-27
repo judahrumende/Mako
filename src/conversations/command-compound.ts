@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { allocationCommitted, prepareAllocation, type AllocationContext } from "./command-approval.js";
+import { fundingHold } from "./command-decisions.js";
+import { allocationCommitted, fundingDecisionOwner, prepareAllocation, type AllocationContext } from "./command-approval.js";
 import { admitReview, reviewActivity, type ReviewAuthority, type ReviewContext } from "./command-execution.js";
 import { readConversationAgent, withConversationAgent } from "./conversation-records.js";
 import { readCommandFinance } from "./command-finance.js";
@@ -16,6 +17,37 @@ export type Child = {
   output: string; dependsOn: string[]; answer?: CommandAnswer; jobId?: string; label?: string;
   proposalId?: string; amountCents?: number;
 };
+export type ChildAccess = { reviews?: ReviewContext; allocations?: AllocationContext };
+
+// Never infer access from ordinal zero. For example, a public earnings result
+// can be followed by private Jobs and a wallet proposal in the same answer.
+export function requireChildAccess(db: Database.Database, conversationId: string, scope: CommandRequest["scope"],
+  saved: { children?: Child[]; choices?: { operationId: string }[]; targets?: { operationId: string }[] },
+  access?: ChildAccess) {
+  const ids = [
+    ...saved.children?.flatMap(child => [child.operationId, ...child.dependsOn]) ?? [],
+    ...saved.choices?.map(choice => choice.operationId) ?? [],
+    ...saved.targets?.map(target => target.operationId) ?? [],
+  ];
+  if (!ids.length) return;
+  const deny = (): never => { throw new CommandRejection(403, "forbidden", "This saved response is unavailable."); };
+  const lookup = db.prepare<[string, string, string], { type: string; ownerRef: string | null; businessId: string | null }>(`
+    SELECT o.type,json_extract(o.canonicalArgs,'$.ownerRef') ownerRef,json_extract(o.canonicalArgs,'$.businessId') businessId
+    FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId
+    WHERE o.id=? AND t.conversationId=? AND json_extract(t.request,'$.scope')=?`);
+  for (const id of new Set(ids)) {
+    const row = lookup.get(id, conversationId, JSON.stringify(scope)) ?? deny();
+    if (row.type === "business_review") {
+      const reviews = access?.reviews;
+      if (!row.ownerRef || !row.businessId || !reviews?.authority ||
+          reviews.authority.owner(reviews.request) !== row.ownerRef ||
+          reviews.authority.allows(row.ownerRef, row.businessId) !== true) deny();
+    } else if (row.type === "wallet_allocation") {
+      if (!row.ownerRef || !access?.allocations || fundingDecisionOwner(access.allocations) !== row.ownerRef) deny();
+    }
+  }
+}
+
 type Entry = { child: Child; canonicalArgs: string; ownerRef?: string };
 type Review = Extract<CommandCandidate, { kind: "review" }>;
 
@@ -116,7 +148,8 @@ export function compoundCommand(db: Database.Database, request: CommandRequest, 
     if (child.state !== "waiting_approval") continue;
     const current = proposed.length === 1 && entries.find(e => e.child.proposalId && e.ownerRef === ownerRef);
     const chat = request.route.kind === "selected" ? request.route.conversationId : request.route.contextConversationId;
-    const pending = !proposed.length && chat === conversationId && ownerRef ? db.prepare<[string, string, string], { id: string }>(`
+    const pending = !proposed.length && chat === conversationId && ownerRef && allocations &&
+      fundingDecisionOwner(allocations) === ownerRef ? db.prepare<[string, string, string], { id: string }>(`
       SELECT o.id FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId
       WHERE t.conversationId=? AND json_extract(t.request,'$.scope')=? AND o.type='wallet_allocation'
         AND o.state IN ('needs_approval','review','shortfall','conflict')
@@ -181,7 +214,7 @@ export function reconcileDependentReviews(authority: ReviewAuthority | undefined
   if (!authority || !compoundsEnabled() || process.env.ARCHIPELAGO_COMMAND_CENTRE_LOCAL !== "1" ||
       process.env.ARCHIPELAGO_COMMAND_CENTRE_REVIEWS !== "1") return;
   const chief = "chief-of-staff";
-  const candidates = `SELECT o.id,o.canonicalArgs,p.id AS parent FROM cc_operations o
+  const candidates = `SELECT o.id,o.canonicalArgs,p.id AS parent,p.proposalId FROM cc_operations o
     JOIN cc_operations p ON p.id=json_extract(o.dependsOn,'$[0]') AND p.type='wallet_allocation'
     JOIN cc_turns t ON t.id=o.turnId JOIN cc_turns source ON source.id=p.turnId
     JOIN chief_conversations c ON c.id=t.conversationId
@@ -190,12 +223,14 @@ export function reconcileDependentReviews(authority: ReviewAuthority | undefined
       AND t.conversationId=source.conversationId AND json_extract(t.request,'$.scope')=json_extract(source.request,'$.scope')
     ORDER BY o.rowid LIMIT 8`;
   const eligible = (db: Database.Database) => db.prepare<[string | null, string | null],
-    { id: string; canonicalArgs: string; parent: string }>(candidates).all(parent ?? null, parent ?? null);
+    { id: string; canonicalArgs: string; parent: string; proposalId: string }>(candidates).all(parent ?? null, parent ?? null);
   if (!readConversationAgent(chief, db => eligible(db).length)) return;
   withConversationAgent(chief, db => db.transaction(() => {
     for (const row of eligible(db)) {
       const intent = JSON.parse(row.canonicalArgs) as Parameters<typeof admitReview>[1];
-      if (intent.operationId !== row.id || !allocationCommitted(db, row.parent, intent.ownerRef)) continue;
+      if (intent.operationId !== row.id || !row.proposalId || fundingHold(db, {
+        ownerRef: intent.ownerRef, businessId: null, beneficiaryId: chief, commitmentId: row.proposalId,
+      }) || !allocationCommitted(db, row.parent, intent.ownerRef)) continue;
       const at = Date.now();
       let binding;
       try { binding = admitReview(db, intent, authority, at); }

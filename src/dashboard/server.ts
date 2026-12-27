@@ -38,7 +38,7 @@ export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthorit
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
   const routes: RouteHandler[] = [storefrontDesignRoutes, notificationRoutes, decisionRoutes, context => commandRoutes(context, options?.allocationAuthority, options?.reviewAuthority),
-    context => conversationRoutes(context, options?.allocationAuthority), connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
+    context => conversationRoutes(context, options?.allocationAuthority, options?.reviewAuthority), connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
   async function handleRequest(context: RouteContext) {
     if (restrictForwardedChief(context.pathname, context.request.headers))
       return sendJson(context.response, 403, { error: "Review on your Mac. Use your paired device for Chief chat." });

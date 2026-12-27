@@ -1,7 +1,7 @@
 import type { AllocationContext } from "./command-approval.js";
 import { requiresCompoundCommand } from "./command-routing.js";
 import { referenceCommand } from "./command-references.js";
-import { compoundCommand, compoundsEnabled, projectChildren, recordChildren, type Child } from "./command-compound.js";
+import { compoundCommand, compoundsEnabled, projectChildren, recordChildren, requireChildAccess, type ChildAccess, type Child } from "./command-compound.js";
 import { answerSelectedRecord, parseCommandScope, verifyCommandScope } from "./command-scope.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -35,9 +35,10 @@ export type CommandRow = {
 export const commandRows = `(SELECT t.*, t.rowid AS messageRow, o.id AS operationId
   FROM cc_turns t JOIN cc_operations o ON o.turnId=t.id AND o.ordinal=0)`;
 
-export function acceptedCommand(row: CommandRow, db: Database.Database) {
+export function acceptedCommand(row: CommandRow, db: Database.Database, access?: ChildAccess) {
   const request: CommandRequest = JSON.parse(row.request);
   const saved = JSON.parse(row.answer) as CommandAnswer | NonNullable<ReturnType<typeof reviewCommand>>["answer"];
+  requireChildAccess(db, row.conversationId, request.scope, saved as CommandAnswer, access);
   const answer = "children" in saved && saved.children ? projectChildren(db, saved, saved.children) : saved.operationType === "business_review" ? { ...saved, ...reviewActivity(db, row.operationId) } : saved;
   return { ...answer, ...request, status: "accepted" as const, id: row.id, conversationId: row.conversationId,
     operationId: row.operationId, createdAt: row.createdAt };
@@ -55,12 +56,12 @@ function findCommand(db: Database.Database, id: string) {
   return db.prepare<[string], CommandRow>(`SELECT * FROM ${commandRows} WHERE id=?`).get(id);
 }
 
-export function chiefCommandReceipt(id: string) {
+export function chiefCommandReceipt(id: string, access?: ChildAccess) {
   conversationIdentifier(id);
   return readConversationAgent(chief, db => {
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cc_turns'").get()) return { status: "absent" };
     const row = findCommand(db, id);
-    return row ? acceptedCommand(row, db) : { status: "absent" };
+    return row ? acceptedCommand(row, db, access) : { status: "absent" };
   });
 }
 
@@ -96,7 +97,7 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     catch (error) { if (prior) conflict(); throw error; }
     if (prior) {
       if (prior.request !== JSON.stringify(request)) conflict();
-      return acceptedCommand(prior, db);
+      return acceptedCommand(prior, db, { reviews: reviewContext, allocations: allocationContext });
     }
     if (!localCommandsEnabled()) throw new CommandRejection(403, "disabled", "Local answers are disabled.");
     const { route, text } = request;
@@ -143,6 +144,6 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     }
     db.prepare("UPDATE chief_conversations SET title=?, updatedAt=? WHERE id=?")
       .run(conversation.title === "New chat" ? conversationTitle(text) : conversation.title, now, conversationId);
-    return acceptedCommand(row, db);
+    return acceptedCommand(row, db, { reviews: reviewContext, allocations: allocationContext });
   }).immediate());
 }
