@@ -128,7 +128,7 @@ export function compareOperatingFunds(request: CommandRequest, observedAt: numbe
   const limitations = [
     ...changes.map(change => "Changed assumption · " + change),
     `Uses the ${money(seed)} recorded on ${date} AWST. Existing permissions stay the same.`,
-    "The pilot ceiling is a lifetime limit. Remaining spending authority is unknown.",
+    "Assumes the initial pilot policy still applies. Remaining spending authority is unknown.",
   ];
   const detail = alternatives.map(option =>
     `${money(seed)} + ${money(option.additionalCents)} = ${money(option.resultingCents)}`).join("\n");

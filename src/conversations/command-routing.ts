@@ -11,6 +11,7 @@ export function isLocalChiefQuestion(text: string): boolean {
       (op.kind === "read" && (financeSubjects.has(op.subject) ||
         ["wallet", "businesses", "portfolio"].includes(op.subject))))) return true;
   const phrase = text.trim().toLowerCase().replace(/\s+/g, " ").replace(/^chief,? /, "").replace(/^please /, "");
+  if (/^allocate\b/.test(phrase)) return true;
   if (/^(?:yes(?:,? do it)?|do it|go ahead(?: with that)?|let['’]s do that|proceed with that|prepare (?:the |a )?(?:funding )?proposal)[.!?]*$/.test(phrase)) return true;
   if (/^(?:what (?:would |will |could )?happen(?:s)? if i (?:gave|give) you|what if i (?:gave|give) you)\b/.test(phrase)) return true;
   if (/^(?:what|how|which|who|when|show|check|list|tell me|give me|is|are|can i|could i|simulate|model|compare|if|would|suppose|imagine|try|increase|allocate|raise|boost|add|set|move|put|top up)\b/.test(phrase)) {
