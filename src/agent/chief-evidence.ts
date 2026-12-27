@@ -13,9 +13,10 @@ function named(direction: string, value: unknown) {
 // (including a summary or a quotation) cannot authorise another Worker.
 function assignedWorker(direction: string, workerId: unknown) {
   if (typeof workerId !== "string") return false;
-  if (/^(?:review past work and )?assign routine tasks[.!]?$/i.test(direction)) return true;
-  const assignment = /^(ask|assign|delegate)\s+(.+?)\s+(to|for)\s+(.+)$/i.exec(direction);
-  if (!assignment) return false;
+  const direct = direction.replace(/^review (?:past work|worker conversations) and /i, "");
+  const assignment = /^(ask|assign|delegate)\s+(.+?)\s+(to|for)\s+(.+)$/i.exec(direct);
+  // Only an explicitly open assignment leaves Worker selection to the Chief.
+  if (!assignment) return /^(?:assign|delegate) routine (?:tasks|work)[.!]?$/i.test(direct);
   const [, verb, subject, preposition, task] = assignment;
   if (/^a worker$/i.test(subject)) return true;
 
