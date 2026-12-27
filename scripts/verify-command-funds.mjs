@@ -56,16 +56,19 @@ try {
   }, { times: 1 });
   await editor.fill(question);
   await send.click();
-  const comparison = page.getByText(/Simulation · No changes made/).first();
+  const comparison = page.getByRole("table", { name: "Simulation · No changes made" });
   await comparison.waitFor();
   assert.equal(simulationAccepted, 1);
+  const row = name => comparison.getByRole("row", { name });
+  const cells = name => row(name).getByRole("cell").allInnerTexts();
+  assert.deepEqual(await cells(/Operating funds/), ["A$200", "A$700"]);
+  assert.deepEqual(await cells(/Protected reserve/), ["A$50", "A$50"]);
+  assert.deepEqual(await cells(/Pilot ceiling.*assumption/i), ["A$100", "A$100"]);
+  for (const name of [/Additional profit/, /Additional Owner payout/]) {
+    assert.equal((await cells(name)).at(-1), "Unknown");
+  }
+  await page.getByText(/Assumes the initial pilot policy/).waitFor();
   const output = await comparison.innerText();
-  assert.match(output, /A\$200 → A\$700/);
-  assert.match(output, /A\$50 unchanged/);
-  assert.match(output, /A\$100 unchanged/);
-  assert.match(output, /Additional profit · Unknown/);
-  assert.match(output, /Additional Owner payout · Unknown/);
-  assert.match(output, /Assumes the initial pilot policy/);
   await page.reload();
   await comparison.waitFor();
   assert.equal(await comparison.innerText(), output);
@@ -86,6 +89,9 @@ try {
   }
   await rejected("What would happen if I gave you A$500.001 more?", 422);
   await rejected("Yes, do it", 422);
+  await rejected("Allocate it", 422);
+  await rejected("Allocate A$500 from my Owner wallet", 403);
+  assert.equal(await page.getByRole("button", { name: "Allocate A$500", exact: true }).count(), 0);
   process.env.ARCHIPELAGO_COMMAND_CENTRE_SIMULATIONS = "0";
   await rejected(question, 422);
   process.env.ARCHIPELAGO_COMMAND_CENTRE_LOCAL = "0";
