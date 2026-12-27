@@ -187,3 +187,20 @@ it("returns only the selected Business assessment and rechecks its visibility", 
   vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_PORTFOLIO", "0");
   expect(await api(path, 404)).toEqual({ error: "This evidence is unavailable." });
 });
+
+it("binds each comparison to its own addition on the same saved operating budget", async () => {
+  vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_SIMULATIONS", "1");
+  budget(20_000);
+  const turn = submitChiefCommand({ requestId: randomUUID(), conversationId: null, scope: { kind: "portfolio" },
+    text: "Compare A$250 and A$500", modelSelection: null }, (request, at) => {
+    const baseline = operatingFundsSimulation({ ...request, text: "What if I gave you A$250 more?" }, at)!;
+    const alternatives = [{ additionalCents: 25_000, resultingCents: 45_000 }, { additionalCents: 50_000, resultingCents: 70_000 }];
+    return { ...baseline, alternatives, assumptions: { preservePermissions: true },
+      rows: [...alternatives.map((option, i) => ({ key: "option-" + i, recorded: 20_000,
+        calculated: option.resultingCents, source: "budget" })), ...baseline.rows.slice(1)] };
+  });
+  expect(await api(source(turn, "budget", "option-1"))).toMatchObject({
+    claim: { key: "option-1", recorded: 20_000, calculated: 70_000, additionalOperatingCents: 50_000 },
+  });
+  expect(await api(source(turn, "budget", "reserve"))).toMatchObject({ claim: { recorded: 5000 } });
+});

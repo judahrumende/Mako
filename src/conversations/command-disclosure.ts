@@ -11,6 +11,10 @@ export const commandEvidenceEnabled = () => process.env.ARCHIPELAGO_COMMAND_CENT
 
 type Row = CommandAnswer["rows"][number];
 type Ref = CommandAnswer["sources"][number];
+type Simulation = {
+  assumptions?: { additionalOperatingCents?: number };
+  alternatives?: { additionalCents: number; resultingCents: number }[];
+};
 const destinations: Record<string, string> = {
   budget: "/finance?tab=overview", payments: "/finance?tab=invoices", settlement: "/finance",
   portfolio: "/agents", pilot: "/finance?tab=growth", demand: "/jobs/sales",
@@ -73,22 +77,30 @@ export function commandDisclosure(id: string, sourceId: string, query: URLSearch
   if (!row || !ref || !Object.hasOwn(destinations, sourceId)) return;
   const now = Date.now();
   const simulation = turn.operationType === "simulation" && turn.kind === "simulation";
-  const additional = (turn as { assumptions?: { additionalOperatingCents?: number } }).assumptions?.additionalOperatingCents;
-  const business = turn.operationType === "portfolio" && typeof row.key === "string" && row.key === row.businessId;
-  const current: CommandAnswer | undefined = business ?
-    readPortfolio({ kind: "business", businessId: String(row.key) }, now) :
-    simulation && additional && Number.isSafeInteger(additional) ?
-    simulateOperatingFunds({ kind: "simulation", subject: "operating-funds", currency: "AUD", mode: "by",
-      amountsCents: [additional] }, now) :
-    turn.operationType === "operating_funds" ? operatingFunds(turn, now) :
-    turn.operationType === "finance" ? readCommandFinance(turn.scope, now) : undefined;
-  const latestRow = current?.rows.find(item => item.key === row.key && item.source === sourceId);
+  const { assumptions, alternatives } = turn as Simulation;
+  const option = simulation && typeof row.key === "string" && /^option-[0-9]+$/.test(row.key)
+    ? alternatives?.[Number(row.key.slice(7))] : undefined;
+  if (option && option.resultingCents !== row.calculated) return;
+  const additional = option?.additionalCents ?? assumptions?.additionalOperatingCents ?? alternatives?.[0]?.additionalCents;
+  let current: CommandAnswer | undefined;
+  if (turn.operationType === "portfolio" && typeof row.key === "string" && row.key === row.businessId) {
+    current = readPortfolio({ kind: "business", businessId: row.key }, now);
+  } else if (simulation && additional && Number.isSafeInteger(additional)) {
+    current = simulateOperatingFunds({ kind: "simulation", subject: "operating-funds", currency: "AUD",
+      mode: "by", amountsCents: [additional] }, now);
+  } else if (turn.operationType === "operating_funds") {
+    current = operatingFunds(turn, now);
+  } else if (turn.operationType === "finance") {
+    current = readCommandFinance(turn.scope, now);
+  }
+  const key = option ? "seed" : row.key;
+  const latestRow = current?.rows.find(item => item.key === key && item.source === sourceId);
   const latestRef = current?.sources.find(item => item.id === sourceId && item.kind === ref.kind);
   if (!latestRow || !latestRef || (!latestRef.revision && ref.revision)) return;
   const original = projection(ref, row);
   const latest = projection(latestRef, latestRow);
   if (!original || !latest) return;
-  if (simulation && row.key === "seed" && typeof row.recorded === "number") {
+  if (simulation && key === "seed" && typeof row.recorded === "number") {
     if (!additional || row.recorded + additional !== row.calculated) return;
     original.claim.additionalOperatingCents = additional;
     latest.claim.additionalOperatingCents = additional;

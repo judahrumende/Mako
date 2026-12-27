@@ -93,11 +93,13 @@ export function mountCommandInspector({ dialog, title, scroll, thread, open, syn
   let active;
   const turn = id => thread.conversation?.messages.find(item => item.id === id)?.command;
   const section = id => [...scroll.querySelectorAll("[data-command-turn]")].find(node => node.dataset.commandTurn === id);
+  const controlFor = (container, row) => [...container?.querySelectorAll("[data-command-source]") ?? []]
+    .find(node => node.dataset.commandSource === row?.source && node.dataset.commandRow === row?.key);
   const offset = node => node.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
 
   function restoreTarget(state) {
     const answer = section(state.requestId);
-    const control = state.origin?.isConnected ? state.origin : answer?.querySelectorAll("[data-command-source]")[state.index];
+    const control = state.origin?.isConnected ? state.origin : controlFor(answer, turn(state.requestId)?.rows[state.index]);
     const target = control || answer || scroll;
     if (!control) {
       target.tabIndex = -1;
@@ -201,11 +203,23 @@ export function mountCommandInspector({ dialog, title, scroll, thread, open, syn
     if (!command || command.conversationId !== params.get("chat") ||
         (params.has("operation") && params.get("operation") !== command.operationId)) return;
     const index = params.has("claim") ? Number(params.get("claim")) : command.rows.findIndex(row => row.source === source);
-    const origin = section(id)?.querySelectorAll("[data-command-source]")[index];
-    if (!origin || command.rows[index]?.source !== source) return;
+    const row = command.rows[index];
+    if (!row || row.source !== source) return;
+    const answer = section(id);
+    let origin = controlFor(answer, row);
+    if (history.state?.commandTable) {
+      if (!document.querySelector(".command-detail[open]")) {
+        answer?.querySelector("[data-command-comparison]")?.dispatchEvent(new Event("restore-command-table"));
+      }
+      origin = controlFor(document.querySelector(".command-detail[open]"), row);
+      origin?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    }
+    if (!origin) return;
     const position = history.state?.commandEvidence?.offset ?? 16;
-    scroll.scrollTop += offset(origin) - position;
-    syncScrollEdge();
+    if (scroll.contains(origin)) {
+      scroll.scrollTop += offset(origin) - position;
+      syncScrollEdge();
+    }
     show(command, index, origin, position);
   }
   window.addEventListener("popstate", restore);

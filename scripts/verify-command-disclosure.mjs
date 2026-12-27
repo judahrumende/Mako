@@ -99,6 +99,10 @@ try {
     const payout = table.getByRole("button", { name: "Evidence for Verified Owner payouts" });
     await payout.click();
     await inspector.getByText("Commercial launch hasn’t been recorded.").waitFor();
+    if (width === 1440) {
+      await page.reload();
+      await inspector.getByText("Commercial launch hasn’t been recorded.").waitFor();
+    }
     await page.goBack();
     await inspector.waitFor({ state: "hidden" });
     await payout.waitFor();

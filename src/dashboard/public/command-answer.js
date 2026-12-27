@@ -57,6 +57,7 @@ function intent(label, command, detail, notice) {
   }, "command-link");
   if (source) {
     control.dataset.commandSource = detail.sourceId;
+    control.dataset.commandRow = detail.rowKey;
     control.setAttribute("aria-label", "Evidence for " + label);
   }
   return control;
@@ -101,7 +102,7 @@ function comparison(command, notice) {
 }
 
 function fullTable(title, build) {
-  const show = button("View full table", () => {
+  function openTable(restoring) {
     const back = button("Back", () => history.back(), "command-link");
     const notice = el("p", "command-note");
     notice.setAttribute("role", "status");
@@ -110,7 +111,7 @@ function fullTable(title, build) {
       el("header", "", back, el("h3", "", title)), build(notice), notice);
     dialog.setAttribute("aria-label", title);
     document.body.append(dialog);
-    history.pushState({ ...history.state, commandTable: true }, "");
+    if (!restoring) history.pushState({ ...history.state, commandTable: true }, "");
     dialog.addEventListener("cancel", event => {
       event.preventDefault();
       history.back();
@@ -123,7 +124,9 @@ function fullTable(title, build) {
       if (show.isConnected) show.focus({ preventScroll: true });
     });
     dialog.showModal();
-  }, "command-link");
+  }
+  const show = button("View full table", () => openTable(false), "command-link");
+  show.addEventListener("restore-command-table", () => openTable(true));
   show.setAttribute("aria-haspopup", "dialog");
   return show;
 }
@@ -209,7 +212,11 @@ export function renderCommandAnswer(container, command) {
   if (command.rows?.length) {
     const inline = command.rows.length <= 6 ? command : { ...command, rows: command.rows.slice(0, 5) };
     answer.append(comparison(inline, notice));
-    if (inline !== command) answer.append(fullTable("Comparison", feedback => comparison(command, feedback)));
+    if (inline !== command) {
+      const table = fullTable("Comparison", feedback => comparison(command, feedback));
+      table.dataset.commandComparison = "";
+      answer.append(table);
+    }
   }
   if (command.trend?.points?.length) answer.append(trend(command.trend, command.currency));
   const assumptions = command.assumptions;
