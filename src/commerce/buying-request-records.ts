@@ -1,5 +1,6 @@
 // The shared index contains only opaque buyer and occasion keys. Evidence stays
 // with the Business that admitted the source revision through its Finder.
+import {assessDemand,demandExcerpt} from "./buying-request-demand.js";
 import {createHash} from "node:crypto";
 import type Database from "better-sqlite3";
 import type {ProspectEvidence} from "./prospect-qualification.js";
@@ -85,13 +86,32 @@ export function buyingRequestWriter(db:Store,businessId:string){
   };
 }
 
+// The live source disposition is owned by the shared Finder read. Attach the
+// explanation for a filtered revision only when that read reports rejection.
+// Do not overwrite the original event, its evidence or its observation time.
+export function rejectedDemandInStore(db:Store,businessId:string,p:ProspectEvidence){
+  if(p.disposition!=="rejected")return;
+  const match=/#(window|marketplace)=([a-f0-9]{24})$/.exec(p.source);
+  if(!match)return;
+  const market=match[1]==="marketplace";
+  const table=market?"marketplace_observations":"public_request_observations";
+  if(!hasSqliteTable(db,table))return;
+  type Snapshot={source:string;text:string;serviceId:string;listingType?:string;disposition:string};
+  const row=db.prepare<[string,string],Snapshot>(`
+    SELECT source,text,serviceId,disposition${market?",listingType":""}
+    FROM ${table} WHERE businessId=? AND ${market?"recordKey":"requestKey"}=? ORDER BY seq DESC LIMIT 1`)
+    .get(businessId,match[2]);
+  if(row?.source===p.source && row.disposition==="rejected")
+    return assessDemand(row.text,row.serviceId,row.listingType);
+}
+
 export type BuyingRequest={
   requestId:string;buyerId:string;firstDiscoveredAt:number;publishedAt:number|null;observationCount:number;
 };
 export type BuyingRequestObservation={
-  observationId:string;requestId:string|null;buyerId:string;sourceId:string;sourceRecordRef:string;
+  observationId:string;requestId:string|null;buyerId:string|null;sourceId:string;sourceRecordRef:string;
   sourceRevision:number;observedAt:number;role:"origin"|"support"|"possible"|"rejected";
-  reasonCode:string;source:string;need:string;
+  reasonCode:string;source:string;need:string;demand?:ProspectEvidence["demand"];
 };
 
 // Derive the Manager's discovery time and count only from their own evidence.
@@ -107,17 +127,37 @@ export function buyingRequestsInStore(db:Store,businessId:string,offset:number,r
 
 export function buyingRequestHistoryInStore(db:Store,businessId:string,offset:number,requestId?:string):BuyingRequestObservation[]{
   if(!hasSqliteTable(db,"buying_request_observations"))return [];
-  return db.prepare<[Record<string,string|number>],BuyingRequestObservation>(`
+  // A withheld snapshot has no Finder event or canonical buyer. Merge only
+  // authorised local evidence, using stable revision keys for equal times.
+  // An explicit request ID never includes unrelated or unlinked snapshots.
+  const withheld=(table:string,sourceId:string,listingType:string)=>
+    requestId===undefined && hasSqliteTable(db,table) ? `
+      UNION ALL SELECT NULL,NULL,NULL,'${sourceId}',source,observedAt,observedAt,NULL,NULL,
+        source,text,NULL,serviceId,${listingType},seq
+      FROM ${table} WHERE businessId=@businessId AND disposition='rejected'` : "";
+  type HistoryRow=BuyingRequestObservation & {assessment:string|null;serviceId:string|null;listingType:string|null;sortKey:string|number};
+  const rows=db.prepare<[Record<string,string|number>],HistoryRow>(`
     SELECT o.observationId,o.requestId,o.buyerId,o.sourceId,o.sourceRecordRef,o.sourceRevision,
-      o.observedAt,o.role,o.reasonCode,o.sourceRecordRef source,
-      json_extract(coalesce(e.evidence,h.evidence),'$.need') need
+      o.observedAt AS observedAt,o.role,o.reasonCode,o.sourceRecordRef source,
+      json_extract(coalesce(e.evidence,h.evidence),'$.need') need,
+      json_extract(coalesce(e.evidence,h.evidence),'$.demand') assessment,
+      NULL serviceId,NULL listingType,o.observationId sortKey
     FROM buying_request_observations o LEFT JOIN finder_handoff_events e ON e.businessId=o.businessId
       AND e.identity=o.buyerId AND e.source=o.sourceRecordRef AND e.observedAt=o.observedAt
     LEFT JOIN finder_handoffs h ON e.identity IS NULL AND h.businessId=o.businessId AND h.identity=o.buyerId
       AND json_extract(h.evidence,'$.source')=o.sourceRecordRef AND json_extract(h.evidence,'$.observedAt')=o.observedAt
     WHERE o.businessId=@businessId AND coalesce(e.evidence,h.evidence) IS NOT NULL ${requestId===undefined?"":"AND o.requestId=@requestId"}
-    ORDER BY o.observedAt DESC,o.observationId LIMIT 100 OFFSET @offset`)
+    ${withheld("public_request_observations","public-buying-requests","NULL")}
+    ${withheld("marketplace_observations","authorised-marketplace-requests","listingType")}
+    ORDER BY observedAt DESC,sortKey,sourceId LIMIT 100 OFFSET @offset`)
     .all({businessId,offset,...(requestId===undefined?{}:{requestId})});
+  return rows.map(({assessment,serviceId,listingType,sortKey,...row})=>{
+    const need=demandExcerpt(row.need);
+    if(serviceId===null)return {...row,need,...(assessment?{demand:JSON.parse(assessment)}:{})};
+    const demand=assessDemand(need,serviceId,listingType??undefined);
+    return {...row,need,demand,observationId:digest(businessId,row.sourceId,row.source,row.observedAt),
+      role:demand.decision==="watch"?"possible":"rejected",reasonCode:demand.reasonCode};
+  });
 }
 
 // Freeze both legacy high-water marks when installing v1. Later arrivals use

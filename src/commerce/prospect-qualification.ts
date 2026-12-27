@@ -1,7 +1,9 @@
+import type {DemandEvidence} from "./buying-request-demand.js";
 // Qualification describes evidence for an offer. Contact permission is independent.
 export type ProspectEvidence = {
   identity:string; source:string; observedAt:number; fit:string; need:string;
   contact:"unknown"|"allowed"|"denied"; intentKey?:string; deadline?:number;
+  demand?:DemandEvidence;currentDemand?:DemandEvidence;
   sourceKind?:"request"|"inbound"|"directory"|"signal";
   offerId?:string; fitEvidence?:"supported"|"unsuitable"|"unverified";
   disposition?:string; permission?:string; aliases?:string[]; costCents?:number;
@@ -22,6 +24,8 @@ export function qualifyProspect(p:ProspectEvidence,now=Date.now(),offerId?:strin
   const unsuitable=p.fitEvidence==="unsuitable" || (!!offerId && !!p.offerId && p.offerId!==offerId);
   const invalid=["withdrawn","rejected","service no longer approved","expired","superseded"].includes(p.disposition??"");
   reasons.push("Source: "+source+(explicit?" buying request":" evidence"));
+  const demand=p.currentDemand??p.demand;
+  if(demand)reasons.push(...demand.reasons);
   if(invalid)reasons.push("Source status: "+p.disposition);
   reasons.push("Fit: "+(unsuitable?"unsuitable":supported?"supported for "+p.offerId:"unverified"));
   reasons.push(p.deadline!==undefined
