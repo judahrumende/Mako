@@ -369,6 +369,79 @@ function restoreLegacyStore(){
     DROP TABLE IF EXISTS buying_request_backfill;`));
 }
 
+it.each(["after","before"])("keeps a current-only handoff when another purchase arrives %s backfill",async timing=>{
+  const home=mkdtempSync(join(tmpdir(),"buying-current-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a]}=await fixture();
+    const scope=[a.businessId,a.managerId] as const;
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    const delivered:Parameters<typeof handoffProspects>[2]=[];
+    // A local adapter can have a more specific recorded origin than its source kind.
+    const source:DiscoverySource={...requestsSource,localBulk:false,id:"fixture-public-feed",async read(input){
+      const page=await requestsSource.read(input);
+      delivered.push(...page.prospects);
+      return {...page,exhausted:false};
+    }};
+    const first=snapshot(a.businessId,now);
+    importPublicRequest(first,now);
+    await runDiscoverySchedules(now,[source]);
+    const [original]=managerBuyingRequests(...scope);
+    const history=managerBuyingRequestHistory(...scope,original.requestId);
+    expect(history).toMatchObject([{sourceId:source.id,observedAt:first.observedAt,need:first.text}]);
+    restoreLegacyStore();
+    operationStore(true,db=>db.prepare("DELETE FROM finder_handoff_events WHERE businessId=?").run(a.businessId));
+    if(timing==="after"){
+      expect(backfillBuyingRequests(a.businessId,1)).toEqual({processed:1,complete:true});
+      expect(managerBuyingRequestHistory(...scope,original.requestId)).toEqual(history);
+      expect(managerProspectHistory(...scope)).toMatchObject([{source:history[0].source,need:first.text}]);
+    }
+
+    const next={...first,window:"suppliers",observedAt:now-1000,text:"Please quote to clean our CSV file of suppliers."};
+    importPublicRequest(next,now);
+    await Promise.all([runDiscoverySchedules(now+2000,[source]),runDiscoverySchedules(now+2000,[source])]);
+    expect(backfillBuyingRequests(a.businessId,1)).toMatchObject({complete:true});
+    const requests=managerBuyingRequests(...scope);
+    expect(requests).toEqual([expect.objectContaining({buyerId:original.buyerId,firstDiscoveredAt:next.observedAt}),original]);
+    expect(managerBuyingRequestHistory(...scope,original.requestId)).toEqual(history);
+    expect(managerBuyingRequestHistory(...scope,requests[0].requestId)).toMatchObject([{need:next.text}]);
+    vi.resetModules();
+    const reopened=await import("../commerce/customer-finder.js");
+    reopened.reconcileCustomerFinders();
+    expect(delivered).toHaveLength(2);
+    expect(reopened.handoffProspects(a.businessId,a.id,delivered,{sourceId:source.id})).toEqual({inserted:0});
+    expect(backfillBuyingRequests(a.businessId,1)).toEqual({processed:0,complete:true});
+    expect(reopened.managerBuyingRequests(...scope)).toEqual(requests);
+    expect(reopened.managerBuyingRequestHistory(...scope,original.requestId)).toEqual(history);
+    expect(reopened.managerProspectHistory(...scope)).toHaveLength(2);
+    expect(buyerCounts(a.businessId)).toEqual({firstSeen:1,renewed:1});
+    expect(managerAcquisition(...scope,Date.now(),[source])).toMatchObject({
+      raw:2,distinctRelevant:1,contactable:0,contacted:0,sourceCostCents:0,sourceReservedCents:0});
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("does not restore an erased request from a stale current-only handoff",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"buying-erased-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a]}=await fixture();
+    const scope=[a.businessId,a.managerId] as const;
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    importPublicRequest(snapshot(a.businessId,now),now);
+    await runDiscoverySchedules(now,[requestsSource]);
+    expect(managerBuyingRequests(...scope)).toHaveLength(1);
+    restoreLegacyStore();
+    operationStore(true,db=>{
+      db.prepare("DELETE FROM finder_handoff_events WHERE businessId=?").run(a.businessId);
+      db.prepare("UPDATE public_request_observations SET text='' WHERE businessId=?").run(a.businessId);
+    });
+    expect(backfillBuyingRequests(a.businessId,1)).toEqual({processed:1,complete:true});
+    expect(managerBuyingRequests(...scope)).toEqual([]);
+    expect(managerBuyingRequestHistory(...scope)).toEqual([]);
+    expect(managerProspectHistory(...scope)).toEqual([]);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
 it("retains the original discovery when a later revision arrives during backfill",async()=>{
   const home=mkdtempSync(join(tmpdir(),"buying-catchup-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);

@@ -1,5 +1,5 @@
 import {buyingRequestRestrictionInStore} from "./buying-request-restrictions.js";
-import {rejectedDemandInStore,backfillBuyingRequestsInStore,buyingRequestSchema,buyingRequestWriter,buyingRequestsInStore,buyingRequestHistoryInStore} from "./buying-request-records.js";
+import {rejectedDemandInStore,backfillBuyingRequestsInStore,buyingRequestSchema,buyingRequestWriter,legacyHandoffWriter,buyingRequestsInStore,buyingRequestHistoryInStore} from "./buying-request-records.js";
 import {currentFinderGrant,recordFinderContribution,revokeFinderGrants} from "./finder-grants.js";
 import {channelResearchSummary} from "./channel-evidence.js";
 import {channelDisposition} from "./channel-discovery.js";
@@ -253,6 +253,7 @@ export function handoffProspects(businessId:string,finderId:string,prospects:Pro
            json_extract(finder_qualification_sources.evidence,'$.sourceKind') IS NULL AND
            json_extract(excluded.evidence,'$.sourceKind') IS NOT NULL)`);
       const recordRequest=buyingRequestWriter(db,businessId);
+      const preserveCurrent=legacyHandoffWriter(db,businessId,recordRequest);
       const matches=recordBuyerObservationsInStore(db,businessId,prospects);
       let inserted=0;
       for (const [i,p] of prospects.entries()) {
@@ -260,6 +261,7 @@ export function handoffProspects(businessId:string,finderId:string,prospects:Pro
         recordAcquisition(db,businessId,match.buyer,p,match.disposition,Date.now(),origin);
         const evidence=JSON.stringify({...p,disposition:match.disposition});
         if(match.disposition==="review")continue;
+        preserveCurrent(match.buyer);
         qualification.run(businessId,match.buyer,p.source,p.observedAt,evidence);
         const replay=!event.run(businessId,match.buyer,p.source,p.observedAt,finderId,evidence).changes;
         recordRequest(match.buyer,p,{sourceId:origin?.sourceId,replay});
