@@ -3,6 +3,7 @@ import { isLocalChiefQuestion } from "./command-routing.js";
 import { metricText } from "./workspace-dom.js";
 import { chatMain, chiefElement as $, avatar, createChiefPanels, createChiefProfile, empty, error, focusKey, label, text, time, update } from "./workspace-chief-panels.js";
 import { el, link, button, get, jobPath, proposalPath, fileWorkPath, ownerResolutionLabel, retainJobEvidence } from "./workspace-ui.js";
+import { commandAnnouncement, renderCommandAnswer } from "./command-answer.js";
 import { renderConversationAnswer } from "./job-export.js";
 import { currentChiefOverview, observeChiefOverview, refreshChiefOverview, teamStatus } from "./workspace-activity.js";
 import { createRunActivity, executionPresentation } from "./workspace-run-activity.js";
@@ -95,8 +96,16 @@ let scrollSize = `${scroll.clientWidth}:${scroll.clientHeight}`;
 function rememberScrollAnchor() {
   if (!followsLatest || thread.loadingEarlier) return readingPosition(scroll);
 }
-function restoreScrollAnchor(anchor, follow = followsLatest) {
-  if (follow && (turnNodes.size || initialReviewView)) scroll.scrollTop = scroll.scrollHeight;
+function restoreScrollAnchor(anchor, follow = followsLatest, revealAnswer = false) {
+  if (follow && (turnNodes.size || initialReviewView)) {
+    scroll.scrollTop = scroll.scrollHeight;
+    // When a comparison is taller than the viewport, start with the recommendation.
+    const latest = revealAnswer && $("history").lastElementChild?.querySelector(".command-answer");
+    if (latest) {
+      const offset = latest.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+      if (offset < 0) scroll.scrollTop += offset - 12;
+    }
+  }
   else anchor?.();
   syncScrollEdge();
 }
@@ -383,12 +392,8 @@ function renderTurn(turn, message) {
     turn.activity.element.hidden = turn.details.hidden = true;
     turn.activity.element.dataset.state = "succeeded";
     turn.received.hidden = false;
-    turn.header.update({ state: "succeeded", finishedAt: message.finishedAt, result: { text: message.output } });
-    renderConversationAnswer(turn, message.output, []);
-    if (!turn.scope) {
-      turn.scope = el("p", "chief-meta chief-turn-scope", message.command.scopeLabel ?? "All businesses");
-      turn.received.prepend(turn.scope);
-    }
+    turn.header.update({ state: message.command.state, finishedAt: message.finishedAt, result: { text: message.output } });
+    renderCommandAnswer(turn.answer, message.command);
     return;
   }
   const presentation = executionPresentation(message, { stale: Boolean(thread.historyError) });
@@ -501,6 +506,25 @@ function renderConversation(arrivingId) {
   $("connect-footer").hidden = !disconnected || !$("welcome").hidden;
   text("connect-footer", overview?.localCommands ? "Connect AI for other questions" : "Connect AI to send messages");
   $("prompts").hidden = disconnected || !profile || Boolean(conversation?.archived || conversationError || (chatId && !conversation));
+  const local = Boolean(overview?.localCommands && profile && !overviewError);
+  $("layout").toggleAttribute("data-commands", local || messages.some(message => message.command));
+  $("default-scope").hidden = !agentsWorkspace || !local;
+  const suggest = local && !launched && !conversation?.archived && !conversationError && !(chatId && !conversation);
+  $("command-prompts").hidden = !suggest;
+  if (suggest) {
+    $("prompts").hidden = true;
+    text("welcome-title", "What would you like to know?");
+    text("welcome-description", disconnected ? "I can check your records on this device." : "");
+    $("connect-footer").hidden = true;
+  }
+  const inline = suggest && !messages.length;
+  const footer = $("footer");
+  if (inline !== $("welcome").contains(footer)) {
+    const focused = footer.contains(document.activeElement) ? document.activeElement : null;
+    if (inline) $("command-prompts").before(footer);
+    else $("announcement").before(footer);
+    focused?.focus({ preventScroll: true });
+  }
   const history = $("history");
   const nearBottom = !thread.loadingEarlier && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 80;
   const first = !turnNodes.size;
@@ -543,7 +567,7 @@ function renderConversation(arrivingId) {
       changed = true;
     }
   }
-  if (changed) restoreScrollAnchor(anchor, nearBottom || first);
+  if (changed) restoreScrollAnchor(anchor, nearBottom || first, first || Boolean(arrivingId));
   if (agentsWorkspace && !restoredAgentsScroll && chatId && messages.length) {
     restoredAgentsScroll = true;
     try {
@@ -553,11 +577,11 @@ function renderConversation(arrivingId) {
   }
   const last = messages.at(-1);
   if (last) {
-    const state = turnNodes.get(last.id).activity.element.dataset.state;
+    const state = last.command?.state ?? turnNodes.get(last.id).activity.element.dataset.state;
     const transition = `${last.id}:${state}`;
     if (lastResponseAnnouncement !== transition) {
       lastResponseAnnouncement = transition;
-      announce(ownerResolutionLabel(last) ?? (
+      announce(last.command ? commandAnnouncement(last.command) : ownerResolutionLabel(last) ?? (
         state === "unconfirmed" ? "Execution status unconfirmed. Showing the last recorded activity." :
         state === "streaming" ? "A provisional response is available." :
         state === "running" ? "Response started." :
@@ -626,6 +650,13 @@ function renderComposer() {
   $("previous").disabled = !conversation?.olderConversationId;
   $("next").disabled = !conversation?.newerConversationId;
   $("prompt-menu").hidden = editor.disabled || editor.readOnly;
+  const suggestion = $("command-prompts").querySelector("[data-prompt]");
+  const prompt = commandScope?.selection ? "What is the status?" : "What are my operating funds?";
+  suggestion.hidden = Boolean(commandScope?.blocked);
+  if (suggestion.dataset.prompt !== prompt) {
+    suggestion.dataset.prompt = prompt;
+    suggestion.firstChild.textContent = prompt + " ";
+  }
 }
 
 async function refresh() {
