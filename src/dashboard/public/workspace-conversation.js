@@ -16,7 +16,9 @@ export function fitConversationEditor(editor) {
     const next = `${entry.contentRect.width}:${getComputedStyle(editor).fontSize}`;
     if (measure === next) return;
     measure = next;
-    resize();
+    // WebKit measures the composer again when comparison reflow changes its width.
+    // Don't change the observed box during the same resize delivery.
+    requestAnimationFrame(() => { if (editor.isConnected && measure === next) resize(); });
   }).observe(editor);
   return resize;
 }
@@ -118,7 +120,7 @@ const sameModel = (a, b) => (a ?? null) === (b ?? null) || Boolean(a && b && a.p
 const matches = (request, receipt) => receipt.id === request.id && uuid(receipt.conversationId) &&
   (request.route.kind === "automatic" || receipt.conversationId === request.route.conversationId);
 const matchesReceipt = (request, receipt) => matches(request, receipt) &&
-  (!request.command || receipt.scope?.kind === "portfolio") && receipt.text === request.text && Object.hasOwn(receipt, "modelSelection") &&
+  (!request.command || receipt.scope?.kind === "portfolio" && receipt.referenceId === request.referenceId) && receipt.text === request.text && Object.hasOwn(receipt, "modelSelection") &&
   receipt.workMode === request.workMode && sameModel(receipt.modelSelection, request.modelSelection) &&
   JSON.stringify(receipt.route) === JSON.stringify(request.route);
 
@@ -138,14 +140,15 @@ export function conversationUrl(base, { id, automatic }) {
   return url.pathname + url.search + url.hash;
 }
 
-function makeRequest({ id, text, command = false, workMode = "text", modelSelection, origin, route, create = false, draft, draftText = text, retryRejection }) {
-  return Object.freeze({ id, text, ...(command ? { command: true } : {}), workMode, modelSelection: modelSelection == null ? null : Object.freeze({ ...modelSelection }),
+function makeRequest({ id, text, command = false, referenceId, workMode = "text", modelSelection, origin, route, create = false, draft, draftText = text, retryRejection }) {
+  return Object.freeze({ id, text, ...(referenceId && { referenceId }), ...(command ? { command: true } : {}), workMode, modelSelection: modelSelection == null ? null : Object.freeze({ ...modelSelection }),
     origin: Object.freeze({ ...origin }), route: Object.freeze({ ...route }), create, draft, draftText,
     ...(typeof retryRejection === "string" ? { retryRejection } : {}) });
 }
 
 function validRequest(request) {
-  return request && (request.command === undefined || request.command === true) && uuid(request.id) && typeof request.text === "string" &&
+  return request && (request.referenceId === undefined || request.command && uuid(request.referenceId)) &&
+    (request.command === undefined || request.command === true) && uuid(request.id) && typeof request.text === "string" &&
     (request.workMode === "files" || request.workMode === "text") &&
     request.origin && (request.origin.id === null || uuid(request.origin.id)) && typeof request.origin.automatic === "boolean" &&
     (request.route?.kind === "automatic" ? request.route.contextConversationId === null || uuid(request.route.contextConversationId)
@@ -477,6 +480,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
       present = next.pending.some(item => item.id === request.id);
       if (!present) return;
       next.pending = next.pending.filter(item => item.id !== request.id);
+      if (request.referenceId) return; // The assumptions editor owns no composer draft.
       const draftUnchanged = next.drafts[request.draft] === request.draftText &&
         (next.draftModes[request.draft] === undefined || next.draftModes[request.draft] === request.workMode);
       if (accepted) {
@@ -593,7 +597,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
       }
       postingMessage = true;
       const accepted = request.command ? await post("/api/chief/commands", {
-        requestId: request.id, text: request.text, workMode: request.workMode, modelSelection: request.modelSelection,
+        requestId: request.id, referenceId: request.referenceId, text: request.text, workMode: request.workMode, modelSelection: request.modelSelection,
         scope: { kind: "portfolio" }, conversationId: request.route.conversationId ?? null,
         contextConversationId: request.route.contextConversationId ?? null,
       }) : await post(request.route.kind === "automatic" ? `${base}/messages` : `${base}/${encodeURIComponent(request.route.conversationId)}/messages`,
@@ -628,22 +632,27 @@ export function createConversation({ agentId, base, initialSelection, changed })
     }
   }
 
-  async function submit({ text, workMode, modelSelection, command = false }) {
+  async function submit({ text, workMode, modelSelection, command = false, referenceId }) {
     if (busy || suspended || recoveryTask || !text.trim()) return;
-    if (!reloadStorage() || stored.pending.length || state.draft !== text) { notify("draft"); return; }
+    if (referenceId && (!command || !uuid(referenceId) || !selection.id || conversation?.archived || historyError ||
+        !conversation?.messages.some(message => message.command?.requestId === referenceId))) return;
+    if (!reloadStorage() || stored.pending.length || !referenceId && state.draft !== text) { notify("draft"); return; }
     const origin = selection;
     const create = !origin.automatic && !origin.id;
-    const route = origin.automatic ? { kind: "automatic", contextConversationId: origin.id }
+    const route = origin.automatic && !referenceId ? { kind: "automatic", contextConversationId: origin.id }
       : { kind: "selected", conversationId: origin.id || crypto.randomUUID() };
-    const request = makeRequest({ id: crypto.randomUUID(), text, workMode, modelSelection, origin, route, create, command,
+    const request = makeRequest({ id: crypto.randomUUID(), text, workMode, modelSelection, origin, route, create, command, referenceId,
       draft: draftKey(origin) });
     if (!commit(next => {
-      next.drafts[request.draft] = text;
-      next.draftModes[request.draft] = workMode;
+      if (!referenceId) {
+        next.drafts[request.draft] = text;
+        next.draftModes[request.draft] = workMode;
+      }
       next.pending.push(request);
     })) { notify("storage"); return; }
-    volatileDrafts.delete(request.draft);
+    if (!referenceId) volatileDrafts.delete(request.draft);
     await attempt(request, false);
+    return request.id;
   }
 
   async function recover(id) {
