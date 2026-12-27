@@ -133,6 +133,9 @@ it("compares each alternative to the same seed, preserving order and the origina
     ], jobId: null, approvalId: null });
   expect(comparison.sources[0]).toMatchObject({ revision: original.sources[0].revision, observedAt: original.observedAt });
   expect(comparison.sources[0].detail).toContain("A$200 + A$1,000 = A$1,200");
+  expect(comparison.sources[1]).toMatchObject({ id: "pilot", availability: "assumption",
+    detail: expect.stringMatching(/assum.*initial pilot.*lifetime.*A\$100.*unknown/i) });
+  expect(comparison.rows).toContainEqual(expect.objectContaining({ key: "pilotCeiling", label: "Pilot ceiling (assumption)" }));
   expect(comparison.output).toContain("A$200 → A$450");
   expect(comparison.output).toContain("Additional profit · Unknown");
   expect(comparison.assumptions.additionalOperatingCents).toBeUndefined();

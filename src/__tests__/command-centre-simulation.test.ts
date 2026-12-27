@@ -79,7 +79,7 @@ it("answers the Owner's A$500 question with AI disconnected and leaves Pay, Fina
     rows: [
       { key: "seed", recorded: 20_000, calculated: 70_000, source: "budget" },
       { key: "reserve", recorded: 5_000, calculated: 5_000, source: "budget" },
-      { key: "pilotCeiling", recorded: 10_000, calculated: 10_000, source: "pilot" },
+      { key: "pilotCeiling", label: "Pilot ceiling (assumption)", recorded: 10_000, calculated: 10_000, source: "pilot" },
       { key: "additionalProfit", calculated: null, reason: "insufficient_demand_evidence", source: "demand" },
       { key: "additionalOwnerPayout", calculated: null, reason: expect.any(String), source: "demand" },
     ],
@@ -114,7 +114,7 @@ it("links the dated calculation to Finance and distinguishes the lifetime policy
     { id: "budget", kind: "finance", revision: expect.any(String), observedAt: at + 1,
       availability: "current", detail: expect.stringContaining("A$200.75 + A$500 = A$700.75") },
     { id: "pilot", kind: "policy", revision: expect.any(String), observedAt: at + 1,
-      detail: expect.stringMatching(/initial pilot.*lifetime/i) },
+      availability: "assumption", detail: expect.stringMatching(/assum.*initial pilot.*lifetime.*A\$100.*unknown/i) },
     { id: "demand", kind: "cohort", revision: null, observedAt: null, availability: "missing",
       detail: expect.stringMatching(/demand.*costs.*capacity.*payout timing/i) },
   ]);
