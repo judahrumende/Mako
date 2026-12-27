@@ -7,7 +7,7 @@ import { chiefChatJobPrefix } from "../state/jobs.js";
 import { conversationIdentifier, ConversationRejected, getConversation, readConversationAgent, withConversationAgent } from "./conversation-records.js";
 import { conversationTitle, createWorkSession, decideWorkSession, type SessionRoute } from "./work-sessions.js";
 import { reviewActivity, reviewCommand } from "./command-execution.js";
-import { canReadOperation, type CommandAccess } from "./command-visibility.js";
+import { visibleCommand, type CommandAccess } from "./command-visibility.js";
 import { answerChiefCommand } from "./command-reads.js";
 import { compareOperatingFunds } from "./command-comparison.js";
 
@@ -31,13 +31,6 @@ export type CommandRow = {
 };
 export const commandRows = `(SELECT t.*, t.rowid AS messageRow, o.id AS operationId
   FROM cc_turns t JOIN cc_operations o ON o.turnId=t.id AND o.ordinal=0)`;
-
-function visibleCommand(db: Database.Database, id: string, access?: CommandAccess) {
-  const operations = db.prepare<[string], { type: string; canonicalArgs: string }>(
-    "SELECT type,canonicalArgs FROM cc_operations WHERE turnId=?",
-  ).all(id);
-  return operations.length > 0 && operations.every(op => canReadOperation(op.type, op.canonicalArgs, access));
-}
 
 export function acceptedCommand(row: CommandRow, db: Database.Database, access?: CommandAccess) {
   if (!visibleCommand(db, row.id, access)) throw new CommandRejection(403, "access_denied", "Command unavailable.");
@@ -126,7 +119,6 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     if (context && !answer) throw new CommandRejection(422, "unsupported_scope", "I can’t answer that for this record. Try “What is the status?” or change the scope.");
     if (answer && "clarification" in answer) throw new CommandRejection(422, "clarify", answer.clarification);
     if (!answer) throw new CommandRejection(422, "unsupported", "I couldn’t answer this locally. Edit your question and try again.");
-    if (context) answer.scopeLabel = context.label;
     if (decision.kind === "start") {
       db.prepare("INSERT INTO chief_conversations(id,title,updatedAt) VALUES (?,?,?)").run(conversationId, conversationTitle(text), now);
       createWorkSession(db, conversationId, decision.grouping, decision.workIdentity, decision.relatedSessionId);

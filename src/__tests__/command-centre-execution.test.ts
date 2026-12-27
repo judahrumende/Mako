@@ -302,8 +302,13 @@ it("keeps restricted review titles, IDs and results out of overview, aliases, se
     scope: { kind: "portfolio" }, text: "What are my operating funds?" });
   const detail = "jobs/" + chief + "/" + saved.jobId;
   await vi.waitFor(async () => expect(await api(detail)).toMatchObject({ state: "succeeded", output: result }), { timeout: 10000 });
+  vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_EVIDENCE", "1");
+  const selected = await api("chief/context?kind=job&agentId=" + chief + "&id=" + saved.jobId);
+  const status = { requestId: randomUUID(), conversationId: id, scope: selected.scope, contextAgent: selected.contextAgent,
+    contextRevision: selected.contextRevision, text: "What is this job’s status?" };
+  const answer = await api("chief/commands", status);
   const check = (value: unknown) => {
-    for (const text of [input.text, result, saved.operationId, saved.jobId, input.requestId, businessId]) {
+    for (const text of [input.text, result, saved.operationId, saved.jobId, input.requestId, businessId, answer.id, answer.operationId]) {
       expect(JSON.stringify(value)).not.toContain(text);
     }
   };
@@ -319,6 +324,12 @@ it("keeps restricted review titles, IDs and results out of overview, aliases, se
         expect(transcript.messages).toMatchObject([{ id: local.id }]);
       }
       expect(await api("chief/conversations/search", { query: "investigate", archived })).toEqual({ rows: [], next: null });
+      expect(await api("chief/commands/" + answer.id)).toEqual({ status: "absent" });
+      check(await api("chief/commands", status, 403));
+      for (const turn of [saved, answer]) {
+        const source = "chief/commands/" + turn.id + "/sources/context?row=status&operationId=" + turn.operationId + "&conversationId=" + id;
+        check(await api(source, undefined, 404));
+      }
       check(await api("chief/overview"));
       check(await api("jobs"));
       check(await api("jobs?title=investigate"));
@@ -334,7 +345,7 @@ it("keeps restricted review titles, IDs and results out of overview, aliases, se
   await close();
   await start();
   expect(await api(detail)).toMatchObject({ output: result });
-  expect((await api("chief/conversations/" + id)).messages).toMatchObject([{ output: result }, { id: local.id }]);
+  expect((await api("chief/conversations/" + id)).messages).toMatchObject([{ output: result }, { id: local.id }, { id: answer.id }]);
   expect((await api("chief/conversations/search", { query: "investigate", archived: true })).rows).toMatchObject([{ id }]);
   expect(calls).toHaveLength(1);
   expect(spend()).toBe(1_000_000);

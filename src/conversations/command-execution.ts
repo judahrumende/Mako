@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type Database from "better-sqlite3";
-import { reviewReader, type CommandAccess } from "./command-visibility.js";
+import { reviewPrefix, reviewReader, type CommandAccess } from "./command-visibility.js";
 import { agentDirectory, fleetDirectory, loadAgent } from "../local-config.js";
 import { providerCapabilities } from "../inference/provider-capabilities.js";
 import { OPENAI_MODEL } from "../inference/openai-session.js";
@@ -9,7 +9,7 @@ import { OPENROUTER_MODEL } from "../inference/openrouter.js";
 import type { ChiefModelSelection } from "../inference/chief-models.js";
 import { InferenceStop } from "../inference/client.js";
 import { fleetPaused } from "../state/fleet-state.js";
-import { chiefChatJobPrefix, executionStatus, JobStore } from "../state/jobs.js";
+import { executionStatus, JobStore } from "../state/jobs.js";
 import { conversationIdentifier, countOutstandingTurns, withConversationAgent } from "./conversation-records.js";
 import { CommandRejection, type CommandRequest } from "./command-records.js";
 import { readPortfolio } from "./command-portfolio.js";
@@ -17,7 +17,7 @@ import { commandContext } from "./command-scope.js";
 import { resolveCommand } from "./command-resolver.js";
 
 const chief = "chief-of-staff";
-export const reviewPrefix = chiefChatJobPrefix + "review-";
+export { reviewPrefix };
 
 // Supplied by the authenticated Owner runtime, never by a request payload.
 // allows must check the saved session, Business permission, lockdown and executor.

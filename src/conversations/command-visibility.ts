@@ -1,7 +1,10 @@
 import type Database from "better-sqlite3";
+import { chiefChatJobPrefix } from "../state/jobs.js";
 import { conversationTitle } from "./work-sessions.js";
 import type { IncomingMessage } from "node:http";
 import type { ReviewAuthority } from "./command-execution.js";
+
+export const reviewPrefix = chiefChatJobPrefix + "review-";
 
 export type CommandAccess = {
   request: IncomingMessage;
@@ -21,7 +24,7 @@ export function reviewReader(canonicalArgs: string, access?: CommandAccess): str
   } catch { /* An unavailable session or malformed binding is private. */ }
 }
 
-export function canReadOperation(type: string, canonicalArgs: string, access?: CommandAccess) {
+function canReadOperation(type: string, canonicalArgs: string, access?: CommandAccess) {
   if (type === "business_review") return Boolean(reviewReader(canonicalArgs, access));
   if (type === "wallet_allocation") {
     try {
@@ -34,11 +37,25 @@ export function canReadOperation(type: string, canonicalArgs: string, access?: C
 
 // The connection belongs to one read snapshot and is closed at the end of the
 // request. Apply visibility inside SQL, before title matching, cursors or LIMIT.
-export function visibleHistory(db: Database.Database, access?: CommandAccess) {
+function permittedTurn(db: Database.Database, access?: CommandAccess) {
   db.function("cc_can_read", (type: string, args: string) => Number(canReadOperation(type, args, access)));
+  // Even a local status answer retains the referenced Job ID. Resolve that
+  // reference against its original operation, including for pre-upgrade turns.
+  const job = "json_extract(t.request,'$.scope.recordId')";
+  return `EXISTS (SELECT 1 FROM cc_operations o WHERE o.turnId=t.id AND o.ordinal=0)
+    AND NOT EXISTS (SELECT 1 FROM cc_operations o WHERE o.turnId=t.id AND NOT cc_can_read(o.type,o.canonicalArgs))
+    AND (COALESCE(${job} NOT LIKE '${reviewPrefix}%',1)
+      OR EXISTS (SELECT 1 FROM cc_operations r WHERE r.id=substr(${job},${reviewPrefix.length + 1})
+        AND r.jobId=${job} AND r.type='business_review' AND cc_can_read(r.type,r.canonicalArgs)))`;
+}
+
+export function visibleCommand(db: Database.Database, id: string, access?: CommandAccess) {
+  return Boolean(db.prepare(`SELECT 1 FROM cc_turns t WHERE t.id=? AND ${permittedTurn(db, access)}`).get(id));
+}
+
+export function visibleHistory(db: Database.Database, access?: CommandAccess) {
+  const permitted = permittedTurn(db, access);
   db.function("cc_title", (text: string) => conversationTitle(text));
-  const permitted = `EXISTS (SELECT 1 FROM cc_operations o WHERE o.turnId=t.id AND o.ordinal=0)
-    AND NOT EXISTS (SELECT 1 FROM cc_operations o WHERE o.turnId=t.id AND NOT cc_can_read(o.type,o.canonicalArgs))`;
   const commands = `(SELECT t.rowid AS rowid,t.* FROM cc_turns t WHERE ${permitted})`;
   const conversations = `(SELECT c.id,c.archived,c.updatedAt,
     CASE WHEN EXISTS (SELECT 1 FROM cc_turns t WHERE t.conversationId=c.id AND NOT (${permitted})
@@ -54,10 +71,10 @@ export function visibleHistory(db: Database.Database, access?: CommandAccess) {
 // Guard the Job row before projecting its title, evidence or conversation link.
 export function visibleJobs(db: Database.Database, agentId: string, access?: CommandAccess) {
   if (agentId !== "chief-of-staff") return "1";
-  const ordinary = "agent_jobs.id NOT LIKE 'chief-chat-review-%'";
+  const ordinary = `agent_jobs.id NOT LIKE '${reviewPrefix}%'`;
   if (!access?.reviewAuthority || !db.prepare("SELECT 1 FROM sqlite_master WHERE name='cc_operations'").get()) return ordinary;
   db.function("cc_review_reader", (args: string) => Number(Boolean(reviewReader(args, access))));
   return `(${ordinary} OR EXISTS (SELECT 1 FROM cc_operations o
-    WHERE 'chief-chat-review-'||o.id=agent_jobs.id AND o.jobId=agent_jobs.id
+    WHERE o.id=substr(agent_jobs.id,${reviewPrefix.length + 1}) AND o.jobId=agent_jobs.id
       AND o.type='business_review' AND cc_review_reader(o.canonicalArgs)))`;
 }
