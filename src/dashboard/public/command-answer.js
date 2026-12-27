@@ -245,7 +245,7 @@ export function renderCommandAnswer(container, command) {
     }));
   }
   const date = observed(command.observedAt);
-  const scope = command.scope?.kind === "portfolio" ? "All businesses" : command.scope?.label;
+  const scope = command.scope?.kind === "portfolio" ? "All businesses" : command.scopeLabel ?? command.scope?.label;
   if (date || scope) answer.append(el("p", "command-note", scope, scope && date ? " · " : null, date));
   const controls = el("div", "command-actions");
   if (!review && !proposal && command.disabledReason) answer.append(el("p", "command-note", command.disabledReason));
