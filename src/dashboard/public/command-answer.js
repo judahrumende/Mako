@@ -20,7 +20,7 @@ const destinations = {
   view_jobs: ["View Jobs", "/jobs"],
 };
 
-function money(cents, currency) {
+export function money(cents, currency) {
   if (!Number.isSafeInteger(cents) || !/^[A-Z]{3}$/.test(currency)) return "Unknown";
   const units = Math.trunc(Math.abs(cents) / 100).toLocaleString("en-AU");
   const fraction = Math.abs(cents % 100);
@@ -28,7 +28,7 @@ function money(cents, currency) {
   return (cents < 0 ? "−" : "") + symbol + units + (fraction ? "." + String(fraction).padStart(2, "0") : "");
 }
 
-function observed(at) {
+export function observed(at) {
   if (!Number.isFinite(at) || !Number.isFinite(new Date(at).getTime())) return null;
   const date = new Date(at);
   const time = el("time", "", date.toLocaleString("en-AU", {
@@ -57,6 +57,7 @@ function intent(label, command, detail, notice) {
   }, "command-link");
   if (source) {
     control.dataset.commandSource = detail.sourceId;
+    control.dataset.commandRow = detail.rowKey;
     control.setAttribute("aria-label", "Evidence for " + label);
   }
   return control;
@@ -101,7 +102,7 @@ function comparison(command, notice) {
 }
 
 function fullTable(title, build) {
-  const show = button("View full table", () => {
+  function openTable(restoring) {
     const back = button("Back", () => history.back(), "command-link");
     const notice = el("p", "command-note");
     notice.setAttribute("role", "status");
@@ -110,18 +111,22 @@ function fullTable(title, build) {
       el("header", "", back, el("h3", "", title)), build(notice), notice);
     dialog.setAttribute("aria-label", title);
     document.body.append(dialog);
-    history.pushState({ ...history.state, commandTable: true }, "");
+    if (!restoring) history.pushState({ ...history.state, commandTable: true }, "");
     dialog.addEventListener("cancel", event => {
       event.preventDefault();
       history.back();
     });
-    window.addEventListener("popstate", () => {
+    window.addEventListener("popstate", function dismissTable(event) {
+      if (event.state?.commandTable) return;
+      window.removeEventListener("popstate", dismissTable);
       dialog.close();
       dialog.remove();
       if (show.isConnected) show.focus({ preventScroll: true });
-    }, { once: true });
+    });
     dialog.showModal();
-  }, "command-link");
+  }
+  const show = button("View full table", () => openTable(false), "command-link");
+  show.addEventListener("restore-command-table", () => openTable(true));
   show.setAttribute("aria-haspopup", "dialog");
   return show;
 }
@@ -210,7 +215,11 @@ export function renderCommandAnswer(container, command) {
       ...command, rows: [...command.rows.slice(0, 3), ...command.rows.slice(choices)],
     }) : command.rows.length <= 6 ? command : { ...command, rows: command.rows.slice(0, 5) };
     answer.append(comparison(inline, notice));
-    if (inline !== command) answer.append(fullTable("Comparison", feedback => comparison(command, feedback)));
+    if (inline !== command) {
+      const table = fullTable("Comparison", feedback => comparison(command, feedback));
+      table.dataset.commandComparison = "";
+      answer.append(table);
+    }
   }
   if (command.trend?.points?.length) answer.append(trend(command.trend, command.currency));
   const assumptions = command.assumptions;

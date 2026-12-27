@@ -1,3 +1,4 @@
+import { commandEvidenceEnabled } from "../conversations/command-disclosure.js";
 import { comparisonsEnabled } from "../conversations/command-comparison.js";
 import { allocationStatus, type AllocationAuthority } from "../conversations/command-approval.js";
 import { localCommandsEnabled } from "../conversations/command-records.js";
@@ -39,7 +40,7 @@ export async function conversationRoutes({ request, response, pathname, searchPa
   });
   try {
     if (chiefAlias && pathname === "/api/chief/overview" && request.method === "GET") {
-      return sendJson(response, 200, { ...chiefOverview(), localCommands: localCommandsEnabled(), localComparisons: localCommandsEnabled() && comparisonsEnabled(), canSend: dashboardRunsEnabled() });
+      return sendJson(response, 200, { ...chiefOverview(), commandEvidence: commandEvidenceEnabled(), localCommands: localCommandsEnabled(), localComparisons: localCommandsEnabled() && comparisonsEnabled(), canSend: dashboardRunsEnabled() });
     }
     if (chiefAlias && pathname === "/api/chief/conversations/search" && request.method === "POST") {
       return sendJson(response, 200, searchChiefConversations(await readJsonBody(request)));

@@ -1,3 +1,4 @@
+import { commandSourceRoute } from "./command-source-route.js";
 import {commercialProofRoute} from "./commercial-proof-route.js";
 import {subscriptionRoute} from "./subscription-routes.js";
 import {dealExceptionRoutes} from "./deal-exception-routes.js";
@@ -43,7 +44,7 @@ export function createDashboardServer(options?:{allocationAuthority?: Allocation
     const { pathname, searchParams } = new URL(request.url ?? "/", "http://127.0.0.1");
     void handleRequest({ request, response, pathname, searchParams });
   });
-  routes.unshift(commercialProofRoute, subscriptionRoute, dealExceptionRoutes, scoreboardRoute, makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
+  routes.unshift(commandSourceRoute, commercialProofRoute, subscriptionRoute, dealExceptionRoutes, scoreboardRoute, makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
   server.once("close", sandbox.close);
   startDashboardRuntime(server, pendingUpgrades,options?.onStartupReviewComplete);
   return server;

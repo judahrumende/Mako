@@ -1,4 +1,5 @@
 @import url("/command-answer.css");
+@import url("/command-inspector.css");
 
 @import "./command-approval.css";
 .workspace-ui:has(.chief-page) #main-content {

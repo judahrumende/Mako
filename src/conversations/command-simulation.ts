@@ -97,15 +97,15 @@ export function simulateOperatingFunds(operation: SimulationOperation, observedA
           detail: `Recorded starting capital plus your assumed contribution\n${aud(budget.seedCents)} + ${amount} = ${aud(resultingCents)}\n${budget.detail}` }
         : { id: "budget", kind: "finance", revision: null, observedAt: null,
           availability: unavailable ? "unavailable" : "missing", detail: explanation },
-      { id: "pilot", kind: "policy", revision: `initial-pilot-${initialPilotCeilingCents}-aud-cents`, observedAt, availability: "current",
-        detail: `The initial pilot policy sets a lifetime ceiling of ${aud(initialPilotCeilingCents)}. Remaining spending authority is unknown.` },
+      { id: "pilot", kind: "policy", revision: `initial-pilot-${initialPilotCeilingCents}-aud-cents`, observedAt, availability: "assumption",
+        detail: `Assumption only. The initial pilot policy has a lifetime ceiling of ${aud(initialPilotCeilingCents)}. The current policy is unverified. Remaining spending authority is unknown.` },
       { id: "demand", kind: "cohort", revision: null, observedAt: null, availability: "missing",
         detail: "We can't attribute extra demand to funding or verify the associated costs, delivery capacity and payout timing." },
     ],
     rows: [
       { key: "seed", label: "Operating funds", recorded: seedCents, calculated: resultingCents, source: "budget", ...missing },
       { key: "reserve", label: "Protected reserve", recorded: reserveCents, calculated: reserveCents, source: "budget", ...missing },
-      { key: "pilotCeiling", label: "Pilot ceiling", recorded: initialPilotCeilingCents, calculated: initialPilotCeilingCents, source: "pilot" },
+      { key: "pilotCeiling", label: "Pilot ceiling (assumption)", recorded: initialPilotCeilingCents, calculated: initialPilotCeilingCents, source: "pilot" },
       { key: "additionalProfit", label: "Additional profit", calculated: null, reason: "insufficient_demand_evidence", source: "demand" },
       { key: "additionalOwnerPayout", label: "Additional Owner payout", calculated: null, reason: "insufficient_payout_evidence", source: "demand" },
     ],
@@ -113,7 +113,7 @@ export function simulateOperatingFunds(operation: SimulationOperation, observedA
       recommendation, "Simulation · No changes made",
       seedCents === null || resultingCents === null ? "Operating funds · Unknown" : `Operating funds · ${aud(seedCents)} → ${aud(resultingCents)}`,
       reserveCents === null ? "Protected reserve · Unknown" : `Protected reserve · ${aud(reserveCents)} unchanged`,
-      `Pilot ceiling · ${aud(initialPilotCeilingCents)} unchanged`,
+      `Pilot ceiling · ${aud(initialPilotCeilingCents)} unchanged (assumption)`,
       "Additional profit · Unknown", "Additional Owner payout · Unknown", ...limitations, `Checked ${date} AWST.`,
     ].join("\n"),
   };

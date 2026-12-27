@@ -154,8 +154,17 @@ try {
   assert.match(await preview.innerText(), /10:57 am AWST/i);
   assert.equal(await preview.getByRole("button", { name: /Allocate/ }).count(), 0, "a saved preview has no authority");
   assert.equal(await preview.getByRole("link", { name: "Open Pay" }).getAttribute("href"), "/pay");
+  assert.deepEqual(writes, []);
+  const rejection = page.waitForResponse(response =>
+    response.url() === origin + "/api/chief/commands" && response.request().method() === "POST");
   await editor.fill("Yes, do it");
   await editor.press("Enter");
+  const result = await rejection;
+  assert.equal(result.status(), 403, "this fixture has no local writer");
+  assert.equal((await result.json()).code, "disabled");
+  assert.equal(result.request().postDataJSON().text, "Yes, do it");
+  assert.deepEqual(writes.splice(0), [origin + "/api/chief/commands"]);
+  await page.locator("#chief-send-error").waitFor();
   assert.equal(await editor.inputValue(), "Yes, do it", "unavailable provider cannot confirm or clear a draft");
   await page.evaluate(() => document.documentElement.style.setProperty("font-size", "200%", "important"));
   await preview.getByText("No bank transfer will be initiated.").scrollIntoViewIfNeeded();
