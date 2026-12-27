@@ -27,7 +27,7 @@ export function measure(rows: Trial[]) {
     precision:rate(tp,tp+fp), recall:rate(tp,tp+fn)};
 }
 
-function grouped<T, R>(rows: T[], keys: (row:T) => string[], score: (group:T[]) => R) {
+export function grouped<T, R>(rows: T[], keys: (row:T) => string[], score: (group:T[]) => R) {
   const groups = new Map<string,T[]>();
   for (const row of rows) for (const key of keys(row)) {
     const bucket = groups.get(key) ?? [];
