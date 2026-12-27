@@ -115,11 +115,17 @@ export type SessionDecision =
   | { kind: "start"; relatedSessionId: string | null; grouping: "new-work" | "inactivity"; workIdentity: string | null };
 
 /** Caller resolves and persists the decision inside the same agent database write transaction. */
-export function decideWorkSession(db: Database.Database, prefix: string, route: SessionRoute, text: string, now: number): SessionDecision {
+export function decideWorkSession(db: Database.Database, prefix: string, route: SessionRoute, text: string, now: number,
+  { continueContext = false } = {}): SessionDecision {
   if (route.kind === "selected") return { kind: "continue", conversationId: route.conversationId };
   const records = sessions(db, prefix);
-  const related = relatedSessions(db, records.filter(session => !session.archived), route, text)
-    .sort((a, b) => Number(b.active) - Number(a.active) || (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0));
+  const available = records.filter(session => !session.archived);
+  // A scoped follow-up has a known topic even when the new words do not overlap.
+  // The normal inactivity and active-session rules still apply.
+  const related = continueContext && route.contextConversationId
+    ? available.filter(session => session.conversationId === route.contextConversationId)
+    : relatedSessions(db, available, route, text);
+  related.sort((a, b) => Number(b.active) - Number(a.active) || (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0));
   const candidate = related[0];
   const byId = new Map(records.map(session => [session.id, session]));
   function lineage(session: Session): string {

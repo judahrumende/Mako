@@ -138,6 +138,7 @@ assets.set("/onlinepay-walkthrough.css", { file: "onlinepay-walkthrough.css", ty
 assets.set("/chief-forecast-visual.css", { file: "chief-forecast-visual.css", type: "text/css; charset=utf-8" });
 assets.set("/command-routing.js", { file: "command-routing.js", type: "text/javascript; charset=utf-8" });
 assets.set("/art/mako-command.svg", { file: "art/mako-command.svg", type: "image/svg+xml" });
+assets.set("/command-comparison.js", { file: "command-comparison.js", type: "text/javascript; charset=utf-8" });
 assets.set("/command-answer.js", { file: "command-answer.js", type: "text/javascript; charset=utf-8" });
 assets.set("/command-answer.css", { file: "command-answer.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-chief.js", { file: "workspace-chief.js", type: "text/javascript; charset=utf-8" });
