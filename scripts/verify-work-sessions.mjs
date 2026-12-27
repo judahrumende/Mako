@@ -44,13 +44,13 @@ try {
   }
   const { stateFile, agentDirectory } = await import("../src/local-config.ts");
   const { JobStore } = await import("../src/state/jobs.ts");
-  const { SCHEMA_VERSION } = await import("../src/state/schema.ts");
   const { upgradeExistingAgents } = await import("../src/state/agent-snapshot.ts");
   const legacyChat = crypto.randomUUID(), legacyMessage = crypto.randomUUID();
   const legacy = new Database(stateFile(agentDirectory("legacy")));
   try {
+    // The pre-Work session message shape must run the v12 domain migration.
     legacy.exec(`DROP TABLE chief_messages;
-    DELETE FROM schema_version WHERE version=${SCHEMA_VERSION};
+    DELETE FROM schema_version WHERE version >= 12;
     CREATE TABLE chief_messages (
       id TEXT PRIMARY KEY, conversationId TEXT NOT NULL, text TEXT NOT NULL, prompt TEXT NOT NULL, createdAt INTEGER NOT NULL,
       dispatchError TEXT, modelSelection TEXT
