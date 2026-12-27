@@ -332,6 +332,51 @@ it("upgrades v13 and pages mixed history once across ties, archive and late impo
   expectNoDispatch();
 });
 
+it("rechecks selected evidence without widening a stale request or changing the original answer", async () => {
+  budget(20000);
+  await start();
+  const query = "context?kind=budget&id=operating";
+  const { scope, contextRevision } = await api(query);
+  expect(scope).toEqual({ kind: "record", businessId: "workspace", recordType: "budget", recordId: "operating" });
+  await api("context?kind=job&id=missing&agentId=another", undefined, 404);
+  await api("context?kind=business&id=workspace&id=other", undefined, 404);
+  await api("context?kind=business&id=business-" + "0".repeat(24), undefined, 404);
+  await api("context", { kind: "business", id: "workspace" }, 405);
+  const input = { ...command(), scope, contextRevision };
+  await api("commands", { ...input, scope: { ...scope, businessId: "other" } }, 404);
+  await api("commands", { ...input, contextRevision: undefined }, 404);
+  await api("commands", { ...input, text: "Send a message to the buyer." }, 422);
+  expect(await api("commands/" + input.requestId)).toEqual({ status: "absent" });
+
+  const original = await api("commands", input);
+  expect(original).toMatchObject({ status: "accepted", scope, contextRevision, jobId: null, approvalId: null });
+  expect(original.output).toContain("200.00");
+  budget(30000);
+  await api(query + "&revision=" + contextRevision, undefined, 409);
+  await api("commands", { ...input, requestId: randomUUID() }, 409);
+  const current = await api(query);
+  await api("commands", { ...input, contextRevision: current.contextRevision }, 409);
+  expect(await api("commands", input)).toEqual(original);
+  const next = await api("commands", command(original.conversationId));
+  expect(next.rows).toMatchObject([{ recorded: 30000 }]);
+  await stop();
+  await start();
+  const chat = await api("conversations/" + original.conversationId);
+  expect(chat.messages.map((m: { command: unknown }) => m.command)).toEqual([original, next]);
+  expectNoDispatch();
+});
+
+it("keeps a changed subject in the current automatic chat while it is still active", async () => {
+  budget(20000);
+  await start();
+  const { scope, contextRevision } = await api("context?kind=business&id=workspace");
+  const first = await api("commands", { ...command(), scope, contextRevision, text: "What is the status?" });
+  const followup = await api("commands", { ...command(), contextConversationId: first.conversationId });
+  expect(followup.conversationId).toBe(first.conversationId);
+  expect((await api("conversations/" + first.conversationId)).messages).toHaveLength(2);
+  expectNoDispatch();
+});
+
 it("keeps deterministic and incomplete local requests out of both legacy message routes, even after rollback", async () => {
   budget(20000);
   await start();
