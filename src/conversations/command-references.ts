@@ -37,7 +37,7 @@ function available(db: Database.Database, conversationId: string, request: Comma
   const rows = db.prepare<[string, string, string | null, string | null], Target>(`
     SELECT o.id operationId,o.jobId,o.revision,json_extract(o.canonicalArgs,'$.businessId') businessId,
       json_extract(o.canonicalArgs,'$.ownerRef') ownerRef,json_extract(o.canonicalArgs,'$.amountCents') amountCents,
-      coalesce(json_extract(t.answer,'$.scopeLabel'),json_extract(o.canonicalArgs,'$.businessId')) label
+      coalesce(json_extract(t.answer,'$.children['||o.ordinal||'].label'),json_extract(t.answer,'$.scopeLabel')) label
     FROM cc_turns t JOIN cc_operations o ON o.turnId=t.id LEFT JOIN agent_jobs j ON j.id=o.jobId
     WHERE t.conversationId=? AND json_extract(t.request,'$.scope')=?
       AND ((o.type='business_review' AND j.state IN ('queued','running') AND o.state!='stop_requested'

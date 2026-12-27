@@ -1,3 +1,4 @@
+import { reconcileDependentReviews } from "../conversations/command-compound.js";
 import { commandContext, ScopeRejected } from "../conversations/command-scope.js";
 import { stopReview, type ReviewAuthority } from "../conversations/command-execution.js";
 import { allocationProposal, allocationStatus, changeAllocation, type AllocationAuthority } from "../conversations/command-approval.js";
@@ -31,7 +32,12 @@ export async function commandRoutes({ request, response, pathname, searchParams 
       if (!action && request.method === "GET") return sendJson(response, 200, allocationStatus(id, context));
       if (!action || request.method !== "POST") return sendJson(response, 405, { error: "Action unavailable." });
       const body = await readJsonBody(request, 1024).catch(() => { throw new ConversationRejected("Use the current review."); });
-      return sendJson(response, 200, changeAllocation(id, action, body, context));
+      const result = changeAllocation(id, action, body, context);
+      if (action === "confirm" && result.state === "completed") {
+        try { reconcileDependentReviews(reviewAuthority, id); }
+        catch { /* The dispatcher can resume the durable dependency. Pay owns this receipt. */ }
+      }
+      return sendJson(response, 200, result);
     }
     if (receipt && request.method === "GET") {
       const saved = chiefCommandReceipt(receipt[1]);

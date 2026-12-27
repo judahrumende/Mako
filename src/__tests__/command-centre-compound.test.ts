@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withWorkerLock } from "../dispatch-lock.js";
+import { reconcileVentures, venturePage } from "../commerce/ventures.js";
 import { operationStore } from "../commerce/commercial-store.js";
 import { updateWallet } from "../dashboard/pay-wallet.js";
 import { createConfiguredAgent, setUnattended } from "../local-config.js";
@@ -23,7 +24,7 @@ const external = vi.fn(() => { throw Error("Unexpected external request"); });
 async function open() {
   server = createDashboardServer({
     reviewAuthority: { owner: () => ownerRef, allows: (owner, business) => permitted && owner === ownerRef &&
-      ["Harbour", "Beacon"].includes(business) },
+      ["business-8a62e967fcd6dfa5d75308c3", "business-aa74f6fd03bf68be7e0f4bd0"].includes(business) },
     allocationAuthority: { read: () => ({
       ownerRef, localOwner: true, sessionValid: true, sessionRef: "fixture", authorityRevision: "v1",
       enabled: true, activeExecutor: true, lockdownClear: true, scope, limitCents: 100_000, validUntil: now + 86_400_000,
@@ -109,11 +110,14 @@ function reviews() {
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
   for (const name of ["REVIEWS", "PORTFOLIO", "ALLOCATIONS"]) vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_" + name, "1");
   setUnattended(directory, { dailyLimitNanos: 100_000_000, lifetimeLimitNanos: 200_000_000, maxRequestNanos: 20_000_000 });
+  reconcileVentures(["Harbour", "Beacon"].map(name => ({ name, key: name.toLowerCase(), startedAt: start,
+    brief: "Private", evidence: "Private", exposure: 10, priority: 1, pending: false, completed: false, netCents: null })), start);
+  const ids = venturePage().items.map(row => (row as { id: string }).id);
   operationStore(true, db => {
     db.exec(`CREATE TABLE portfolio_admissions(businessId TEXT PRIMARY KEY,openedAt INTEGER,closedAt INTEGER,
         purpose TEXT,enabled INTEGER,trial INTEGER);
       CREATE TABLE business_performance(businessId TEXT,day TEXT,revision INTEGER,reviewedAt INTEGER,body TEXT);`);
-    for (const [index, businessId] of ["Harbour", "Beacon"].entries()) {
+    for (const [index, businessId] of ids.entries()) {
       db.prepare("INSERT INTO portfolio_admissions VALUES(?,?,NULL,'initial',1,?)").run(businessId, start, index + 1);
       for (let i = 1; i <= 7; i++) {
         const day = "2026-12-0" + i;
@@ -187,3 +191,68 @@ it("uses the recorded choice order and rechecks scope, permission and target bef
     return true;
   }).then(result => expect(result).toBe(true));
 });
+
+it("holds only dependent reviews through expiry and decline and never retargets them to a later proposal", async () => {
+  reviews();
+  await withWorkerLock(directory, async () => {
+    const input = command(mixed + " and investigate two declines only after approval");
+    const work = await api("chief/commands", input);
+    const funding = work.children[3];
+    const pending = work.children.slice(4);
+    expect(pending).toHaveLength(2);
+    for (const child of pending) {
+      expect(child).toMatchObject({ state: "waiting_approval", dependsOn: [funding.operationId] });
+      expect(child.jobId).toBeUndefined();
+    }
+    const endpoint = "chief/operations/" + funding.operationId;
+    const review = await api(endpoint + "/preview", { expectedRevision: 1 });
+    vi.mocked(Date.now).mockReturnValue(review.expiresAt);
+    await api(endpoint + "/confirm", { expectedRevision: review.revision, previewId: review.previewId, approvalId: randomUUID() }, 410);
+    expect((await api("jobs")).jobs).toHaveLength(2);
+    await api(endpoint + "/cancel", { expectedRevision: review.revision, cancellationId: randomUUID() });
+    await close();
+    await open();
+    const reopened = await api("chief/commands", input);
+    expect(reopened.children.slice(4)).toMatchObject(pending.map((child: { operationId: string }) =>
+      ({ operationId: child.operationId, state: "blocked", dependsOn: [funding.operationId] })));
+    const other = await api("chief/commands", command("Allocate A$100 from my Owner wallet", work.conversationId));
+    await confirm(other.operationId);
+    expect((await api("jobs")).jobs).toHaveLength(2);
+    expect((await api("chief/commands/" + input.requestId)).children.slice(4)).toEqual(reopened.children.slice(4));
+    return true;
+  }).then(result => expect(result).toBe(true));
+}, 20000);
+
+async function confirm(operationId: string) {
+  const endpoint = "chief/operations/" + operationId;
+  const review = await api(endpoint + "/preview", { expectedRevision: 1 });
+  const approval = { expectedRevision: review.revision, previewId: review.previewId, approvalId: randomUUID() };
+  expect(await api(endpoint + "/confirm", approval)).toMatchObject({ state: "completed" });
+  return { endpoint, approval };
+}
+
+it("starts dependent Jobs once from the exact confirmed Pay receipt and rechecks current permissions", async () => {
+  reviews();
+  await withWorkerLock(directory, async () => {
+    const proposal = await api("chief/commands", command("Allocate A$500 from my Owner wallet"));
+    const input = command("Investigate two declines only after approval", proposal.conversationId);
+    const waiting = await api("chief/commands", input);
+    expect(waiting.children).toMatchObject([{ dependsOn: [proposal.operationId] }, { dependsOn: [proposal.operationId] }]);
+    expect((await api("jobs")).jobs).toHaveLength(0);
+    const { endpoint, approval } = await confirm(proposal.operationId);
+    const work = await api("chief/commands/" + input.requestId);
+    expect(work.children).toMatchObject(waiting.children.map((child: { operationId: string }) =>
+      ({ operationId: child.operationId, state: "waiting", jobId: expect.any(String) })));
+    await close();
+    await open();
+    await api(endpoint + "/confirm", approval);
+    expect((await api("chief/commands", input)).children).toEqual(work.children);
+    expect((await api("jobs")).jobs).toHaveLength(2);
+    expect(await api("pay-wallet")).toMatchObject({ seedCents: 70_000, balance: 30_000 });
+    const held = await api("chief/commands", command("Allocate A$100 from my Owner wallet and investigate two declines only after approval", work.conversationId));
+    permitted = false;
+    await confirm(held.children[0].operationId);
+    expect((await api("jobs")).jobs).toHaveLength(2);
+    return true;
+  }).then(result => expect(result).toBe(true));
+}, 20000);

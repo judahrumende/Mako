@@ -215,6 +215,13 @@ function savedIntent(op: Saved) {
   return intent;
 }
 
+// A review can depend on a committed allocation, never on a preview or a chat acknowledgement.
+export function allocationCommitted(db: Database.Database, id: string, ownerRef: string) {
+  const op = load(db, id, { ownerRef });
+  return !op.archived && (op.state === "accepted" || op.state === "completed") &&
+    recoverWalletAllocation(savedIntent(op)).status === "committed";
+}
+
 // Pay calls this inside its own writer transaction, including once just before commit.
 // Re-open the durable acceptance and live session independently of the request body.
 function currentAuthority(id: string, context: AllocationContext): WalletAllocationAuthority {

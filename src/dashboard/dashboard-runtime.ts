@@ -1,3 +1,4 @@
+import { reconcileDependentReviews } from "../conversations/command-compound.js";
 import {monitorDiscovery} from "../commerce/discovery-monitor.js";
 import {refreshOrganisations} from "../commerce/organisation-refresh.js";
 import {refreshAuthorizedAnalytics} from "../commerce/authorized-analytics-scheduler.js";
@@ -63,6 +64,9 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[],
         try {
           if (!await withWorkerLock(agentDirectory(id), async () => true)) continue;
           if (active.has(id) || active.size >= maxConcurrentWorkers) continue;
+          if (id === "chief-of-staff") {
+            try { reconcileDependentReviews(reviewAuthority); } catch { /* Keep unrelated work moving. */ }
+          }
           const chat = dispatchAgentMessage(id, reviewAuthority);
           if (!chat) continue;
           active.add(id);
