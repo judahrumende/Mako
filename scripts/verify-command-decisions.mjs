@@ -13,7 +13,11 @@ try {
   await createConfiguredAgent({ id: "chief-of-staff", name: "Coral", instructions: "Fixture", openRouterKey: "fixture" });
   withFinance(store => store.saveBudget({ seedCents: 20000, reserveCents: 5000, reinvestPercent: 25, minimumReturnPercent: 200 }));
   const origin = await fixture.listen(createDashboardServer({
-    decisionOwner: request => request.headers.cookie?.includes("fixture=owner") ? "local" : undefined,
+    allocationAuthority: { read: request => request.headers.cookie?.includes("fixture=owner") ? {
+      localOwner: true, sessionValid: true, ownerRef: "local", sessionRef: "fixture", scope: { kind: "portfolio" },
+      authorityRevision: "policy-1", limitCents: 0, enabled: false, activeExecutor: false,
+      lockdownClear: true, validUntil: Date.now() + 60_000,
+    } : undefined },
   }));
   async function api(path, body) {
     const response = await fetch(origin + "/api/" + path, {

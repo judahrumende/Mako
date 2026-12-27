@@ -15,7 +15,13 @@ const obligation = { ownerRef, businessId: "studio", beneficiaryId: "printer", c
 let home: string, origin: string, now: number;
 let server: ReturnType<typeof createDashboardServer>;
 async function start() {
-  server = createDashboardServer({ decisionOwner: request => request.headers.cookie === "fixture=owner" ? ownerRef : undefined });
+  server = createDashboardServer({ allocationAuthority: {
+    read: request => request.headers.cookie === "fixture=owner" ? {
+      localOwner: true, sessionValid: true, ownerRef, sessionRef: "local", authorityRevision: "policy-1",
+      scope: { kind: "portfolio" }, limitCents: 0, enabled: false, activeExecutor: false, lockdownClear: true,
+      validUntil: now + 60_000,
+    } : undefined,
+  } });
   await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
   const address = server.address();
   if (!address || typeof address === "string") throw Error("Missing listener");

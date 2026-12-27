@@ -3,11 +3,7 @@ import { declineFunding, fundingDecisions, fundingDetail } from "../conversation
 import { localReadOrMutation, readJsonBody, sendJson, type RouteContext, type RouteHandler } from "./dashboard-http.js";
 
 export function fundingOwner({ request, decisionOwner }: RouteContext) {
-  if (!decisionOwner || !localReadOrMutation(request) ||
-      !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress ?? "") ||
-      Object.keys(request.headers).some(key => /^(forwarded$|via$|x-forwarded|x-real-ip|x-original-|x-mako-|x-archipelago-|cf-connecting-ip|true-client-ip)/i.test(key)) ||
-      request.headers["sec-fetch-site"] && request.headers["sec-fetch-site"] !== "same-origin") return;
-  return decisionOwner(request);
+  return localReadOrMutation(request) ? decisionOwner?.() : undefined;
 }
 
 export const decisionRoutes: RouteHandler = async context => {
