@@ -113,9 +113,12 @@ export function fundingDetail(owner: string, id: string) {
   return readConversationAgent(chief, db => {
     const row = db.prepare<[string, string], Decision>(`SELECT o.* FROM cc_operations o WHERE ${owned} AND o.id=?`).get(owner, id);
     if (!row) return;
-    const evidence = db.prepare<[string], { payload: string }>(`SELECT payload FROM cc_events
-      WHERE operationId=? AND type='funding_observed' ORDER BY sequence DESC LIMIT 20`).all(id)
-      .map(item => JSON.parse(item.payload) as Evidence);
+    const evidence = db.prepare<[string], { payload: string; turnId: string }>(`
+      SELECT e.payload,source.turnId FROM cc_events e
+      JOIN cc_operations source ON source.id=json_extract(e.payload,'$.operationId')
+      JOIN cc_turns t ON t.id=source.turnId AND t.conversationId=json_extract(e.payload,'$.conversationId')
+      WHERE e.operationId=? AND e.type='funding_observed' ORDER BY e.sequence DESC LIMIT 20`).all(id)
+      .map(item => ({ ...JSON.parse(item.payload) as Evidence, turnId: item.turnId }));
     return { ...summary(row), evidence };
   });
 }

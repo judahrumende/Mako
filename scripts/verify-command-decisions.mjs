@@ -79,11 +79,22 @@ try {
   await editor.press("Enter");
   await page.getByRole("button", { name: "Review A$500 allocation" }).click();
   await page.getByText("A$500 more is needed.", { exact: true }).waitFor();
+  const proposalChat = new URL(page.url()).searchParams.get("chat");
+  const [proposal] = (await api("chief/conversations/" + proposalChat)).messages.filter(row => row.command?.kind === "proposal");
+  assert.ok(proposal?.command);
+  for (let n = 0; n < 51; n++) {
+    await api("chief/commands", { requestId: crypto.randomUUID(), conversationId: proposalChat,
+      text: "What are my operating funds?", scope: { kind: "portfolio" }, modelSelection: null });
+  }
   await page.goto(origin + "/inbox");
   const walletLink = page.getByRole("main").getByRole("link", { name: /Funding gap · A\$500/ });
   const walletPath = await walletLink.getAttribute("href");
   await walletLink.click();
-  await page.getByRole("link", { name: "Review or cancel in Chief" }).click();
+  const reviewLink = page.getByRole("link", { name: "Review or cancel in Chief" });
+  const position = new URLSearchParams({ chat: proposalChat, turn: proposal.id, operation: proposal.command.operationId });
+  assert.equal(await reviewLink.getAttribute("href"), "/chief?" + position);
+  await reviewLink.click();
+  await page.getByText("A$500 more is needed.", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await page.getByText("Allocation cancelled.", { exact: true }).waitFor();
   await page.goto(origin + walletPath);

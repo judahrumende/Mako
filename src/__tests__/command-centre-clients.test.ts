@@ -31,6 +31,7 @@ it("reopens the selected past answer in Chief and Agents, retaining the draft th
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
   vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_LOCAL", "1");
   vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_SIMULATIONS", "1");
+  vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_EVIDENCE", "1");
   let server: ReturnType<typeof createDashboardServer> | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   try {
@@ -60,29 +61,55 @@ it("reopens the selected past answer in Chief and Agents, retaining the draft th
       headers: { origin, forwarded: "for=127.0.0.1" }, method: "POST", body: "{}",
     })).status).toBe(403);
     browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch();
-    const page = await browser.newPage({ reducedMotion: "reduce" });
+    const page = await browser.newPage({ reducedMotion: "reduce", viewport: { width: 1440, height: 900 } });
     page.setDefaultTimeout(15000);
     const effects: string[] = [];
+    const disclosures: string[] = [];
+    page.on("request", request => {
+      const url = new URL(request.url());
+      if (url.pathname.includes("/sources/")) disclosures.push(url.searchParams.get("row") ?? "");
+    });
     await page.route("**/*", route => {
       const request = route.request(), url = new URL(request.url());
       if (url.origin === origin && request.method() === "GET") return route.continue();
       effects.push(request.method() + " " + url.pathname);
       return route.abort();
     });
-    const selection = new URLSearchParams({ chat, turn, operation: original.operationId, source: "budget" });
+    const selection = new URLSearchParams({ chat, turn, operation: original.operationId, source: "budget", claim: "1" });
     for (const [path, theme] of [["/chief?", "light"], ["/agents?bot=chief-of-staff&", "dark"]] as const) {
       await page.goto(origin + path + selection + "&theme=" + theme, { waitUntil: "domcontentloaded" });
       expect(await page.locator("html").getAttribute("data-theme")).toBe(theme);
       await page.getByText(command.text, { exact: true }).first().waitFor();
+      const inspector = page.getByRole("dialog", { name: "Evidence", exact: true });
+      await inspector.getByRole("heading", { name: "Protected reserve" }).waitFor();
+      const drawer = await inspector.evaluate(node => node.matches(":modal"));
+      if (drawer) {
+        await inspector.getByRole("button", { name: "Close", exact: true }).click();
+        await page.waitForURL(url => !url.searchParams.has("source"));
+      }
       const draft = page.getByLabel("Message your Chief of Staff", { exact: true });
       await draft.fill("Unsaved idea");
       await page.getByTitle("View profile", { exact: true }).filter({ visible: true }).first().click();
       await page.getByRole("link", { name: "Open chat", exact: true }).click();
       await page.waitForURL(url => url.pathname === path.split("?")[0]);
-      for (const [name, value] of selection) expect(new URL(page.url()).searchParams.get(name)).toBe(value);
+      for (const [name, value] of selection) {
+        const closed = drawer && ["source", "claim"].includes(name);
+        expect(new URL(page.url()).searchParams.get(name), path + name).toBe(closed ? null : value);
+      }
       await expect.poll(() => draft.inputValue(), { timeout: 10000 }).toBe("Unsaved idea");
       await page.getByText(command.text, { exact: true }).first().waitFor();
+      if (drawer) await page.getByRole("button", { name: "Evidence for Protected reserve", exact: true }).click();
+      await inspector.getByRole("heading", { name: "Protected reserve" }).waitFor();
     }
+    expect(disclosures.length).toBeGreaterThanOrEqual(4);
+    expect(new Set(disclosures)).toEqual(new Set(["reserve"]));
+    const beforeInvalidLinks = disclosures.length;
+    for (const suffix of ["&claim=0", "&operation=" + randomUUID(), "&source=budget", "9"]) {
+      await page.goto(origin + "/chief?" + selection + suffix);
+      await page.getByText(/This saved message is unavailable/).first().waitFor();
+      expect(await page.getByRole("dialog", { name: "Evidence" }).count()).toBe(0);
+    }
+    expect(disclosures).toHaveLength(beforeInvalidLinks);
     await page.goto(origin + "/chief?turn=" + turn);
     await page.getByText(/This saved message is unavailable/).first().waitFor();
     expect(await page.getByText("What are my operating funds?", { exact: true }).count()).toBe(0);
