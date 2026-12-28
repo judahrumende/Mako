@@ -38,7 +38,9 @@ const agentsWorkspace = document.body.classList.contains("ws-agents-workspace");
 const launched = !agentsWorkspace && params.get("launch") === "1";
 const controller = createConversation({ agentId: "chief-of-staff", base: "/api/chief/conversations",
   initialSelection: position === null ? { id: null, automatic: false } : agentsWorkspace ? conversationSelection(params) : chiefSelection(params),
-  changed: conversationChanged });
+  changed: conversationChanged,
+  followingLatest: () => followsLatest && !pendingPosition && !positionError && !scroll.contains(document.activeElement)
+    && !document.querySelector("dialog[open]") });
 const thread = controller.state;
 bindComparisonEditor(chatMain, controller, () => overview?.localComparisons && !overviewError && !commandScope?.selection && !commandScope?.blocked);
 let overview = null;
@@ -290,7 +292,7 @@ function createTurn(message) {
   const authorAvatar = el("span", "chief-avatar");
   authorAvatar.setAttribute("aria-hidden", "true");
   const author = el("h2", "", "Chief of Staff");
-  const activity = createRunActivity(`chief-of-staff/${message.jobId || `chief-chat-${message.id}`}`, { conversation: true });
+  const activity = message.command ? null : createRunActivity(`chief-of-staff/${message.jobId || `chief-chat-${message.id}`}`, { conversation: true });
   const answer = el("div", "chief-answer");
   const qualifier = el("p", "chief-meta chief-provisional-label");
   qualifier.hidden = true;
@@ -305,7 +307,7 @@ function createTurn(message) {
   focusKey(header.copy, `copy-${message.id}`);
   node.append(stamp, el("div", "chief-owner", message.sender !== "You" ? el("p", "chief-meta", message.sender ?? "Sender unavailable") : null, owner),
     el("article", "chief-response",
-      activity.element, header.element, received, details));
+      activity?.element, header.element, received, details));
   return { node, owner, stamp, author, authorAvatar, activity, header, answer, qualifier, received, details, output: "" };
 }
 
@@ -485,8 +487,7 @@ function renderTurn(turn, message) {
     const name = overview?.profile?.name || "Chief of Staff";
     turn.author.textContent = name;
     avatar(turn.authorAvatar, name, overview?.profile?.avatar);
-    turn.activity.element.hidden = turn.details.hidden = true;
-    turn.activity.element.dataset.state = "succeeded";
+    turn.details.hidden = true;
     turn.received.hidden = false;
     turn.header.update({ state: message.command.state, finishedAt: message.finishedAt, result: { text: message.output } });
     if (!renderCompound(turn.answer, message.command, respondToChoice, fundingDraft, Boolean(pendingPosition || positionError))) {
@@ -568,7 +569,7 @@ function dateStamp(value) {
   return `${day} ${date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
 }
 
-function renderConversation(arrivingId) {
+function renderConversation(arrivingId, appended = false) {
   const { conversation, historyError: conversationError } = thread;
   const chatId = thread.selection.id;
   const anchor = rememberScrollAnchor();
@@ -624,22 +625,31 @@ function renderConversation(arrivingId) {
     focused?.focus({ preventScroll: true });
   }
   const history = $("history");
-  const nearBottom = !thread.loadingEarlier && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 80;
+  const nearBottom = !thread.loadingEarlier && followsLatest;
   const first = !turnNodes.size;
   let changed = false;
   const today = new Date().toDateString();
   const refreshDates = today !== stampDay;
   stampDay = today;
-  const ids = new Set(messages.map(message => message.id));
-  for (const [id, turn] of turnNodes) {
-    if (!ids.has(id)) {
-      turn.node.remove();
-      turnNodes.delete(id);
-      changed = true;
+  // Only a matched POST appends a single known turn. Every history page
+  // still reconciles all visible data including withdrawals and corrections.
+  if (!appended) {
+    const ids = new Set(messages.map(message => message.id));
+    for (const [id, turn] of turnNodes) {
+      if (!ids.has(id)) {
+        turn.node.remove();
+        turnNodes.delete(id);
+        changed = true;
+      }
     }
   }
-  for (const [index, message] of messages.entries()) {
+  for (let index = appended && !refreshDates ? messages.length - 1 : 0; index < messages.length; index++) {
+    const message = messages[index];
     let turn = turnNodes.get(message.id);
+    if (turn && Boolean(turn.activity) === Boolean(message.command)) {
+      turn.node.remove();
+      turn = null;
+    }
     if (!turn) {
       turn = createTurn(message);
       turnNodes.set(message.id, turn);
@@ -650,15 +660,19 @@ function renderConversation(arrivingId) {
       const displayDate = dateStamp(message.createdAt);
       if (stamp.textContent !== displayDate) stamp.textContent = displayDate;
     }
-    stamp.hidden = Boolean(previous && new Date(previous.createdAt).toDateString() === new Date(message.createdAt).toDateString()
+    const hideStamp = Boolean(previous && new Date(previous.createdAt).toDateString() === new Date(message.createdAt).toDateString()
       && message.createdAt - previous.createdAt < 30 * 60000);
+    if (stamp.hidden !== hideStamp) stamp.hidden = hideStamp;
     if (history.children[index] !== node) {
       history.insertBefore(node, history.children[index] ?? null);
       changed = true;
     }
     const { checkedAt, ...visible } = message;
     const reviewBlocked = ["proposal", "compound", "clarification"].includes(message.command?.kind) && Boolean(pendingPosition || positionError);
-    const signature = JSON.stringify([visible, Boolean(conversationError), profile?.name, profile?.avatar, reviewBlocked]);
+    const content = message.command
+      ? [message.command, message.funding, message.output, message.finishedAt]
+      : [visible, Boolean(conversationError)];
+    const signature = JSON.stringify([content, Boolean(conversationError), profile?.name, profile?.avatar, reviewBlocked]);
     if (rendered.get(node) !== signature) {
       renderTurn(turn, message);
       if (turn.funding || message.funding?.length) {
@@ -788,7 +802,7 @@ function acceptOverview(data) {
   void refreshInitialReview();
   historyRefresh = controller.refresh().then(async () => {
     if (thread.suspended) return;
-    renderConversation();
+    if (!thread.selection.id) renderConversation();
     renderNotice();
     if (pendingPosition && !revealingPosition && thread.conversation && !thread.historyError) {
       const target = pendingPosition;
@@ -844,8 +858,9 @@ function conversationChanged({ type: event, restoreDraft: draftChanged, historyC
   const message = thread.composerError;
   if (message || lastControllerError && $("send-error").textContent === lastControllerError) error("send-error", message);
   lastControllerError = message;
+  if (event === "loading") $("earlier").disabled = thread.loading;
   if (historyChanged) {
-    renderConversation(arrivingId);
+    renderConversation(arrivingId, event === "accepted");
     renderNotice();
   } else renderComposer();
 }
@@ -856,12 +871,14 @@ async function sendMessage() {
   const text = editor.value, modelSelection = modelPicker.selection;
   if (context && !thread.selection.id && !await commandScope.confirmCurrent()) return;
   if (thread.suspended || $("send").disabled || editor.value !== text || modelPicker.selection !== modelSelection) return;
-  await controller.submit({ text, modelSelection, command, context,
+  const submitted = await controller.submit({ text, modelSelection, command, context,
     workMode: $("work-mode").value });
   if (thread.suspended) return;
   if (commandScope?.selection && thread.composerError) await commandScope.recheck();
-  if (!thread.pendingHere && !editor.disabled) editor.focus({ preventScroll: true });
-  await refresh();
+  if (!thread.pendingHere && !editor.disabled && (document.activeElement === document.body ||
+      $("composer").contains(document.activeElement))) editor.focus({ preventScroll: true });
+  // Accepted messages already requested a fresh overview in chiefChanged.
+  if (!submitted || thread.pending.length || thread.composerError || thread.historyError) await refresh();
 }
 
 function resizeEditor() {
