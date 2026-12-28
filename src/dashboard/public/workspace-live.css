@@ -196,6 +196,62 @@ html:not([data-spectator]) #main-content:has(#live-layout[hidden]) #live-fullscr
   .live-business > :last-child { grid-column: 2 / -1; text-align: left; }
 }
 #feed { grid-area: feed; min-width: 0; }
+#opportunity-decisions { grid-area: opportunities; min-width: 0; }
+#opportunity-decision-status {
+  min-height: 1.5em;
+  color: var(--ws-muted);
+  font-size: var(--text-body-sm);
+}
+#opportunity-decision-list {
+  display: grid;
+  gap: var(--space-2);
+  max-height: 22rem;
+  overflow: auto;
+  overflow-anchor: none;
+  padding-inline-start: 1.5rem;
+  margin: var(--space-2) 0;
+}
+.opportunity-decision-item { min-width: 0; }
+.opportunity-decision-button {
+  display: grid;
+  width: 100%;
+  min-height: 3rem;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--ws-line);
+  border-radius: var(--ac-r-control);
+  background: var(--ac-raised);
+  color: var(--ws-ink);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.opportunity-decision-button:hover,
+.opportunity-decision-button[aria-pressed=true] { background: var(--color-nav-hover); }
+.opportunity-decision-button:focus-visible { outline-offset: 2px; }
+.opportunity-decision-reason { font-size: var(--text-body-sm); }
+#opportunity-decision-details {
+  border-top: 1px solid var(--ws-line);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  overflow-wrap: anywhere;
+}
+#opportunity-decision-details h3 { margin: 0 0 var(--space-2); }
+#opportunity-decision-details p { margin: 0 0 var(--space-2); }
+.opportunity-decision-facts {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) minmax(0, 2fr);
+  gap: var(--space-2) var(--space-3);
+  margin: var(--space-3) 0;
+  font-size: var(--text-body-sm);
+}
+.opportunity-decision-facts dt { color: var(--ws-muted); }
+.opportunity-decision-facts dd { margin: 0; }
+.opportunity-decision-links { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+@media (max-width: 30em) {
+  .opportunity-decision-facts { grid-template-columns: 1fr; gap: var(--space-1); }
+  .opportunity-decision-facts dd { margin-bottom: var(--space-2); }
+  .opportunity-decision-links { display: grid; }
+}
 #feed-filters { min-width: 0; }
 #feed-status {
   font-size: var(--text-body-sm);
@@ -280,11 +336,11 @@ html:not([data-spectator]) #main-content:has(#live-layout[hidden]) #live-fullscr
 
 @media (min-width: 60em) {
   #live-layout:not([hidden]) {
-    grid-template-areas: "portfolio working" "watchlist working" "feed feed";
+    grid-template-areas: "portfolio working" "watchlist working" "opportunities working" "feed feed";
     grid-template-columns: minmax(0, 7fr) minmax(18rem, 3fr);
   }
   [data-spectator] #live-layout:not([hidden]) {
-    grid-template-areas: "portfolio working" "feed feed" "watchlist watchlist";
+    grid-template-areas: "portfolio working" "feed feed" "watchlist watchlist" "opportunities opportunities";
     gap: var(--space-3);
   }
   [data-spectator] #working { max-height: 65vh; overflow-y: auto; }

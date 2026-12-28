@@ -75,7 +75,7 @@ assets.set("/workspace-controls.css", { file: "workspace-controls.css", type: "t
 assets.set("/workspace-dom.js", { file: "workspace-dom.js", type: "text/javascript; charset=utf-8" });
 assets.set("/workspace-notification-centre.js", { file: "workspace-notification-centre.js", type: "text/javascript; charset=utf-8" });
 
-for (const file of ["portfolio-scoreboard.js", "workspace-agents.js", "workspace-theme.js", "workspace-run-activity.js", "workspace-shell.js", "workspace-sidebar.js", "workspace-ui.js", "workspace-activity.js", "workspace-pages.js", "workspace-job-pages.js", "workspace-chief-panels.js", "workspace-setup.js", "workspace-finance.js", "workspace-agent.js", "workspace-agent-cards.js", "workspace-agent-id.js", "workspace-onlinepay.js", "workspace-sales.js", "workspace-growth.js", "chief-forecast.js", "chief-forecast-visual.js"]) {
+for (const file of ["portfolio-scoreboard.js", "workspace-agents.js", "workspace-theme.js", "workspace-run-activity.js", "workspace-shell.js", "workspace-sidebar.js", "workspace-ui.js", "workspace-activity.js", "workspace-pages.js", "workspace-job-pages.js", "workspace-chief-panels.js", "workspace-setup.js", "workspace-finance.js", "workspace-agent.js", "workspace-agent-cards.js", "workspace-agent-id.js", "workspace-onlinepay.js", "workspace-sales.js", "workspace-growth.js", "workspace-live.js", "workspace-live-business.js", "workspace-live-feed.js", "workspace-live-fullscreen.js", "workspace-live-preferences.js", "workspace-live-chart.js", "workspace-live-opportunities.js", "workspace-watchlist.js", "workspace-portfolio.js", "workspace-comparison.js", "workspace-markers.js", "workspace-numbers.js", "chief-forecast.js", "chief-forecast-visual.js"]) {
   assets.set(`/${file}`, { file, type: "text/javascript; charset=utf-8" });
 }
 for (const file of ["workspace-profile.js", "profile-identity.js", "profile-usage.js", "profile-navigation.js", "profile-finance.js", "profile-story.js"]) {
@@ -139,6 +139,7 @@ assets.set("/chief-forecast-visual.css", { file: "chief-forecast-visual.css", ty
 assets.set("/workspace-chief.js", { file: "workspace-chief.js", type: "text/javascript; charset=utf-8" });
 assets.set("/workspace-chief.css", { file: "workspace-chief.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-finance.css", { file: "workspace-finance.css", type: "text/css; charset=utf-8" });
+assets.set("/workspace-live.css", { file: "workspace-live.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-agents.css", { file: "workspace-agents.css", type: "text/css; charset=utf-8" });
 assets.set("/workspace-files.js", { file: "workspace-files.js", type: "text/javascript; charset=utf-8" });
 for (const file of ["tokens.css", "assets.css", "components.css", "base.css"]) {
@@ -186,6 +187,7 @@ function workspaceRoute(pathname: string, query: URLSearchParams): {
   if (pathname === "/pay") return { section: "Pay", file: "workspace-pay.html", module: "workspace-pay.js" };
   if (pathname === "/finance")
     return { section: "Finance", file: "workspace-finance.html", module: "workspace-finance.js" };
+  if (pathname === "/live") return { section: "Live", file: "workspace-live.html", module: "workspace-live.js" };
   const section = pathname === "/" || pathname === "/workspace" ? "Home" : pathname === "/agents" ? "Agents"
     : pathname === "/jobs" || jobPagePattern.test(pathname) ? "Jobs"
     : pathname === "/inbox" ? "Inbox" : pathname === "/settings" ? "Settings"
@@ -219,10 +221,6 @@ export async function pageRoutes({ request, response, pathname, searchParams }: 
     if (path !== "/jobs/order") query.delete("view");
     response.setHeader("Location", path + (query.size ? "?" + query : ""));
     return send(response, 302, "Open Jobs.");
-  }
-  if (pathname === "/live") {
-    response.setHeader("Location", "/agents");
-    return send(response, 302, "Open agent activity.");
   }
   const oldProposal = searchParams.get("workerProposal");
   if ((pathname === "/" || pathname === "/classic") && oldProposal && proposalPagePattern.test(`/inbox/worker-proposals/${oldProposal}`)) {

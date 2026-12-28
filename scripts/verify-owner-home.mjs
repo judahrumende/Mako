@@ -129,7 +129,7 @@ try {
     const active = main.getByRole("link", { name: "1 agent working" });
     await active.waitFor();
     const navigation = page.getByRole("navigation", { name: "Main navigation" });
-    assert.equal(await navigation.locator('a[href="/live"]').count(), 0);
+    assert.equal(await navigation.locator('a[href="/live"]').count(), 1);
     const business = main.getByRole("link", { name: /Supplier audit/ }).filter({ hasText: "Confirmed receipts" });
     await business.getByText("Working", { exact: true }).waitFor();
     assert.equal(await main.getByText("Inspect actual supplier catalogue").count(), 0, "Execution details belong on the agent page");

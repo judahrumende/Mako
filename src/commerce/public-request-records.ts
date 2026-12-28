@@ -10,6 +10,9 @@ import type Database from "better-sqlite3";
 const day=86400000;
 type RecordRow={seq:number;businessId:string;requestKey:string;source:string;identity:string;windowId:string;
   serviceId:string;observedAt:number;deadline:number;text:string;permission:string;disposition:string};
+export type CurrentPublicRequestEvidence=Pick<RecordRow,"seq"|"businessId"|"requestKey"|"source"|"identity"|
+  "serviceId"|"observedAt"|"deadline"|"disposition">;
+const tableExists=(db:Database.Database,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(name);
 function schema(db:Database.Database){
   db.exec(`CREATE TABLE IF NOT EXISTS public_request_observations(
     seq INTEGER PRIMARY KEY AUTOINCREMENT,businessId TEXT NOT NULL,requestKey TEXT NOT NULL,
@@ -98,6 +101,20 @@ export function publicRequestRows(businessId:string,after=0,limit=100){
         WHERE n.businessId=o.businessId AND n.requestKey=o.requestKey AND n.seq>o.seq)
       ORDER BY o.seq LIMIT ?`).all(businessId,after,limit);
   });
+}
+
+// This read stays inside the caller's operation-store snapshot so a shadow
+// decision can bind to the exact current Buying request revision it observed.
+export function currentPublicRequestEvidenceIn(db:Database.Database,businessId?:string):CurrentPublicRequestEvidence[]{
+  if(!tableExists(db,"public_request_observations"))return [];
+  const select=`SELECT o.seq,o.businessId,o.requestKey,o.source,
+      o.identity,o.serviceId,o.observedAt,o.deadline,o.disposition
+    FROM public_request_observations o WHERE 1=1
+      AND NOT EXISTS(SELECT 1 FROM public_request_observations n
+        WHERE n.businessId=o.businessId AND n.requestKey=o.requestKey AND n.seq>o.seq)
+    ORDER BY o.seq`;
+  if(businessId===undefined)return db.prepare<[],CurrentPublicRequestEvidence>(select).all();
+  return db.prepare<[string],CurrentPublicRequestEvidence>(select.replace("WHERE 1=1", "WHERE o.businessId=?")).all(businessId);
 }
 export function recentPublicRequests(businessId:string){
   return operationStore(false,db=>{
