@@ -2,6 +2,7 @@ const navigation = [
   ["Home", "/workspace", "home"],
   ["Chief of Staff", "/chief", "chief"],
   ["Agents", "/agents", "agents"],
+  ["Live", "/live", "activity"],
   ["Pay", "/pay", "pay"],
   ["Finance", "/finance", "finance"],
   ["Settings", "/settings", "settings"],
@@ -49,7 +50,7 @@ function sidebar(active: WorkspaceSection, agentWorkspace = false): string {
         <nav class="ws-navigation ws-mobile-destinations" aria-label="Main navigation">${links(active,true)}</nav>
         <nav class="ws-record-links" aria-label="Payments, records and help">
           <a href="/pay" data-label="Pay"${active === "Pay" ? ' aria-current="page"' : ""}>${icon("pay")}<span>Pay</span></a>
-          <a href="/finance/live" data-label="Mako Live">${icon("finance")}<span>Mako Live</span></a>
+          <a href="/finance/live" data-label="Receipts view">${icon("finance")}<span>Receipt view</span></a>
           <a href="/workspace?business=1" data-label="Businesses">${icon("work")}<span>Businesses</span></a>
           <div class="coast-business-links"></div>
           ${recordSections.map(([label, path, symbol]) => `<a href="${path}" data-label="${label}"${label === active ? ' aria-current="page"' : ""}>${icon(symbol)}<span>${label}</span></a>`).join("")}

@@ -1,6 +1,7 @@
 import { selectedBusiness, onBusinessChange } from "./workspace-live-business.js";
 import "./workspace-watchlist.js";
 import "./workspace-live-feed.js";
+import "./workspace-live-opportunities.js";
 import { observeWorking, workingAgents } from "./workspace-activity.js";
 import "./workspace-portfolio.js";
 import "./workspace-live-fullscreen.js";

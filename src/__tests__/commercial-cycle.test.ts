@@ -20,6 +20,9 @@ import {withSales} from "../sales-store.js";
 import {demandStore} from "../sales-demand.js";
 import {createDashboardServer} from "../dashboard/server.js";
 import {withCommercialJobs} from "../commerce/team-dispatch.js";
+import {selectServices,catalogueRevision} from "../commerce/service-mandate.js";
+import {importPublicRequest} from "../commerce/discovery-source-requests.js";
+import {opportunityDecisionFeed,recordOpportunityShadowDecisions,recordOpportunityShadowFailure} from "../commerce/opportunity-sniper.js";
 
 let home:string;
 afterEach(()=>{
@@ -201,4 +204,93 @@ it("reviews funded Teams before admitting competing specialist work",async()=>{
   vi.spyOn(claims,"dispatchAvailableBusinessWork").mockImplementation(()=>{order.push("claims");return [];});
   await commercialTick(now);
   expect(order).toEqual(["teams","cases","claims"]);
+});
+
+it("keeps one shadow decision receipt across Commercial Cycle replay and Live reader restart",async()=>{
+  const now=await setup();
+  operationStore(true,db=>{
+    db.exec(`CREATE TABLE customer_finders(businessId TEXT PRIMARY KEY,id TEXT,managerId TEXT,generation INTEGER,paused INTEGER);`);
+    const add=db.prepare("INSERT INTO customer_finders VALUES(?,?,?,?,?)");
+    add.run("shadow-business","finder-shadow","missing-manager",1,0);
+    add.run("empty-business","finder-empty","missing-manager",1,0);
+  });
+  selectServices(["csv-cleanup"],0,catalogueRevision,true);
+  importPublicRequest({businessId:"shadow-business",serviceId:"csv-cleanup",url:"https://buyer.example/requests/42",
+    organizationUrl:"https://buyer.example",window:"RFQ-42",observedAt:now-1000,
+    deadline:new Date(now+86400000).toISOString(),text:"Looking for help to clean our CSV file.",
+    permission:"Public source permits research only",status:"open",confirmed:true},now);
+  for(let i=0;i<10;i++)importPublicRequest({businessId:"shadow-business",serviceId:"csv-cleanup",
+    url:`https://buyer.example/requests/${43+i}`,organizationUrl:"https://buyer.example",window:`RFQ-${43+i}`,
+    observedAt:now-900+i,deadline:new Date(now+86400000).toISOString(),
+    text:"Looking for help to clean our CSV file.",permission:"Public source permits research only",
+    status:"open",confirmed:true},now);
+  expect(opportunityDecisionFeed({businessId:"shadow-business",now}).status).toBe("never_checked");
+  vi.spyOn(reviews,"parallelReviews").mockResolvedValue([]);
+
+  const start=async()=>{
+    const server=createDashboardServer();
+    await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+    const address=server.address();
+    if(!address||typeof address==="string")throw Error("No dashboard address");
+    return {server,origin:`http://127.0.0.1:${address.port}`};
+  };
+  const read=async(origin:string,business="shadow-business",limit=10,before?:string)=>{
+    const params=new URLSearchParams({business,limit:String(limit)});
+    if(before)params.set("before",before);
+    const response=await fetch(origin+`/api/live/opportunity-decisions?${params}`);
+    return {status:response.status,body:await response.json() as any};
+  };
+  await commercialTick(now);
+  await commercialTick(now+1);
+  const replay=recordOpportunityShadowDecisions(now+2);
+  const repeated=recordOpportunityShadowDecisions(now+3);
+  expect(repeated.receipts).toEqual(replay.receipts);
+  expect(repeated.receipts).toHaveLength(11);
+  let instance=await start();
+  try{
+    const first=await read(instance.origin);
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({status:"partial",total:11,hasMore:true});
+    expect(first.body.items).toHaveLength(10);
+    expect(first.body.items[0]).toMatchObject({
+      businessId:"shadow-business",requestRevision:expect.any(Number),disposition:"held",
+      decisionAt:now,mode:"shadow",capacityReservation:null,externalEffect:null,
+      evidence:{sourceObservation:{ref:expect.any(String)},buyerResolution:{ref:null},
+        restrictions:{ref:null},radarFinding:{status:"unavailable",ref:null}},
+    });
+    expect(first.body.items[0]).not.toHaveProperty("text");
+    expect(JSON.stringify(first.body)).not.toContain("Looking for help to clean our CSV file.");
+    const secondPage=await read(instance.origin,"shadow-business",10,first.body.nextCursor);
+    expect(secondPage.body.items).toHaveLength(1);
+    expect(secondPage.body.hasMore).toBe(false);
+    expect(new Set([...first.body.items,...secondPage.body.items].map((item:any)=>item.id)).size).toBe(11);
+    const empty=await read(instance.origin,"empty-business");
+    expect(empty.body).toMatchObject({status:"complete",total:0,emptyReason:expect.stringContaining("No current Buying requests")});
+    const unknown=await read(instance.origin,"missing-business");
+    expect(unknown.status).toBe(404);
+    const unbounded=await read(instance.origin,"shadow-business",21);
+    expect(unbounded.status).toBe(400);
+    recordOpportunityShadowFailure(now+4);
+    const failed=await read(instance.origin);
+    expect(failed.body).toMatchObject({status:"failed",total:11});
+    expect(failed.body.items[0]).toEqual(first.body.items[0]);
+    recordOpportunityShadowDecisions(now+5);
+    expect(opportunityDecisionFeed({businessId:"shadow-business",now:now+5+30*60_000+1}).status).toBe("stale");
+    const live=await fetch(instance.origin+"/live");
+    expect(live.status).toBe(200);
+    expect(await live.text()).toContain('id="opportunity-decision-list"');
+    expect((await fetch(instance.origin+"/finance/live")).status).toBe(200);
+
+    instance.server.closeAllConnections();
+    await new Promise<void>(resolve=>instance.server.close(()=>resolve()));
+    instance=await start();
+    const restarted=await read(instance.origin);
+    const repeatedRead=await read(instance.origin);
+    expect(restarted.body.items).toEqual(first.body.items);
+    expect(repeatedRead.body).toEqual(restarted.body);
+    expect(repeatedRead.body.checkedAt).toBe(restarted.body.checkedAt);
+  }finally{
+    instance.server.closeAllConnections();
+    await new Promise<void>(resolve=>instance.server.close(()=>resolve()));
+  }
 });
