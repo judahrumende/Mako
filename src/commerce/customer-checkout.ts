@@ -8,6 +8,7 @@ import {readFinancePayments} from "../manual-finance.js";
 import {commercialEnabled} from "./commercial-mandate.js";
 import {milestoneBinding} from "./service-milestones.js";
 import type {Proposal} from "./service-proposals.js";
+import {hostEffectDigest,runRuntimeHostEffect} from "../continuity/host-coordinator.js";
 
 type Provider="stripe"|"paypal"|"bank"|"onlinepay";
 type Mode="test"|"live";
@@ -88,10 +89,16 @@ export function customerCheckoutAvailability(reference:string,provider:"stripe"|
   }catch{return {state:"unavailable" as const,mode:null};}
 }
 async function stripe(key:string,path:string,data?:URLSearchParams,id?:string){
-  const r=await fetch("https://api.stripe.com/v1/"+path,{method:data?"POST":"GET",redirect:"error",
-    signal:AbortSignal.timeout(12000),headers:{Authorization:"Bearer "+key,...(id?{"Idempotency-Key":id}:{})},body:data});
-  if(!r.ok)throw Error("Stripe verification or request failed.");
-  return await r.json() as Record<string,any>;
+  const perform=async()=>{
+    const r=await fetch("https://api.stripe.com/v1/"+path,{method:data?"POST":"GET",redirect:"error",
+      signal:AbortSignal.timeout(12000),headers:{Authorization:"Bearer "+key,...(id?{"Idempotency-Key":id}:{})},body:data});
+    if(!r.ok)throw Error("Stripe verification or request failed.");
+    return await r.json() as Record<string,any>;
+  };
+  if(!data)return perform();
+  if(!id)throw Error("Stripe write requires a stable idempotency key.");
+  const digest=hostEffectDigest({path,id,data:data.toString()});
+  return runRuntimeHostEffect(`stripe-customer:${hostEffectDigest(id)}`,digest,perform);
 }
 async function verifyAccount(c:ReturnType<typeof config>){
   const account=await stripe(c.key,"account");

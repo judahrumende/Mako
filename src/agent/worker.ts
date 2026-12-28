@@ -107,6 +107,23 @@ export async function work(id: string, unattended = false, dashboardRun?: Dashbo
 
 async function runClaimedWork(id: string, directory: string, config: ReturnType<typeof loadAgent>, policy: ApprovedModelSpending, lease: WorkerLease,
   unattended: boolean, dispatch: Dispatch, openRouterProvider: () => OpenRouterProvider, hostSession?: HostLeaseSession): Promise<WorkResult> {
+    let hostAuthorityLost = false;
+    let hostEpoch: number | undefined;
+    const hostCurrent = () => {
+      try {
+        const current = hostSession?.assertCurrent();
+        if (hostEpoch !== undefined && current !== hostEpoch) {
+          hostAuthorityLost = true;
+          return false;
+        }
+        return true;
+      } catch {
+        hostAuthorityLost = true;
+        return false;
+      }
+    };
+    if (!hostCurrent()) return { state: "idle", error: "The coordinator cannot confirm this host epoch. New work and effects are paused." };
+    hostEpoch = hostSession?.epoch ?? undefined;
     const db = createDatabase(stateFile(directory));
     const abort = new AbortController();
     const stop = () => abort.abort();
@@ -117,6 +134,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
     process.once("SIGINT", stop);
     try {
       const jobs = new JobStore(db.raw, false);
+      if (!hostCurrent()) return { state: "idle", error: "The host epoch changed before the job could be claimed." };
       const interrupted = jobs.running();
       jobs.recover(lease, config.maxJobRetries);
       if (interrupted) db.setAgentState("sleeping");
@@ -144,19 +162,23 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         observationDb = new Database(stateFile(directory), { fileMustExist: true, timeout: 0 });
         const observationJobs = new JobStore(observationDb, false);
         heartbeat = setInterval(() => {
-          try { observationJobs.observe(job); } catch { /* Missing telemetry must not change execution. */ }
+          try {
+            if (!hostCurrent()) { clearInterval(heartbeat); return; }
+            observationJobs.observe(job);
+          } catch { /* Missing telemetry must not change execution. */ }
         }, 5_000);
         heartbeat.unref();
       } catch { /* Execution does not depend on telemetry availability. */ }
       const deadline = job.leaseUntil ?? now;
       timer = setTimeout(stop, Math.max(0, deadline - Date.now()));
+      if (!hostCurrent()) return { state: "idle", jobId: job.id, error: "The host epoch changed before execution started." };
       db.setAgentState("running");
       let delegatedTask: string | undefined;
       let stackAssignment: ReturnType<typeof businessStackAssignment>;
       const review = job.id.startsWith(reviewPrefix);
       const active = () => {
         if (review) checkReview(db.raw, job.id, dispatch.kind === "chief-chat" ? dispatch.reviewAuthority : undefined);
-        hostSession?.assertCurrent();
+        if (!hostCurrent()) throw new InferenceStop("transport", "The coordinator cannot confirm this host epoch. The job is left for recovery.");
         if (managedAgent(id) && !businessWork)
           throw new InferenceStop("auth", "Managed Agents may run only their scoped Business work.");
         if(scopedCase && !currentCaseBinding(job.id))
@@ -194,6 +216,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           try { started=startBusinessWork(id,job.id,Date.now()); }
           catch { throw new InferenceStop("limit","Business work needs reconciliation before another attempt."); }
           if (started.kind==="completed") {
+            active();
             jobs.complete(job,started.output);
             return {state:"succeeded" as const,jobId:job.id};
           }
@@ -203,6 +226,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const growthReview = id === "chief-of-staff" && !job.effectStarted
           ? queuedGrowthReviewOutput(job.id, job.prompt) : undefined;
         if (growthReview !== undefined) {
+          active();
           jobs.complete(job, growthReview);
           return { state: "succeeded" as const, jobId: job.id };
         }
@@ -244,8 +268,11 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         if (review && mode.kind !== "review") throw new InferenceStop("auth", "Review requires a capped draft.");
         const instructions = dispatch.kind === "chief-chat" ? minimiseEvidence(config.instructions) : config.instructions;
         const jobActivity = activity = new JobActivity(db.raw, job.id);
+        const textStream = review ? undefined : jobActivity.textStream(supervised);
         const { inference, providerId } = admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active,
-          request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget, onText: review ? undefined : jobActivity.textStream(supervised), beforeReserve: review ? active : undefined } });
+          request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget,
+            onText: textStream ? text => { active(); textStream(text); } : undefined,
+            beforeReserve: review ? active : undefined } });
         if (mode.kind === "conversation") {
           const output = await runConversationTools({
             db: db.raw, jobId: job.id, scope: mode.scope, name: config.name,
@@ -260,10 +287,14 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             inference, runner: { provider: providerId, model: inference.getDefaultModel() },
             authorizedProviders: config.providerChain,
             active, beforeEffect: () => { active(); jobs.markEffect(job); },
-            clearDraft: jobActivity.clearDraft,
-            activity: jobActivity.record,
-            checkpoint: (requestId, checkpoint) => jobs.saveCheckpoint(job, requestId, checkpoint, "collected-helpers"),
+            clearDraft: () => { active(); jobActivity.clearDraft(); },
+            activity: kind => { active(); jobActivity.record(kind); },
+            checkpoint: (requestId, checkpoint) => {
+              active();
+              jobs.saveCheckpoint(job, requestId, checkpoint, "collected-helpers");
+            },
           });
+          active();
           jobs.complete(job, output);
           return { state: "succeeded", jobId: job.id };
         }
@@ -295,7 +326,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           } : undefined, catalogReport: !!report,
           scopedCase,
           purchaseContext: { agent: id, jobId: job.id },
-          activity: jobActivity.recordBestEffort,
+          activity: kind => { if (hostCurrent()) jobActivity.recordBestEffort(kind); },
           active, beforeEffect: () => {
             active();
             if (businessWork) throw new InferenceStop("limit","Business work requires a separately authorised effect adapter.");
@@ -303,6 +334,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             jobs.markEffect(job);
           }, checkpoint: jobs.checkpoint(job.id),
           saveProgress: progress => {
+            active();
             if (progress.kind === "done") {
               const artifact = progress.skillDraft?.artifact ?? skillTask?.skill?.artifact;
               const writtenFiles = progress.writtenFiles ?? [];
@@ -324,9 +356,13 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             }
           },
         });
+        active();
         if (invalidReport) throw new InferenceStop("limit", "The supplier report did not match the approved catalog inputs.");
         return { state: "succeeded" as const, jobId: job.id };
       } catch (error) {
+        if (hostAuthorityLost || !hostCurrent()) {
+          return { state: "idle", jobId: job.id, error: "The coordinator cannot confirm this host epoch. The job is left for recovery." };
+        }
         const kind = error instanceof InferenceStop ? error.kind : "internal";
         const description = error instanceof InferenceStop ? error.message : "Worker stopped on a local error.";
         const fleetStop = unattended && fleetPaused();
@@ -340,8 +376,10 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         return { state, jobId: job.id, error: description };
       } finally {
         clearInterval(heartbeat);
-        activity?.finish(() => Boolean(jobs.get(job.id)?.output));
-        db.setAgentState("sleeping");
+        if (hostCurrent()) {
+          activity?.finish(() => Boolean(jobs.get(job.id)?.output));
+          db.setAgentState("sleeping");
+        }
       }
     } finally {
       process.removeListener("SIGTERM", stop);

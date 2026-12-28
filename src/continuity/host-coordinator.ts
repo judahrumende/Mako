@@ -73,6 +73,7 @@ type HostLeaseSessionOptions = {
   coordinatorVerificationKey: KeyObject | string | Buffer;
   clock?: HostClock;
 };
+type LeaseRequestStartedAt = { monotonicMs: number; wallMs: number };
 type ActiveLease = { epoch: number; expiresAtMonotonicMs: number; expiresAtWallMs: number };
 
 export class HostCoordinationError extends Error {
@@ -163,12 +164,13 @@ export class HostLeaseSession {
     this.coordinatorReachable = false;
     try {
       await this.probe();
+      const requestStartedAt = { monotonicMs: this.clock.monotonicMs(), wallMs: this.clock.wallMs() };
       const payload = verifyCoordinatorProof(
         await this.options.coordinator.acquireLease({ identity: this.identity, lastEpoch: this.highestEpoch }),
         this.verificationKey,
       );
       healthyProof(payload);
-      this.acceptLease(payload, false);
+      this.acceptLease(payload, false, requestStartedAt);
       return payload.epoch;
     } catch (error) {
       this.coordinatorReachable = false;
@@ -179,6 +181,7 @@ export class HostLeaseSession {
 
   async renew(): Promise<number> {
     const lease = this.requireLease(false);
+    const requestStartedAt = { monotonicMs: this.clock.monotonicMs(), wallMs: this.clock.wallMs() };
     try {
       const payload = verifyCoordinatorProof(
         await this.options.coordinator.renewLease({ identity: this.identity, epoch: lease.epoch }),
@@ -188,7 +191,7 @@ export class HostLeaseSession {
       if (payload.hostId !== this.identity.hostId || payload.bootId !== this.identity.bootId || payload.epoch !== lease.epoch) {
         throw new HostCoordinationError("stale-epoch", "The coordinator returned a different host epoch during renewal.");
       }
-      this.acceptLease(payload, true);
+      this.acceptLease(payload, true, requestStartedAt);
       return payload.epoch;
     } catch (error) {
       this.coordinatorReachable = false;
@@ -215,7 +218,6 @@ export class HostLeaseSession {
           ack.sequence !== probe.sequence || !ack.accepted) {
         throw new HostCoordinationError("unavailable", "The coordinator did not acknowledge this signed host probe.");
       }
-      if (this.lease) this.coordinatorReachable = true;
     } catch (error) {
       this.coordinatorReachable = false;
       if (error instanceof HostCoordinationError) throw error;
@@ -262,7 +264,7 @@ export class HostLeaseSession {
   start(): void {
     if (!this.lease) throw new HostCoordinationError("lease-expired", "Acquire a host lease before starting renewals.");
     if (this.renewTimer || this.probeTimer) return;
-    this.renewTimer = setInterval(() => { void this.renew().catch(() => {}); }, HOST_COORDINATOR_TIMING.renewMs);
+    this.renewTimer = setInterval(() => { void this.maintainLease(); }, HOST_COORDINATOR_TIMING.renewMs);
     this.probeTimer = setInterval(() => { void this.probe().catch(() => {}); }, HOST_COORDINATOR_TIMING.probeMs);
     this.renewTimer.unref?.();
     this.probeTimer.unref?.();
@@ -286,7 +288,17 @@ export class HostLeaseSession {
     return this.lease;
   }
 
-  private acceptLease(payload: HostLeaseProof, renewal: boolean): void {
+  private async maintainLease(): Promise<void> {
+    try {
+      await this.renew();
+    } catch (error) {
+      if (!(error instanceof HostCoordinationError) || error.kind !== "lease-expired") return;
+      try { await this.acquire(); }
+      catch { /* Keep the expired host fenced until the coordinator can issue a lease. */ }
+    }
+  }
+
+  private acceptLease(payload: HostLeaseProof, renewal: boolean, requestStartedAt: LeaseRequestStartedAt): void {
     if (payload.kind !== "lease" || payload.hostId !== this.identity.hostId || payload.bootId !== this.identity.bootId ||
         !Number.isSafeInteger(payload.epoch) || payload.epoch < 1 ||
         !Number.isSafeInteger(payload.expiresAtMs) || payload.expiresAtMs <= payload.serverNowMs ||
@@ -304,10 +316,11 @@ export class HostLeaseSession {
       throw new HostCoordinationError("unavailable", "The previous host has not missed three probes after its lease expired.");
     }
     this.highestEpoch = Math.max(this.highestEpoch ?? 0, payload.epoch);
+    const durationFromServerNowMs = payload.expiresAtMs - payload.serverNowMs;
     this.lease = {
       epoch: payload.epoch,
-      expiresAtMonotonicMs: this.clock.monotonicMs() + (payload.expiresAtMs - payload.serverNowMs),
-      expiresAtWallMs: this.clock.wallMs() + (payload.expiresAtMs - payload.serverNowMs),
+      expiresAtMonotonicMs: requestStartedAt.monotonicMs + durationFromServerNowMs,
+      expiresAtWallMs: requestStartedAt.wallMs + durationFromServerNowMs,
     };
     this.coordinatorReachable = true;
   }
@@ -435,6 +448,14 @@ async function createRuntimeHostSession(env: NodeJS.ProcessEnv): Promise<HostLea
 export async function admitRuntimeHostEffect(operationId: string, digest: string): Promise<HostEffectPermit | undefined> {
   const session = await runtimeHostSession();
   return session?.admitEffect(operationId, digest);
+}
+
+export async function runRuntimeHostEffect<T>(operationId: string, digest: string, run: () => Promise<T>): Promise<T> {
+  const permit = await admitRuntimeHostEffect(operationId, digest);
+  if (permit) await assertRuntimeHostPermitCurrent(permit);
+  const result = await run();
+  if (permit) await assertRuntimeHostPermitCurrent(permit);
+  return result;
 }
 
 export async function assertRuntimeHostPermitCurrent(permit: HostEffectPermit): Promise<void> {

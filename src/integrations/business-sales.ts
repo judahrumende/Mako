@@ -158,14 +158,20 @@ export function configureBusinessSales(lease: SalesLease, input: { market: unkno
 }
 
 async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>, pending: Pending,
-  confirm: (data: unknown) => T, mailboxUpdate?: (result: T) => Mailbox) {
+  confirm: (data: unknown) => T, mailboxUpdate?: (result: T) => Mailbox, hostPermit?: HostEffectPermit) {
   const s = read();
   const mills = pending.mills;
   if (s.pending) throw new Error("Review the unresolved business tool operation before spending again.");
   if (s.reservedMills + mills > s.allowanceMills) throw new Error("The approved business tool allowance is exhausted.");
   save(lease, { ...s, reservedMills: s.reservedMills + mills, pending,
     mailboxName: pending.kind === "create" ? pending.name : s.mailboxName });
+  const window = pending.kind === "search" ? new Date().toISOString().slice(0, 10) : pending;
+  const operationId = `business-tool:${hostEffectDigest({ tool, pending: window })}`;
+  const digest = hostEffectDigest({ kind: "business-tool", tool, args, pending });
+  const permit = hostPermit ?? await admitRuntimeHostEffect(operationId, digest);
+  if (permit) await assertRuntimeHostPermitCurrent(permit);
   const { data, chargeMills } = await businessMcpCall(tool, args);
+  if (permit) await assertRuntimeHostPermitCurrent(permit);
   const latest = read();
   const overrun = Math.max(0, (chargeMills ?? mills) - mills);
   save(lease, { ...latest, reservedMills: latest.reservedMills + overrun,
@@ -330,7 +336,7 @@ export async function sendBusinessMail(lease: SalesLease, input: Outgoing, hostP
     const receipt = { id: text(response.message_id), threadId: text(response.thread_id) };
     if (input.threadId && receipt.threadId !== input.threadId) throw new Error("The sent conversation identity is unconfirmed.");
     return receipt;
-  });
+  }, undefined, permit);
 }
 
 export async function readBusinessThread(lease: SalesLease, threadId: string, record: (message: BusinessInbound) => void, requireComplete = false) {

@@ -113,8 +113,12 @@ export async function supervise(once: boolean): Promise<void> {
       console.warn(`Manual dispatch only: ${supervisedEvaluationAgents.join(", ")}.`);
     }
     const result = await withFleetLock(directory, "supervisor", async () => {
+      hostSession?.assertCurrent();
       observeDispatcher("supervisor", true);
-      const heartbeat = setInterval(() => observeDispatcher("supervisor", true), 5_000);
+      const heartbeat = setInterval(() => {
+        try { hostSession?.assertCurrent(); observeDispatcher("supervisor", true); }
+        catch { /* A stale host cannot publish dispatcher health. */ }
+      }, 5_000);
       heartbeat.unref();
       const active = new Map<string, Promise<void>>();
       let workerError: unknown;
@@ -145,6 +149,7 @@ export async function supervise(once: boolean): Promise<void> {
           try {
             hostSession?.assertCurrent();
             const { orderOperations } = await import("./order-operations.js");
+            hostSession?.assertCurrent();
             await orderOperations(reports).tick();
           } catch {
             console.error(`Report intake for ${reports} is unavailable.`);
@@ -156,6 +161,7 @@ export async function supervise(once: boolean): Promise<void> {
           if (active.size >= maxConcurrentWorkers || controller.signal.aborted || fleetPaused()) break;
           hostSession?.assertCurrent();
           if (!await withWorkerLock(agentDirectory(id), async () => true)) continue;
+          hostSession?.assertCurrent();
           last = id;
           const running = startWorker(id, controller.signal, hostSession?.identity.bootId).catch(error => {
             console.error(error instanceof Error ? error.message : "Worker failed.");

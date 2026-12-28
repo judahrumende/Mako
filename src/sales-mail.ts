@@ -446,7 +446,9 @@ export async function sendSalesMail(input: OutgoingMail, hostPermit?: HostEffect
   const permit = hostPermit ?? await admitRuntimeHostEffect(operationId, digest);
   if (permit) await assertRuntimeHostPermitCurrent(permit);
   try {
-    return await postMail(saved, input, headers);
+    const receipt = await postMail(saved, input, headers);
+    if (permit) await assertRuntimeHostPermitCurrent(permit);
+    return receipt;
   } catch {
     throw new Error("Gmail could not confirm the send. Check Sent mail before approving any replacement.");
   }
@@ -537,7 +539,9 @@ export async function sendOrdinaryMail(input: OutgoingMail & { mailbox: string; 
   const permit = hostPermit ?? await admitRuntimeHostEffect(operationId, digest);
   if (permit) await assertRuntimeHostPermitCurrent(permit);
   try {
-    return await postMail(saved, input, headers);
+    const receipt = await postMail(saved, input, headers);
+    if (permit) await assertRuntimeHostPermitCurrent(permit);
+    return receipt;
   } catch (error) {
     if (error instanceof GmailRequestError && error.accessRejected) {
       throw new OrdinaryMailRejected("Gmail rejected send access. Reconnect Gmail in Connectors.");

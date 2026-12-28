@@ -1,5 +1,5 @@
 import { generateKeyPairSync, type KeyObject } from "node:crypto";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   HOST_COORDINATOR_TIMING,
   HostLeaseSession,
@@ -24,6 +24,9 @@ class FixtureCoordinator implements HostCoordinator {
   readonly effectEpochs: number[] = [];
   readonly effectIds: string[] = [];
   effectResponseGate?: Promise<void>;
+  renewalResponseGate?: Promise<void>;
+  acquireResponseGate?: Promise<void>;
+  onAcquireRequest?: () => void;
 
   constructor(
     private readonly now: () => number,
@@ -33,6 +36,11 @@ class FixtureCoordinator implements HostCoordinator {
   ) { this.hostKeys.set(hostId, hostPublicKey); }
 
   registerHost(hostId: string, key: KeyObject) { this.hostKeys.set(hostId, key); }
+
+  supersedeCurrentEpoch() {
+    if (!this.current) throw new Error("No host lease to supersede.");
+    this.current.epoch = ++this.epoch;
+  }
 
   async submitProbe(probe: HostProbe): Promise<HostCoordinatorProof<HostProbeAck>> {
     this.requireAvailable();
@@ -52,10 +60,12 @@ class FixtureCoordinator implements HostCoordinator {
     const prior = this.current;
     let previousHost: HostLeaseProof["previousHost"] = null;
     if (prior) {
+      const sameHost = prior.identity.hostId === request.identity.hostId && prior.identity.bootId === request.identity.bootId;
       const lastProbeAt = this.lastProbe.get(`${prior.identity.hostId}:${prior.identity.bootId}`) ?? 0;
       const consecutiveMisses = Math.max(0, Math.floor((this.now() - lastProbeAt) / HOST_COORDINATOR_TIMING.probeMs));
-      previousHost = { leaseExpired: this.now() >= prior.expiresAtMs, consecutiveMisses };
-      if (!previousHost.leaseExpired || consecutiveMisses < HOST_COORDINATOR_TIMING.missedProbeLimit) {
+      const leaseExpired = this.now() >= prior.expiresAtMs;
+      previousHost = sameHost ? null : { leaseExpired, consecutiveMisses };
+      if (!leaseExpired || !sameHost && consecutiveMisses < HOST_COORDINATOR_TIMING.missedProbeLimit) {
         throw new Error("The prior host is not proven unavailable.");
       }
     }
@@ -65,11 +75,14 @@ class FixtureCoordinator implements HostCoordinator {
       identity: request.identity, epoch: this.epoch,
       expiresAtMs: this.now() + HOST_COORDINATOR_TIMING.leaseMs,
     };
-    return signCoordinatorProof({
+    const proof = signCoordinatorProof({
       kind: "lease", ...request.identity, epoch: this.epoch,
       serverNowMs: this.now(), expiresAtMs: this.current.expiresAtMs,
       previousHost, linearizable: true, coordinatorHealthy: true, clockHealthy: true,
     }, this.coordinatorPrivateKey) as HostCoordinatorProof<HostLeaseProof>;
+    this.onAcquireRequest?.();
+    await this.acquireResponseGate;
+    return proof;
   }
 
   async renewLease(request: { identity: HostIdentity; epoch: number }): Promise<HostCoordinatorProof<HostLeaseProof>> {
@@ -78,11 +91,13 @@ class FixtureCoordinator implements HostCoordinator {
         this.current.identity.hostId !== request.identity.hostId || this.current.identity.bootId !== request.identity.bootId ||
         this.now() >= this.current.expiresAtMs) throw new Error("Lease is no longer current.");
     this.current.expiresAtMs = this.now() + HOST_COORDINATOR_TIMING.leaseMs;
-    return signCoordinatorProof({
+    const proof = signCoordinatorProof({
       kind: "lease", ...request.identity, epoch: this.current.epoch,
       serverNowMs: this.now(), expiresAtMs: this.current.expiresAtMs,
       previousHost: null, linearizable: true, coordinatorHealthy: true, clockHealthy: true,
     }, this.coordinatorPrivateKey) as HostCoordinatorProof<HostLeaseProof>;
+    await this.renewalResponseGate;
+    return proof;
   }
 
   async admitEffect(request: HostEffectRequest): Promise<HostCoordinatorProof<HostEffectDecision>> {
@@ -171,6 +186,84 @@ it("fails closed when local wall time jumps past the signed lease expiry", async
 
   await expect(session.admitEffect("job-18:clock-skew", "b".repeat(64))).rejects.toThrow(/lease/i);
   expect(coordinator.effectIds).toEqual([]);
+});
+
+it("fails closed after monotonic lease expiry even when local wall time moved backwards", async () => {
+  const { session, coordinator, advance, skewWall } = setup();
+  await session.acquire();
+  skewWall(-HOST_COORDINATOR_TIMING.leaseMs * 2);
+  advance(HOST_COORDINATOR_TIMING.leaseMs + 1);
+
+  await expect(session.admitEffect("job-18:backward-clock", "c".repeat(64))).rejects.toThrow(/lease/i);
+  expect(coordinator.effectIds).toEqual([]);
+});
+
+it("does not extend a renewed lease by the time its signed response was delayed", async () => {
+  const { session, coordinator, advance } = setup();
+  await session.acquire();
+  advance(HOST_COORDINATOR_TIMING.renewMs);
+  let releaseResponse!: () => void;
+  coordinator.renewalResponseGate = new Promise<void>(resolve => { releaseResponse = resolve; });
+  const renewal = session.renew();
+  advance(5_000);
+  releaseResponse();
+  await expect(renewal).resolves.toBe(1);
+
+  advance(86_000);
+  expect(() => session.assertCurrent()).toThrow(/lease/i);
+  expect(coordinator.effectIds).toEqual([]);
+});
+
+it("does not extend an acquired lease by the time its signed response was delayed", async () => {
+  const { session, coordinator, advance } = setup();
+  let releaseResponse!: () => void;
+  let markRequestStarted!: () => void;
+  const requestStarted = new Promise<void>(resolve => { markRequestStarted = resolve; });
+  coordinator.acquireResponseGate = new Promise<void>(resolve => { releaseResponse = resolve; });
+  coordinator.onAcquireRequest = markRequestStarted;
+  const acquisition = session.acquire();
+  await requestStarted;
+  advance(5_000);
+  releaseResponse();
+  await expect(acquisition).resolves.toBe(1);
+
+  advance(86_000);
+  expect(() => session.assertCurrent()).toThrow(/lease/i);
+});
+
+it("does not revive a superseded epoch after a signed probe acknowledgment", async () => {
+  const { session, coordinator } = setup();
+  await session.acquire();
+  coordinator.supersedeCurrentEpoch();
+
+  await expect(session.renew()).rejects.toThrow();
+  await expect(session.probe()).resolves.toBeUndefined();
+  expect(() => session.assertCurrent()).toThrow(/coordinator/i);
+});
+
+it("recovers an expired session only after its coordinator authorizes a new epoch", async () => {
+  const { session, coordinator, advance } = setup();
+  await session.acquire();
+  vi.useFakeTimers();
+  try {
+    session.start();
+    coordinator.available = false;
+    for (let tick = 0; tick < 3; tick += 1) {
+      advance(HOST_COORDINATOR_TIMING.renewMs);
+      await vi.advanceTimersByTimeAsync(HOST_COORDINATOR_TIMING.renewMs);
+    }
+    expect(session.epoch).toBe(1);
+    expect(() => session.assertCurrent()).toThrow(/lease/i);
+
+    coordinator.available = true;
+    advance(HOST_COORDINATOR_TIMING.renewMs);
+    await vi.advanceTimersByTimeAsync(HOST_COORDINATOR_TIMING.renewMs);
+    expect(session.epoch).toBe(2);
+    expect(session.assertCurrent()).toBe(2);
+  } finally {
+    session.stop();
+    vi.useRealTimers();
+  }
 });
 
 it("keeps a partitioned host fenced until its lease expires and three probes are missed", async () => {

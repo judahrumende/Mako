@@ -152,6 +152,7 @@ export function createOpenRouter(options: OpenRouterOptions): ProviderClient {
           throw new InferenceStop(kind, `OpenRouter returned HTTP ${response.status}.`, response.status === 429 ? "definitive-throttle" : undefined);
         }
         const data = object(await response.json());
+        if (permit) await assertRuntimeHostPermitCurrent(permit);
         const usage = object(data.usage);
         const input = count(usage.prompt_tokens);
         const output = count(usage.completion_tokens);

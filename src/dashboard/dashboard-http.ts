@@ -8,6 +8,12 @@ export type RouteContext = CommandAccess & {
 };
 export type RouteHandler = (context: RouteContext) => Promise<void | false>;
 
+const dashboardWriteGuards = new WeakMap<IncomingMessage, () => void>();
+
+export function bindDashboardWriteGuard(request: IncomingMessage, guard: () => void): void {
+  dashboardWriteGuards.set(request, guard);
+}
+
 export function localHost(request: IncomingMessage): boolean {
   return /^(?:127\.0\.0\.1|localhost):\d+$/.test(request.headers.host ?? "");
 }
@@ -66,11 +72,13 @@ export async function readJsonBody(request: IncomingMessage, limit = 32_768): Pr
     if (bytes > limit) throw new Error("Setup request is too large.");
     chunks.push(buffer);
   }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
-  } catch {
+  let value: unknown;
+  try { value = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown; }
+  catch {
     throw new Error("Setup request must contain valid JSON.");
   }
+  dashboardWriteGuards.get(request)?.();
+  return value;
 }
 
 export function sendJson(response: ServerResponse, status: number, body: unknown): void {

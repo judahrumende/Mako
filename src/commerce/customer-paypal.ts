@@ -1,5 +1,6 @@
 // PayPal Orders and Transaction Search are authenticated server-to-server.
 // Browser returns never establish payment or settlement.
+import {hostEffectDigest,runRuntimeHostEffect} from "../continuity/host-coordinator.js";
 type Binding={reference:string;buyer:string;seller:{abn:string};amountCents:number;currency:string;business:string};
 type Checkout={binding:Binding;bindingHash:string;sessionId:string|null;paymentId:string|null;sellerAccount:string;mode:string};
 type Config={client:string;secret:string;account:string;mode:"test"|"live";base:string};
@@ -14,11 +15,17 @@ export function paypalConfig(b:Binding):Config{
   return {client,secret,account,mode,base:mode==="test"?"https://api-m.sandbox.paypal.com":"https://api-m.paypal.com"};
 }
 async function request(c:Config,path:string,token:string,data?:unknown,id?:string){
-  const res=await fetch(c.base+path,{method:data===undefined?"GET":"POST",redirect:"error",signal:AbortSignal.timeout(12000),
-    headers:{Authorization:"Bearer "+token,"Content-Type":"application/json",...(id?{"PayPal-Request-Id":id}:{})},
-    body:data===undefined?undefined:JSON.stringify(data)});
-  if(!res.ok)throw Error("PayPal verification or request failed.");
-  return await res.json() as Record<string,any>;
+  const perform=async()=>{
+    const res=await fetch(c.base+path,{method:data===undefined?"GET":"POST",redirect:"error",signal:AbortSignal.timeout(12000),
+      headers:{Authorization:"Bearer "+token,"Content-Type":"application/json",...(id?{"PayPal-Request-Id":id}:{})},
+      body:data===undefined?undefined:JSON.stringify(data)});
+    if(!res.ok)throw Error("PayPal verification or request failed.");
+    return await res.json() as Record<string,any>;
+  };
+  if(data===undefined)return perform();
+  if(!id)throw Error("PayPal write requires a stable request identity.");
+  const digest=hostEffectDigest({path,id,data});
+  return runRuntimeHostEffect(`paypal:${hostEffectDigest(id)}`,digest,perform);
 }
 async function authenticated(c:Config){
   const res=await fetch(c.base+"/v1/oauth2/token",{method:"POST",redirect:"error",signal:AbortSignal.timeout(12000),

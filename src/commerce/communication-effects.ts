@@ -2,7 +2,7 @@ import { claimBuyerContact } from "./portfolio-buyers.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
-import { admitRuntimeHostEffect, hostEffectDigest, type HostEffectPermit } from "../continuity/host-coordinator.js";
+import { admitRuntimeHostEffect, assertRuntimeHostPermitCurrent, hostEffectDigest, type HostEffectPermit } from "../continuity/host-coordinator.js";
 import { withSales, readSales, salesEmail, salesText } from "../sales-store.js";
 import {
   communicationEligibility, communicationMandate, type CommunicationClass, type CommunicationEvidence,
@@ -219,7 +219,8 @@ export async function dispatchCommunicationEffect(
     assertSalesLease(lease);
     const receipt = await send(effect.spec, id, permit);
     validateReceipt(receipt,effect.spec);
-    return finish(id,receipt);
+    if (permit && !hostFence) await assertRuntimeHostPermitCurrent(permit);
+    return finish(id,receipt,permit);
   } catch (error) {
     // A crash after the durable claim has the same recovery path as a
     // provider timeout. Never resend an effect in either state.
@@ -232,13 +233,20 @@ function validateReceipt(receipt: EffectReceipt, spec: EffectSpec) {
   if (!receipt || typeof receipt.id !== "string" || !receipt.id || typeof receipt.threadId !== "string" ||
       !receipt.threadId || spec.threadId && receipt.threadId !== spec.threadId) throw Error("Provider receipt is unconfirmed.");
 }
-function finish(id: string, receipt: EffectReceipt) {
+function finish(id: string, receipt: EffectReceipt, permit?: HostEffectPermit) {
   return withSales(db => db.transaction(() => {
     const effect = find(db,id);
     if (!["sending","unconfirmed"].includes(effect.state)) throw Error("Effect is not awaiting reconciliation.");
+    if (permit && (effect.state !== "sending" || effect.hostId !== permit.hostId ||
+        effect.hostBootId !== permit.bootId || effect.hostEpoch !== permit.epoch)) {
+      throw Error("The original host effect can only record evidence for its admitted epoch.");
+    }
     validateReceipt(receipt,effect.spec);
-    db.prepare("UPDATE communication_effects SET state='sent',receipt=?,reasons='[]' WHERE id=?")
-      .run(JSON.stringify(receipt),id);
+    const changed = db.prepare(`UPDATE communication_effects SET state='sent',receipt=?,reasons='[]'
+      WHERE id=? AND state=?${permit ? " AND hostId=? AND hostBootId=? AND hostEpoch=?" : ""}`)
+      .run(JSON.stringify(receipt),id,permit ? "sending" : effect.state,
+        ...(permit ? [permit.hostId,permit.bootId,permit.epoch] : []));
+    if (changed.changes !== 1) throw Error("The original host effect was superseded before its receipt was recorded.");
     return find(db,id);
   }).immediate());
 }

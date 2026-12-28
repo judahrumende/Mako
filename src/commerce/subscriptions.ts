@@ -6,6 +6,7 @@ import {commercialEnabled} from "./commercial-mandate.js";
 import {fleetPaused} from "../state/fleet-state.js";
 import {approvedServiceIds} from "./service-mandate.js";
 import {allServices,fulfilService,validateServiceInput,verifyService} from "./service-catalog.js";
+import {hostEffectDigest,runRuntimeHostEffect} from "../continuity/host-coordinator.js";
 
 type Terms={serviceRevision:string;independenceEvidence:string|null;businessId:string;business:string;seller:string;abn:string;buyer:string;serviceId:string;
   scope:string;amountCents:number;currency:"AUD";interval:"month";input:string};
@@ -61,11 +62,17 @@ function origin(){
   return u.origin;
 }
 async function stripe(key:string,path:string,data?:URLSearchParams,id?:string):Promise<Record<string,any>>{
-  const r=await fetch("https://api.stripe.com/v1/"+path,{method:data?"POST":"GET",redirect:"error",
-    signal:AbortSignal.timeout(12000),headers:{Authorization:"Bearer "+key,"Stripe-Version":"2024-06-20",
-      ...(id?{"Idempotency-Key":id}:{})},body:data});
-  if(!r.ok)throw Error("Provider verification failed.");
-  return await r.json() as Record<string,any>;
+  const perform=async()=>{
+    const r=await fetch("https://api.stripe.com/v1/"+path,{method:data?"POST":"GET",redirect:"error",
+      signal:AbortSignal.timeout(12000),headers:{Authorization:"Bearer "+key,"Stripe-Version":"2024-06-20",
+        ...(id?{"Idempotency-Key":id}:{})},body:data});
+    if(!r.ok)throw Error("Provider verification failed.");
+    return await r.json() as Record<string,any>;
+  };
+  if(!data)return perform();
+  if(!id)throw Error("Subscription writes require a stable provider request identity.");
+  const digest=hostEffectDigest({path,id,data:data.toString()});
+  return runRuntimeHostEffect(`stripe-subscription:${hostEffectDigest(id)}`,digest,perform);
 }
 async function verifyAccount(row:Row){
   if(fleetPaused())throw Error("Provider access is paused.");
