@@ -80,6 +80,8 @@ it("keeps public problem signals distinct from requests and resumes a free read"
       fitEvidence:"supported",permission:"Public site terms permit internal research · Acme public news"});
     expect(prospects[0].source).toMatch(/^https:\/\/acme\.example\/news\/csv#signal=/);
     expect(prospects[0].fit).toContain("duplicate rows");
+    expect(prospects[0].demand).toMatchObject({category:"complaint",decision:"watch",reasonCode:"indirect_complaint"});
+    expect(prospects[0].qualification.reasons).toContain(prospects[0].demand!.reasons[0]);
     expect(managerProspects(finders[1].businessId,finders[1].managerId)).toHaveLength(0);
     expect(managerProspects(f.businessId,f.managerId,0)[0].deadline).toBeUndefined();
     const {managerQualifications}=await import("../commerce/customer-finder.js");

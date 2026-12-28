@@ -73,6 +73,14 @@ it("hands off current eligible tenders, merges amendments and resumes interrupte
     expect(importTenderSnapshot({...input,records:[{noticeId:"123",revision:1,observedAt:now-1000,
       deadline:now+172800000,eligibilityEvidence:"Australian SMEs accepted"}]})).toMatchObject({accepted:1});
     expect(managerProspects(f.businessId,f.managerId)[0]).toMatchObject({disposition:"superseded"});
+    const {managerQualifications,managerQualificationById}=await import("../commerce/customer-finder.js");
+    const scope=[f.businessId,f.managerId] as const;
+    const [amended]=managerQualifications(...scope,0,now,"csv-cleanup");
+    expect(managerQualificationById(...scope,amended.buyerId,"csv-cleanup",now)).toEqual(amended);
+    expect(managerProspectHistory(...scope,0,now)).toMatchObject([{
+      observedAt:now-2000,observedDeadline:now+86400000,deadline:now+172800000,
+      disposition:"superseded",qualification:amended.qualification
+    }]);
     await runDiscoverySchedules(now+5000);
     expect(managerProspects(f.businessId,f.managerId)[0]).toMatchObject({deadline:now+172800000,
       fit:"Issuer: Agency · Eligible: Australian SMEs accepted · Amendment 1"});

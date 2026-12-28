@@ -55,9 +55,12 @@ function acquisitionQueries(db:Store){
   if(!q){q=acquisitionStatements(db);statements.set(db,q);}
   return q;
 }
+export function acquisitionEventId(business:string,buyer:string,p:ProspectEvidence){
+  return hash(JSON.stringify([business,buyer,p.source,p.observedAt,p.intentKey??null]));
+}
 export function recordAcquisition(db:Store,business:string,buyer:string,p:ProspectEvidence,
   disposition:BuyerDisposition,at:number,origin?:AcquisitionOrigin){
-  const event=hash(JSON.stringify([business,buyer,p.source,p.observedAt,p.intentKey??null]));
+  const event=acquisitionEventId(business,buyer,p);
   const q=qualifyProspect(p,at);
   const relevant=disposition!=="review" && p.fitEvidence==="supported" && !!p.offerId &&
     (q.state==="qualified" || q.state==="watch");

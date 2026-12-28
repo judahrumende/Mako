@@ -1,3 +1,4 @@
+import {assertSalesContact,salesContactRestriction} from "./commerce/buying-request-restrictions.js";
 import { introductionInquiry } from "./commerce/introduction-inquiry.js";
 import { recordScopedInbound } from "./commerce/scoped-inbound.js";
 import {brandedInbound,attachBusinessInbound,trialInbox} from "./commerce/business-sellers.js";
@@ -70,7 +71,9 @@ export function salesSummary() {
 }
 
 export function salesAttention(limit = 20) {
-  return withSales(db => db.prepare<[number], { id: string; organization: string; reason: string }>(`
+  return withSales(db => {
+    db.function("mayPursueLead",(sourceUrl:string,email:string|null)=>Number(!salesContactRestriction({sourceUrl,email})));
+    return db.prepare<[number], { id: string; organization: string; reason: string }>(`
     SELECT l.id, l.organization, CASE
       WHEN EXISTS(SELECT 1 FROM sales_messages m WHERE m.leadId=l.id AND m.state IN ('sending','unconfirmed'))
         THEN 'Check unconfirmed email'
@@ -81,7 +84,11 @@ export function salesAttention(limit = 20) {
     FROM sales_leads l WHERE l.stage <> 'declined' AND (l.stage='found' OR EXISTS(
       SELECT 1 FROM sales_messages m WHERE m.leadId=l.id AND m.state IN ('draft','sending','unconfirmed')
       AND (l.stage='qualified' OR m.orderId IS NOT NULL OR m.repeatOffer IS NOT NULL)))
-    ORDER BY CASE WHEN l.stage='found' THEN 1 ELSE 0 END, l.discoveredAt DESC LIMIT ?`).all(limit));
+    AND (EXISTS(SELECT 1 FROM sales_messages m WHERE m.leadId=l.id AND
+      (m.state IN ('sending','unconfirmed') OR (m.state='draft' AND m.orderId IS NOT NULL)))
+      OR mayPursueLead(l.sourceUrl,l.email))
+    ORDER BY CASE WHEN l.stage='found' THEN 1 ELSE 0 END, l.discoveredAt DESC LIMIT ?`).all(limit);
+  });
 }
 
 export function addSalesLead(input: { organization: unknown; sourceUrl: unknown; evidence: unknown; buyerRequest?: boolean }) {
@@ -113,6 +120,7 @@ export function qualifySalesLead(id: string, email: unknown, consent: unknown, e
   return withSales(db => db.transaction(() => {
     const lead = requireLead(db, id);
     const enquiry = db.prepare<[string], Inbound>("SELECT * FROM sales_inbound WHERE leadId=? ORDER BY receivedAt DESC LIMIT 1").get(id);
+    assertSalesContact({...lead,email:address});
     if (enquiry && enquiry.from !== address) throw new Error("Use the sender of the recorded enquiry.");
     if (db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(address)) throw new Error("This recipient has opted out.");
     if (lead.stage !== "found" && lead.stage !== "qualified") throw new Error("This lead is closed.");
@@ -613,9 +621,10 @@ export function queueSalesReview(key: string, prompt: string, verifiedOutput?: s
       // A matched digital enquiry runs locally. Do not queue a second
       // paid job to draft a competing offer or answer its acceptance.
       if(leadId && verifiedOutput===undefined){
+        const lead=salesLead(leadId);
+        if(lead.stage!=="invoiced" && salesContactRestriction(lead))return;
         const ids=approvedServiceIds();
         if(ids.length){
-          const lead=salesLead(leadId);
           const request=lead.enquiry ? lead.enquiry.subject+" "+lead.enquiry.text : lead.evidence;
           if(lead.serviceId || matchService(request,ids))return;
         }

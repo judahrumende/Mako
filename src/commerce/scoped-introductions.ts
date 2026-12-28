@@ -1,3 +1,4 @@
+import { buyingRequestRestriction, buyingRequestRestrictionInStore } from "./buying-request-restrictions.js";
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { finderAssignment, managerQualificationById, managerQualifications } from "./customer-finder.js";
@@ -19,7 +20,7 @@ import { suppressBuyerContact } from "./portfolio-buyers.js";
 import { sellerFor, copyFor, type Seller } from "./introduction-seller.js";
 
 
-type Permission = {businessId:string;buyerId:string;offerId:string;recipient:string;evidence:string;expiresAt:number;revision:number;enabled:number;sellerRevision:number};
+type Permission = {source?:string;identity?:string;businessId:string;buyerId:string;offerId:string;recipient:string;evidence:string;expiresAt:number;revision:number;enabled:number;sellerRevision:number};
 const table=(db:Database.Database,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
 function schema(db:Database.Database){
   db.exec(`CREATE TABLE IF NOT EXISTS introduction_sellers(
@@ -82,6 +83,7 @@ export function recordIntroductionPermission(input:Record<string,unknown>){
   if(!f || !buyer || buyer.qualification.state!=="qualified" || buyer.evidence.contact==="denied")
     throw Error("Choose a currently qualified scoped buyer.");
   const recipient=salesEmail(input.recipient);
+  if(buyingRequestRestriction({businessId:f.businessId,...buyer.evidence,recipient}))throw Error("Commercial contact prohibited.");
   const evidence=salesText(input.evidence,"recipient permission evidence",600);
   const expiresAt=Number(input.expiresAt);
   if(!Number.isSafeInteger(expiresAt) || expiresAt<=Date.now())throw Error("Choose a future permission expiry.");
@@ -93,7 +95,7 @@ export function recordIntroductionPermission(input:Record<string,unknown>){
     return db.transaction(()=>{
       const old=permissionFor(f.businessId,input.buyerId as string);
       const next:Permission={businessId:f.businessId,buyerId:input.buyerId as string,offerId:input.offerId as string,
-        recipient,evidence,expiresAt,revision:(old?.revision??0)+1,enabled:1,sellerRevision:seller.revision};
+        source:buyer.evidence.source,identity:buyer.evidence.identity,recipient,evidence,expiresAt,revision:(old?.revision??0)+1,enabled:1,sellerRevision:seller.revision};
       db.prepare("INSERT INTO introduction_permissions(businessId,buyerId,body) VALUES(?,?,?)")
         .run(next.businessId,next.buyerId,JSON.stringify(next));
       return next;
@@ -113,6 +115,19 @@ export function revokeIntroductionPermission(businessId:string,buyerId:string,co
     return next;
   });
 }
+// A buyer-level introduction slot is stable across requests. The permission
+// inside it must never move to a different purchase as the ranking changes.
+function stalePermission(p:Permission,source:string){
+  if(p.source)return p.source!==source || !!buyingRequestRestriction(p);
+  // Legacy grants did not pin a source. A denied earlier request for this
+  // buyer and offer makes the old grant ambiguous until freshly attested.
+  return operationStore(false,db=>{
+    if(!table(db,"buying_request_restrictions") || !table(db,"finder_qualification_sources"))return false;
+    const rows=db.prepare<[string,string,string],{evidence:string}>(`SELECT evidence FROM finder_qualification_sources
+      WHERE businessId=? AND buyer=? AND json_extract(evidence,'$.offerId')=?`).all(p.businessId,p.buyerId,p.offerId);
+    return rows.some(r=>!!buyingRequestRestrictionInStore(db,{...JSON.parse(r.evidence),businessId:p.businessId}));
+  });
+}
 function plan(businessId:string,buyerId:string):EffectSpec{
   const f=finderAssignment(businessId), seller=sellerFor(businessId), permission=permissionFor(businessId,buyerId);
   if(!f || f.status!=="active" || !seller?.enabled || !permission?.enabled || permission.expiresAt<=Date.now() ||
@@ -121,6 +136,9 @@ function plan(businessId:string,buyerId:string):EffectSpec{
   const buyer=managerQualificationById(businessId,f.managerId,buyerId,seller.offerId);
   if(!buyer || buyer.qualification.state!=="qualified" || buyer.evidence.contact==="denied")
     throw Error("The buyer is no longer qualified.");
+  if(stalePermission(permission,buyer.evidence.source) ||
+    buyingRequestRestriction({businessId,...buyer.evidence,recipient:permission.recipient}))
+    throw Error("Commercial contact is restricted or permission belongs to another request.");
   const copy=copyFor(seller.copyId);
   const service=allServices.find(s=>s.id===seller.offerId);
   if(!copy || copy.account!==seller.seller || copy.template!==seller.offerId || !service ||
@@ -194,7 +212,15 @@ export async function runScopedIntroductions(lease:SalesLease,adapter:Introducti
     for(const {buyerId} of ids){
       if(attempts>=20)return;
       const existing=communicationEffects().find(e=>e.spec.businessId===businessId && e.spec.slot===slot(businessId,buyerId));
-      if(existing && ["sent","sending","unconfirmed","blocked"].includes(existing.state))continue;
+      if(existing && ["sent","sending","unconfirmed"].includes(existing.state))continue;
+      if(existing && ["queued","blocked"].includes(existing.state)){
+        const original=existing.evidence.introduction;
+        if(original && buyingRequestRestriction({businessId,source:original.source,recipient:existing.spec.recipient,offerId:s.offerId})){
+          invalidate(businessId,buyerId);
+          continue;
+        }
+      }
+      if(existing?.state==="blocked")continue;
       try{
         const spec=plan(businessId,buyerId);
         const effect=existing?.state==="queued"?existing:prepareScopedIntroduction(businessId,buyerId);
@@ -209,9 +235,14 @@ export function introductionReview(businessId:string,offset=0){
   if(!f)throw Error("Unknown Business.");
   const seller=sellerFor(businessId);
   return {seller:seller??null,
-    buyers:managerQualifications(businessId,f.managerId,offset,Date.now(),seller?.offerId).map(b=>({
-      buyerId:b.buyerId,identity:b.evidence.identity,state:b.qualification.state,permission:permissionFor(businessId,b.buyerId)??null
-    })),
+    buyers:managerQualifications(businessId,f.managerId,offset,Date.now(),seller?.offerId).map(b=>{
+      const permission=permissionFor(businessId,b.buyerId)??null;
+      const restriction=buyingRequestRestriction({businessId,...b.evidence,recipient:permission?.recipient});
+      const stale=permission && stalePermission(permission,b.evidence.source);
+      return {buyerId:b.buyerId,identity:b.evidence.identity,state:b.qualification.state,
+        permission:stale ? {...permission,enabled:0} : permission,
+        contact:restriction?.contact??b.qualification.contact,restriction};
+    }),
     copies:readSales(db=>table(db,"business_copies") && table(db,"business_inboxes")?
       db.prepare<[],{id:string;brand:string;template:string;account:string}>(`
         SELECT c.id,c.brand,c.template,i.account FROM business_copies c JOIN business_inboxes i ON i.copyId=c.id`).all():[])??[],

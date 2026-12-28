@@ -1,3 +1,4 @@
+import {assertSalesContact} from "./buying-request-restrictions.js";
 import {assertBusinessOfferReview} from "./commercial-offer-policy.js";
 import type Database from "better-sqlite3";
 import {readSales,withSales} from "../sales-store.js";
@@ -13,13 +14,13 @@ import {introductionRouteForCopy} from "./introduction-seller.js";
 
 type DB=Database.Database;
 type Draft={id:string;leadId:string;subject:string;body:string;state:string;replyId:string|null;
-  email:string;consentAt:number|null;consentExpiresAt:number|null;stage:string;experimentId:number;serviceId:string;
+  sourceUrl:string;email:string;consentAt:number|null;consentExpiresAt:number|null;stage:string;experimentId:number;serviceId:string;
   businessId:string;threadId:string|null};
 const table=(db:DB,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
 function context(db:DB,id:string):Draft|undefined {
   if(!table(db,"business_copies") || !table(db,"service_quotes"))return;
   return db.prepare<[string],Draft>(`
-    SELECT m.id,m.leadId,m.subject,m.body,m.state,m.replyId,l.email,l.consentAt,l.consentExpiresAt,l.stage,
+    SELECT m.id,m.leadId,m.subject,m.body,m.state,m.replyId,l.sourceUrl,l.email,l.consentAt,l.consentExpiresAt,l.stage,
       q.experimentId,q.serviceId,c.id businessId,
       COALESCE((SELECT threadId FROM sales_messages p WHERE p.leadId=m.leadId AND p.state='sent'
         ORDER BY p.createdAt DESC LIMIT 1),
@@ -37,6 +38,7 @@ export const resolveProposalDelivery:ResolveEffect=(db,spec)=>{
     d.subject!==spec.subject || d.body!==spec.body || d.threadId!==spec.threadId ||
     (d.threadId?d.replyId:null)!==spec.replyId || spec.seller!==spec.mailbox ||
     spec.messageClass!==(d.threadId?"reply":"introduction"))throw Error("The approved proposal or conversation changed.");
+  assertSalesContact(d);
   assertBusinessOfferReview(d.experimentId);
   const p=checkProposal(db,d.id,d.body,d.experimentId,d.serviceId);
   const scope=communicationMandate().scopes.find(s=>s.businessId===spec.businessId && s.seller===spec.seller);
