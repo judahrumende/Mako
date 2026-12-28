@@ -1,3 +1,4 @@
+import { backfillLegacyBusinessPlans, businessPlanWorkspaceId, createBusinessPlan, readBusinessPlan } from "./business-plan-store.js";
 import {businessSellerView} from "./business-sellers.js";
 import {editionStatus,proposeEdition} from "./edition-publication.js";
 import {etsyStatus} from "./etsy-publisher.js";
@@ -70,10 +71,31 @@ export function brandForTrial(db:DB,id:number,includeAutomatic=false){
   return db.prepare<[number],{brand:string}>("SELECT brand FROM business_copies WHERE experimentId=?"+(includeAutomatic?"":" AND id NOT LIKE 'auto-%'")).get(id)?.brand??"";
 }
 
-export const planDescription="Chief only. Use propose-edition to privately draft an original download for seller review. Pass template ID, brand as title, audience as summary and voice as exact generator input per sample. Never include real buyer material or private data. Use editions for direct publication status (optional template ID), etsy for marketplace status, list for 57 templates, readiness for local launch checks by template, sample for a verified example using only built-in input, preview or save for a private branded plan, read for one copy by ID, copies for saved brands (pass last rowid in id to page). Use empty strings for defaults. Route qualified enquiries by an exact [Brand] prefix. No trading or funding authority.";
-export const planFields={action:"string",template:"string",brand:"string",audience:"string",market:"string",voice:"string",id:"string"} as const;
+export const planDescription="Chief only. Use investigate with the sourced opportunity reference in id, a short problem, template, brand, audience and market to save a hypothetical private proposal. Use inspect with its plan ID to read it. Use link-copies to index legacy snapshots, passing the previous next cursor in id. Use propose-edition to privately draft an original download for seller review. Pass template ID, brand as title, audience as summary and voice as exact generator input per sample. Never include real buyer material or private data. Use editions for direct publication status (optional template ID), etsy for marketplace status, list for 57 templates, readiness for local launch checks by template, sample for a verified example using only built-in input, preview or save for a private branded plan, read for one copy by ID, copies for saved brands (pass last rowid in id to page). Use empty strings for defaults. Route qualified enquiries by an exact [Brand] prefix. No trading or funding authority.";
+export const planFields={action:"string",template:"string",brand:"string",audience:"string",market:"string",voice:"string",id:"string",problem:"string"} as const;
 export function planCommand(args:Record<string,unknown>,before:()=>void){
   if(!args || typeof args!=="object")throw Error("Missing plan settings.");
+  if (args.action === "link-copies") {
+    before();
+    return JSON.stringify(backfillLegacyBusinessPlans(Number(args.id || 0)));
+  }
+  if (args.action === "investigate" || args.action === "inspect") {
+    if ("workspaceId" in args || "ownerId" in args) throw Error("Invalid plan scope.");
+    const workspaceId = businessPlanWorkspaceId();
+    if (typeof args.id !== "string" || !args.id.trim()) throw Error("Provide a plan or opportunity reference.");
+    if (args.action === "inspect") {
+      const plan = readBusinessPlan(workspaceId, args.id);
+      if (!plan) throw Error("Private plan unavailable.");
+      return JSON.stringify(plan);
+    }
+    if (typeof args.problem !== "string" || !args.problem.trim()) throw Error("Describe the buyer problem.");
+    before();
+    return JSON.stringify(createBusinessPlan({
+      workspaceId, requestId: "chief:" + args.id, opportunityId: args.id, problem: args.problem,
+      templateId: String(args.template), internalName: String(args.brand ?? ""),
+      buyer: String(args.audience ?? ""), market: String(args.market ?? ""),
+    }));
+  }
   if(args.action==="propose-edition"){
     before();
     return JSON.stringify(proposeEdition(String(args.template),String(args.brand??""),String(args.audience??""),String(args.voice??"")));

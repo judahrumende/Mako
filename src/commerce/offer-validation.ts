@@ -1,3 +1,4 @@
+import {refreshPlanEvidence} from "./plan-evidence.js";
 import {createHash} from "node:crypto";
 import {existsSync} from "node:fs";
 import {join} from "node:path";
@@ -194,7 +195,7 @@ export function recordOfferReviewEvidence(experimentId:number,e:OfferReviewEvide
 export function refreshOfferDecisions(now:number){
   if(!Number.isSafeInteger(now)||now<=0)throw Error("Invalid review time.");
   const rows=readEvidence(now);
-  if(!rows.length)return;
+  if(!rows.length){refreshPlanEvidence(now);return;}
   const mandate=serviceMandate(),samples=new Map<string,string>();
   const decisions=rows.map(row=>{
     const decision=assess(row,now,mandate.ids,samples);
@@ -216,6 +217,7 @@ export function refreshOfferDecisions(now:number){
       }
     }).immediate();
   });
+  refreshPlanEvidence(now);
 }
 
 export function offerDecisionPage(offset=0,experimentId?:number){
