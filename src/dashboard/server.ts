@@ -32,6 +32,7 @@ import { startDashboardRuntime } from "./dashboard-runtime.js";
 import { sendJson, type RouteContext, type RouteHandler } from "./dashboard-http.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { upgradeFinanceHistory } from "../manual-finance.js";
+import { runtimeHostSession } from "../continuity/host-coordinator.js";
 
 export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthority; allocationAuthority?: AllocationAuthority; onStartupReviewComplete?:(errors:unknown[])=>void}) {
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
@@ -42,6 +43,18 @@ export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthorit
   async function handleRequest(context: RouteContext) {
     if (restrictForwardedChief(context.pathname, context.request.headers))
       return sendJson(context.response, 403, { error: "Review on your Mac. Use your paired device for Chief chat." });
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(context.request.method ?? "")) {
+      try {
+        const hostSession = await runtimeHostSession();
+        hostSession?.assertCurrent();
+      } catch {
+        if (!context.response.headersSent) {
+          context.response.writeHead(503, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        }
+        context.response.end(JSON.stringify({ error: "The coordinator cannot confirm this host epoch. New writes are paused." }));
+        return;
+      }
+    }
     for (const route of routes) if (await route(context) !== false) return;
     await pageRoutes(context);
   }

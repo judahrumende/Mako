@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { privateRead, privateWrite } from "./inference/chatgpt-session.js";
+import { admitRuntimeHostEffect, assertRuntimeHostPermitCurrent, hostEffectDigest, type HostEffectPermit } from "./continuity/host-coordinator.js";
 
 const storage = "sales-mail-session.json";
 const scopes = ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.readonly"];
@@ -426,7 +427,7 @@ async function postMail(saved: Session, input: OutgoingMail, headers: string[]) 
   return { id: data.id, threadId: data.threadId };
 }
 
-export async function sendSalesMail(input: OutgoingMail): Promise<{ id: string; threadId: string }> {
+export async function sendSalesMail(input: OutgoingMail, hostPermit?: HostEffectPermit): Promise<{ id: string; threadId: string }> {
   const id = validateOutgoingMail(input);
   const thread = input.threadId === undefined ? undefined : threadUrl(input.threadId, "metadata");
   const saved = await access();
@@ -440,6 +441,10 @@ export async function sendSalesMail(input: OutgoingMail): Promise<{ id: string; 
     const reference = messageId(prior);
     headers.push(`In-Reply-To: ${reference}`, `References: ${reference}`);
   }
+  const operationId = `sales-mail:${hostEffectDigest(input.messageId)}`;
+  const digest = hostEffectDigest({ kind: "gmail-sales-send", ...input });
+  const permit = hostPermit ?? await admitRuntimeHostEffect(operationId, digest);
+  if (permit) await assertRuntimeHostPermitCurrent(permit);
   try {
     return await postMail(saved, input, headers);
   } catch {
@@ -487,7 +492,7 @@ async function ordinaryAccess(mailbox: string) {
 type ReplyEvidence = { participants: string[]; text: string; priorMessageIds: string[] };
 
 export async function sendOrdinaryMail(input: OutgoingMail & { mailbox: string; anchor?: string },
-  beforeSend: (reply: ReplyEvidence) => void) {
+  beforeSend: (reply: ReplyEvidence) => void, hostPermit?: HostEffectPermit) {
   const id = validateOutgoingMail(input);
   const saved = await ordinaryAccess(input.mailbox);
   const headers = outgoingHeaders(input, saved, id);
@@ -527,6 +532,10 @@ export async function sendOrdinaryMail(input: OutgoingMail & { mailbox: string; 
   }
   if (sharedMailConnection().email !== input.mailbox) throw new OrdinaryMailAccessError("The shared Gmail mailbox changed.");
   beforeSend(reply);
+  const operationId = `ordinary-mail:${hostEffectDigest(input.messageId)}`;
+  const digest = hostEffectDigest({ kind: "gmail-ordinary-send", ...input });
+  const permit = hostPermit ?? await admitRuntimeHostEffect(operationId, digest);
+  if (permit) await assertRuntimeHostPermitCurrent(permit);
   try {
     return await postMail(saved, input, headers);
   } catch (error) {

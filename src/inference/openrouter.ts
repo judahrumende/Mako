@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { admitRuntimeHostEffect, assertRuntimeHostPermitCurrent, hostEffectDigest } from "../continuity/host-coordinator.js";
 import type { InferenceToolCall } from "../types.js";
 import { InferenceStop, ProviderUnavailable, type ProviderClient, type ProviderRequestContext } from "./client.js";
 import { ProviderUsageLedger, checkSpendingReservation, readUsage, spendingTotals } from "../state/provider-usage.js";
@@ -133,6 +134,9 @@ export function createOpenRouter(options: OpenRouterOptions): ProviderClient {
       const maxOutput = reserve(attempt, purpose, Math.max(1, Math.min(2048, maxTokens)), inputBytes);
       try {
         const timeout = AbortSignal.timeout(45_000);
+        const permit = await admitRuntimeHostEffect(`inference:${attempt}`,
+          hostEffectDigest({ provider: "openrouter", payload, maxOutput, purpose }));
+        if (permit) await assertRuntimeHostPermitCurrent(permit);
         const response = await transport(`${API}chat/completions`, {
           method: "POST", redirect: "error",
           headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },

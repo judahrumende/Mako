@@ -179,9 +179,9 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
       messageId: `${draft.id}@archipelago.local`, threadId: draft.threadId,
     };
     receipt = effect
-      ? (await dispatchCommunicationEffect(lease,effect.id,resolveProposalDispatch,(spec,id)=>sendBusinessMail(lease,{
+      ? (await dispatchCommunicationEffect(lease,effect.id,resolveProposalDispatch,(spec,id,hostPermit)=>sendBusinessMail(lease,{
         to:spec.recipient,subject:spec.subject,body:spec.body,messageId:id+"@archipelago.local",
-        threadId:spec.threadId??undefined,replyId:spec.replyId??undefined}))).receipt!
+        threadId:spec.threadId??undefined,replyId:spec.replyId??undefined},hostPermit))).receipt!
       : await (account.kind === "mcp" ? sendBusinessMail(lease, { ...outgoing, replyId: draft.remoteReplyId }) : sendSalesMail(outgoing));
   } catch {
     if(effect && releaseBlockedProposal(messageId,effect.id))

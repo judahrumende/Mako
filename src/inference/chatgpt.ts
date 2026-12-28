@@ -1,5 +1,6 @@
 import {reserveManagedSpend,settleManagedSpend,releaseManagedSpend} from "../commerce/managed-budget.js";
 import { randomUUID } from "node:crypto";
+import { admitRuntimeHostEffect, assertRuntimeHostPermitCurrent, hostEffectDigest } from "../continuity/host-coordinator.js";
 import type { ChatMessage, InferenceToolCall } from "../types.js";
 import { chatGptAccess, chatGptStatus } from "./chatgpt-session.js";
 import { OPENAI_MODEL, openAiKey, openAiStatus } from "./openai-session.js";
@@ -182,6 +183,9 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
       }, Boolean(paid));
       try {
         const timeout = AbortSignal.timeout(90_000);
+        const permit = await admitRuntimeHostEffect(`inference:${attempt}`,
+          hostEffectDigest({ provider, model, input, outputLimit, purpose }));
+        if (permit) await assertRuntimeHostPermitCurrent(permit);
         const response = await transport("https://api.openai.com/v1/responses", {
           method: "POST", redirect: "error", headers,
           body: JSON.stringify({ ...input, store: false, stream: true, ...(paid ? { max_output_tokens: outputLimit, service_tier: "default", reasoning: { effort: "none" } } : {}) }),

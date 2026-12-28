@@ -8,8 +8,14 @@ import { JobStore } from "./state/jobs.js";
 import { agentIds } from "./fleet-paths.js";
 import { pauseFleet } from "./state/fleet-state.js";
 import { approvedModelSpending } from "./inference/approved-model-spending.js";
+import { runtimeHostSession } from "./continuity/host-coordinator.js";
 
 const { version } = createRequire(import.meta.url)("../package.json");
+
+async function requireCurrentHostEpoch(): Promise<void> {
+  const hostSession = await runtimeHostSession();
+  hostSession?.assertCurrent();
+}
 
 function inspect(id: string) {
   const directory = agentDirectory(id);
@@ -41,11 +47,13 @@ function inspect(id: string) {
 async function main(args: string[]): Promise<void> {
   const [command, id, value, source, file] = args;
   if (command === "pilot") {
+    await requireCurrentHostEpoch();
     const { runCommercialPilot } = await import("./commercial-pilot-cli.js");
     console.log(JSON.stringify(runCommercialPilot(args.slice(1)), null, 2));
     return;
   }
   if (command === "orders" && id) {
+    await requireCurrentHostEpoch();
     const { runOrders } = await import("./order-operations.js");
     const result = await runOrders(id, args.slice(2));
     if (result) console.log(JSON.stringify(result, null, 2));
@@ -70,6 +78,7 @@ async function main(args: string[]): Promise<void> {
     return;
   }
   if (command === "init" && id && value && (!source || source === "--from" && file)) {
+    await requireCurrentHostEpoch();
     console.log(await initializeAgent(id, value, file));
     return;
   }
@@ -80,6 +89,7 @@ async function main(args: string[]): Promise<void> {
   }
   if (command === "fleet-pause" || command === "fleet-resume") {
     if (id) throw new Error("Use fleet-pause or fleet-resume without arguments.");
+    await requireCurrentHostEpoch();
     pauseFleet(command === "fleet-pause");
     return;
   }
@@ -92,6 +102,7 @@ async function main(args: string[]): Promise<void> {
     if (!disable && !monthly && !legacy) {
       throw new Error("Use unattended ID MONTHLY_NANOS REQUEST_NANOS --provider-limits-set for OpenAI, DAILY_NANOS LIFETIME_NANOS REQUEST_NANOS for OpenRouter, or unattended ID off.");
     }
+    await requireCurrentHostEpoch();
     const { withWorkerLock } = await import("./dispatch-lock.js");
     const directory = agentDirectory(id);
     loadAgent(directory);
@@ -123,6 +134,8 @@ async function main(args: string[]): Promise<void> {
   const agentActions = new Set(["jobs", "enqueue", "message", "pause", "resume", "spend", "review", "reconcile-usage",
     "schedule", "schedule-stop", "schedules", "job", "skills"]);
   if (id && agentActions.has(command)) {
+    if (["enqueue", "message", "pause", "resume", "review", "reconcile-usage", "schedule", "schedule-stop"].includes(command) ||
+        command === "skills" && value !== undefined) await requireCurrentHostEpoch();
     const directory = agentDirectory(id);
     loadAgent(directory);
     const db = createDatabase(stateFile(directory));

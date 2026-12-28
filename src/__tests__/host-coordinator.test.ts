@@ -1,0 +1,212 @@
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
+import { expect, it } from "vitest";
+import {
+  HOST_COORDINATOR_TIMING,
+  HostLeaseSession,
+  signCoordinatorProof,
+  verifyHostProbe,
+  type HostCoordinator,
+  type HostCoordinatorProof,
+  type HostEffectDecision,
+  type HostEffectRequest,
+  type HostIdentity,
+  type HostLeaseProof,
+  type HostProbe,
+  type HostProbeAck,
+} from "../continuity/host-coordinator.js";
+
+class FixtureCoordinator implements HostCoordinator {
+  available = true;
+  private epoch = 0;
+  private current: { identity: HostIdentity; epoch: number; expiresAtMs: number } | undefined;
+  private readonly lastProbe = new Map<string, number>();
+  private readonly hostKeys = new Map<string, KeyObject>();
+  readonly effectEpochs: number[] = [];
+  readonly effectIds: string[] = [];
+  effectResponseGate?: Promise<void>;
+
+  constructor(
+    private readonly now: () => number,
+    private readonly coordinatorPrivateKey: KeyObject,
+    hostId: string,
+    hostPublicKey: KeyObject,
+  ) { this.hostKeys.set(hostId, hostPublicKey); }
+
+  registerHost(hostId: string, key: KeyObject) { this.hostKeys.set(hostId, key); }
+
+  async submitProbe(probe: HostProbe): Promise<HostCoordinatorProof<HostProbeAck>> {
+    this.requireAvailable();
+    const hostKey = this.hostKeys.get(probe.hostId);
+    if (!hostKey || !verifyHostProbe(probe, hostKey)) throw new Error("Invalid host probe signature.");
+    const probeKey = `${probe.hostId}:${probe.bootId}`;
+    this.lastProbe.set(probeKey, this.now());
+    return signCoordinatorProof({
+      kind: "probe-ack", hostId: probe.hostId, bootId: probe.bootId,
+      sequence: probe.sequence, accepted: true, serverNowMs: this.now(),
+      linearizable: true, coordinatorHealthy: true, clockHealthy: true,
+    }, this.coordinatorPrivateKey) as HostCoordinatorProof<HostProbeAck>;
+  }
+
+  async acquireLease(request: { identity: HostIdentity; lastEpoch: number | null }): Promise<HostCoordinatorProof<HostLeaseProof>> {
+    this.requireAvailable();
+    const prior = this.current;
+    let previousHost: HostLeaseProof["previousHost"] = null;
+    if (prior) {
+      const lastProbeAt = this.lastProbe.get(`${prior.identity.hostId}:${prior.identity.bootId}`) ?? 0;
+      const consecutiveMisses = Math.max(0, Math.floor((this.now() - lastProbeAt) / HOST_COORDINATOR_TIMING.probeMs));
+      previousHost = { leaseExpired: this.now() >= prior.expiresAtMs, consecutiveMisses };
+      if (!previousHost.leaseExpired || consecutiveMisses < HOST_COORDINATOR_TIMING.missedProbeLimit) {
+        throw new Error("The prior host is not proven unavailable.");
+      }
+    }
+    if (request.lastEpoch !== null && request.lastEpoch > this.epoch) throw new Error("Unknown host epoch.");
+    this.epoch += 1;
+    this.current = {
+      identity: request.identity, epoch: this.epoch,
+      expiresAtMs: this.now() + HOST_COORDINATOR_TIMING.leaseMs,
+    };
+    return signCoordinatorProof({
+      kind: "lease", ...request.identity, epoch: this.epoch,
+      serverNowMs: this.now(), expiresAtMs: this.current.expiresAtMs,
+      previousHost, linearizable: true, coordinatorHealthy: true, clockHealthy: true,
+    }, this.coordinatorPrivateKey) as HostCoordinatorProof<HostLeaseProof>;
+  }
+
+  async renewLease(request: { identity: HostIdentity; epoch: number }): Promise<HostCoordinatorProof<HostLeaseProof>> {
+    this.requireAvailable();
+    if (!this.current || this.current.epoch !== request.epoch ||
+        this.current.identity.hostId !== request.identity.hostId || this.current.identity.bootId !== request.identity.bootId ||
+        this.now() >= this.current.expiresAtMs) throw new Error("Lease is no longer current.");
+    this.current.expiresAtMs = this.now() + HOST_COORDINATOR_TIMING.leaseMs;
+    return signCoordinatorProof({
+      kind: "lease", ...request.identity, epoch: this.current.epoch,
+      serverNowMs: this.now(), expiresAtMs: this.current.expiresAtMs,
+      previousHost: null, linearizable: true, coordinatorHealthy: true, clockHealthy: true,
+    }, this.coordinatorPrivateKey) as HostCoordinatorProof<HostLeaseProof>;
+  }
+
+  async admitEffect(request: HostEffectRequest): Promise<HostCoordinatorProof<HostEffectDecision>> {
+    this.requireAvailable();
+    const valid = !!this.current && this.current.epoch === request.epoch &&
+      this.current.identity.hostId === request.identity.hostId && this.current.identity.bootId === request.identity.bootId &&
+      this.now() < this.current.expiresAtMs;
+    const duplicate = this.effectIds.includes(request.operationId);
+    const decision: HostEffectDecision = {
+      kind: "effect-decision", hostId: request.identity.hostId, bootId: request.identity.bootId,
+      operationId: request.operationId, digest: request.digest, epoch: request.epoch,
+      status: !valid ? "denied" : duplicate ? "uncertain" : "admitted",
+      serverNowMs: this.now(), linearizable: true, coordinatorHealthy: true, clockHealthy: true,
+    };
+    if (decision.status === "admitted") {
+      this.effectIds.push(request.operationId);
+      this.effectEpochs.push(request.epoch);
+    }
+    await this.effectResponseGate;
+    return signCoordinatorProof(decision, this.coordinatorPrivateKey) as HostCoordinatorProof<HostEffectDecision>;
+  }
+
+  private requireAvailable() {
+    if (!this.available) throw new Error("Coordinator partition.");
+  }
+}
+
+function setup() {
+  const hostKeys = generateKeyPairSync("ed25519");
+  const coordinatorKeys = generateKeyPairSync("ed25519");
+  let wall = 1_000_000;
+  let monotonic = 0;
+  const clock = { wallMs: () => wall, monotonicMs: () => monotonic };
+  const identity = { hostId: "mako-primary", bootId: "boot-a" };
+  const coordinator = new FixtureCoordinator(() => wall, coordinatorKeys.privateKey, identity.hostId, hostKeys.publicKey);
+  const session = new HostLeaseSession({
+    identity, coordinator, hostSigningKey: hostKeys.privateKey,
+    coordinatorVerificationKey: coordinatorKeys.publicKey, clock,
+  });
+  return {
+    identity, coordinator, session,
+    advance(ms: number) { wall += ms; monotonic += ms; },
+    skewWall(ms: number) { wall += ms; },
+    createSession(hostId: string, bootId: string) {
+      const keys = generateKeyPairSync("ed25519");
+      coordinator.registerHost(hostId, keys.publicKey);
+      return new HostLeaseSession({
+        identity: { hostId, bootId }, coordinator, hostSigningKey: keys.privateKey,
+        coordinatorVerificationKey: coordinatorKeys.publicKey, clock,
+      });
+    },
+  };
+}
+
+it("rejects a delayed write after the lease expires without admitting another effect", async () => {
+  const { session, coordinator, advance } = setup();
+  await session.acquire();
+  advance(HOST_COORDINATOR_TIMING.leaseMs + 1);
+
+  await expect(session.admitEffect("job-17:tool-2", "a".repeat(64))).rejects.toThrow(/lease/i);
+  expect(coordinator.effectIds).toEqual([]);
+});
+
+it("rejects an old epoch response that arrives after standby promotion", async () => {
+  const { session: primary, coordinator, advance, createSession } = setup();
+  await primary.acquire();
+  let releaseResponse!: () => void;
+  coordinator.effectResponseGate = new Promise<void>(resolve => { releaseResponse = resolve; });
+  const delayed = primary.admitEffect("mail:delayed-41", "a".repeat(64));
+  expect(coordinator.effectEpochs).toEqual([1]);
+
+  advance(HOST_COORDINATOR_TIMING.leaseMs + HOST_COORDINATOR_TIMING.probeMs * HOST_COORDINATOR_TIMING.missedProbeLimit);
+  const standby = createSession("mako-standby", "boot-b");
+  expect(await standby.acquire()).toBe(2);
+  releaseResponse();
+
+  await expect(delayed).rejects.toThrow(/lease/i);
+  await expect(standby.admitEffect("mail:delayed-41", "a".repeat(64))).rejects.toThrow(/reconcile/i);
+  expect(coordinator.effectEpochs).toEqual([1]);
+});
+
+it("fails closed when local wall time jumps past the signed lease expiry", async () => {
+  const { session, coordinator, skewWall } = setup();
+  await session.acquire();
+  skewWall(HOST_COORDINATOR_TIMING.leaseMs + 1);
+
+  await expect(session.admitEffect("job-18:clock-skew", "b".repeat(64))).rejects.toThrow(/lease/i);
+  expect(coordinator.effectIds).toEqual([]);
+});
+
+it("keeps a partitioned host fenced until its lease expires and three probes are missed", async () => {
+  const { session: primary, coordinator, advance, createSession } = setup();
+  await primary.acquire();
+  const standby = createSession("mako-standby", "boot-b");
+
+  coordinator.available = false;
+  await expect(primary.admitEffect("job-18:send-1", "b".repeat(64))).rejects.toThrow(/coordinator/i);
+  await expect(standby.acquire()).rejects.toThrow(/probe|coordinator/i);
+  advance(HOST_COORDINATOR_TIMING.leaseMs + 1);
+  coordinator.available = true;
+  await expect(standby.acquire()).rejects.toThrow();
+  expect(standby.epoch).toBeNull();
+  advance(HOST_COORDINATOR_TIMING.probeMs * HOST_COORDINATOR_TIMING.missedProbeLimit - HOST_COORDINATOR_TIMING.leaseMs - 2);
+  await expect(standby.acquire()).rejects.toThrow();
+  expect(standby.epoch).toBeNull();
+  advance(1);
+
+  expect(await standby.acquire()).toBe(2);
+  await expect(primary.admitEffect("job-19:late-write", "c".repeat(64))).rejects.toThrow(/lease/i);
+  const permit = await standby.admitEffect("job-20:write", "d".repeat(64));
+  expect(permit.epoch).toBe(2);
+  expect(coordinator.effectEpochs).toEqual([2]);
+});
+
+it("keeps an ambiguous effect under its original identity after promotion", async () => {
+  const { session: primary, coordinator, advance, createSession } = setup();
+  await primary.acquire();
+  const original = await primary.admitEffect("mail:effect-41", "e".repeat(64));
+  await expect(primary.admitEffect("mail:effect-41", "e".repeat(64))).rejects.toThrow(/reconcile/i);
+
+  advance(HOST_COORDINATOR_TIMING.leaseMs + HOST_COORDINATOR_TIMING.probeMs * HOST_COORDINATOR_TIMING.missedProbeLimit);
+  const standby = createSession("mako-standby", "boot-b");
+  expect(await standby.acquire()).toBe(2);
+  await expect(standby.admitEffect(original.operationId, original.digest)).rejects.toThrow(/reconcile/i);
+  expect(coordinator.effectIds).toEqual(["mail:effect-41"]);
+  expect(coordinator.effectEpochs).toEqual([1]);
+});

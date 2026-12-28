@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
 import { businessMcpCall, businessMcpConnected, connectBusinessMcp, type BusinessMcpTool } from "./business-mcp.js";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
+import { admitRuntimeHostEffect, assertRuntimeHostPermitCurrent, hostEffectDigest, type HostEffectPermit } from "../continuity/host-coordinator.js";
 
 const storage = "business-sales.json";
 const costs = { search: 8, inbox: 2000, send: 2 };
@@ -311,8 +312,13 @@ export function requireBusinessSendBudget() {
   if (s.pending || s.reservedMills + costs.send > s.allowanceMills) throw new Error("Review the business tool allowance before sending.");
 }
 
-export async function sendBusinessMail(lease: SalesLease, input: Outgoing) {
+export async function sendBusinessMail(lease: SalesLease, input: Outgoing, hostPermit?: HostEffectPermit) {
   const mailbox = activeMailbox();
+  requireBusinessSendBudget();
+  const operationId = `business-mail:${hostEffectDigest(input.messageId)}`;
+  const digest = hostEffectDigest({ kind: "business-mail-send", ...input });
+  const permit = hostPermit ?? await admitRuntimeHostEffect(operationId, digest);
+  if (permit) await assertRuntimeHostPermitCurrent(permit);
   const common = { inbox_id: mailbox.id, text: input.body, labels: [input.messageId],
     headers: { "X-Archipelago-Message-ID": input.messageId } };
   return paid(lease, input.replyId ? "AGENT_MAIL_REPLY_TO_MESSAGE" : "AGENT_MAIL_SEND_MESSAGE", input.replyId ? {

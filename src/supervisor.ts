@@ -11,6 +11,7 @@ import { fleetPaused } from "./state/fleet-state.js";
 import { observeDispatcher } from "./state/dispatcher-observations.js";
 import { approvedModelSpending } from "./inference/approved-model-spending.js";
 import { openAiStatus } from "./inference/openai-session.js";
+import { runtimeHostSession } from "./continuity/host-coordinator.js";
 
 function dueWork(ids: string[], openAiOnly = false): { ids: string[]; delayMs: number } {
   const now = Date.now();
@@ -60,13 +61,19 @@ export async function dispatchDashboardWork(active: Set<string>) {
   }
 }
 
-function startWorker(id: string, signal: AbortSignal): Promise<void> {
+function startWorker(id: string, signal: AbortSignal, hostBootId?: string): Promise<void> {
   const { keyEnv } = loadAgent(agentDirectory(id));
+  const hostCoordinatorEnv = Object.fromEntries([
+    "ARCHIPELAGO_HOST_COORDINATOR_URL", "ARCHIPELAGO_HOST_ID", "ARCHIPELAGO_HOST_SIGNING_KEY",
+    "ARCHIPELAGO_HOST_COORDINATOR_VERIFY_KEY",
+  ].flatMap(name => process.env[name] ? [[name, process.env[name] as string]] : []));
   const env = {
     ARCHIPELAGO_HOME: fleetDirectory(),
     ARCHIPELAGO_ALLOW_PAID: process.env.ARCHIPELAGO_ALLOW_PAID,
     ARCHIPELAGO_FIXTURE_URL: process.env.ARCHIPELAGO_FIXTURE_URL,
     ARCHIPELAGO_SECRETS_DIR: process.env.ARCHIPELAGO_SECRETS_DIR,
+    ...(hostBootId ? { ARCHIPELAGO_HOST_BOOT_ID: hostBootId } : {}),
+    ...hostCoordinatorEnv,
     [keyEnv]: process.env[keyEnv],
   };
   return new Promise((resolve, reject) => {
@@ -86,6 +93,8 @@ function startWorker(id: string, signal: AbortSignal): Promise<void> {
 }
 
 export async function supervise(once: boolean): Promise<void> {
+  const hostSession = await runtimeHostSession();
+  hostSession?.assertCurrent();
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.once("SIGTERM", stop);
@@ -114,6 +123,7 @@ export async function supervise(once: boolean): Promise<void> {
       let nextReportCheck = 0;
       let nextAlertCheck = 0;
       do {
+        hostSession?.assertCurrent();
         const ids = agentIds();
         const split = last === undefined ? 0 : ids.indexOf(last) + 1;
         const alerts = process.env.ARCHIPELAGO_ALERT_URL;
@@ -133,6 +143,7 @@ export async function supervise(once: boolean): Promise<void> {
         if (reports && !fleetPaused() && Date.now() >= nextReportCheck && !controller.signal.aborted) {
           nextReportCheck = Date.now() + 15_000;
           try {
+            hostSession?.assertCurrent();
             const { orderOperations } = await import("./order-operations.js");
             await orderOperations(reports).tick();
           } catch {
@@ -143,9 +154,10 @@ export async function supervise(once: boolean): Promise<void> {
           dueWork([...ids.slice(split), ...ids.slice(0, split)].filter(id => !active.has(id)));
         for (const id of next.ids) {
           if (active.size >= maxConcurrentWorkers || controller.signal.aborted || fleetPaused()) break;
+          hostSession?.assertCurrent();
           if (!await withWorkerLock(agentDirectory(id), async () => true)) continue;
           last = id;
-          const running = startWorker(id, controller.signal).catch(error => {
+          const running = startWorker(id, controller.signal, hostSession?.identity.bootId).catch(error => {
             console.error(error instanceof Error ? error.message : "Worker failed.");
             workerError = error;
           }).finally(() => { active.delete(id); });

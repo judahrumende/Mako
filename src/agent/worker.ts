@@ -38,6 +38,7 @@ import { fileWorkScope } from "../state/conversation-files.js";
 import { runConversationTools } from "./conversation-tools.js";
 import { delegatedExecutionBlock, delegatedPaymentBlock } from "../conversations/delegation-service.js";
 import { delegatedWorkerTask } from "../conversations/delegation-records.js";
+import { runtimeHostSession, type HostLeaseSession } from "../continuity/host-coordinator.js";
 
 function hasVerifiedArtifact(workspace: string, artifact: string | undefined, writtenFiles: string[]): boolean {
   if (!artifact || !writtenFiles.includes(artifact)) return false;
@@ -78,6 +79,13 @@ export async function work(id: string, unattended = false, dashboardRun?: Dashbo
     : dashboardRun ? { ...dashboardRun, kind: "dashboard" } : { kind: "queue" };
   const directory = agentDirectory(id);
   loadAgent(directory);
+  let hostSession: HostLeaseSession | undefined;
+  try {
+    hostSession = await runtimeHostSession();
+    hostSession?.assertCurrent();
+  } catch {
+    return { state: "idle", error: "The coordinator cannot confirm this host epoch. New work and effects are paused." };
+  }
   const result = await withWorkerLock(directory, async lease => {
     const config = loadAgent(directory);
     const policy = approvedModelSpending(config);
@@ -85,7 +93,7 @@ export async function work(id: string, unattended = false, dashboardRun?: Dashbo
     return withExecutionSlot(fleetDirectory(), async () => {
       const selection = dispatch.kind === "chief-chat" ? dispatch.modelSelection : undefined;
       const runWithProvider = (provider = () => providerOptions(config, directory)) =>
-        runClaimedWork(id, directory, config, policy, lease, unattended, dispatch, provider);
+        runClaimedWork(id, directory, config, policy, lease, unattended, dispatch, provider, hostSession);
       const run = () => (selection?.provider ?? policy.preferred) === "openrouter"
         ? withOpenRouterAdmission(id, config, directory, runWithProvider)
         : runWithProvider();
@@ -98,7 +106,7 @@ export async function work(id: string, unattended = false, dashboardRun?: Dashbo
 }
 
 async function runClaimedWork(id: string, directory: string, config: ReturnType<typeof loadAgent>, policy: ApprovedModelSpending, lease: WorkerLease,
-  unattended: boolean, dispatch: Dispatch, openRouterProvider: () => OpenRouterProvider): Promise<WorkResult> {
+  unattended: boolean, dispatch: Dispatch, openRouterProvider: () => OpenRouterProvider, hostSession?: HostLeaseSession): Promise<WorkResult> {
     const db = createDatabase(stateFile(directory));
     const abort = new AbortController();
     const stop = () => abort.abort();
@@ -148,6 +156,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       const review = job.id.startsWith(reviewPrefix);
       const active = () => {
         if (review) checkReview(db.raw, job.id, dispatch.kind === "chief-chat" ? dispatch.reviewAuthority : undefined);
+        hostSession?.assertCurrent();
         if (managedAgent(id) && !businessWork)
           throw new InferenceStop("auth", "Managed Agents may run only their scoped Business work.");
         if(scopedCase && !currentCaseBinding(job.id))
@@ -250,7 +259,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             readOnlyFiles: assignment?.catalogReportSchedule ? [...catalogInputs, catalogReportFile] : [],
             inference, runner: { provider: providerId, model: inference.getDefaultModel() },
             authorizedProviders: config.providerChain,
-            active, beforeEffect: () => jobs.markEffect(job),
+            active, beforeEffect: () => { active(); jobs.markEffect(job); },
             clearDraft: jobActivity.clearDraft,
             activity: jobActivity.record,
             checkpoint: (requestId, checkpoint) => jobs.saveCheckpoint(job, requestId, checkpoint, "collected-helpers"),
@@ -288,6 +297,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           purchaseContext: { agent: id, jobId: job.id },
           activity: jobActivity.recordBestEffort,
           active, beforeEffect: () => {
+            active();
             if (businessWork) throw new InferenceStop("limit","Business work requires a separately authorised effect adapter.");
             if (commercial) active();
             jobs.markEffect(job);
