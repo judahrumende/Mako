@@ -564,11 +564,12 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
     const heartbeat = observation?.observedAt;
     const lastAction = observation?.lastConfirmedAction;
     const expired = saved?.state === "stale" || ageMs !== null && ageMs >= 60_000;
-    const state = fresh ? status("Dashboard process responding", "done", "ph ph-check-circle")
+    const fixture = observation?.source === "fixture";
+    const state = fresh ? status(fixture ? "Fixture observation · not live host proof" : "Dashboard process responding", "done", "ph ph-check-circle")
       : expired || stale("runtime")
         ? status(expired ? "Heartbeat stale · current activity unknown" : "Heartbeat status unknown · current activity unknown", "attention", "ph ph-warning")
         : status("Runtime status unavailable", "unavailable", "ph ph-clock");
-    const details = heartbeat ? meta(`${fresh ? "Last heartbeat" : "Last confirmed heartbeat"} · ${recordedTime(heartbeat)}`)
+    const details = heartbeat ? meta(`${fixture ? "Fixture heartbeat" : fresh ? "Last heartbeat" : "Last confirmed heartbeat"} · ${recordedTime(heartbeat)}`)
       : meta(saved?.reason ?? "No runtime heartbeat has been recorded.");
     const last = lastAction
       ? row({ title: "Last confirmed Job", subtitle: recordedTime(lastAction.confirmedAt),

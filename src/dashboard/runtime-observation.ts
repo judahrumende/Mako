@@ -121,10 +121,11 @@ function latestConfirmedAction(): RuntimeActionRead {
   let latest: RuntimeAction | null = null;
   for (const agentId of agentIds({ order: "filesystem" })) {
     try {
-      const actions = readAgentSnapshot(agentId, db => new JobStore(db, false).recent()
-        .filter(job => job.state === "succeeded" && Boolean(job.output?.trim()) && Number.isSafeInteger(job.finishedAt))
-        .map(job => ({ agentId, jobId: job.id, confirmedAt: job.finishedAt! })));
-      for (const action of actions) if (!latest || action.confirmedAt > latest.confirmedAt) latest = action;
+      const job = readAgentSnapshot(agentId, db => new JobStore(db, false).latestSuccessfulCompletion());
+      if (job && typeof job.finishedAt === "number" && Number.isSafeInteger(job.finishedAt) &&
+          (!latest || job.finishedAt > latest.confirmedAt)) {
+        latest = { agentId, jobId: job.id, confirmedAt: job.finishedAt };
+      }
     } catch {
       unavailable = true;
     }

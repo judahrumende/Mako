@@ -467,6 +467,7 @@ export function mountWorkspaceView(root, route, background = false) {
       return el("div", "ws-runtime-fact", el("dt", "", name), value);
     };
     const runtimeDetails = el("dl", "ws-runtime-facts",
+      runtimeFact("Evidence source", "source"),
       runtimeFact("Current runtime", "state"),
       runtimeFact("Current activity", "activity"),
       runtimeFact("Host identity", "host"),
@@ -492,12 +493,16 @@ export function mountWorkspaceView(root, route, background = false) {
         const age = Number.isSafeInteger(observation?.observedAt) ? Date.now() - observation.observedAt : null;
         const fresh = data.state === "fresh" && age !== null && age >= 0 && age < 60_000;
         const stale = data.state === "stale" || age !== null && age >= 60_000;
+        const fixture = observation?.source === "fixture";
         runtimeStatus.textContent = fresh
-          ? "Dashboard process responding. Heartbeat is checked every 15 seconds and becomes stale after 60 seconds."
+          ? fixture ? "Fixture observation. This is not live host proof."
+            : "Dashboard process responding. Heartbeat is checked every 15 seconds and becomes stale after 60 seconds."
           : stale ? "Heartbeat stale. Current activity is unknown."
             : data.reason ?? "Runtime observation unavailable.";
+        setRuntimeFact("source", fixture ? "Fixture evidence · not live host proof"
+          : observation?.source === "process" ? "Local process observation" : "Unavailable");
         setRuntimeFact("state", fresh ? "Responding" : stale ? "Stale" : "Unavailable");
-        setRuntimeFact("activity", fresh ? "Reported by the local process" : "Unknown");
+        setRuntimeFact("activity", fresh ? fixture ? "Reported by fixture" : "Reported by the local process" : "Unknown");
         setRuntimeFact("host", observation?.hostIdentity ?? "Unavailable");
         setRuntimeFact("runtimeId", observation?.runtimeId ?? "Unavailable");
         setRuntimeFact("generation", observation?.writerGeneration ?? "Not reported");

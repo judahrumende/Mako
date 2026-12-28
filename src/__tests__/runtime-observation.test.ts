@@ -1,4 +1,4 @@
-import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, request as httpRequest, type Server } from "node:http";
@@ -134,18 +134,114 @@ it("reports missing observations as unavailable and preserves a confirmed Job ac
   stop();
 });
 
-it("records the newest successful Job result from the local read-only agent snapshot", async () => {
+it("recovers from a partial agent read and then publishes the newer confirmed Job", async () => {
+  const home = disposableHome();
+  const chiefDirectory = await createConfiguredAgent({ id: "chief-of-staff", name: "Fixture Chief",
+    instructions: "Prepare local test results.", openRouterKey: "fixture" });
+  const workerDirectory = await createConfiguredAgent({ id: "fixture-worker", name: "Fixture Worker",
+    instructions: "Prepare local test results.", openRouterKey: "fixture" });
+  const startedAt = 1_800_000_300_000;
+  vi.useFakeTimers({ now: startedAt });
+  const chiefDb = createDatabase(stateFile(chiefDirectory));
+  try {
+    const jobs = new JobStore(chiefDb.raw);
+    const id = jobs.enqueue("Record the first disposable result", startedAt);
+    const claim = jobs.claim(startedAt, startedAt + 300_000)!;
+    jobs.complete(claim, "Private fixture result from Chief.");
+    expect(id).toBe(claim.id);
+  } finally {
+    chiefDb.close();
+  }
+
+  const file = join(home, "runtime-observation.json");
+  const server = new EventEmitter() as EventEmitter & { listening: boolean };
+  server.listening = false;
+  const stop = startRuntimeObservation(server as unknown as Pick<Server, "once" | "listening">, {
+    file, hostIdentity: "fixture-host", runtimeId: "runtime-fixture-recovery", writerGeneration: null,
+  });
+  try {
+    server.listening = true;
+    server.emit("listening");
+    const first = JSON.parse(readFileSync(file, "utf8"));
+    expect(first.lastActionState).toBe("confirmed");
+    const confirmedBeforePartial = first.lastConfirmedAction;
+
+    writeFileSync(stateFile(workerDirectory), "unavailable fixture database");
+    await vi.advanceTimersByTimeAsync(15_000);
+    const partial = JSON.parse(readFileSync(file, "utf8"));
+    expect(partial).toMatchObject({ lastActionState: "unavailable", lastConfirmedAction: confirmedBeforePartial });
+
+    rmSync(stateFile(workerDirectory), { force: true });
+    const workerDb = createDatabase(stateFile(workerDirectory));
+    let recoveredId: string;
+    try {
+      vi.setSystemTime(startedAt + 20_000);
+      const jobs = new JobStore(workerDb.raw);
+      recoveredId = jobs.enqueue("Record the recovered disposable result", startedAt + 20_000);
+      const claim = jobs.claim(startedAt + 20_000, startedAt + 320_000)!;
+      jobs.complete(claim, "Private fixture result after recovery.");
+    } finally {
+      workerDb.close();
+    }
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    const recovered = JSON.parse(readFileSync(file, "utf8"));
+    expect(recovered).toMatchObject({ lastActionState: "confirmed",
+      lastConfirmedAction: { agentId: "fixture-worker", jobId: recoveredId, confirmedAt: startedAt + 20_000 } });
+    expect(JSON.stringify(recovered)).not.toContain("Private fixture result after recovery.");
+  } finally {
+    stop();
+  }
+});
+
+it("keeps fixture heartbeat freshness independent from fixture probe availability", () => {
+  const home = disposableHome();
+  const file = join(home, "runtime-observation.json");
+  const observedAt = 1_800_000_400_000;
+  const observation: RuntimeObservation = { version: 1, source: "fixture", runtimeId: "fixture-clock-check",
+    hostIdentity: "fixture-host", writerGeneration: null, observedAt, lastActionState: "none", lastConfirmedAction: null };
+  // This fixture uses #552's 60-second probe and three-miss timing only; it does not exercise the signed coordinator.
+  const probeFixture = (now: number, lastConfirmedProbeAt: number) =>
+    Math.floor((now - lastConfirmedProbeAt) / 60_000) >= 3 ? "unavailable" : "healthy";
+
+  recordRuntimeObservation(observation, file);
+  const healthyDisplayAt = observedAt + 59_999;
+  expect(runtimeStatus(healthyDisplayAt, file).state).toBe("fresh");
+  expect(probeFixture(healthyDisplayAt, observedAt - 180_000)).toBe("unavailable");
+
+  const staleDisplayAt = observedAt + 60_000;
+  expect(runtimeStatus(staleDisplayAt, file).state).toBe("stale");
+  expect(probeFixture(staleDisplayAt, staleDisplayAt - 1)).toBe("healthy");
+});
+
+it("keeps the latest confirmed Job by completion time after later-inserted records", async () => {
   const home = disposableHome();
   const directory = await createConfiguredAgent({ id: "chief-of-staff", name: "Fixture Chief",
     instructions: "Prepare local test results.", openRouterKey: "fixture" });
   const db = createDatabase(stateFile(directory));
-  let jobId: string;
+  const startedAt = 1_800_000_200_000;
+  vi.useFakeTimers({ now: startedAt });
+  let latestByCompletionId: string;
   try {
-    const at = Date.now();
     const jobs = new JobStore(db.raw);
-    jobId = jobs.enqueue("Record the disposable result", at - 10);
-    const claim = jobs.claim(at - 10, at + 300_000)!;
-    jobs.complete(claim, "Fixture result");
+    const olderRow = jobs.enqueue("Older Job with later completion", startedAt + 100);
+    const newerRow = jobs.enqueue("Newer Job with earlier completion", startedAt);
+    const newerClaim = jobs.claim(startedAt + 50, startedAt + 300_050)!;
+    expect(newerClaim.id).toBe(newerRow);
+    vi.setSystemTime(startedAt + 100);
+    jobs.complete(newerClaim, "Fixture output that must stay private.");
+    const olderClaim = jobs.claim(startedAt + 150, startedAt + 300_150)!;
+    expect(olderClaim.id).toBe(olderRow);
+    vi.setSystemTime(startedAt + 200);
+    jobs.complete(olderClaim, "Latest fixture output that must stay private.");
+    latestByCompletionId = olderRow;
+
+    for (let index = 0; index < 22; index += 1) {
+      vi.setSystemTime(startedAt + 210 + index);
+      const id = jobs.enqueue(`Fixture Job ${index}`, startedAt + 100_000 + index);
+      if (index % 2 === 0) jobs.failBeforeStart(id, "Disposable fixture failure.");
+    }
+    expect(jobs.recent()).toHaveLength(20);
   } finally {
     db.close();
   }
@@ -161,7 +257,9 @@ it("records the newest successful Job result from the local read-only agent snap
     server.emit("listening");
     const saved = JSON.parse(readFileSync(file, "utf8"));
     expect(saved).toMatchObject({ lastActionState: "confirmed",
-      lastConfirmedAction: { agentId: "chief-of-staff", jobId, confirmedAt: expect.any(Number) } });
+      lastConfirmedAction: { agentId: "chief-of-staff", jobId: latestByCompletionId, confirmedAt: startedAt + 200 } });
+    expect(saved.lastConfirmedAction).toEqual({ agentId: "chief-of-staff", jobId: latestByCompletionId, confirmedAt: startedAt + 200 });
+    expect(JSON.stringify(saved)).not.toContain("Latest fixture output that must stay private.");
     expect(saved.lastConfirmedAction.confirmedAt).toBeLessThanOrEqual(saved.observedAt);
   } finally {
     stop();
