@@ -28,6 +28,7 @@ import { commerceRoutes } from "./commerce-routes.js";
 import { agentRoutes } from "./agent-routes.js";
 import { pageRoutes } from "./page-routes.js";
 import { notificationRoutes } from "./workspace-notifications.js";
+import { runtimeObservationRoute } from "./runtime-observation.js";
 import { startDashboardRuntime } from "./dashboard-runtime.js";
 import { bindDashboardWriteGuard, sendJson, type RouteContext, type RouteHandler } from "./dashboard-http.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
@@ -65,7 +66,7 @@ export function createDashboardServer(options?: { reviewAuthority?: ReviewAuthor
     void handleRequest({ request, response, pathname, searchParams, reviewAuthority: options?.reviewAuthority,
       decisionOwner: () => fundingDecisionOwner({ request, authority: options?.allocationAuthority }) });
   });
-  routes.unshift(commandSourceRoute, commercialProofRoute, subscriptionRoute, dealExceptionRoutes, scoreboardRoute, makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
+  routes.unshift(commandSourceRoute, runtimeObservationRoute, commercialProofRoute, subscriptionRoute, dealExceptionRoutes, scoreboardRoute, makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
   server.once("close", sandbox.close);
   startDashboardRuntime(server, pendingUpgrades,options?.onStartupReviewComplete, options?.reviewAuthority);
   return server;
