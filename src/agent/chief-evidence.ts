@@ -72,8 +72,19 @@ export function chiefToolPermission({ db, scope }: ConversationExecutionContext,
     case "gmail_prepare_draft": return !summary && mail && (named(direction, args.to) || named(direction, args.threadId));
     case "gmail_send": return (!summary && mail) || (/^check the outcome of draft\b/i.test(direction) && named(direction, args.draftId));
     case "delegate_work": return assignedWorker(direction, args.workerId);
-    case "spawn_subagent":
-    case "collect_subagent": return /^(?:assign|delegate)\s/i.test(direction) && !summary;
+    case "spawn_subagent": {
+      if (summary) return false;
+      if (/^(?:assign|delegate)\s/i.test(direction)) return true;
+      // A temporary public check stays in this Job. It needs no permanent
+      // Worker assignment and cannot inherit unrelated context or tools.
+      return /^(?:check|research|search|find|look up|verify|review)\s/i.test(direction) &&
+        /\b(?:web|public|website|online)\b/i.test(direction) &&
+        args.task === direction && minimiseEvidence(direction) === direction && !args.context &&
+        args.fileAccess === "none" && args.researchAccess === "public" &&
+        (args.mailAccess === undefined || args.mailAccess === "none");
+    }
+    // The lifecycle looks up only helpers accepted by this very Job.
+    case "collect_subagent": return true;
     case "list_worker_conversations":
     case "read_worker_conversation": return /\b(?:past work|worker conversations)\b/i.test(direction);
     case "list_delegated_files":

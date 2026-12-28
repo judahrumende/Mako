@@ -6,6 +6,7 @@ import type Database from "better-sqlite3";
 import { allocationOwner, cancelBoundProposal, type AllocationContext } from "./command-approval.js";
 import { reviewActivity, stopBoundReview, type ReviewContext } from "./command-execution.js";
 import { CommandRejection, type CommandRequest } from "./command-records.js";
+import { visibleCommand, type CommandAccess } from "./command-visibility.js";
 
 type Choice = { operationId: string; label: string; revision: number; jobId: string | null };
 type Target = Choice & { businessId: string | null; ownerRef: string; amountCents: number };
@@ -43,24 +44,27 @@ function available(db: Database.Database, conversationId: string, request: Comma
         AND json_extract(o.canonicalArgs,'$.ownerRef')=?))
     ORDER BY t.createdAt,t.rowid,o.ordinal LIMIT 9`).all(conversationId, JSON.stringify(request.scope), owner ?? null, walletOwner ?? null);
   if (rows.length > 8) return [];
+  const access = reviews && { request: reviews.request, reviewAuthority: reviews.authority };
   return rows.filter(row => !row.jobId || row.businessId && canReadReview(reviews, row.ownerRef, row.businessId) &&
-    reviews?.authority?.allows(row.ownerRef, row.businessId) === true &&
-    reviewActivity(db, row.operationId).cancellable).map(row => ({
+    reviewActivity(db, row.operationId, access).cancellable).map(row => ({
       ...row, label: row.jobId ? row.label : "Owner wallet · A$" + (row.amountCents / 100).toLocaleString("en-AU"),
     }));
 }
 
 // An implicit ordinal can only answer the uninterrupted cancellation question.
 // An explicit reply may return to an older question. Never renumber the list.
-function question(db: Database.Database, request: CommandRequest, conversationId: string) {
-  const row = db.prepare<[string, string | null, string | null], { id: string; answer: string; scope: string; createdAt: number }>(`
-    SELECT id,answer,json_extract(request,'$.scope') scope,createdAt FROM cc_turns
+function question(db: Database.Database, request: CommandRequest, conversationId: string, access?: CommandAccess) {
+  const row = db.prepare<[string, string | null, string | null], { id: string; scope: string; createdAt: number }>(`
+    SELECT id,json_extract(request,'$.scope') scope,createdAt FROM cc_turns
     WHERE conversationId=? AND (? IS NULL OR id=?) ORDER BY createdAt DESC,rowid DESC LIMIT 1`)
     .get(conversationId, request.referenceId ?? null, request.referenceId ?? null);
   if (!row || row.scope !== JSON.stringify(request.scope) ||
+      !visibleCommand(db, row.id, access) ||
       !request.referenceId && db.prepare("SELECT 1 FROM chief_messages WHERE conversationId=? AND createdAt>=? LIMIT 1")
         .get(conversationId, row.createdAt)) unclear();
-  return { id: row.id, answer: JSON.parse(row.answer) };
+  const answer = db.prepare<[string], { answer: string }>("SELECT answer FROM cc_turns WHERE id=?").get(row.id);
+  if (!answer) unclear();
+  return { id: row.id, answer: JSON.parse(answer.answer) };
 }
 
 function fundingChoice(db: Database.Database, request: CommandRequest, conversationId: string, index: number,
@@ -84,7 +88,7 @@ function fundingChoice(db: Database.Database, request: CommandRequest, conversat
 }
 
 export function referenceCommand(db: Database.Database, request: CommandRequest, now: number, conversationId: string,
-  reviews?: ReviewContext, allocations?: AllocationContext) {
+  reviews?: ReviewContext, allocations?: AllocationContext, access?: CommandAccess) {
   const phrase = normal(request.text);
   const choosing = position.test(phrase);
   const prepare = /^(?:yes(?:,? do it)?|do it|go ahead(?: with that)?|let['’]s do that|proceed with that|prepare (?:the |a )?(?:funding )?proposal)$/i.test(phrase);
@@ -110,7 +114,7 @@ export function referenceCommand(db: Database.Database, request: CommandRequest,
       output: choices.length ? "Which action would you like to cancel?" : "Choose a current action in this chat. Nothing was cancelled." };
   }
 
-  const source = question(db, request, conversationId);
+  const source = question(db, request, conversationId, access);
   const both = /\bboth$/i.test(phrase);
   const index = ordinals.findIndex(word => phrase.toLowerCase().split(" ").includes(word));
   if (source.answer.kind === "simulation" && index >= 0 && !/^(?:cancel|stop|halt) | job$/i.test(phrase)) {

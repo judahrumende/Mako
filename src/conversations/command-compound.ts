@@ -9,6 +9,7 @@ import { readCommandFinance } from "./command-finance.js";
 import { portfolioEnabled, readPortfolio } from "./command-portfolio.js";
 import { CommandRejection, type CommandAnswer, type CommandRequest } from "./command-records.js";
 import { commandContext, ScopeRejected } from "./command-scope.js";
+import type { CommandAccess } from "./command-visibility.js";
 import { resolveCommand, type CommandCandidate } from "./command-resolver.js";
 
 export const compoundsEnabled = () => process.env.ARCHIPELAGO_COMMAND_CENTRE_COMPOUND === "1";
@@ -24,24 +25,37 @@ export type ChildAccess = { reviews?: ReviewContext; allocations?: AllocationCon
 // can be followed by private Jobs and a wallet proposal in the same answer.
 export function requireChildAccess(db: Database.Database, conversationId: string, scope: CommandRequest["scope"],
   saved: { children?: Child[]; choices?: { operationId: string }[]; targets?: { operationId: string }[] },
-  access?: ChildAccess) {
-  const ids = [
+  access?: ChildAccess & CommandAccess) {
+  const pending = [
     ...saved.children?.flatMap(child => [child.operationId, ...child.dependsOn]) ?? [],
     ...saved.choices?.map(choice => choice.operationId) ?? [],
     ...saved.targets?.map(target => target.operationId) ?? [],
   ];
-  if (!ids.length) return;
+  if (!pending.length) return;
   const deny = (): never => { throw new CommandRejection(403, "forbidden", "This saved response is unavailable."); };
-  const lookup = db.prepare<[string, string, string], { type: string; ownerRef: string | null; businessId: string | null }>(`
-    SELECT o.type,json_extract(o.canonicalArgs,'$.ownerRef') ownerRef,json_extract(o.canonicalArgs,'$.businessId') businessId
+  const lookup = db.prepare<[string, string, string], {
+    type: string; ownerRef: string | null; businessId: string | null; dependsOn: string | null;
+  }>(`
+    SELECT o.type,o.dependsOn,json_extract(o.canonicalArgs,'$.ownerRef') ownerRef,
+      json_extract(o.canonicalArgs,'$.businessId') businessId
     FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId
     WHERE o.id=? AND t.conversationId=? AND json_extract(t.request,'$.scope')=?`);
-  for (const id of new Set(ids)) {
+  const checked = new Set<string>();
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (checked.has(id)) continue;
+    checked.add(id);
     const row = lookup.get(id, conversationId, JSON.stringify(scope)) ?? deny();
     if (row.type === "business_review") {
       if (!row.ownerRef || !row.businessId || !canReadReview(access?.reviews, row.ownerRef, row.businessId)) deny();
     } else if (row.type === "wallet_allocation") {
       if (!row.ownerRef || !access?.allocations || fundingDecisionOwner(access.allocations) !== row.ownerRef) deny();
+    }
+    if (row.dependsOn) {
+      let dependencies: unknown;
+      try { dependencies = JSON.parse(row.dependsOn); } catch { deny(); }
+      if (!Array.isArray(dependencies) || dependencies.some(value => typeof value !== "string")) deny();
+      pending.push(...dependencies as string[]);
     }
   }
 }
@@ -168,21 +182,21 @@ export function compoundCommand(db: Database.Database, request: CommandRequest, 
   return { entries, answer };
 }
 
-export function projectChildren(db: Database.Database, saved: CommandAnswer, original: Child[]) {
+export function projectChildren(db: Database.Database, saved: CommandAnswer, original: Child[], access?: CommandAccess) {
   const children = original.map(child => {
     if (child.dependsOn.length) {
       const held = db.prepare<[string], { jobId: string | null; state: string; review: string; expiresAt: number | null }>(`
         SELECT o.jobId,o.state review,p.state,json_extract(e.payload,'$.expiresAt') expiresAt FROM cc_operations o
         JOIN cc_operations p ON p.id=json_extract(o.dependsOn,'$[0]')
         JOIN cc_events e ON e.operationId=p.id AND e.sequence=p.revision WHERE o.id=?`).get(child.operationId);
-      if (held?.jobId) return { ...child, jobId: held.jobId, ...reviewActivity(db, child.operationId) };
+      if (held?.jobId) return { ...child, jobId: held.jobId, ...reviewActivity(db, child.operationId, access) };
       if (held?.review === "blocked") return { ...child, state: "blocked", output: "The investigation is no longer eligible. Check Business access and permissions." };
       if (!held || held.state === "cancelled" || held.state === "conflict" || held.state === "accepted" ||
           held.state === "review" && held.expiresAt !== null && held.expiresAt <= Date.now()) {
         return { ...child, state: "blocked", output: "Funding approval wasn’t confirmed. No investigation started." };
       }
     }
-    if (child.jobId) return { ...child, ...reviewActivity(db, child.operationId) };
+    if (child.jobId) return { ...child, ...reviewActivity(db, child.operationId, access) };
     if (child.proposalId) {
       const row = db.prepare<[string], { state: string }>("SELECT state FROM cc_operations WHERE id=?").get(child.operationId);
       const state = row?.state === "accepted" ? "unconfirmed" : row?.state ?? "unavailable";

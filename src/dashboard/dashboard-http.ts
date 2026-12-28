@@ -1,10 +1,10 @@
+import type { CommandAccess } from "../conversations/command-visibility.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { chatGptStatus } from "../inference/chatgpt-session.js";
 import { openAiStatus } from "../inference/openai-session.js";
 
-export type RouteContext = {
-  request: IncomingMessage; response: ServerResponse; pathname: string; searchParams: URLSearchParams;
-  decisionOwner?: () => string | undefined;
+export type RouteContext = CommandAccess & {
+  response: ServerResponse; pathname: string; searchParams: URLSearchParams;
 };
 export type RouteHandler = (context: RouteContext) => Promise<void | false>;
 

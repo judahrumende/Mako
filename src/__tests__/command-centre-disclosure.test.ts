@@ -188,6 +188,35 @@ it("returns only the selected Business assessment and rechecks its visibility", 
   expect(await api(path, 404)).toEqual({ error: "This evidence is unavailable." });
 });
 
+it("opens only the saved Business claim while its exact context is still available", async () => {
+  vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_PORTFOLIO", "1");
+  const inputs = ["north", "south"].map(key => ({
+    key, name: key, brief: "private", startedAt: now - 14 * 86_400_000,
+    exposure: 10, netCents: 100_000, pending: false, completed: false, priority: 1, evidence: "private",
+  }));
+  reconcileVentures(inputs, now);
+  const { businesses } = await api("chief/context");
+  const [, north, south] = businesses;
+  const { scope, contextRevision } = north;
+  const turn = await api("chief/commands", 200, { requestId: randomUUID(), conversationId: null,
+    scope, contextRevision, text: "Which Businesses qualify?", modelSelection: null });
+  expect(turn.rows).toMatchObject([{ key: scope.businessId }]);
+  const path = source(turn, "portfolio", scope.businessId);
+  const evidence = await api(path);
+  expect(evidence).toMatchObject({ claim: { key: scope.businessId, calculated: null },
+    source: { kind: "portfolio", revision: turn.rows[0].revision } });
+  expect(JSON.stringify(evidence)).not.toContain(south.scope.businessId);
+  expect(JSON.stringify(evidence)).not.toContain("private");
+  const unavailable = { error: "This evidence is unavailable." };
+  expect(await api(source(turn, "portfolio", south.scope.businessId), 404)).toEqual(unavailable);
+  reconcileVentures(inputs.map(input => ({ ...input, netCents: 40_000 })), now + 1000);
+  expect(await api(path, 404)).toEqual(unavailable);
+  reconcileVentures(inputs.slice(1), now + 2000);
+  expect(await api(path, 404)).toEqual(unavailable);
+  expect(await api("chief/commands/" + turn.requestId)).toEqual(turn);
+  expect(await api("jobs")).toMatchObject({ jobs: [] });
+});
+
 it("binds each comparison to its own addition on the same saved operating budget", async () => {
   vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_SIMULATIONS", "1");
   budget(20_000);

@@ -1,5 +1,5 @@
-import type { ChildAccess } from "./command-compound.js";
-import { acceptedCommand, commandRows, type CommandRow } from "./command-records.js";
+import { acceptedCommand, commandRows, type CommandReadAccess, type CommandRow } from "./command-records.js";
+import { visibleHistory } from "./command-visibility.js";
 import type Database from "better-sqlite3";
 import { fileWorkScope } from "../state/conversation-files.js";
 import { JobStore, conversationJobPrefix } from "../state/jobs.js";
@@ -17,14 +17,16 @@ import { conversationTurnRelation, projectTurn, unlinkedTurnEvidence, type Conve
 
 const chief = "chief-of-staff";
 
-function historyRead(agentId: string, db: Database.Database) {
+function historyRead(agentId: string, db: Database.Database, access?: CommandReadAccess) {
   const prefix = conversationJobPrefix(agentId);
   const tables = new Set(db.prepare<[], { name: string }>("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name));
   const columns = (table: string) => new Set(db.prepare<[string], { name: string }>("SELECT name FROM pragma_table_info(?)").all(table).map(row => row.name));
   const messages = columns("chief_messages");
   const jobs = columns("agent_jobs");
   const legacy = agentSchemaVersion(db) < SCHEMA_VERSION;
-  const hasCommands = agentId === chief && tables.has("cc_turns");
+  const visible = agentId === chief && tables.has("cc_turns") ? visibleHistory(db, access) : undefined;
+  const commands = visible?.commands;
+  const hasCommands = Boolean(commands);
   const hasSender = messages.has("sender");
   const hasSessions = tables.has("work_sessions");
   if (!legacy && (!hasSender || !hasSessions)) throw new Error("Conversation schema unavailable.");
@@ -35,12 +37,12 @@ function historyRead(agentId: string, db: Database.Database) {
   const hasJobTiming = hasSessionTiming && jobs.has("observed_at");
   const sessionActivityComplete = hasActivity && hasSessionTiming && (agentId !== chief || hasDelegations);
   const turns = conversationTurnRelation(db, prefix);
-  const sessions = hasSessions ? workSessionEvidence(db, prefix, undefined, { turns, hasActivity }) : undefined;
+  const sessions = hasSessions ? workSessionEvidence(db, prefix, undefined, { turns, hasActivity, commands }) : undefined;
   const rows = db.prepare<[], Conversation & { firstOrigin: "delegation" | "owner" | null }>(`
     SELECT c.id,c.title,c.updatedAt,c.archived,
       (SELECT CASE WHEN sender='Chief of Staff' THEN 'delegation' ELSE 'owner' END
         FROM ${turns} WHERE conversationId=c.id ORDER BY messageRow LIMIT 1) AS firstOrigin
-    FROM chief_conversations c
+    FROM ${visible?.conversations ?? "chief_conversations"} c
   `).all().map(({ firstOrigin, ...row }) => {
     const savedSession = sessions?.get(row.id);
     const workSession = savedSession && agentId === chief && !hasDelegations && !savedSession.active
@@ -57,7 +59,7 @@ function historyRead(agentId: string, db: Database.Database) {
       } satisfies Record<string, EvidenceAvailability>,
     };
   }).sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
-  return { rows, turns, hasCommands, hasSender, hasDelegations, hasJobTiming, hasFileWork: tables.has("conversation_file_work") };
+  return { rows, turns, commands, hasCommands, hasSender, hasDelegations, hasJobTiming, hasFileWork: tables.has("conversation_file_work") };
 }
 
 function conversationPage(rows: ReturnType<typeof historyRead>["rows"], archived: boolean, before?: string) {
@@ -72,18 +74,18 @@ function conversationPage(rows: ReturnType<typeof historyRead>["rows"], archived
   return { rows: page, next: matching.length > 100 && last ? `${last.updatedAt}:${last.id}` : null };
 }
 
-export function conversationLists(agentId: string, db: Database.Database, before?: string, archivedBefore?: string) {
-  const { rows } = historyRead(agentId, db);
+export function conversationLists(agentId: string, db: Database.Database, before?: string, archivedBefore?: string, access?: CommandReadAccess) {
+  const { rows } = historyRead(agentId, db, access);
   const active = conversationPage(rows, false, before);
   const archived = conversationPage(rows, true, archivedBefore);
   return { conversations: active.rows, archivedConversations: archived.rows,
     conversationsNext: active.next, archivedConversationsNext: archived.next };
 }
 
-export function agentConversations(agentId: string, before?: string, archivedBefore?: string) {
+export function agentConversations(agentId: string, before?: string, archivedBefore?: string, access?: CommandReadAccess) {
   return readConversationAgent(agentId, db => {
     const jobs = new JobStore(db, false);
-    return { ...conversationLists(agentId, db, before, archivedBefore),
+    return { ...conversationLists(agentId, db, before, archivedBefore, access),
       paused: fleetPaused() || Boolean(jobs.pauseReason()) || jobs.reviews().length > 0 };
   });
 }
@@ -137,7 +139,7 @@ type TurnKey = { id: string; createdAt: number; origin: number; sequence: number
 
 // A bare UUID remains a valid legacy message cursor. The two rowid ceilings
 // also exclude backdated imports made after the Owner opened the first page.
-function mixedPage(db: Database.Database, id: string, before: string | undefined, size: number) {
+function mixedPage(db: Database.Database, commands: string, id: string, before: string | undefined, size: number) {
   const limits = db.prepare<[], { jobs: number; local: number }>(`SELECT
     COALESCE((SELECT MAX(rowid) FROM chief_messages),0) AS jobs,
     COALESCE((SELECT MAX(rowid) FROM cc_turns),0) AS local`).get()!;
@@ -148,7 +150,7 @@ function mixedPage(db: Database.Database, id: string, before: string | undefined
     if (!Number.isSafeInteger(limits.jobs) || !Number.isSafeInteger(limits.local)) throw new ConversationInputError("Invalid conversation page.");
   }
   const key = before ? conversationIdentifier(cursor ? cursor[3] : before) : null;
-  const sources = ["chief_messages", "cc_turns"] as const;
+  const sources = ["chief_messages", commands] as const;
   const anchor = key ? db.prepare<[string, string, string, string], TurnKey>(sources.map((table, origin) =>
     `SELECT id,createdAt,${origin} AS origin,rowid AS sequence FROM ${table} WHERE conversationId=? AND id=?`,
   ).join(" UNION ALL ")).get(id, key, id, key) : undefined;
@@ -167,13 +169,13 @@ function mixedPage(db: Database.Database, id: string, before: string | undefined
 function turnPage(db: Database.Database, history: ReturnType<typeof historyRead>, id: string, before: string | undefined, size: number) {
   // Unmixed transcripts retain their original insertion order, including imported
   // rows with non-monotonic timestamps and cursors saved before the upgrade.
-  if (history.hasCommands && db.prepare("SELECT 1 FROM cc_turns WHERE conversationId=? LIMIT 1").get(id)) {
-    const { page, next } = mixedPage(db, id, before, size);
+  if (history.commands && db.prepare(`SELECT 1 FROM ${history.commands} WHERE conversationId=? LIMIT 1`).get(id)) {
+    const { page, next } = mixedPage(db, history.commands, id, before, size);
     function rows<T>(origin: number, relation: string) {
       const ids = page.filter(key => key.origin === origin).map(key => key.id);
       return ids.length ? db.prepare<string[], T>(`SELECT * FROM ${relation} WHERE id IN (${ids.map(() => "?")})`).all(...ids) : [];
     }
-    return { jobs: rows<TurnRow>(0, history.turns), local: rows<CommandRow>(1, commandRows), page, next };
+    return { jobs: rows<TurnRow>(0, history.turns), local: rows<CommandRow>(1, history.commands), page, next };
   }
   const boundary = before ? db.prepare<[string, string], { rowid: number }>(
     "SELECT rowid FROM chief_messages WHERE conversationId=? AND id=?",
@@ -187,7 +189,7 @@ function turnPage(db: Database.Database, history: ReturnType<typeof historyRead>
   return { jobs, local: [], page: jobs, next: rows.length > size ? jobs.at(-1)!.id : null };
 }
 
-function publicCommand(row: CommandRow, db: Database.Database, access?: ChildAccess) {
+function publicCommand(row: CommandRow, db: Database.Database, access?: CommandReadAccess) {
   const command = acceptedCommand(row, db, access);
   const review = "jobState" in command ? command : null;
   return { id: row.id, text: command.text, sender: "You", createdAt: row.createdAt, command,
@@ -200,10 +202,10 @@ function publicCommand(row: CommandRow, db: Database.Database, access?: ChildAcc
     sources: [], attempts: [], subagents: [], delegations: [] };
 }
 
-export function agentConversation(agentId: string, id: string, before?: string, pageSize: 3 | 50 = 50, access?: ChildAccess) {
+export function agentConversation(agentId: string, id: string, before?: string, pageSize: 3 | 50 = 50, access?: CommandReadAccess) {
   return readConversationAgent(agentId, db => {
     conversationIdentifier(id);
-    const history = historyRead(agentId, db);
+    const history = historyRead(agentId, db, access);
     const conversation = history.rows.find(row => row.id === id);
     if (!conversation) throw new ConversationRejected("Conversation not found.");
     const { jobs, local, page, next } = turnPage(db, history, id, before, pageSize);
@@ -227,7 +229,7 @@ export function agentConversation(agentId: string, id: string, before?: string, 
 }
 
 /** Search only content the Owner sees. Prompts, private evidence and operation metadata stay out. */
-export function searchChiefConversations(input: unknown) {
+export function searchChiefConversations(input: unknown, access?: CommandReadAccess) {
   if (!input || typeof input !== "object" || !("query" in input) || typeof input.query !== "string" ||
       !input.query.trim() || input.query.length > 200 || !("archived" in input) || typeof input.archived !== "boolean") {
     throw new ConversationRejected("Enter up to 200 characters to search chats.");
@@ -239,15 +241,16 @@ export function searchChiefConversations(input: unknown) {
   if (before != null && (!cursor || !Number.isSafeInteger(Number(cursor[1])))) throw new ConversationRejected("Invalid chat search page.");
   return readConversationAgent(chief, db => {
     const local = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cc_turns'").get();
+    const visible = local ? visibleHistory(db, access) : undefined;
     const matches = db.prepare<[Record<string, string | number | null>], Conversation>(`
-      SELECT c.id,c.title,c.updatedAt,c.archived FROM chief_conversations c
+      SELECT c.id,c.title,c.updatedAt,c.archived FROM ${visible?.conversations ?? "chief_conversations"} c
       WHERE c.archived=@archived AND (@time IS NULL OR (c.updatedAt,c.id)<(@time,@id)) AND (
         instr(lower(c.title),lower(@query)) OR EXISTS (
           SELECT 1 FROM chief_messages m LEFT JOIN agent_jobs j ON j.id='chief-chat-'||m.id
           WHERE m.conversationId=c.id AND (instr(lower(m.text),lower(@query))
             OR (j.state='succeeded' AND instr(lower(j.output),lower(@query))))
-        ) ${local ? `OR EXISTS (
-          SELECT 1 FROM cc_turns t WHERE t.conversationId=c.id AND
+        ) ${visible ? `OR EXISTS (
+          SELECT 1 FROM ${visible.commands} t WHERE t.conversationId=c.id AND
             (instr(lower(json_extract(t.request,'$.text')),lower(@query))
             OR instr(lower(json_extract(t.answer,'$.output')),lower(@query)))
         )` : ""}

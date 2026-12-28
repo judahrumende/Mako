@@ -47,6 +47,14 @@ try {
   const original = (await get("chief/conversations/" + chat)).messages[0].command;
   const edit = page.getByRole("button", { name: "Edit assumptions" }).first();
   await editor.fill("Keep this draft");
+  const scope = page.getByRole("combobox", { name: "Question scope" });
+  await scope.selectOption({ label: "Main business" });
+  await edit.click();
+  assert.equal(await page.getByRole("dialog", { name: "Edit assumptions" }).count(), 0);
+  await page.getByText("This action is unavailable here.", { exact: true }).waitFor();
+  assert.equal(submissions.length, 1);
+  assert.equal(await editor.inputValue(), "Keep this draft");
+  await page.getByRole("button", { name: "Remove context" }).click();
   await edit.click();
   const dialog = page.getByRole("dialog", { name: "Edit assumptions" });
   const amount = dialog.getByRole("textbox", { name: "Additional operating funds (AUD)" });

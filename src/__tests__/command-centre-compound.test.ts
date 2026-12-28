@@ -164,13 +164,14 @@ it("uses the recorded choice order and rechecks scope, permission and target bef
     const other = await api("chief/conversations", { id: randomUUID(), title: "Another topic" });
     await api("chief/commands", { ...response, conversationId: other.id }, 422);
     permitted = false;
-    await api("chief/commands", response, 422);
+    const recovered = await api("chief/commands", response);
+    expect(recovered.targets).toMatchObject([{ operationId: b.operationId, state: "stopped" }]);
     permitted = true;
     await api("chief/commands", command("What are my operating funds?", work.conversationId));
     await api("chief/commands", command("The second one", work.conversationId), 422);
     await api("chief/operations/" + a.operationId + "/stop", { conversationId: work.conversationId, cancellationId: randomUUID() });
-    await api("chief/commands", { ...response, text: "Both" }, 422);
-    expect(await states()).toEqual(["completed", "stopped", "waiting", "needs_approval"]);
+    await api("chief/commands", { ...response, text: "Both" }, 409);
+    expect(await states()).toEqual(["completed", "stopped", "stopped", "needs_approval"]);
     await close();
     await open();
     const stopped = await api("chief/commands", response);
@@ -290,8 +291,9 @@ it("checks review and wallet authority independently on saved results, linked ch
     for (const [allowReview, allowWallet] of [[false, true], [true, false]]) {
       readable = allowReview;
       walletAccess = allowWallet;
+      const receipt = await api("chief/commands/" + work.requestId);
+      expect(receipt).toEqual({ status: "absent" });
       for (const denied of [
-        await api("chief/commands/" + work.requestId, undefined, 403),
         await api("chief/commands", input, 403),
         await api("chief/commands/" + ask.requestId, undefined, 403),
         await api("chief/conversations/" + work.conversationId, undefined, 403),

@@ -610,6 +610,10 @@ describe("local agent dashboard server", () => {
       const workerList = await (await fetch(origin + worker)).json();
       expect(chiefList).not.toHaveProperty("canSend");
       expect(workerList).toMatchObject({ ...chiefList, canSend: true, paused: true });
+      vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_LOCAL", "1");
+      for (const alias of [chief, worker]) {
+        expect(await (await fetch(origin + alias)).json()).toMatchObject({ localCommands: true });
+      }
       expect((await send(`${chief}/${chat}/messages`, "POST", { id: message, text: "Draft." })).status).toBe(202);
       expect(await (await fetch(`${origin}${chief}/messages/${message}`)).json())
         .toEqual(await (await fetch(`${origin}${worker}/messages/${message}`)).json());

@@ -27,7 +27,8 @@ try {
     netCents: null, pending: false, completed: false, priority: 1, evidence: "private" }], at);
   const businessId = venturePage().items[0].id;
   const origin = await fixture.listen(createDashboardServer({ reviewAuthority: {
-    owner: () => "fixture", allows: (ref, id) => ref === "fixture" && id === businessId,
+    owner: () => "fixture", canRead: (ref, id) => ref === "fixture" && id === businessId,
+    allows: (ref, id) => ref === "fixture" && id === businessId,
   } }));
   await fixture.launchBrowser(process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium, { headless: true });
   const context = await fixture.newContext(origin, { reducedMotion: "reduce" });
@@ -40,6 +41,18 @@ try {
   const editor = page.getByRole("textbox", { name: "Message your Chief of Staff" });
   await page.goto(origin + "/chief?new=1&theme=light");
   const scope = page.getByRole("combobox", { name: "Question scope" });
+  for (const text of ["Stop this job now", "Cancel the task now"]) {
+    await editor.fill(text);
+    const submission = page.waitForResponse(r => r.request().method() === "POST" &&
+      /\/(commands|messages)$/.test(new URL(r.url()).pathname));
+    await editor.press("Enter");
+    const response = await submission;
+    assert.equal(response.url(), origin + "/api/chief/commands");
+    assert.equal(response.status(), 422);
+    assert.match((await response.json()).message, /Stop .*review/i);
+    assert.equal(attempts, 0);
+    assert.deepEqual((await (await context.request.get(origin + "/api/jobs")).json()).jobs, []);
+  }
   await scope.selectOption({ label: "Test" });
   await editor.fill("Investigate this business");
   const admission = page.waitForResponse(r => r.url() === origin + "/api/chief/commands");

@@ -14,7 +14,8 @@ import { conversationIdentifier, countOutstandingTurns, withConversationAgent } 
 import { CommandRejection, type CommandRequest } from "./command-records.js";
 import { readPortfolio } from "./command-portfolio.js";
 import { commandContext } from "./command-scope.js";
-import { resolveCommand } from "./command-resolver.js";
+import { reviewReader, type CommandAccess } from "./command-visibility.js";
+import { mentionsStop, resolveCommand } from "./command-resolver.js";
 
 const chief = "chief-of-staff";
 export const reviewPrefix = chiefChatJobPrefix + "review-";
@@ -23,6 +24,7 @@ export const reviewPrefix = chiefChatJobPrefix + "review-";
 // allows must check the saved session, Business permission, lockdown and executor.
 export interface ReviewAuthority {
   owner(request: IncomingMessage): string | undefined;
+  canRead(ownerRef: string, businessId: string): boolean;
   allows(ownerRef: string, businessId: string): boolean;
 }
 export type ReviewContext = { request: IncomingMessage; authority?: ReviewAuthority };
@@ -49,6 +51,7 @@ function terms(input: Review, authority: ReviewAuthority, now: number) {
       process.env.ARCHIPELAGO_COMMAND_CENTRE_PORTFOLIO !== "1" ||
       process.env.ARCHIPELAGO_COMMAND_CENTRE_LOCAL !== "1" || blocked() ||
       !input.ownerRef || !/^[a-zA-Z0-9_-]{1,100}$/.test(input.businessId) ||
+      authority.canRead(input.ownerRef, input.businessId) !== true ||
       authority.allows(input.ownerRef, input.businessId) !== true) denied();
   const directory = agentDirectory(chief);
   const config = loadAgent(directory);
@@ -90,12 +93,15 @@ export function admitReview(db: Database.Database, input: Review, authority: Rev
 // Recognition here can only block a legacy provider fallback. Admission always
 // resolves the complete instruction against the authenticated scope below.
 export function requiresReviewScope(text: string) {
-  return /\b(?:(?:investigate|review|look into|check into) (?:this |the )?(?:(?:(?:two|both|2) )?declines?|business(?:['’]s)?(?: performance)?)|(?:stop(?: working on)?|cancel|halt) (?:this|the) (?:job|task))(?=$|[.!?,;]| (?:and|only after approval|please)\b)/i
+  return mentionsStop(text) || /\b(?:(?:investigate|review|look into|check into) (?:this |the )?(?:(?:(?:two|both|2) )?declines?|business(?:['’]s)?(?: performance)?))(?=$|[.!?,;]| (?:and|only after approval|please)\b)/i
     .test(text.replace(/\s+/g, " "));
 }
 
 export function reviewCommand(db: Database.Database, request: CommandRequest, context: ReviewContext | undefined,
   operationId: string, observedAt: number) {
+  if (mentionsStop(request.text)) {
+    throw new CommandRejection(422, "clarify", "Stop one review by selecting it from the current conversation.");
+  }
   if (request.scope.kind !== "business") return;
   const resolution = resolveCommand(request);
   const [op] = resolution.status === "resolved" && resolution.operations.length === 1 ? resolution.operations : [];
@@ -109,7 +115,11 @@ export function reviewCommand(db: Database.Database, request: CommandRequest, co
     coverage: { assessed: 0, missing: 0, total: 0 }, next: [], jobId: binding.jobId, approvalId: null } };
 }
 
-export function reviewActivity(db: Database.Database, operationId: string) {
+export function reviewActivity(db: Database.Database, operationId: string, access?: CommandAccess) {
+  const args = db.prepare<[string, string], string>(
+    "SELECT canonicalArgs FROM cc_operations WHERE id=? AND jobId=? AND type='business_review'",
+  ).pluck().get(operationId, reviewPrefix + operationId);
+  if (!args || access && !reviewReader(args, access)) denied();
   const job = new JobStore(db, false).get(reviewPrefix + operationId);
   const execution = job ? executionStatus(job) : "unconfirmed";
   const requested = stopRequested(db, operationId);
@@ -162,16 +172,22 @@ function stopRequested(db: Database.Database, operationId: string) {
 
 /** Record the request under the Job's writer lock. An in-flight provider attempt
  * must settle (or require reconciliation) before the worker acknowledges it. */
-export function stopReview(operationId: string, body: unknown, context: ReviewContext) {
+export function stopReview(operationId: string, body: unknown, context: CommandAccess) {
   conversationIdentifier(operationId);
   if (!body || typeof body !== "object" || !("conversationId" in body) || !("cancellationId" in body) ||
       Object.keys(body).length !== 2) throw new CommandRejection(400, "invalid", "Choose the review to stop.");
   const conversationId = conversationIdentifier(body.conversationId);
   const cancellationId = conversationIdentifier(body.cancellationId);
-  const ownerRef = context.authority?.owner(context.request);
-  if (!ownerRef) denied();
-  return withConversationAgent(chief, db => db.transaction(() =>
-    stopBoundReview(db, operationId, conversationId, cancellationId, ownerRef)).immediate());
+  return withConversationAgent(chief, db => db.transaction(() => {
+    const binding = db.prepare<[string, string, string], { canonicalArgs: string }>(`
+      SELECT o.canonicalArgs FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId
+      WHERE o.id=? AND t.conversationId=? AND o.type='business_review' AND o.jobId=?`)
+      .get(operationId, conversationId, reviewPrefix + operationId);
+    const ownerRef = binding && reviewReader(binding.canonicalArgs, context);
+    if (!binding || !ownerRef) throw new CommandRejection(404, "missing", "Review unavailable in this chat.");
+    const result = stopBoundReview(db, operationId, conversationId, cancellationId, ownerRef);
+    return { ...result, ...reviewActivity(db, operationId, context) };
+  }).immediate());
 }
 
 export function stopBoundReview(db: Database.Database, operationId: string, conversationId: string,

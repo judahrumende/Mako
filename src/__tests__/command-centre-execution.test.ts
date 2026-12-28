@@ -17,13 +17,15 @@ const result = "Reconcile missing costs before making a growth decision.";
 const at = Date.parse("2026-12-01T00:00:00+08:00");
 let home: string, directory: string, origin: string, businessId: string, contextRevision: string;
 let server: ReturnType<typeof createDashboardServer> | undefined;
-let allowed: boolean, loseResponse: boolean;
+let allowed: boolean, loseResponse: boolean, readable: boolean;
+let viewer: string | undefined;
 let release: () => void;
 let calls: string[];
 const unexpected: string[] = [];
 async function start(withAuthority = true) {
   const dashboard = server = createDashboardServer({ reviewAuthority: !withAuthority ? undefined : {
-    owner: () => "local-owner",
+    owner: () => viewer,
+    canRead: (owner: string, id: string) => readable && owner === viewer && id === businessId,
     allows: (owner, id) => allowed && owner === "local-owner" && id === businessId,
   } });
   await new Promise<void>(resolve => dashboard.listen(0, "127.0.0.1", resolve));
@@ -42,7 +44,8 @@ beforeEach(async () => {
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
   for (const flag of ["LOCAL", "REVIEWS", "PORTFOLIO"]) vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_" + flag, "1");
-  allowed = true;
+  allowed = readable = true;
+  viewer = "local-owner";
   loseResponse = false;
   calls = [];
   unexpected.length = 0;
@@ -206,9 +209,21 @@ it("holds queued work across restart and checks revoked authority before any res
 }, 15000);
 
 it("never downgrades a review or stop to ordinary Chief chat when scope or the executor is missing", async () => {
-  for (const text of ["Investigate this business", "Stop this job", "Only after approval review the decline"]) {
-    await api("chief/conversations/messages", { id: randomUUID(), text }, 400);
+  const id = randomUUID();
+  await api("chief/conversations", { id });
+  for (const text of ["Investigate this business", "Stop this job", "Only after approval review the decline",
+    "Stop this job now", "Cancel the task now", "Please halt the task now.", "Stop working on this job now!",
+    "Stop this job now and tell me when it is done"]) {
+    for (const base of ["chief/conversations", "agents/chief-of-staff/conversations"]) {
+      await api(base + "/messages", { id: randomUUID(), text }, 400);
+      await api(base + "/" + id + "/messages", { id: randomUUID(), text }, 400);
+    }
+    const command = { requestId: randomUUID(), text, scope: { kind: "portfolio" }, conversationId: id };
+    await api("chief/commands", command, 422);
+    expect(await api("chief/commands/" + command.requestId)).toEqual({ status: "absent" });
   }
+  expect((await api("chief/conversations/" + id)).messages).toEqual([]);
+  expect(spend()).toBe(0);
   await close();
   await start(false);
   await api("chief/commands", review(), 403);
@@ -246,3 +261,99 @@ it("keeps an unconfirmed provider attempt held across restart and exact replay",
   expect(spend()).toBe(20_000_000);
   expect(calls).toHaveLength(1);
 }, 15000);
+
+it("binds review receipts, replay and Stop to the current reader of the saved Business and Owner", async () => {
+  const input = review();
+  await withWorkerLock(directory, async () => {
+    const saved = await api("chief/commands", input);
+    const receipt = "chief/commands/" + input.requestId;
+    const stop = "chief/operations/" + saved.operationId + "/stop";
+    const cancellation = { cancellationId: randomUUID(), conversationId: saved.conversationId };
+    for (const [owner, access] of [["other-owner", true], ["local-owner", false], [undefined, true]] as const) {
+      viewer = owner;
+      readable = access;
+      expect(await api(receipt)).toEqual({ status: "absent" });
+      for (const denied of [await api("chief/commands", input, 403), await api(stop, cancellation, 404)]) {
+        for (const value of [saved.id, saved.conversationId, saved.operationId, saved.jobId, businessId, input.text]) {
+          expect(JSON.stringify(denied)).not.toContain(value);
+        }
+      }
+    }
+    viewer = "local-owner";
+    readable = true;
+    pauseFleet(true);
+    allowed = false;
+    await close();
+    await start();
+    expect(await api(receipt)).toMatchObject({ jobId: saved.jobId, state: "waiting" });
+    expect(await api("chief/commands", input)).toMatchObject({ jobId: saved.jobId, state: "waiting" });
+    expect((await api("jobs")).jobs).toMatchObject([{ id: saved.jobId }]);
+    expect(await api(stop, cancellation)).toMatchObject({ jobId: saved.jobId, state: "stopped" });
+    expect(calls).toEqual([]);
+    expect(spend()).toBe(0);
+  });
+}, 30000);
+
+it("keeps restricted review titles, IDs and results out of overview, aliases, search and linked Job reads", async () => {
+  release();
+  const input = review();
+  const saved = await api("chief/commands", input);
+  const id = saved.conversationId;
+  const local = await api("chief/commands", { requestId: randomUUID(), conversationId: id,
+    scope: { kind: "portfolio" }, text: "What are my operating funds?" });
+  const detail = "jobs/" + chief + "/" + saved.jobId;
+  await vi.waitFor(async () => expect(await api(detail)).toMatchObject({ state: "succeeded", output: result }), { timeout: 10000 });
+  vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_EVIDENCE", "1");
+  const selected = await api("chief/context?kind=job&agentId=" + chief + "&id=" + saved.jobId);
+  const status = { requestId: randomUUID(), conversationId: id, scope: selected.scope, contextAgent: selected.contextAgent,
+    contextRevision: selected.contextRevision, text: "What is this job’s status?" };
+  const answer = await api("chief/commands", status);
+  const check = (value: unknown) => {
+    for (const text of [input.text, result, saved.operationId, saved.jobId, input.requestId, businessId, answer.id, answer.operationId]) {
+      expect(JSON.stringify(value)).not.toContain(text);
+    }
+  };
+  for (const archived of [false, true]) {
+    if (archived) await api("chief/conversations", { id, archive: true });
+    for (const [owner, access] of [["other-owner", true], ["local-owner", false]] as const) {
+      viewer = owner;
+      readable = access;
+      for (const path of ["chief/conversations", "agents/chief-of-staff/conversations"]) {
+        check(await api(path));
+        const transcript = await api(path + "/" + id);
+        check(transcript);
+        expect(transcript.messages).toMatchObject([{ id: local.id }]);
+      }
+      expect(await api("chief/conversations/search", { query: "investigate", archived })).toEqual({ rows: [], next: null });
+      expect(await api("chief/commands/" + answer.id)).toEqual({ status: "absent" });
+      check(await api("chief/commands", status, 403));
+      for (const turn of [saved, answer]) {
+        const source = "chief/commands/" + turn.id + "/sources/context?row=status&operationId=" + turn.operationId + "&conversationId=" + id;
+        check(await api(source, undefined, 404));
+      }
+      check(await api("chief/overview"));
+      check(await api("jobs"));
+      check(await api("jobs?title=investigate"));
+      check(await api("agents/" + chief + "/context"));
+      check(await api("agents/" + chief + "/context?conversation=" + id));
+      check(await api("workspace-sidebar/jobs?ref=" + chief + "/" + saved.jobId));
+      await api(detail, undefined, 404);
+      await api("chief/context?kind=job&agentId=" + chief + "&id=" + saved.jobId, undefined, 404);
+    }
+    viewer = "local-owner";
+    readable = true;
+  }
+  await close();
+  await start();
+  expect(await api(detail)).toMatchObject({ output: result });
+  expect((await api("chief/conversations/" + id)).messages).toMatchObject([{ output: result }, { id: local.id }, { id: answer.id }]);
+  expect((await api("chief/conversations/search", { query: "investigate", archived: true })).rows).toMatchObject([{ id }]);
+  await close();
+  await start(false);
+  expect(await api("chief/commands/" + saved.id)).toEqual({ status: "absent" });
+  expect((await api("chief/conversations/" + id)).messages).toMatchObject([{ id: local.id }]);
+  const question = { requestId: randomUUID(), text: "What are my operating funds?", conversationId: null, scope: { kind: "portfolio" } };
+  expect(await api("chief/commands", question)).toMatchObject({ operationType: "operating_funds", jobId: null });
+  expect(calls).toHaveLength(1);
+  expect(spend()).toBe(1_000_000);
+}, 45000);

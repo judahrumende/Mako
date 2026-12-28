@@ -10,6 +10,7 @@ import { chiefChatJobPrefix } from "../state/jobs.js";
 import { conversationIdentifier, ConversationRejected, getConversation, readConversationAgent, withConversationAgent } from "./conversation-records.js";
 import { conversationTitle, createWorkSession, decideWorkSession, type SessionRoute } from "./work-sessions.js";
 import { reviewActivity, reviewCommand, type ReviewContext } from "./command-execution.js";
+import { visibleCommand, type CommandAccess } from "./command-visibility.js";
 import { answerChiefCommand } from "./command-reads.js";
 import { compareOperatingFunds } from "./command-comparison.js";
 
@@ -32,14 +33,17 @@ export type LocalCommandHandler = (request: CommandRequest, observedAt: number) 
 export type CommandRow = {
   id: string; conversationId: string; request: string; answer: string; createdAt: number; operationId: string;
 };
+export type CommandReadAccess = CommandAccess & ChildAccess;
 export const commandRows = `(SELECT t.*, t.rowid AS messageRow, o.id AS operationId
   FROM cc_turns t JOIN cc_operations o ON o.turnId=t.id AND o.ordinal=0)`;
 
-export function acceptedCommand(row: CommandRow, db: Database.Database, access?: ChildAccess) {
+export function acceptedCommand(row: CommandRow, db: Database.Database, access?: CommandReadAccess) {
+  if (!visibleCommand(db, row.id, access)) throw new CommandRejection(403, "access_denied", "Command unavailable.");
   const request: CommandRequest = JSON.parse(row.request);
   const saved = JSON.parse(row.answer) as CommandAnswer | NonNullable<ReturnType<typeof reviewCommand>>["answer"];
   requireChildAccess(db, row.conversationId, request.scope, saved as CommandAnswer, access);
-  const answer = "children" in saved && saved.children ? projectChildren(db, saved, saved.children) : saved.operationType === "business_review" ? { ...saved, ...reviewActivity(db, row.operationId) } : saved;
+  const answer = "children" in saved && saved.children ? projectChildren(db, saved, saved.children, access) :
+    saved.operationType === "business_review" ? { ...saved, ...reviewActivity(db, row.operationId, access) } : saved;
   return { ...answer, ...request, status: "accepted" as const, id: row.id, conversationId: row.conversationId,
     operationId: row.operationId, createdAt: row.createdAt };
 }
@@ -56,12 +60,12 @@ function findCommand(db: Database.Database, id: string) {
   return db.prepare<[string], CommandRow>(`SELECT * FROM ${commandRows} WHERE id=?`).get(id);
 }
 
-export function chiefCommandReceipt(id: string, access?: ChildAccess) {
+export function chiefCommandReceipt(id: string, access?: CommandReadAccess) {
   conversationIdentifier(id);
   return readConversationAgent(chief, db => {
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cc_turns'").get()) return { status: "absent" };
     const row = findCommand(db, id);
-    return row ? acceptedCommand(row, db, access) : { status: "absent" };
+    return row && visibleCommand(db, row.id, access) ? acceptedCommand(row, db, access) : { status: "absent" };
   });
 }
 
@@ -89,10 +93,12 @@ function parseRequest(input: unknown): CommandRequest {
   return { requestId, ...reference, route, ...selectionScope, text: data.text, workMode: "text", modelSelection: selection ?? null };
 }
 
-export function submitChiefCommand(input: unknown, handle: LocalCommandHandler = answerChiefCommand, reviewContext?: ReviewContext, allocationContext?: AllocationContext) {
+export function submitChiefCommand(input: unknown, handle: LocalCommandHandler = answerChiefCommand,
+  access?: CommandAccess, allocationContext?: AllocationContext) {
   const requestId = conversationIdentifier(input && typeof input === "object" && "requestId" in input ? input.requestId : null);
   return withConversationAgent(chief, db => db.transaction(() => {
     const prior = findCommand(db, requestId);
+    if (prior && !visibleCommand(db, requestId, access)) throw new CommandRejection(403, "access_denied", "Command unavailable.");
     if (db.prepare("SELECT 1 FROM chief_messages WHERE id=?").get(requestId) ||
         db.prepare("SELECT 1 FROM agent_jobs WHERE id=?").get(chiefChatJobPrefix + requestId)) conflict();
     let request: CommandRequest;
@@ -100,7 +106,8 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     catch (error) { if (prior) conflict(); throw error; }
     if (prior) {
       if (prior.request !== JSON.stringify(request)) conflict();
-      return acceptedCommand(prior, db, { reviews: reviewContext, allocations: allocationContext });
+      const reviewContext: ReviewContext | undefined = access && { request: access.request, authority: access.reviewAuthority };
+      return acceptedCommand(prior, db, access && { ...access, reviews: reviewContext, allocations: allocationContext });
     }
     if (!localCommandsEnabled()) throw new CommandRejection(403, "disabled", "Local answers are disabled.");
     const { route, text } = request;
@@ -109,7 +116,8 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
       throw new ConversationRejected("Open a current conversation to continue.");
     }
     const now = Date.now();
-    const context = verifyCommandScope(request);
+    const context = verifyCommandScope(request, access);
+    const reviewContext: ReviewContext | undefined = access && { request: access.request, authority: access.reviewAuthority };
     // A local follow-up can change subject in the same active conversation.
     const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now, { continueContext: true });
     const conversationId = decision.kind === "continue" ? decision.conversationId : randomUUID();
@@ -121,7 +129,7 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     if (conversation.archived) throw new ConversationRejected("Open a new chat to send a message.");
     const operationId = randomUUID();
     const compound = compoundCommand(db, request, now, conversationId, reviewContext, allocationContext);
-    const reference = compoundsEnabled() ? referenceCommand(db, request, now, conversationId, reviewContext, allocationContext) : undefined;
+    const reference = compoundsEnabled() ? referenceCommand(db, request, now, conversationId, reviewContext, allocationContext, access) : undefined;
     const review = request.referenceId || compound || reference ? undefined : reviewCommand(db, request, reviewContext, operationId, now);
     const answer = compound?.answer ?? reference ?? review?.answer ?? (request.referenceId ? undefined :
       context ? answerSelectedRecord(request, context, now) : handle(request, now)) ??
@@ -146,6 +154,6 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     }
     db.prepare("UPDATE chief_conversations SET title=?, updatedAt=? WHERE id=?")
       .run(conversation.title === "New chat" ? conversationTitle(text) : conversation.title, now, conversationId);
-    return acceptedCommand(row, db, { reviews: reviewContext, allocations: allocationContext });
+    return acceptedCommand(row, db, access && { ...access, reviews: reviewContext, allocations: allocationContext });
   }).immediate());
 }

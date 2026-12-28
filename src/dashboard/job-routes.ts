@@ -14,7 +14,8 @@ function chiefConfiguration(): "missing" | "configured" | "unavailable" {
   }
 }
 
-export async function jobRoutes({ request, response, pathname, searchParams }: RouteContext): Promise<void | false> {
+export async function jobRoutes(context: RouteContext): Promise<void | false> {
+  const { request, response, pathname, searchParams } = context;
   if (request.method === "GET" && pathname === "/api/jobs") {
     const title = searchParams.get("title")?.trim() ?? "";
     if (searchParams.has("title") && !localHost(request)) {
@@ -33,7 +34,7 @@ export async function jobRoutes({ request, response, pathname, searchParams }: R
       return sendJson(response, 400, { error: "Choose a valid job filter." });
     }
     try {
-      return sendJson(response, 200, workspaceJobs(input.group, input.agent, input.cursor, title));
+      return sendJson(response, 200, workspaceJobs(input.group, input.agent, input.cursor, title, context));
     } catch {
       return sendJson(response, 503, { error: "Couldn’t check jobs right now." });
     }
@@ -53,7 +54,7 @@ export async function jobRoutes({ request, response, pathname, searchParams }: R
         const [, agentId, id] = match ?? [];
         return agentId && id ? [{ agentId, id }] : [];
       });
-      return sendJson(response, 200, workspaceJobPreviews(jobs));
+      return sendJson(response, 200, workspaceJobPreviews(jobs, context));
     } catch {
       return sendJson(response, 503, { error: "Couldn’t read saved jobs." });
     }
@@ -62,7 +63,7 @@ export async function jobRoutes({ request, response, pathname, searchParams }: R
   if (request.method === "GET" && pathname.startsWith("/api/") && exactJob?.[1] && exactJob[2]) {
     try {
       const { workspaceJob } = await import("../jobs/workspace-reads.js");
-      const result = workspaceJob(exactJob[1], exactJob[2]);
+      const result = workspaceJob(exactJob[1], exactJob[2], context);
       return result ? sendJson(response, 200, result) : sendJson(response, 404, { error: "Job not found." });
     } catch {
       return sendJson(response, 503, { error: "Couldn’t check this job." });

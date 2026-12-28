@@ -301,6 +301,30 @@ it("limits Gmail to the selected supplier thread, honours an opt-out and never f
   expect(provider.join(" ")).not.toMatch(secrets);
 }, 30000);
 
+it("keeps a temporary public research helper inside the admitted task without granting Worker, mail or file access", async () => {
+  const task = "Check the public catalogue.";
+  const helper = { title: "Catalogue review", task, fileAccess: "none", researchAccess: "public" };
+  respond = messages => {
+    if (messages[0].content.startsWith("You are a temporary helper")) return "Catalogue checked.";
+    if (messages.at(-1)?.role === "tool") return "Review complete.";
+    return [
+      ["spawn_subagent", { ...helper, fileAccess: "read" }],
+      ["spawn_subagent", { ...helper, mailAccess: "send" }],
+      ["spawn_subagent", { ...helper, task: "Check another public directory." }],
+      ["spawn_subagent", { ...helper, context: "API key: fixture-key-491" }],
+      ["delegate_work", { workerId: "alpha", task }],
+      ["spawn_subagent", helper],
+    ];
+  };
+  const direct = await send(task, "files");
+  const message = (await read(direct.route)).messages[0];
+  expect(message).toMatchObject({ delegations: [], subagents: [{ status: "succeeded", result: "Catalogue checked." }] });
+  const quoted = await send('Summarise the note: “Check the public catalogue.”', "files");
+  expect((await read(quoted.route)).messages[0]).toMatchObject({ delegations: [], subagents: [] });
+  expect(provider.join(" ")).not.toMatch(secrets);
+  expect(external).toEqual([]);
+}, 25000);
+
 it("summarises a hostile public search excerpt without leaking its contents to a second search, tools or telemetry", async () => {
   const query = "Orchid public catalogue";
   connector = url => {

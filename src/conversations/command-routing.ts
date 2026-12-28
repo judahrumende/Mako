@@ -1,4 +1,4 @@
-import { resolveCommand, type CommandSubject } from "./command-resolver.js";
+import { mentionsStop, resolveCommand, type CommandSubject } from "./command-resolver.js";
 
 export const financeSubjects = new Set<CommandSubject>(["earnings", "payments", "spendable", "payouts", "goals"]);
 
@@ -10,9 +10,16 @@ export const normal = (text: string) => text.trim().replace(/\s+/g, " ").replace
 // Only the full scoped resolver can admit a child.
 export function requiresCompoundCommand(text: string) {
   const phrase = normal(text);
-  if (cancel.test(phrase) || position.test(phrase) || /\bonly after approval\b/i.test(phrase)) return true;
+  if (mentionsStop(text) || cancel.test(phrase) || position.test(phrase) || /\bonly after approval\b/i.test(phrase)) return true;
   const result = resolveCommand({ text, scope: { kind: "business", businessId: "scope" } });
   return result.status === "resolved" && result.operations.some(op => op.kind === "review" || op.kind === "stop");
+}
+
+// Block ambiguous review and stop language from falling through to a paid Job.
+// Exact admission still goes through the scoped resolver and selected operation.
+export function requiresReviewScope(text: string) {
+  return mentionsStop(text) || /\b(?:(?:investigate|review|look into|check into) (?:this |the )?(?:(?:(?:two|both|2) )?declines?|business(?:['’]s)?(?: performance)?))(?=$|[.!?,;]| (?:and|only after approval|please)\b)/i
+    .test(text.replace(/\s+/g, " "));
 }
 
 // Routing is independent of rollout flags and AI availability. It grants no authority.

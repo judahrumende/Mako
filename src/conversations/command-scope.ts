@@ -1,3 +1,4 @@
+import type { CommandAccess } from "./command-visibility.js";
 import { createHash } from "node:crypto";
 import { fleetPaused } from "../state/fleet-state.js";
 import { agentIds, isAgentId } from "../fleet-paths.js";
@@ -74,7 +75,7 @@ function decision(kind: string, id: string, parent: Context): Context {
 const digest = (id: string) => createHash("sha256").update(id).digest("hex");
 const decisions = ["purchase", "proposal", "sales"];
 
-function resolveRecord(kind: string, id: string, agent: string | null): Context {
+function resolveRecord(kind: string, id: string, agent: string | null, access?: CommandAccess): Context {
   const parent = workspace();
   if (kind === "business" && id === "workspace" && agent === null) return parent;
   if (kind === "business" && agent === null && /^business-[a-f0-9]{24}$/.test(id)) return businesses(id)[0] ?? unavailable();
@@ -90,7 +91,7 @@ function resolveRecord(kind: string, id: string, agent: string | null): Context 
   }
   if (kind !== "job" || !agent || !isAgentId(agent) || !agentIds().includes(agent) ||
       !/^[a-zA-Z0-9-]{1,128}$/.test(id)) unavailable();
-  const job = workspaceJob(agent, id);
+  const job = workspaceJob(agent, id, access);
   if (!job) unavailable();
   // The commerce dispatcher records an explicit, admitted assignment. Never
   // infer a Business from a manager name, a Job prompt or a URL hint.
@@ -116,9 +117,9 @@ function resolveRecord(kind: string, id: string, agent: string | null): Context 
   return { scope, contextAgent: agent, contextRevision, label, parent: owner, summary };
 }
 
-function resolve(kind: string, id: string, agent: string | null, expected: string | null) {
+function resolve(kind: string, id: string, agent: string | null, expected: string | null, access?: CommandAccess) {
   try {
-    const context = resolveRecord(kind, id, agent);
+    const context = resolveRecord(kind, id, agent, access);
     if (expected !== null && expected !== context.contextRevision) {
       throw new ScopeRejected(409, "context_changed", "This record changed. Refresh the context before sending.");
     }
@@ -129,7 +130,7 @@ function resolve(kind: string, id: string, agent: string | null, expected: strin
   }
 }
 
-export function commandContext(query: URLSearchParams) {
+export function commandContext(query: URLSearchParams, access?: CommandAccess) {
   if (!query.size) {
     try { return { businesses: [workspace(), ...businesses()] }; }
     catch { return { businesses: [workspace()], partial: true }; }
@@ -139,7 +140,7 @@ export function commandContext(query: URLSearchParams) {
       !["kind", "id", "agentId", "revision", "decisionKind"].includes(key))) unavailable();
   const decisionKind = query.get("decisionKind");
   if (kind === "decision" ? !decisionKind || !decisions.includes(decisionKind) : decisionKind !== null || decisions.includes(kind)) unavailable();
-  return resolve(decisionKind ?? kind, id, query.get("agentId"), query.get("revision"));
+  return resolve(decisionKind ?? kind, id, query.get("agentId"), query.get("revision"), access);
 }
 
 // Parse into a stable shape before replay comparison. Read the current version
@@ -161,12 +162,12 @@ export function parseCommandScope(data: Record<string, unknown>): Selection {
   return { scope: { kind, businessId, recordType, recordId }, contextRevision, contextAgent };
 }
 
-export function verifyCommandScope(request: Selection) {
+export function verifyCommandScope(request: Selection, access?: CommandAccess) {
   const { scope, contextRevision, contextAgent } = request;
   if (scope.kind === "portfolio") return;
   const current = scope.kind === "business"
     ? resolve("business", scope.businessId, null, contextRevision!)
-    : resolve(scope.recordType, scope.recordId, contextAgent ?? null, contextRevision!);
+    : resolve(scope.recordType, scope.recordId, contextAgent ?? null, contextRevision!, access);
   if (JSON.stringify(current.scope) !== JSON.stringify(scope)) unavailable();
   return current;
 }

@@ -1,11 +1,13 @@
 import { ownerClock } from "../commerce/owner-clock.js";
 import { projectOwnerProgress } from "../commerce/owner-progress.js";
 import { readFinanceDatabase } from "../manual-finance.js";
+import { parseCommandScope, verifyCommandScope } from "./command-scope.js";
 import { readPortfolio } from "./command-portfolio.js";
 import { readCommandFinance } from "./command-finance.js";
 import { simulateOperatingFunds } from "./command-simulation.js";
 import { operatingFunds } from "./command-funds.js";
 import { chiefCommandReceipt, type CommandAnswer } from "./command-records.js";
+import type { CommandAccess } from "./command-visibility.js";
 
 export const commandEvidenceEnabled = () => process.env.ARCHIPELAGO_COMMAND_CENTRE_EVIDENCE === "1";
 
@@ -68,12 +70,19 @@ function projection(ref: Ref, row: Row) {
   return { claim, source };
 }
 
-export function commandDisclosure(id: string, sourceId: string, query: URLSearchParams) {
+export function commandDisclosure(id: string, sourceId: string, query: URLSearchParams, access?: CommandAccess) {
   if (!commandEvidenceEnabled() || query.size !== 3) return;
-  const turn = chiefCommandReceipt(id);
+  const turn = chiefCommandReceipt(id, access);
   if (!("operationId" in turn) || turn.conversationId !== query.get("conversationId") ||
-      turn.operationId !== query.get("operationId") || turn.version !== 1 || turn.requestId !== id ||
-      turn.scope.kind !== "portfolio" || Object.keys(turn.scope).length !== 1) return;
+      turn.operationId !== query.get("operationId") || turn.version !== 1 || turn.requestId !== id) return;
+  const selection = parseCommandScope(turn);
+  const { scope } = selection;
+  // Status-only records have no disclosable claim. Never widen a scoped
+  // answer to a portfolio read, even when a stored row is inconsistent.
+  if (scope.kind === "record" || scope.kind === "business" &&
+      (scope.businessId === "workspace" || turn.operationType !== "portfolio" || sourceId !== "portfolio" ||
+        query.get("row") !== scope.businessId)) return;
+  verifyCommandScope(selection);
   const row = turn.rows.find(row => row.key === query.get("row") && row.source === sourceId);
   const ref = turn.sources.find(source => source.id === sourceId);
   if (!row || !ref || !Object.hasOwn(destinations, sourceId)) return;

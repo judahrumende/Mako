@@ -141,10 +141,17 @@ function read(phrase: string): Read | undefined {
 const forbidden = /["“”`<>]|\b(?:do not|don't|never|ignore|attachment|buyer wrote|quote|instead of|except|unless|delete|export|drop|select|execute|purchase|approve(?= )|confirm|charge|pay out|transfer|wire|send|email|contact|notify|launch|close (?!are)|restart|buy|refund|undo|password|another business)\b/;
 const split = /[?!;]+\s+|\.\s+|,\s+(?:and |then )?|\s+and (?:then )?/;
 
+// The router also recognises this grammar inside mixed requests, but only
+// a complete, resolved instruction can ever identify a selected target.
+const stopPhrase = /\b(?:stop(?: working on)?|cancel|halt) (?:the|this) (?:job|task)(?: now)?\b/;
+export function mentionsStop(text: string) {
+  return stopPhrase.test(normalise(text));
+}
+
 function work(phrase: string, scope: CommandScope): CommandCandidate | "clarify" | undefined {
   const verb = phrase.replace(/^only after approval /, "").replace(/ only after approval$/, "");
   const dependency = verb !== phrase ? { prerequisite: "approval" as const } : {};
-  if (/^(?:stop(?: working on)?|cancel|halt) (?:the|this) (?:job|task)(?: now)?$/.test(verb)) {
+  if (stopPhrase.exec(verb)?.[0] === verb) {
     return scope.kind === "record" && scope.recordType === "job" && scope.recordId
       ? { kind: "stop", jobId: scope.recordId, ...dependency } : "clarify";
   }
