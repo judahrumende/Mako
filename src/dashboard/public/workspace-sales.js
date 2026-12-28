@@ -247,7 +247,15 @@ function connectionPanels(state, revision) {
         el("p", "ws-meta", `${business.pending.operation}. The reserved cost remains allocated. Check your Composio usage before approving further spending.`),
         business.mailboxPending || business.pending.operation === "Renew inbox" ? null : form("Acknowledge reserved cost", [
           field("I checked the provider's usage records.", "approved", { type: "checkbox" }),
-        ], values => post({ action: "acknowledge-business-cost", approved: values.has("approved") }))) : null) : null);
+        ], values => post({ action: "acknowledge-business-cost", approved: values.has("approved") }))) : null,
+      business.mailboxReadPending ? el("div", "sales-message ws-stack-small",
+        el("strong", "", "Mailbox read outcome needs review"),
+        el("p", "ws-meta", `The ${business.mailboxReadPending.tool} request (${business.mailboxReadPending.operationId}) was not confirmed. No automatic repeat will be sent. Check its charge in Composio; the remaining allowance is held until you record the exact amount.`),
+        form("Reconcile mailbox read", [
+          field("Confirmed USD charge", "charge", { type: "number", min: "0", step: "0.001", value: "0" }),
+          field("I checked Composio usage for this original read.", "approved", { type: "checkbox" }),
+        ], values => post({ action: "reconcile-business-mail-read", operationId: business.mailboxReadPending.operationId,
+          charge: values.get("charge"), approved: values.has("approved") }))) : null) : null);
   const search = state.search;
   const previousDiscovery = $("legacy-sales-connections")?.querySelector("[data-brave-discovery]");
   const searchSection = disclosure(`Business discovery · ${search.enabled && !business.connected ? "Enabled" : "Not enabled"}`,

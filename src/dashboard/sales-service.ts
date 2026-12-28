@@ -25,6 +25,7 @@ import {
 import { beginMailSignIn, confirmSentMail, mailStatus, readSalesThread, sendSalesMail, sharedMailConnection } from "../sales-mail.js";
 import {
   acknowledgeBusinessCost, businessSalesStatus, connectBusinessSales, checkBusinessMail, configureBusinessSales, confirmBusinessMail,
+  reconcileBusinessMailRead,
   provisionBusinessInbox, recoverBusinessInbox, renewBusinessInbox, requireBusinessSendBudget, sendBusinessMail, readBusinessThread,
 } from "../integrations/business-sales.js";
 import { compareOrderExports } from "../skills/supplier-export.js";
@@ -39,7 +40,7 @@ const reports = orderOperations(chiefId);
 export function salesDecisions(limit = 20) {
   const business = businessSalesStatus();
   const pending = salesAttention(limit);
-  const reason = business.pending || business.mailboxPending ? "Review business tool operation"
+  const reason = business.pending || business.mailboxReadPending || business.mailboxPending ? "Review business tool operation"
     : business.email && !business.mailboxActive ? "Renew or reconnect business inbox"
     : business.pollError ? "Check the business inbox"
     : business.enabled && business.allowanceMills - business.reservedMills < business.costs.search ? "Review business tool allowance" : null;
@@ -64,6 +65,14 @@ function chooseMailbox(account: string | null) {
 function fields(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Choose a sales action.");
   return Object.fromEntries(Object.entries(value));
+}
+
+function businessChargeMills(value: unknown): number {
+  if (typeof value !== "string" || !/^\d{1,6}(?:\.\d{1,3})?$/.test(value)) {
+    throw new Error("Enter the confirmed USD charge with no more than three decimal places.");
+  }
+  const [whole, fraction = ""] = value.split(".");
+  return Number(whole) * 1000 + Number(fraction.padEnd(3, "0"));
 }
 
 async function checkReplies(lease: SalesLease, force = false) {
@@ -377,6 +386,9 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     if (input.action === "acknowledge-business-cost") {
       acknowledgeBusinessCost(lease, input.approved);
       return businessSalesStatus();
+    }
+    if (input.action === "reconcile-business-mail-read") {
+      return reconcileBusinessMailRead(lease, input.operationId, businessChargeMills(input.charge), input.approved);
     }
     if (input.action === "connect-mail") {
       if (!origin) throw new Error("Open Sales on this computer.");

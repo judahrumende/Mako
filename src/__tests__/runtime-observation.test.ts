@@ -3,12 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import { EventEmitter } from "node:events";
+import { generateKeyPairSync } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { createConfiguredAgent, stateFile } from "../local-config.js";
 import { createDatabase } from "../state/database.js";
-import { JobStore } from "../state/jobs.js";
+import { executionFreshMs, executionStatus, jobWorkerLeaseMs, JobStore } from "../state/jobs.js";
 import { createDashboardServer } from "../dashboard/server.js";
-import { recordRuntimeObservation, runtimeStatus, startRuntimeObservation } from "../dashboard/runtime-observation.js";
+import { recordRuntimeObservation, runtimeHeartbeatMs, runtimeStaleAfterMs, runtimeStatus, startRuntimeObservation } from "../dashboard/runtime-observation.js";
+import { HOST_COORDINATOR_TIMING, HostLeaseSession } from "../continuity/host-coordinator.js";
+import { SignedFixtureCoordinator } from "./fixtures/signed-host-coordinator.js";
 import type { RuntimeObservation } from "../dashboard/runtime-observation.js";
 
 vi.mock("../dashboard/dashboard-runtime.js", () => ({ startDashboardRuntime: () => {} }));
@@ -194,24 +197,93 @@ it("recovers from a partial agent read and then publishes the newer confirmed Jo
   }
 });
 
-it("keeps fixture heartbeat freshness independent from fixture probe availability", () => {
+it("keeps signed probes, Worker attempts and runtime display on their independent clocks", async () => {
   const home = disposableHome();
   const file = join(home, "runtime-observation.json");
-  const observedAt = 1_800_000_400_000;
-  const observation: RuntimeObservation = { version: 1, source: "fixture", runtimeId: "fixture-clock-check",
-    hostIdentity: "fixture-host", writerGeneration: null, observedAt, lastActionState: "none", lastConfirmedAction: null };
-  // This fixture uses #552's 60-second probe and three-miss timing only; it does not exercise the signed coordinator.
-  const probeFixture = (now: number, lastConfirmedProbeAt: number) =>
-    Math.floor((now - lastConfirmedProbeAt) / 60_000) >= 3 ? "unavailable" : "healthy";
+  const startedAt = 1_800_000_400_000;
+  expect(HOST_COORDINATOR_TIMING.probeMs).toBe(60_000);
+  expect(HOST_COORDINATOR_TIMING.missedProbeLimit).toBe(3);
+  expect(runtimeHeartbeatMs).toBe(15_000);
+  expect(runtimeStaleAfterMs).toBe(60_000);
+  expect(executionFreshMs).toBe(20_000);
+  expect(jobWorkerLeaseMs).toBeGreaterThan(executionFreshMs);
 
-  recordRuntimeObservation(observation, file);
-  const healthyDisplayAt = observedAt + 59_999;
-  expect(runtimeStatus(healthyDisplayAt, file).state).toBe("fresh");
-  expect(probeFixture(healthyDisplayAt, observedAt - 180_000)).toBe("unavailable");
+  const workerDirectory = await createConfiguredAgent({ id: "fixture-clock-worker", name: "Clock Worker",
+    instructions: "Use this Worker only to verify its independent heartbeat clock.", openRouterKey: "fixture" });
+  const workerDb = createDatabase(stateFile(workerDirectory));
+  const jobs = new JobStore(workerDb.raw);
+  const jobId = jobs.enqueue("Exercise the independent Worker clock.", startedAt);
+  const claim = jobs.claimQueued(startedAt, startedAt + 300_000);
+  expect(claim.kind).toBe("fresh");
+  if (claim.kind !== "fresh") throw new Error("Could not claim the fixture Worker Job.");
+  const job = claim.job;
+  expect(job.id).toBe(jobId);
 
-  const staleDisplayAt = observedAt + 60_000;
-  expect(runtimeStatus(staleDisplayAt, file).state).toBe("stale");
-  expect(probeFixture(staleDisplayAt, staleDisplayAt - 1)).toBe("healthy");
+  for (let elapsed = 5_000; elapsed <= 60_000; elapsed += 5_000) {
+    expect(jobs.observe(job, startedAt + elapsed)).toBe(true);
+  }
+  const hostKeys = generateKeyPairSync("ed25519");
+  const coordinatorKeys = generateKeyPairSync("ed25519");
+  let wall = startedAt;
+  let monotonic = 0;
+  const clock = { wallMs: () => wall, monotonicMs: () => monotonic };
+  const coordinator = new SignedFixtureCoordinator(() => wall, coordinatorKeys.privateKey,
+    "clock-primary", hostKeys.publicKey);
+  const primary = new HostLeaseSession({ identity: { hostId: "clock-primary", bootId: "boot-a" }, coordinator,
+    hostSigningKey: hostKeys.privateKey, coordinatorVerificationKey: coordinatorKeys.publicKey, clock });
+  expect(await primary.acquire()).toBe(1);
+  wall += 60_000;
+  monotonic += 60_000;
+  await primary.probe();
+
+  const initialObservation: RuntimeObservation = { version: 1, source: "fixture", runtimeId: "fixture-clock-check",
+    hostIdentity: "clock-primary", writerGeneration: null, observedAt: startedAt,
+    lastActionState: "none", lastConfirmedAction: null };
+  recordRuntimeObservation(initialObservation, file);
+  expect(runtimeStatus(startedAt + 59_999, file).state).toBe("fresh");
+  expect(runtimeStatus(startedAt + 60_000, file).state).toBe("stale");
+  const workerAtSixty = jobs.get(jobId)!;
+  expect(workerAtSixty.lastObservedAt).toBe(startedAt + 60_000);
+  expect(executionStatus(workerAtSixty, startedAt + 60_000)).toBe("fresh");
+  expect(executionStatus(workerAtSixty, startedAt + 79_999)).toBe("fresh");
+  expect(executionStatus(workerAtSixty, startedAt + 80_000)).toBe("unconfirmed");
+
+  let partitionWall = startedAt;
+  let partitionMonotonic = 0;
+  const partitionClock = { wallMs: () => partitionWall, monotonicMs: () => partitionMonotonic };
+  const partitionCoordinator = new SignedFixtureCoordinator(() => partitionWall, coordinatorKeys.privateKey,
+    "clock-partitioned", hostKeys.publicKey);
+  const partitioned = new HostLeaseSession({ identity: { hostId: "clock-partitioned", bootId: "boot-a" },
+    coordinator: partitionCoordinator, hostSigningKey: hostKeys.privateKey,
+    coordinatorVerificationKey: coordinatorKeys.publicKey, clock: partitionClock });
+  expect(await partitioned.acquire()).toBe(1);
+  partitionCoordinator.available = false;
+  for (let miss = 1; miss <= HOST_COORDINATOR_TIMING.missedProbeLimit; miss += 1) {
+    partitionWall += HOST_COORDINATOR_TIMING.probeMs;
+    partitionMonotonic += HOST_COORDINATOR_TIMING.probeMs;
+    await expect(partitioned.probe()).rejects.toThrow(/probe|coordinator/i);
+  }
+
+  const observedAt = startedAt + 150_000;
+  recordRuntimeObservation({ ...initialObservation, hostIdentity: "clock-partitioned", observedAt }, file);
+  expect(runtimeStatus(startedAt + 180_000, file)).toMatchObject({ state: "fresh", currentActivity: "reported" });
+  for (let elapsed = 65_000; elapsed <= 175_000; elapsed += 5_000) {
+    expect(jobs.observe(job, startedAt + elapsed)).toBe(true);
+  }
+  const workerAtOneEighty = jobs.get(jobId)!;
+  expect(workerAtOneEighty.lastObservedAt).toBe(startedAt + 175_000);
+  expect(executionStatus(workerAtOneEighty, startedAt + 180_000)).toBe("fresh");
+
+  partitionCoordinator.available = true;
+  const standby = new HostLeaseSession({ identity: { hostId: "clock-partitioned", bootId: "boot-b" },
+    coordinator: partitionCoordinator, hostSigningKey: hostKeys.privateKey,
+    coordinatorVerificationKey: coordinatorKeys.publicKey, clock: partitionClock });
+  expect(await standby.acquire()).toBe(2);
+  recordRuntimeObservation({ ...initialObservation, hostIdentity: "clock-partitioned", observedAt: startedAt + 195_000 }, file);
+  expect(runtimeStatus(startedAt + 195_000, file).state).toBe("fresh");
+  expect(executionStatus(workerAtOneEighty, startedAt + 195_000)).toBe("unconfirmed");
+
+  workerDb.close();
 });
 
 it("keeps the latest confirmed Job by completion time after later-inserted records", async () => {

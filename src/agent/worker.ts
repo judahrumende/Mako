@@ -356,7 +356,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             }
           },
         });
-        active();
+        if (jobs.get(job.id)?.state !== "succeeded") active();
         if (invalidReport) throw new InferenceStop("limit", "The supplier report did not match the approved catalog inputs.");
         return { state: "succeeded" as const, jobId: job.id };
       } catch (error) {
