@@ -1,3 +1,7 @@
+import { isFundingSimulation } from "./command-comparison.js";
+import { requiresReviewScope } from "./command-execution.js";
+import { fundingInstruction } from "./command-approval.js";
+import { isLocalChiefQuestion } from "./command-routing.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { agentDirectory, loadAgent } from "../local-config.js";
@@ -70,6 +74,11 @@ export function enqueueDelegatedMessage(delegation: DelegatedRequest, block: Del
 function admitMessage(agentId: string, route: SessionRoute, input: unknown, assignment?: DelegationAdmission) {
   const data = record(input);
   const id = conversationIdentifier(data.id);
+  if (agentId === chief && Object.keys(data).some(key =>
+    !["id", "text", "modelSelection", "workMode"].includes(key) &&
+    !(route.kind === "automatic" && key === "contextConversationId"))) {
+    throw new ConversationRejected("This conversation cannot verify the selected context. Open the source again.");
+  }
   const message = data.text;
   if (typeof message !== "string" || message.length > 4000 || !message.trim()) throw new ConversationRejected("Enter a message up to 4000 characters.");
   const workMode = data.workMode === undefined ? "text" : data.workMode;
@@ -94,6 +103,16 @@ function admitMessage(agentId: string, route: SessionRoute, input: unknown, assi
         throw new ConversationRejected("This message ID belongs to another request.");
       }
       return { id, conversationId: prior.conversationId };
+    }
+    if (agentId === chief && requiresReviewScope(message)) {
+      throw new ConversationRejected("Choose a Business to investigate or use Stop on the selected review.");
+    }
+    if (agentId === chief && (db.prepare("SELECT 1 FROM cc_turns WHERE id=?").get(id) || fundingInstruction(message) || isFundingSimulation(message, db, route) || isLocalChiefQuestion(message))) {
+      throw new ConversationRejected("Use Chief chat for this local question. It cannot be sent to a provider.");
+    }
+    if (agentId === chief && route.kind === "automatic" && route.contextConversationId &&
+        getConversation(db, route.contextConversationId).archived) {
+      throw new ConversationRejected("Open a current conversation to continue.");
     }
     if (selection) {
       if (workMode === "files" && selection.provider === "chatgpt") throw new ConversationRejected(

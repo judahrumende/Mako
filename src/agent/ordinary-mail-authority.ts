@@ -3,6 +3,7 @@ import { requiresCommercialMailReview } from "../sales.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
 import { OrdinarySendBlocked } from "../state/ordinary-mail.js";
 import type { LocalMailDraft } from "../state/conversation-mail.js";
+import { ownerClause } from "../conversations/command-evidence.js";
 import { ownerTaskEvidence } from "../conversations/delegation-records.js";
 
 type Draft = LocalMailDraft & { threadId: string | null; jobId: string };
@@ -16,7 +17,7 @@ const routinePurpose = /\b(?:confirm(?:ing|ation)?|schedul(?:e|ing)|reschedul(?:
 const addresses = (value: string) => value.match(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) ?? [];
 
 function taskAllowsSend(text: string, draft: Draft) {
-  if (!action.test(text) || !routinePurpose.test(text) || uncertain.test(text) || commercial.test(text) || sensitive.test(text) ||
+  if (ownerClause(text) !== text.trim() || !action.test(text) || !routinePurpose.test(text) || uncertain.test(text) || commercial.test(text) || sensitive.test(text) ||
     prepareOnly.test(text) && !/\b(?:and|then)\s+send\b/i.test(text) && !/\bsend (?:the |this )?draft\b/i.test(text)) return false;
   const recipients = [...new Set(addresses(text).map(value => value.toLowerCase()))];
   if (recipients.length) return recipients.length === 1 && recipients[0] === draft.to;

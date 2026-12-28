@@ -13,6 +13,26 @@ The identity an **Owner** uses to access Mako across devices.
 **Workspace**:
 A private environment belonging to one **Owner account**, with its own **Chief of Staff**, fleet, credentials, records and budget. Several **Businesses** can operate within one Workspace.
 
+**Command Centre**:
+The part of Chief chat where the **Owner** can inspect evidence, explore a **Simulation** or give the **Chief of Staff** an **Owner instruction** across the portfolio or within a chosen scope.
+
+**Conversation scope**:
+The portfolio, **Business** or specific record that the **Owner** is asking the **Chief of Staff** about. Changing scope affects subsequent requests without changing earlier answers or granting additional authority.
+
+**Simulation**:
+A comparison of conditions recorded at a particular time with a hypothetical change under stated assumptions. It grants no authority and remains separate from any proposal or **Owner decision**.
+_Avoid_: Approval, commitment
+
+**Action proposal**:
+A specific change awaiting an **Owner decision**. The same proposal can remain open when its **Action preview** expires or relevant circumstances change.
+
+**Action preview**:
+The time-limited presentation of an **Action proposal** under current conditions, including its exact scope, consequences and limits. Reviewing it grants no authority.
+_Avoid_: Simulation, approval
+
+**Owner instruction**:
+A direction from the **Owner** to the **Chief of Staff** to carry out work. It permits routine work within existing authority and cannot replace a required **Owner decision**.
+
 **Cloud upgrade**:
 An **Owner decision** to move fleet operations from the Owner's computer to hosting managed by Mako at a disclosed recurring cost.
 

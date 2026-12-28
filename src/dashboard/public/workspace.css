@@ -8,3 +8,7 @@
 @import "./workspace-interaction.css";
 @import "./workspace-settings.css";
 @import "./workspace-roles.css";
+
+.ws-list > .ws-ask-chief { display: flex; align-items: center; flex-wrap: wrap; gap: .375rem; }
+.ws-ask-chief > .ws-row { flex: 1 1 15rem; min-width: 0; }
+.ws-ask-chief > .button { margin-inline-end: .375rem; }

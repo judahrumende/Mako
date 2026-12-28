@@ -16,7 +16,9 @@ export function fitConversationEditor(editor) {
     const next = `${entry.contentRect.width}:${getComputedStyle(editor).fontSize}`;
     if (measure === next) return;
     measure = next;
-    resize();
+    // WebKit measures the composer again when comparison reflow changes its width.
+    // Don't change the observed box during the same resize delivery.
+    requestAnimationFrame(() => { if (editor.isConnected && measure === next) resize(); });
   }).observe(editor);
   return resize;
 }
@@ -77,9 +79,9 @@ export function createReplyHeader(author, activity, received, answer) {
   copy.setAttribute("aria-label", copy.title);
   copy.hidden = timestamp.hidden = true;
   const element = el("div", "chat-reply-header", author, timestamp, copy, feedback);
-  const plain = activity.element.querySelector(".ws-run-plain");
-  const toggle = activity.element.querySelector(".ws-run-toggle");
-  const timeline = activity.element.querySelector(".ws-run-timeline");
+  const plain = activity?.element.querySelector(".ws-run-plain");
+  const toggle = activity?.element.querySelector(".ws-run-toggle");
+  const timeline = activity?.element.querySelector(".ws-run-timeline");
   function update({ state, finishedAt, result, events = [] }) {
     const active = ["queued", "running", "streaming"].includes(state);
     const end = finishedAt == null ? null : new Date(finishedAt);
@@ -95,6 +97,7 @@ export function createReplyHeader(author, activity, received, answer) {
       answer.tabIndex = -1;
       answer.focus({ preventScroll: true });
     }
+    if (!activity) return;
     for (const row of [plain, toggle]) {
       if (active && row === (plain.hidden ? toggle : plain)) row.dataset.cloud = "pending";
       else delete row.dataset.cloud;
@@ -112,12 +115,14 @@ export function createReplyHeader(author, activity, received, answer) {
 }
 
 export const uuid = value => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
-const sameSelection = (a, b) => a.id === b.id && a.automatic === b.automatic;
-const draftKey = selection => selection.id || "new";
+const sameSelection = (a, b) => a.id === b.id && a.automatic === b.automatic && a.draftId === b.draftId;
+const draftKey = selection => selection.id || selection.draftId || "new";
 const sameModel = (a, b) => (a ?? null) === (b ?? null) || Boolean(a && b && a.provider === b.provider && a.model === b.model);
 const matches = (request, receipt) => receipt.id === request.id && uuid(receipt.conversationId) &&
   (request.route.kind === "automatic" || receipt.conversationId === request.route.conversationId);
-const matchesReceipt = (request, receipt) => matches(request, receipt) && receipt.text === request.text && Object.hasOwn(receipt, "modelSelection") &&
+const matchesReceipt = (request, receipt) => matches(request, receipt) &&
+  (!request.command || JSON.stringify(receipt.scope) === JSON.stringify(request.scope ?? { kind: "portfolio" }) &&
+    receipt.referenceId === request.referenceId && receipt.contextRevision === request.contextRevision && receipt.contextAgent === request.contextAgent) && receipt.text === request.text && Object.hasOwn(receipt, "modelSelection") &&
   receipt.workMode === request.workMode && sameModel(receipt.modelSelection, request.modelSelection) &&
   JSON.stringify(receipt.route) === JSON.stringify(request.route);
 
@@ -137,16 +142,23 @@ export function conversationUrl(base, { id, automatic }) {
   return url.pathname + url.search + url.hash;
 }
 
-function makeRequest({ id, text, workMode = "text", modelSelection, origin, route, create = false, draft, draftText = text, retryRejection }) {
-  return Object.freeze({ id, text, workMode, modelSelection: modelSelection == null ? null : Object.freeze({ ...modelSelection }),
+function makeRequest({ id, text, command = false, referenceId, scope, contextRevision, contextAgent, workMode = "text", draftMode = workMode, modelSelection, origin, route, create = false, draft, draftText = text, retryRejection }) {
+  // A local command is always text-only. Keep the originating composer choice
+  // separately so acknowledgement and recovery can restore it without upgrading the request.
+  return Object.freeze({ id, text, ...(referenceId && { referenceId }),
+    ...(command ? { command: true, scope: Object.freeze({ ...(scope ?? { kind: "portfolio" }) }),
+      contextRevision, contextAgent, workMode: "text", draftMode } : { workMode, draftMode: workMode }),
+    modelSelection: modelSelection == null ? null : Object.freeze({ ...modelSelection }),
     origin: Object.freeze({ ...origin }), route: Object.freeze({ ...route }), create, draft, draftText,
     ...(typeof retryRejection === "string" ? { retryRejection } : {}) });
 }
 
 function validRequest(request) {
-  return request && uuid(request.id) && typeof request.text === "string" &&
-    (request.workMode === "files" || request.workMode === "text") &&
-    request.origin && (request.origin.id === null || uuid(request.origin.id)) && typeof request.origin.automatic === "boolean" &&
+  return request && (request.referenceId === undefined || request.command && uuid(request.referenceId)) &&
+    (request.command === undefined || request.command === true) && uuid(request.id) && typeof request.text === "string" &&
+    (request.command ? request.workMode === "text" : request.workMode === "files" || request.workMode === "text") &&
+    (request.draftMode === undefined || request.draftMode === "files" || request.draftMode === "text") &&
+    request.origin && (request.origin.draftId === undefined || uuid(request.origin.draftId)) && (request.origin.id === null || uuid(request.origin.id)) && typeof request.origin.automatic === "boolean" &&
     (request.route?.kind === "automatic" ? request.route.contextConversationId === null || uuid(request.route.contextConversationId)
       : request.route?.kind === "selected" && uuid(request.route.conversationId)) &&
     (request.retryRejection === undefined || typeof request.retryRejection === "string" && request.retryRejection.length > 0) &&
@@ -243,14 +255,14 @@ function mergeHistory(previous, incoming) {
   return [...new Map([...prefix, ...updated].map(message => [message.id, message])).values()];
 }
 
-export function createConversation({ agentId, base, initialSelection, changed }) {
+export function createConversation({ agentId, base, initialSelection, changed, followingLatest }) {
   const storageKey = `archipelago.conversation:${agentId}:v1`;
   let stored = { drafts: {}, draftModes: {}, pending: [] };
   const volatileDrafts = new Map();
   let selection = Object.freeze({ ...initialSelection });
   let generation = 0, historyGeneration = 0, initialized = false;
   let suspended = false, lifecycle = 0;
-  let conversation = null, cursor = null, loading = false, loadingEarlier = false;
+  let conversation = null, cursor = null, loading = false, loadingEarlier = false, expanded = false;
   let historyTask, historyError = "", earlierError = "", submissionError = "", storageReadError = "", storageWriteError = "";
   let busy = false, recoveryTask, awaiting = null;
   const outcomes = new Map();
@@ -260,7 +272,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
   const notify = (type, arrivingId) => {
     if (!suspended) changed({ type, arrivingId,
       restoreDraft: ["selection", "accepted", "draft", "settled", "recovery"].includes(type),
-      historyChanged: ["selection", "history", "earlier"].includes(type),
+      historyChanged: ["selection", "history", "earlier"].includes(type) || Boolean(arrivingId),
     });
   };
   const pendingHere = () => stored.pending.find(request => belongsHere(request, selection));
@@ -287,7 +299,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
       return pendingHere()?.text ?? volatileDrafts.get(draftKey(selection))?.text ?? stored.drafts[draftKey(selection)] ?? "";
     },
     get workMode() {
-      return pendingHere()?.workMode ?? volatileDrafts.get(draftKey(selection))?.workMode ?? stored.draftModes[draftKey(selection)];
+      return pendingHere()?.draftMode ?? volatileDrafts.get(draftKey(selection))?.workMode ?? stored.draftModes[draftKey(selection)];
     },
     get recoveryNotice() {
       const here = pendingHere();
@@ -311,7 +323,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
     },
   };
 
-  function composer({ ready, observed, paused, allowPaused, canSend, canRetry, canCheck = canRetry, canAuthorize, subscriptionFirst }) {
+  function composer({ ready, observed, local = false, paused, allowPaused, canSend, canRetry, canCheck = canRetry, canAuthorize, subscriptionFirst }) {
     const here = pendingHere();
     const archived = Boolean(conversation?.archived);
     const active = Boolean(conversation?.messages.some(message => ["queued", "running"].includes(message.state)));
@@ -324,8 +336,8 @@ export function createConversation({ agentId, base, initialSelection, changed })
       editorDisabled, editorReadOnly: Boolean(here), modeLocked: Boolean(editorDisabled || here),
       workMode, blockedWork, active, recoveryNotice,
       retryAllowed: Boolean(recoveryNotice.retryVisible && (recoveryNotice.checkOnly ? canCheck : canRetry && !pauseBlocks)),
-      sendAllowed: Boolean(ready && observed && canSend && !pauseBlocks && !historyError && (!selection.id || conversation) && !archived &&
-        !blockedWork && !busy && !stored.pending.length && !awaiting && (selection.automatic || !active) && state.draft.trim()),
+      sendAllowed: Boolean(ready && observed && (local || canSend && !pauseBlocks) && !historyError && (!selection.id || conversation) && !archived &&
+        (local || !blockedWork) && !busy && !stored.pending.length && !awaiting && (local || selection.automatic || !active) && state.draft.trim()),
     };
   }
 
@@ -394,6 +406,7 @@ export function createConversation({ agentId, base, initialSelection, changed })
     generation++;
     conversation = null;
     cursor = null;
+    expanded = false;
     invalidateHistory();
     historyError = earlierError = submissionError = "";
     awaiting = null;
@@ -434,21 +447,27 @@ export function createConversation({ agentId, base, initialSelection, changed })
         if (version !== historyGeneration) return;
         let arrivingId;
         if (earlier) {
+          expanded = true;
           conversation = { ...conversation, messages: [...new Map([...latest.messages, ...previous].map(message => [message.id, message])).values()] };
           cursor = latest.next;
         } else {
           let incoming = latest.messages, next = latest.next;
           const retained = new Set(previous.map(message => message.id));
-          while (previous.length && next && !incoming.some(message => retained.has(message.id))) {
+          // Keep the server page (and its exact high-water cursor) while
+          // following completed local reads. Never evict an expanded page,
+          // a reading anchor, a Job, or a turn with a decision attached.
+          const latestOnly = !expanded && next && followingLatest?.() && previous.every(message =>
+            message.command?.state === "completed" && !message.funding?.length);
+          while (!latestOnly && previous.length && next && !incoming.some(message => retained.has(message.id))) {
             const older = await page(requested, next);
             if (version !== historyGeneration) return;
             incoming = [...older.messages, ...incoming];
             next = older.next;
           }
-          const messages = mergeHistory(previous, incoming);
+          const messages = latestOnly ? incoming : mergeHistory(previous, incoming);
           const last = messages.at(-1);
           if (last && !retained.has(last.id) && (conversation || last.id === awaiting)) arrivingId = last.id;
-          cursor = previous.length && messages[0]?.id === previous[0].id ? before : next;
+          cursor = !latestOnly && previous.length && messages[0]?.id === previous[0].id ? before : next;
           conversation = { ...latest, messages };
           historyError = "";
           awaiting = null;
@@ -476,23 +495,24 @@ export function createConversation({ agentId, base, initialSelection, changed })
       present = next.pending.some(item => item.id === request.id);
       if (!present) return;
       next.pending = next.pending.filter(item => item.id !== request.id);
+      if (request.referenceId) return; // The assumptions editor owns no composer draft.
       const draftUnchanged = next.drafts[request.draft] === request.draftText &&
-        (next.draftModes[request.draft] === undefined || next.draftModes[request.draft] === request.workMode);
+        (next.draftModes[request.draft] === undefined || next.draftModes[request.draft] === request.draftMode);
       if (accepted) {
         if (draftUnchanged) {
           delete next.drafts[request.draft];
-          if (request.draft === "new") delete next.draftModes[request.draft];
+          if (!request.origin.id) delete next.draftModes[request.draft];
         }
         const target = accepted.conversationId;
         if (!next.drafts[target] && !volatileDrafts.has(target)) {
-          next.draftModes[target] = request.workMode;
+          next.draftModes[target] = request.draftMode;
         }
       } else {
         const target = request.create && request.route.conversationId === selection.id
           ? request.route.conversationId : request.draft;
         if (!Object.hasOwn(next.drafts, target) || target === request.draft && draftUnchanged) {
           next.drafts[target] = request.draftText;
-          next.draftModes[target] = request.workMode;
+          next.draftModes[target] = request.draftMode;
           if (target !== request.draft && draftUnchanged) {
             delete next.drafts[request.draft];
             delete next.draftModes[request.draft];
@@ -505,24 +525,39 @@ export function createConversation({ agentId, base, initialSelection, changed })
     return saved && present;
   }
 
-  function confirm(request, accepted, version, fromPost = false) {
+  function confirm(request, accepted, version, source = "lookup") {
     if (!settle(request, accepted)) return false;
     submissionError = "";
+    let arrivingId;
     if (version === generation && belongsHere(request, selection)) {
       select({ id: accepted.conversationId, automatic: request.origin.automatic });
-      if (fromPost) awaiting = request.id;
+      if (source !== "lookup") awaiting = request.id;
+      // A fresh, matched local read is already committed. Show it while the
+      // authoritative page reconciles order, decisions and current access.
+      // Recovery and proposals always wait for that page.
+      if (source === "post" && request.command && accepted.status === "accepted" &&
+          accepted.requestId === request.id && accepted.version === 1 && accepted.state === "completed" &&
+          ["answer", "simulation"].includes(accepted.kind) && accepted.jobId === null && accepted.approvalId === null &&
+          conversation?.id === accepted.conversationId && !conversation.archived &&
+          !conversation.messages.some(message => message.id === request.id)) {
+        const turn = { id: request.id, text: request.text, sender: "You", command: accepted,
+          createdAt: accepted.createdAt, finishedAt: accepted.observedAt, output: accepted.output, state: "succeeded" };
+        conversation = { ...conversation, messages: [...conversation.messages, turn] };
+        arrivingId = request.id;
+      }
     }
     if (accepted.conversationId === selection.id) {
       invalidateHistory();
       historyError = "Checking the saved conversation…";
     }
-    notify("accepted");
+    notify("accepted", arrivingId);
     return true;
   }
 
   async function lookup(request) {
     try {
-      const receipt = await get(`${base}/messages/${encodeURIComponent(request.id)}`);
+      const path = request.command ? "/api/chief/commands" : `${base}/messages`;
+      const receipt = await get(`${path}/${encodeURIComponent(request.id)}`);
       if (receipt.status === "accepted") return matchesReceipt(request, receipt) ? receipt : { status: "mismatch" };
       if (receipt.status === "absent") return receipt;
     } catch {}
@@ -590,12 +625,17 @@ export function createConversation({ agentId, base, initialSelection, changed })
         }
       }
       postingMessage = true;
-      const accepted = await post(request.route.kind === "automatic" ? `${base}/messages` : `${base}/${encodeURIComponent(request.route.conversationId)}/messages`,
+      const accepted = request.command ? await post("/api/chief/commands", {
+        requestId: request.id, referenceId: request.referenceId, text: request.text, workMode: request.workMode, modelSelection: request.modelSelection,
+        scope: request.scope, contextRevision: request.contextRevision, contextAgent: request.contextAgent,
+        conversationId: request.route.conversationId ?? null,
+        contextConversationId: request.route.contextConversationId ?? null,
+      }) : await post(request.route.kind === "automatic" ? `${base}/messages` : `${base}/${encodeURIComponent(request.route.conversationId)}/messages`,
         { id: request.id, text: request.text, workMode: request.workMode, modelSelection: request.modelSelection,
           ...(request.route.kind === "automatic" ? { contextConversationId: request.route.contextConversationId } : {}) });
       if (departed()) return;
-      if (!matches(request, accepted)) throw new Error("Message acceptance unconfirmed.");
-      confirm(request, accepted, version, true);
+      if (!(request.command ? matchesReceipt(request, accepted) : matches(request, accepted))) throw new Error("Message acceptance unconfirmed.");
+      confirm(request, accepted, version, retry ? "retry" : "post");
     } catch (error) {
       if (departed()) return;
       if (error.rejection && !retry) {
@@ -622,22 +662,27 @@ export function createConversation({ agentId, base, initialSelection, changed })
     }
   }
 
-  async function submit({ text, workMode, modelSelection }) {
+  async function submit({ text, workMode, modelSelection, command = false, referenceId, context }) {
     if (busy || suspended || recoveryTask || !text.trim()) return;
-    if (!reloadStorage() || stored.pending.length || state.draft !== text) { notify("draft"); return; }
+    if (referenceId && (!command || !uuid(referenceId) || !selection.id || conversation?.archived || historyError ||
+        !conversation?.messages.some(message => message.command?.requestId === referenceId))) return;
+    if (!reloadStorage() || stored.pending.length || !referenceId && state.draft !== text) { notify("draft"); return; }
     const origin = selection;
     const create = !origin.automatic && !origin.id;
-    const route = origin.automatic ? { kind: "automatic", contextConversationId: origin.id }
+    const route = origin.automatic && !referenceId ? { kind: "automatic", contextConversationId: origin.id }
       : { kind: "selected", conversationId: origin.id || crypto.randomUUID() };
-    const request = makeRequest({ id: crypto.randomUUID(), text, workMode, modelSelection, origin, route, create,
+    const request = makeRequest({ id: crypto.randomUUID(), text, workMode, modelSelection, origin, route, create, command, referenceId, ...context,
       draft: draftKey(origin) });
     if (!commit(next => {
-      next.drafts[request.draft] = text;
-      next.draftModes[request.draft] = workMode;
+      if (!referenceId) {
+        next.drafts[request.draft] = text;
+        next.draftModes[request.draft] = workMode;
+      }
       next.pending.push(request);
     })) { notify("storage"); return; }
-    volatileDrafts.delete(request.draft);
+    if (!referenceId) volatileDrafts.delete(request.draft);
     await attempt(request, false);
+    return request.id;
   }
 
   async function recover(id) {

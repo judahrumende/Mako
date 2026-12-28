@@ -16,6 +16,7 @@ export class ProviderUnavailable extends InferenceStop {}
 export interface ProviderRequestContext {
   db: Database.Database;
   jobId?: string;
+  beforeReserve?: () => void;
   jobBudget?: {
     maxCalls: number;
     maxTokens: number;

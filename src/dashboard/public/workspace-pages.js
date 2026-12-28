@@ -1,3 +1,4 @@
+import { askChief, askDecision, withAsk } from "./command-entry.js";
 import { currentChiefOverview } from "./workspace-activity.js";
 import { watchVisible as watch } from "./workspace-ui.js";
 import { mountThemePicker } from "./workspace-command.js";
@@ -21,27 +22,27 @@ export function mountWorkspaceView(root, route, background = false) {
         : agent.needsReview ? "Review a job" : agent.state === "unavailable" ? "Agent status unavailable" : "Check agent setup",
         href: `${agentPath(agent.id)}?tab=${agent.usageReviewCount || agent.needsReview ? "jobs#reviews" : "settings"}`,
         end: badge("Review", "attention") }));
-    rows.push(...pending.map(purchase => row({
+    rows.push(...pending.map(purchase => withAsk(row({
       title: `Purchase from ${purchase.merchant}`,
       subtitle: decision ? el("span", "ws-decision-reason", aud(purchase.amountCents),
         purchase.reason ? el("span", "", purchase.reason) : null) : aud(purchase.amountCents),
       href: `/finance?tab=purchases&agent=${encodeURIComponent(purchase.agent)}`,
       end: badge(decision ? "Review purchase" : "Purchase", "attention"),
-    })));
-    rows.push(...proposals.map(proposal => row({
+    }), askDecision("purchase", purchase.id))));
+    rows.push(...proposals.map(proposal => withAsk(row({
       title: `Suggested agent: ${proposal.name}`, subtitle: proposal.needsResolution
         ? "Review what happened to this saved Worker approval."
         : "Review the proposed role, limits and permissions before creation.",
       href: proposalPath(proposal.id), end: proposal.needsResolution ? badge("Needs review", "attention") : badge("Proposal"),
-    })));
+    }), askDecision("proposal", proposal.id))));
     return rows;
   }
 
   function salesRows(sales) {
-    return (sales?.pending ?? []).map(item => row({
+    return (sales?.pending ?? []).map(item => withAsk(row({
       title: item.organization, subtitle: item.reason, href: `/jobs/sales?lead=${encodeURIComponent(item.id)}`,
       end: badge("Sales", "attention"),
-    }));
+    }), askDecision("sales", item.id)));
   }
 
   async function agents() {
@@ -245,17 +246,65 @@ export function mountWorkspaceView(root, route, background = false) {
     })];
   }
 
+  async function fundingReview(id, retry) {
+    const url = "/api/inbox/funding/" + encodeURIComponent(id);
+    let item;
+    try {
+      if (!/^[a-f0-9-]{36}$/.test(id)) throw Error();
+      item = await get(url);
+    } catch {
+      inboxKey = undefined;
+      show(heading("Funding review unavailable"), link("Back to Inbox", "/inbox"));
+      return;
+    }
+    const key = JSON.stringify(item);
+    if (!retry && key === inboxKey) return;
+    inboxKey = key;
+    const status = el("p", "ws-meta", item.reason ?? "Only work that needs this funding is on hold. No spending has been approved.");
+    status.setAttribute("role", "status");
+    const decline = action("Decline request", async () => {
+      decline.disabled = true;
+      try {
+        await get(url + "/decline", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ expectedRevision: item.revision, cancellationId: crypto.randomUUID() }) });
+        await fundingReview(id, true);
+      } catch (error) {
+        status.textContent = error.message;
+        decline.disabled = false;
+      }
+    }, "secondary");
+    const chiefLink = entry => "/chief?" + new URLSearchParams({
+      chat: entry.conversationId, turn: entry.turnId, operation: entry.operationId,
+    });
+    const proposal = item.evidence.find(entry => entry.conversationId === item.allocationChat);
+    const evidence = item.evidence.map(entry => row({
+      title: "View conversation · " + aud(entry.shortfallCents),
+      subtitle: new Date(entry.observedAt).toLocaleString("en-AU", { dateStyle: "medium", timeStyle: "short", timeZone: "Australia/Perth" }) + " AWST",
+      href: chiefLink(entry),
+    }));
+    const active = root.contains(document.activeElement);
+    const back = link("Back to Inbox", "/inbox");
+    show(heading(item.title, item.action, back),
+      card(el("h2", "", item.state === "open" ? "Needs review" : item.state === "resolved" ? "Resolved" : "Declined"),
+        status, item.state === "open" ? el("div", "ws-actions", link("Open Pay", "/pay"),
+          item.allocationChat ? proposal && link("Review or cancel in Chief", chiefLink(proposal)) : decline) : null),
+      card(el("h2", "", "Recent evidence"), rowList(evidence, "No evidence available.")));
+    if (active) back.focus({ preventScroll: true });
+  }
+
   async function inbox(retry) {
     titleFor("Inbox");
+    if (params.get("group") === "funding" && params.has("review")) return fundingReview(params.get("review"), retry);
     const results = await Promise.allSettled([
-      get("/api/agents"), get("/api/purchase-notifications"), get("/api/inbox/proposals"), get("/api/jobs?group=review"), get("/api/sales/attention"), get("/api/inbox/deal-exceptions"),
+      get("/api/agents"), get("/api/purchase-notifications"), get("/api/inbox/proposals"), get("/api/jobs?group=review"), get("/api/sales/attention"), get("/api/inbox/deal-exceptions"), get("/api/inbox/funding"),
     ]);
-    const [fleet, purchases, proposals, reviews, sales, exceptions] = results.map(item => item.status === "fulfilled" ? item.value : null);
+    const [fleet, purchases, proposals, reviews, sales, exceptions, funding] = results.map(item => item.status === "fulfilled" ? item.value : null);
     const key = JSON.stringify(results.map(item => item.value), (name, value) => name === "checkedAt" ? undefined : value);
     if (!retry && (key === inboxKey || root.contains(document.activeElement))) return;
     inboxKey = key;
     const selectedFilter = params.get("group");
     const filters = [["all", "All"], ["jobs", "Jobs"], ["charges", "Charges"], ["proposals", "Agent proposals"], ["purchases", "Purchases"], ["sales", "Sales"], ["exceptions", "Deal exceptions"]];
+    if (funding?.items.length || selectedFilter === "funding") filters.push(["funding", "Funding"]);
     const selected = filters.some(([key]) => key === selectedFilter) ? selectedFilter : "all";
     const contains = key => selected === "all" || selected === key;
     const input = (fleet?.agents ?? []);
@@ -264,14 +313,17 @@ export function mountWorkspaceView(root, route, background = false) {
       && (agent.attentionCount || agent.state === "unavailable")) : [];
     const groups = [
       ["Model charges", attentionRows(checkAgents, [])],
-      ["Jobs to review", contains("jobs") ? (reviews?.jobs ?? []).map(jobRow) : []],
+      ["Jobs to review", contains("jobs") ? (reviews?.jobs ?? []).map(job => withAsk(jobRow(job), askChief("job", job.id, job.agentId))) : []],
+      ["Funding", contains("funding") ? (funding?.items ?? []).map(item => row({
+        title: item.title, subtitle: item.action, href: item.reviewPath, end: badge("Review", "attention"),
+      })) : []],
       ["Purchase decisions", attentionRows([], contains("purchases") ? purchases?.pending ?? [] : [], [], true)],
       ["Deal exceptions", contains("exceptions") ? dealRows(exceptions) : []],
       ["Sales decisions", contains("sales") ? salesRows(sales) : []],
       ["Agent proposals", attentionRows([], [], contains("proposals") ? proposals?.proposals ?? [] : [])],
       ["Agent setup", attentionRows(otherAgents, [])],
     ].filter(([, entries]) => entries.length);
-    const sources = ["agent and charge status", "purchase requests", "agent proposals", "job reviews", "sales decisions", "deal exceptions"];
+    const sources = ["agent and charge status", "purchase requests", "agent proposals", "job reviews", "sales decisions", "deal exceptions", "funding reviews"];
     const unavailable = sources.filter((_, index) => results[index].status === "rejected");
     if (reviews?.partial.length) unavailable.push("reviews for some agents");
     const outcome = unavailable.length ? warning(`Couldn’t check ${unavailable.join(", ")}. Available records are shown below.`) : null;
@@ -292,6 +344,7 @@ export function mountWorkspaceView(root, route, background = false) {
       purchases: "No purchase requests to review.",
       sales: "No sales decisions to review.",
       exceptions: "No deal exceptions to review.",
+      funding: "No funding requests to review.",
     };
     const heldFocus = retry && document.activeElement === retry;
     if (fleet?.agents.length === 0 && !groups.length && !outcome) {

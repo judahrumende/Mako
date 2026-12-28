@@ -1,0 +1,21 @@
+.chief-answer .chief-allocation {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .75rem;
+  color: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font: 400 1rem/1.5 var(--ac-font);
+  & p { margin: 0; }
+  & .allocation-notice { font-weight: 600; }
+  & .allocation-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; }
+  & :is(.allocation-body, .allocation-actions):empty { display: none; }
+  & .allocation-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+  & :is(.button, summary, .ws-link) { min-height: 44px; max-width: 100%; white-space: normal; height: auto; }
+  & :is(summary, .ws-link) { cursor: pointer; align-content: center; }
+  & .ar-table { width: 100%; min-width: 0; font-variant-numeric: tabular-nums; }
+  & .ar-table :is(th, td) { padding: .5rem .25rem; text-align: end; white-space: normal; }
+  & .ar-table th:first-child { text-align: start; }
+  & .ar-table :is(th, td):not(:first-child) { overflow-wrap: normal; }
+  & :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+}

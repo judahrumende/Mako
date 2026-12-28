@@ -1,3 +1,4 @@
+import { reconcileDependentReviews } from "../conversations/command-compound.js";
 import {monitorDiscovery} from "../commerce/discovery-monitor.js";
 import {refreshOrganisations} from "../commerce/organisation-refresh.js";
 import {refreshAuthorizedAnalytics} from "../commerce/authorized-analytics-scheduler.js";
@@ -15,6 +16,7 @@ import { maxConcurrentWorkers, withWorkerLock } from "../dispatch-lock.js";
 import { agentDirectory, agentIds } from "../fleet-paths.js";
 import { dispatchDashboardWork } from "../supervisor.js";
 import { observeDispatcher } from "../state/dispatcher-observations.js";
+import type { ReviewAuthority } from "../conversations/command-execution.js";
 import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
 import { reconcileDelegations } from "../conversations/delegation-service.js";
 import { salesTick } from "./sales-service.js";
@@ -24,7 +26,7 @@ import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { commercialEnabled } from "../commerce/commercial-mandate.js";
 
-export function startDashboardRuntime(server: Server, pendingUpgrades: string[], onStartupReviewComplete?:(errors:unknown[])=>void) {
+export function startDashboardRuntime(server: Server, pendingUpgrades: string[], onStartupReviewComplete?:(errors:unknown[])=>void, reviewAuthority?: ReviewAuthority) {
   startDeliveryServer(server);
   let checkingOnlinePay = false;
   const onlinePayTimer = setInterval(async () => {
@@ -62,7 +64,10 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[],
         try {
           if (!await withWorkerLock(agentDirectory(id), async () => true)) continue;
           if (active.has(id) || active.size >= maxConcurrentWorkers) continue;
-          const chat = dispatchAgentMessage(id);
+          if (id === "chief-of-staff") {
+            try { reconcileDependentReviews(reviewAuthority); } catch { /* Keep unrelated work moving. */ }
+          }
+          const chat = dispatchAgentMessage(id, reviewAuthority);
           if (!chat) continue;
           active.add(id);
           void chat.catch(() => true).then(async dispatched => {
