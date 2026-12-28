@@ -3,7 +3,8 @@ import { fundingOwner } from "./command-decision-routes.js";
 import { fundingDecisions, linkFundingDecisions } from "../conversations/command-decisions.js";
 import { comparisonsEnabled } from "../conversations/command-comparison.js";
 import { allocationStatus, type AllocationAuthority } from "../conversations/command-approval.js";
-import { localCommandsEnabled } from "../conversations/command-records.js";
+import type { ReviewAuthority } from "../conversations/command-execution.js";
+import { CommandRejection, localCommandsEnabled } from "../conversations/command-records.js";
 import { chiefOverview, chiefProfile, chiefConversations, saveChiefProfile } from "./chief-service.js";
 import { agentConversations, agentConversation, searchChiefConversations } from "../conversations/history.js";
 import { updateAgentConversation, submitAgentMessage, submitAutomaticAgentMessage } from "../conversations/conversation-admission.js";
@@ -33,7 +34,7 @@ function conversationRoute(pathname: string, chiefAlias: boolean): ConversationR
   return { agentId: worker[1], kind: messages ? "automatic" : "list" };
 }
 
-export async function conversationRoutes(context: RouteContext, authority?: AllocationAuthority): Promise<void | false> {
+export async function conversationRoutes(context: RouteContext, authority?: AllocationAuthority, reviewAuthority?: ReviewAuthority): Promise<void | false> {
   const { request, response, pathname, searchParams } = context;
   const chiefAlias = pathname.startsWith("/api/chief/");
   const route = conversationRoute(pathname, chiefAlias);
@@ -65,7 +66,9 @@ export async function conversationRoutes(context: RouteContext, authority?: Allo
         const archivedBefore = searchParams.get("archivedBefore") ?? undefined;
         if (kind === "receipt") return sendJson(response, 200, ownerMessageReceipt(agentId, route.id));
         if (kind === "selected") {
-          const chat = agentConversation(agentId, route.id, before);
+          const chat = agentConversation(agentId, route.id, before, 50, {
+            reviews: { request, authority: reviewAuthority }, allocations: { request, authority },
+          });
           if (agentId === "chief-of-staff") linkFundingDecisions(fundingOwner(context), chat.messages);
           for (const message of chat.messages) {
             if (!("command" in message) || message.command.operationType !== "wallet_allocation") continue;
@@ -96,6 +99,7 @@ export async function conversationRoutes(context: RouteContext, authority?: Allo
       error: chiefAlias ? "Chief of Staff action not found." : "Conversation action unavailable.",
     });
   } catch (error) {
+    if (error instanceof CommandRejection) return sendJson(response, error.status, { error: error.ownerMessage });
     return sendJson(response, 400, {
       ...(error instanceof ConversationRejected ? { rejection: true } : {}),
       error: error instanceof ConversationInputError ? error.ownerMessage : unconfirmedConversationChange,

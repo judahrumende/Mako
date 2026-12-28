@@ -1,3 +1,7 @@
+import type { AllocationContext } from "./command-approval.js";
+import { normal, position } from "./command-routing.js";
+import { referenceCommand } from "./command-references.js";
+import { compoundCommand, compoundsEnabled, projectChildren, recordChildren, requireChildAccess, type ChildAccess, type Child } from "./command-compound.js";
 import { answerSelectedRecord, parseCommandScope, verifyCommandScope } from "./command-scope.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -5,6 +9,7 @@ import { parseChiefModelSelection, type ChiefModelSelection } from "../inference
 import { chiefChatJobPrefix } from "../state/jobs.js";
 import { conversationIdentifier, ConversationRejected, getConversation, readConversationAgent, withConversationAgent } from "./conversation-records.js";
 import { conversationTitle, createWorkSession, decideWorkSession, type SessionRoute } from "./work-sessions.js";
+import { reviewActivity, reviewCommand, type ReviewContext } from "./command-execution.js";
 import { answerChiefCommand } from "./command-reads.js";
 import { compareOperatingFunds } from "./command-comparison.js";
 
@@ -15,7 +20,8 @@ export type CommandRequest = ReturnType<typeof parseCommandScope> & {
   modelSelection: ChiefModelSelection | null; workMode: "text";
 };
 export type CommandAnswer = {
-  scopeLabel?: string; version: 1; kind: string; operationType: string; state: "completed" | "needs_approval"; observedAt: number;
+  scopeLabel?: string; children?: Child[];
+  version: 1; kind: string; operationType: string; state: "completed" | "needs_approval"; observedAt: number;
   proposalId?: string; ownerRef?: string; amountCents?: number; revision?: number;
   currency: string; output: string; rows: Record<string, unknown>[];
   sources: { id: string; kind: string; observedAt: number | null; revision: string | null; availability: string }[];
@@ -29,9 +35,11 @@ export type CommandRow = {
 export const commandRows = `(SELECT t.*, t.rowid AS messageRow, o.id AS operationId
   FROM cc_turns t JOIN cc_operations o ON o.turnId=t.id AND o.ordinal=0)`;
 
-export function acceptedCommand(row: CommandRow) {
+export function acceptedCommand(row: CommandRow, db: Database.Database, access?: ChildAccess) {
   const request: CommandRequest = JSON.parse(row.request);
-  const answer: CommandAnswer = JSON.parse(row.answer);
+  const saved = JSON.parse(row.answer) as CommandAnswer | NonNullable<ReturnType<typeof reviewCommand>>["answer"];
+  requireChildAccess(db, row.conversationId, request.scope, saved as CommandAnswer, access);
+  const answer = "children" in saved && saved.children ? projectChildren(db, saved, saved.children) : saved.operationType === "business_review" ? { ...saved, ...reviewActivity(db, row.operationId) } : saved;
   return { ...answer, ...request, status: "accepted" as const, id: row.id, conversationId: row.conversationId,
     operationId: row.operationId, createdAt: row.createdAt };
 }
@@ -48,12 +56,12 @@ function findCommand(db: Database.Database, id: string) {
   return db.prepare<[string], CommandRow>(`SELECT * FROM ${commandRows} WHERE id=?`).get(id);
 }
 
-export function chiefCommandReceipt(id: string) {
+export function chiefCommandReceipt(id: string, access?: ChildAccess) {
   conversationIdentifier(id);
   return readConversationAgent(chief, db => {
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cc_turns'").get()) return { status: "absent" };
     const row = findCommand(db, id);
-    return row ? acceptedCommand(row) : { status: "absent" };
+    return row ? acceptedCommand(row, db, access) : { status: "absent" };
   });
 }
 
@@ -76,11 +84,12 @@ function parseRequest(input: unknown): CommandRequest {
   try { selection = parseChiefModelSelection(data.modelSelection); }
   catch { throw new ConversationRejected("Choose a valid model."); }
   const reference = data.referenceId === undefined ? {} : { referenceId: conversationIdentifier(data.referenceId) };
-  if (data.referenceId !== undefined && selectionScope.scope.kind !== "portfolio") throw new ConversationRejected("Choose the original scope to use this reference.");
+  if (data.referenceId !== undefined && selectionScope.scope.kind !== "portfolio" &&
+      !(compoundsEnabled() && position.test(normal(data.text)))) throw new ConversationRejected("Choose the original scope to use this reference.");
   return { requestId, ...reference, route, ...selectionScope, text: data.text, workMode: "text", modelSelection: selection ?? null };
 }
 
-export function submitChiefCommand(input: unknown, handle: LocalCommandHandler = answerChiefCommand) {
+export function submitChiefCommand(input: unknown, handle: LocalCommandHandler = answerChiefCommand, reviewContext?: ReviewContext, allocationContext?: AllocationContext) {
   const requestId = conversationIdentifier(input && typeof input === "object" && "requestId" in input ? input.requestId : null);
   return withConversationAgent(chief, db => db.transaction(() => {
     const prior = findCommand(db, requestId);
@@ -91,7 +100,7 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     catch (error) { if (prior) conflict(); throw error; }
     if (prior) {
       if (prior.request !== JSON.stringify(request)) conflict();
-      return acceptedCommand(prior);
+      return acceptedCommand(prior, db, { reviews: reviewContext, allocations: allocationContext });
     }
     if (!localCommandsEnabled()) throw new CommandRejection(403, "disabled", "Local answers are disabled.");
     const { route, text } = request;
@@ -104,31 +113,39 @@ export function submitChiefCommand(input: unknown, handle: LocalCommandHandler =
     // A local follow-up can change subject in the same active conversation.
     const decision = decideWorkSession(db, chiefChatJobPrefix, route, text, now, { continueContext: true });
     const conversationId = decision.kind === "continue" ? decision.conversationId : randomUUID();
-    const answer: CommandAnswer | { clarification: string } | undefined =
-      context ? answerSelectedRecord(request, context, now)
-        : (request.referenceId ? undefined : handle(request, now)) ?? compareOperatingFunds(request, now, db, conversationId);
-    if (context && !answer) throw new CommandRejection(422, "unsupported_scope", "I can’t answer that for this record. Try “What is the status?” or change the scope.");
-    if (answer && "clarification" in answer) throw new CommandRejection(422, "clarify", answer.clarification);
-    if (!answer) throw new CommandRejection(422, "unsupported", "I couldn’t answer this locally. Edit your question and try again.");
-    if (context) answer.scopeLabel = context.label;
     if (decision.kind === "start") {
       db.prepare("INSERT INTO chief_conversations(id,title,updatedAt) VALUES (?,?,?)").run(conversationId, conversationTitle(text), now);
       createWorkSession(db, conversationId, decision.grouping, decision.workIdentity, decision.relatedSessionId);
     }
     const conversation = getConversation(db, conversationId);
     if (conversation.archived) throw new ConversationRejected("Open a new chat to send a message.");
-    const { ownerRef, ...visible } = answer;
-    const args = ownerRef ? { ownerRef, amountCents: answer.amountCents } : {};
-    const row = { id: requestId, conversationId, request: JSON.stringify(request), answer: JSON.stringify(visible),
-      createdAt: now, operationId: randomUUID() };
+    const operationId = randomUUID();
+    const compound = compoundCommand(db, request, now, conversationId, reviewContext, allocationContext);
+    const reference = compoundsEnabled() ? referenceCommand(db, request, now, conversationId, reviewContext, allocationContext) : undefined;
+    const review = request.referenceId || compound || reference ? undefined : reviewCommand(db, request, reviewContext, operationId, now);
+    const answer = compound?.answer ?? reference ?? review?.answer ?? (request.referenceId ? undefined :
+      context ? answerSelectedRecord(request, context, now) : handle(request, now)) ??
+      (context ? undefined : compareOperatingFunds(request, now, db, conversationId));
+    if (answer && "clarification" in answer) throw new CommandRejection(422, "clarify", answer.clarification);
+    if (context && !answer) throw new CommandRejection(422, "unsupported_scope", "I can’t answer that for this record. Try “What is the status?” or change the scope.");
+
+    if (!answer) throw new CommandRejection(422, "unsupported", "I couldn’t answer this locally. Edit your question and try again.");
+    const { ownerRef, ...visible } = answer as Omit<CommandAnswer, "state" | "jobId"> & { state: string; jobId: string | null };
+    const args = ownerRef ? { ownerRef, amountCents: visible.amountCents } : {};
+    const row = { id: requestId, conversationId, request: JSON.stringify(request), answer: JSON.stringify(context ? { ...visible, scopeLabel: context.label } : visible),
+      createdAt: now, operationId: compound?.entries[0].child.operationId ?? operationId };
     db.prepare("INSERT INTO cc_turns(id,conversationId,request,kind,createdAt,answer) VALUES (?,?,?,?,?,?)")
       .run(requestId, conversationId, row.request, answer.kind, now, row.answer);
-    db.prepare(`INSERT INTO cc_operations(id,turnId,ordinal,type,canonicalArgs,state,revision,createdAt,updatedAt,proposalId)
-      VALUES (?,?,0,?,?,?,1,?,?,?)`).run(row.operationId, requestId, answer.operationType, JSON.stringify(args), answer.state, now, now, answer.proposalId ?? null);
-    db.prepare(`INSERT INTO cc_events(eventId,operationId,sequence,type,actorRef,at,revision,payload)
-      VALUES (?,?,1,?,?,?,1,'{}')`).run(randomUUID(), row.operationId, answer.state, ownerRef ?? chief, now);
+    if (compound) recordChildren(db, requestId, compound.entries, now);
+    else {
+      db.prepare(`INSERT INTO cc_operations(id,turnId,ordinal,type,canonicalArgs,state,revision,createdAt,updatedAt,jobId,proposalId)
+        VALUES (?,?,0,?,?,?,1,?,?,?,?)`).run(row.operationId, requestId, answer.operationType, review?.canonicalArgs ?? JSON.stringify(args),
+          answer.state, now, now, answer.jobId, visible.proposalId ?? null);
+      db.prepare(`INSERT INTO cc_events(eventId,operationId,sequence,type,actorRef,at,revision,payload)
+        VALUES (?,?,1,?,?,?,1,'{}')`).run(randomUUID(), row.operationId, answer.state, ownerRef ?? chief, now);
+    }
     db.prepare("UPDATE chief_conversations SET title=?, updatedAt=? WHERE id=?")
       .run(conversation.title === "New chat" ? conversationTitle(text) : conversation.title, now, conversationId);
-    return acceptedCommand(row);
+    return acceptedCommand(row, db, { reviews: reviewContext, allocations: allocationContext });
   }).immediate());
 }

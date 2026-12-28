@@ -1,3 +1,4 @@
+import { renderCompound } from "./command-compound.js";
 import { keepCommandContext, mountCommandScope } from "./command-scope.js";
 import { isLocalChiefQuestion } from "./command-routing.js";
 import { bindComparisonEditor, fundingQuestion } from "./command-comparison.js";
@@ -39,7 +40,7 @@ const controller = createConversation({ agentId: "chief-of-staff", base: "/api/c
   initialSelection: position === null ? { id: null, automatic: false } : agentsWorkspace ? conversationSelection(params) : chiefSelection(params),
   changed: conversationChanged });
 const thread = controller.state;
-bindComparisonEditor(chatMain, controller, () => overview?.localComparisons && !overviewError);
+bindComparisonEditor(chatMain, controller, () => overview?.localComparisons && !overviewError && !commandScope?.selection && !commandScope?.blocked);
 let overview = null;
 let overviewError = "";
 let historyRefresh;
@@ -406,7 +407,80 @@ function refreshInitialReview() {
   return initialReviewRequest;
 }
 
+function renderReview(turn, message) {
+  const { command } = message;
+  const stale = Boolean(thread.historyError) && command.cancellable;
+  const output = stale ? "Review status unconfirmed." : command.output;
+  const name = overview?.profile?.name || "Chief of Staff";
+  turn.author.textContent = name;
+  avatar(turn.authorAvatar, name, overview?.profile?.avatar);
+  turn.activity.element.hidden = true;
+  turn.activity.element.dataset.state = stale || command.state === "unconfirmed" ? "unconfirmed" : message.state;
+  turn.received.hidden = turn.details.hidden = false;
+  turn.header.update({ state: message.state, finishedAt: message.finishedAt, result: { text: output } });
+  if (!turn.review) {
+    turn.received.prepend(el("p", "chief-meta chief-turn-scope",
+      [command.scopeLabel, "Received " + time(command.createdAt)].filter(Boolean).join(" · ")));
+    const record = link("View Job", jobPath("chief-of-staff", command.jobId), "button button-quiet");
+    const notice = el("span", "chief-meta");
+    notice.setAttribute("role", "status");
+    const cancellationId = crypto.randomUUID();
+    const stop = button("Stop review", async () => {
+      if (stop.getAttribute("aria-disabled") === "true") return;
+      stop.setAttribute("aria-disabled", "true");
+      notice.textContent = "Requesting stop…";
+      try {
+        await post("/operations/" + encodeURIComponent(command.operationId) + "/stop", {
+          conversationId: command.conversationId, cancellationId,
+        });
+        notice.textContent = "";
+      } catch {
+        notice.textContent = "Stop unconfirmed. Check the Job before trying again.";
+        if (turn.review.cancellable) stop.setAttribute("aria-disabled", "false");
+      }
+      if (!thread.suspended && thread.selection.id === command.conversationId) await controller.refresh();
+    });
+    stop.addEventListener("blur", () => { if (!turn.review.cancellable) stop.hidden = true; });
+    turn.details.append(record, stop, notice);
+    turn.review = { stop, notice, record };
+    turn.answer.setAttribute("role", "status");
+  }
+  const { stop, notice, record } = turn.review;
+  record.hidden = !message.jobExists;
+  turn.review.cancellable = command.cancellable;
+  if (!command.cancellable) {
+    notice.textContent = "";
+    stop.setAttribute("aria-disabled", "true");
+    stop.hidden = document.activeElement !== stop;
+  }
+  renderConversationAnswer(turn, output, []);
+}
+
+function currentCommandScope(command) {
+  return !pendingPosition && !positionError && !thread.suspended && !thread.conversation?.archived && !thread.historyError && !commandScope?.blocked &&
+    thread.selection.id === command.conversationId && JSON.stringify(command.scope) ===
+      JSON.stringify(commandScope?.selection?.scope ?? { kind: "portfolio" });
+}
+
+async function respondToChoice(command, text) {
+  if (!currentCommandScope(command)) return "Return to the original chat and scope to choose this action.";
+  if (!navigator.onLine || !overview?.localCommands || thread.pending.length) return "Check the connection and pending message first.";
+  const id = await controller.submit({ text, command: true, workMode: "text", referenceId: command.requestId,
+    context: commandScope?.selection });
+  if (!id || thread.composerError) return thread.composerError || "Check the conversation before trying again.";
+}
+
+function fundingDraft(command, text) {
+  if (!currentCommandScope(command) || command.scope.kind !== "portfolio") return "Return to the original chat and scope.";
+  if (editor.value || editor.readOnly || editor.disabled) return "Finish your current draft first.";
+  editor.value = text;
+  editor.dispatchEvent(new Event("input", { bubbles: true }));
+  editor.focus({ preventScroll: true });
+  return "Review the draft before sending. No funds have moved.";
+}
+
 function renderTurn(turn, message) {
+  if (message.command?.operationType === "business_review") return renderReview(turn, message);
   if (message.command) {
     const name = overview?.profile?.name || "Chief of Staff";
     turn.author.textContent = name;
@@ -415,7 +489,9 @@ function renderTurn(turn, message) {
     turn.activity.element.dataset.state = "succeeded";
     turn.received.hidden = false;
     turn.header.update({ state: message.command.state, finishedAt: message.finishedAt, result: { text: message.output } });
-    renderCommandAnswer(turn.answer, message.command);
+    if (!renderCompound(turn.answer, message.command, respondToChoice, fundingDraft, Boolean(pendingPosition || positionError))) {
+      renderCommandAnswer(turn.answer, message.command);
+    }
     return;
   }
   const presentation = executionPresentation(message, { stale: Boolean(thread.historyError) });
@@ -581,7 +657,7 @@ function renderConversation(arrivingId) {
       changed = true;
     }
     const { checkedAt, ...visible } = message;
-    const reviewBlocked = message.command?.operationType === "wallet_allocation" && Boolean(pendingPosition || positionError);
+    const reviewBlocked = ["proposal", "compound", "clarification"].includes(message.command?.kind) && Boolean(pendingPosition || positionError);
     const signature = JSON.stringify([visible, Boolean(conversationError), profile?.name, profile?.avatar, reviewBlocked]);
     if (rendered.get(node) !== signature) {
       renderTurn(turn, message);

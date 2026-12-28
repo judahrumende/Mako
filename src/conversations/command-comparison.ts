@@ -7,7 +7,7 @@ import { simulateOperatingFunds } from "./command-simulation.js";
 type Simulation = NonNullable<ReturnType<typeof simulateOperatingFunds>>;
 type Operation = Extract<CommandCandidate, { kind: "simulation" }>;
 type SavedSimulation = Omit<Simulation, "rows" | "assumptions"> & {
-  baselineId?: string; mode?: "by" | "to";
+  baselineId?: string; mode?: "by" | "to"; alternatives?: { additionalCents: number }[];
   rows: { key: string; label: string; recorded?: number | null; calculated: number | null; source: string }[];
   assumptions: { preservePermissions: boolean; initialPilotCeilingCents: number; additionalOperatingCents?: number; reserveCents?: number };
 };
@@ -22,7 +22,7 @@ function money(value: number) {
 
 // Only server-saved evidence from the selected chat can supply a baseline.
 // Two candidates suffice to disprove uniqueness, regardless of transcript paging.
-function scenario(db: Database.Database, conversationId: string, referenceId?: string, rootsOnly = false) {
+export function scenario(db: Database.Database, conversationId: string, referenceId?: string, rootsOnly = false) {
   const rows = db.prepare<[string, string | null, string | null, number], SavedRow>(`
     SELECT id, answer FROM cc_turns WHERE conversationId=? AND kind='simulation'
     AND json_extract(request,'$.scope.kind')='portfolio' AND (? IS NULL OR id=?)

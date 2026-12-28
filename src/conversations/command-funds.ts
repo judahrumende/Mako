@@ -7,7 +7,7 @@ export function isOperatingFundsQuestion(text: string) {
 }
 
 export const operatingFunds: LocalCommandHandler = (request, observedAt) => {
-  if (!isOperatingFundsQuestion(request.text)) return;
+  if (request.scope.kind !== "portfolio" || !isOperatingFundsQuestion(request.text)) return;
   let cents: number | null = null;
   let reason = "budget_unavailable";
   try {

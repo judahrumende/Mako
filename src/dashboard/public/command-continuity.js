@@ -35,7 +35,8 @@ export function selectedTurn(conversation, position) {
   const message = conversation.messages.find(message => message.id === position.turn);
   const answer = message?.command;
   if (answer && (answer.conversationId !== position.chat || answer.requestId !== position.turn)) return;
-  if (position.operation && answer?.operationId !== position.operation) return;
+  if (position.operation && answer?.operationId !== position.operation &&
+      !(answer?.kind === "compound" && answer.children?.some(child => child.operationId === position.operation))) return;
   if (position.source && !answer?.sources?.some(source => source.id === position.source)) return;
   if (position.claim != null && answer?.rows?.[position.claim]?.source !== position.source) return;
   return message;

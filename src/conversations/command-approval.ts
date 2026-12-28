@@ -7,7 +7,7 @@ import { fleetPaused } from "../state/fleet-state.js";
 import { allocateReviewedWallet, recoverWalletAllocation, WalletAllocationError, type WalletAllocationIntent,
   walletAllocationFingerprint, walletAllocationSnapshot, type WalletAllocationAuthority,
   type WalletAllocationReview } from "../dashboard/pay-wallet.js";
-import { CommandRejection, localCommandsEnabled, type LocalCommandHandler } from "./command-records.js";
+import { CommandRejection, localCommandsEnabled, type CommandRequest, type LocalCommandHandler } from "./command-records.js";
 import { conversationIdentifier, readConversationAgent, withConversationAgent } from "./conversation-records.js";
 import { resolveCommand } from "./command-resolver.js";
 
@@ -41,6 +41,10 @@ function owner({ request, authority }: AllocationContext) {
   return access;
 }
 
+export function allocationOwner(context: AllocationContext) {
+  return owner(context).ownerRef;
+}
+
 // Use the same authenticated local Owner for all funding disclosures. Reading
 // a decision needs no execution authority and cannot confer it.
 export function fundingDecisionOwner(context: AllocationContext) {
@@ -68,17 +72,22 @@ export function allocationProposal(context: AllocationContext): LocalCommandHand
   return (request, observedAt) => {
     const op = fundingInstruction(request.text);
     if (!op) return;
-    const access = owner(context);
-    if (op.source !== "wallet" || op.mode !== "by" || request.modelSelection || request.scope.kind !== "portfolio") {
-      throw new CommandRejection(422, "clarify", "Specify the amount to allocate from your Owner wallet.");
-    }
-    try { cents(op.amountCents); } catch { throw new CommandRejection(422, "amount", "Choose a valid AUD amount."); }
-    return {
-      version: 1, kind: "proposal", operationType: "wallet_allocation", state: "needs_approval", observedAt,
-      proposalId: randomUUID(), amountCents: op.amountCents, ownerRef: access.ownerRef, revision: 1,
-      currency: "AUD", output: "Owner wallet allocation",
-      rows: [], sources: [], coverage: { assessed: 0, missing: 0, total: 0 }, next: [], jobId: null, approvalId: null,
-    };
+    return prepareAllocation(context, request, op, observedAt);
+  };
+}
+
+export function prepareAllocation(context: AllocationContext, request: CommandRequest,
+  op: NonNullable<ReturnType<typeof fundingInstruction>>, observedAt: number) {
+  const access = owner(context);
+  if (op.source !== "wallet" || op.mode !== "by" || request.modelSelection || request.scope.kind !== "portfolio") {
+    throw new CommandRejection(422, "clarify", "Specify the amount to allocate from your Owner wallet.");
+  }
+  try { cents(op.amountCents); } catch { throw new CommandRejection(422, "amount", "Choose a valid AUD amount."); }
+  return {
+    version: 1 as const, kind: "proposal", operationType: "wallet_allocation", state: "needs_approval" as const, observedAt,
+    proposalId: randomUUID(), amountCents: op.amountCents, ownerRef: access.ownerRef, revision: 1,
+    currency: "AUD", output: "Owner wallet allocation",
+    rows: [], sources: [], coverage: { assessed: 0, missing: 0, total: 0 }, next: [], jobId: null, approvalId: null,
   };
 }
 
@@ -92,7 +101,7 @@ function load(db: Database.Database, id: string, access: Pick<Access, "ownerRef"
       (SELECT payload FROM cc_events WHERE operationId=o.id AND type='accepted' ORDER BY sequence DESC LIMIT 1) AS accepted
     FROM cc_operations o JOIN cc_turns t ON t.id=o.turnId JOIN chief_conversations c ON c.id=t.conversationId
     JOIN cc_events e ON e.operationId=o.id AND e.sequence=o.revision
-    WHERE o.id=? AND o.type='wallet_allocation' AND t.kind='proposal'`).get(id);
+    WHERE o.id=? AND o.type='wallet_allocation' AND t.kind IN ('proposal','compound')`).get(id);
   if (!row) throw new CommandRejection(404, "absent", "This proposal is unavailable.");
   const args: { ownerRef: string; amountCents: number } = JSON.parse(row.canonicalArgs);
   if (access.ownerRef !== args.ownerRef) refuse();
@@ -200,12 +209,29 @@ export function changeAllocation(id: string, action: string, body: unknown, cont
   }).immediate());
 }
 
+export function cancelBoundProposal(db: Database.Database, operationId: string, revision: number,
+  cancellationId: string, context: AllocationContext) {
+  if (!db.inTransaction) throw Error("A proposal cancellation requires an atomic command transaction.");
+  const access = owner(context);
+  const op = load(db, operationId, access);
+  if (op.revision !== revision || !["needs_approval", "review", "shortfall", "conflict"].includes(op.state)) conflict();
+  record(db, op, access.ownerRef, "cancelled", {}, cancellationId);
+  return { operationId, state: "cancelled", output: "Proposal cancelled." };
+}
+
 function savedIntent(op: Saved) {
   if (!op.accepted) conflict();
   const intent: WalletAllocationIntent = JSON.parse(op.accepted);
   if (intent.operationId !== op.id || intent.proposalId !== op.proposalId || intent.amountCents !== op.amountCents ||
       walletAllocationFingerprint(intent) !== intent.reviewedTermsFingerprint) conflict();
   return intent;
+}
+
+// A review can depend on a committed allocation, never on a preview or a chat acknowledgement.
+export function allocationCommitted(db: Database.Database, id: string, ownerRef: string) {
+  const op = load(db, id, { ownerRef });
+  return !op.archived && (op.state === "accepted" || op.state === "completed") &&
+    recoverWalletAllocation(savedIntent(op)).status === "committed";
 }
 
 // Pay calls this inside its own writer transaction, including once just before commit.
