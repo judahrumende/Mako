@@ -227,7 +227,7 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
   if (!withFinance(finance => finance.businessIdentity())) throw new Error("Confirm your business identity and GST treatment in Billing settings first.");
   if (input.approvedFiles !== true) throw new Error(`Confirm both exports match the agreed supplier, ${currency} currency and unit.`);
   if (typeof input.before !== "string" || typeof input.after !== "string") throw new Error("Choose the two customer-approved CSV files.");
-  const { before, after, fingerprint } = compareOrderExports({ before: input.before, after: input.after }, currency, contract);
+  const { before, after, fingerprint, acceptedInputHash } = compareOrderExports({ before: input.before, after: input.after }, currency, contract);
   const history = salesLead(id).orderHistory;
   const priorFingerprints = new Map<string, string>();
   for (const prior of history) {
@@ -239,13 +239,15 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
       priorFingerprints.set(prior.orderId, order.catalog.inputFingerprint);
     }
   }
-  const { lead, acceptance } = approvedSalesOrder({ id, replyId, approved: true, terms, inputFingerprint: fingerprint, priorFingerprints, currency, contract, version });
+  const { lead, acceptance } = approvedSalesOrder({ id, replyId, approved: true, terms, inputFingerprint: fingerprint,
+    acceptedInputHash, priorFingerprints, currency, contract, version });
   if (!lead.email) throw new Error("The customer email is missing.");
   const order = await reports.issue({
     id: acceptance.orderId, recipient: lead.email, optedIn: true, amountAud: (acceptance.amountCents / 100).toFixed(2),
     prompt: terms.offer === "audit" ? `Prepare the verified supplier price-change report from the two customer-approved ${currency === "AUD" ? "AUD " : ""}exports.`
       : `Prepare the one prepaid supplier comparison for monitoring month ${terms.period} (UTC) from the two customer-approved ${currency === "AUD" ? "AUD " : ""}exports.`,
-    catalog: { before, after, maxDirectCostAud: "10.00", currency, contract },
+    catalog: { before, after, maxDirectCostAud: "10.00", currency, contract,
+      acceptedInputs: { before: input.before, after: input.after } },
   });
   markSalesInvoiced(acceptance, order);
   return order;

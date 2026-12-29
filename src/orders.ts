@@ -4,6 +4,7 @@ import { audCents, readFinancePayments, withFinance, withFinanceDatabase, type B
 import { paymentEvidence } from "./payment-evidence.js";
 import type { Job } from "./state/jobs.js";
 import { catalogCurrency, compareOrderCatalog, supplierContract, type CatalogCurrency, type SupplierContract } from "./skills/catalog-report.js";
+import { acceptedSupplierInputHash, compareOrderExports } from "./skills/supplier-export.js";
 
 const manualConnectorId = "manual";
 
@@ -13,7 +14,8 @@ export interface ReportOrderInput {
   recipient: string;
   amountAud: string;
   prompt: string;
-  catalog?: { before: string; after: string; maxDirectCostAud: string; currency?: CatalogCurrency; contract?: SupplierContract };
+  catalog?: { before: string; after: string; maxDirectCostAud: string; currency?: CatalogCurrency; contract?: SupplierContract;
+    acceptedInputs?: { before: string; after: string } };
 }
 
 export interface OrderJobs {
@@ -39,7 +41,8 @@ export interface ReportDelivery {
 }
 
 type Terms = Omit<ReportOrderInput, "optedIn" | "catalog" | "amountAud"> & { invoiceId: string; amountCents: number };
-type CatalogTerms = { inputFingerprint: string; maxDirectCostCents: number; projectedContributionCents: number; currency: CatalogCurrency; contract?: SupplierContract };
+type CatalogTerms = { inputFingerprint: string; acceptedInputHash: string | null; maxDirectCostCents: number;
+  projectedContributionCents: number; currency: CatalogCurrency; contract?: SupplierContract };
 type Progress =
   | { state: "awaiting_payment" }
   | { state: "reversed" }
@@ -62,6 +65,7 @@ type OrderRow = Terms & {
   artifact: string | null;
   deliveryReceipt: string | null;
   catalogFingerprint: string | null;
+  catalogInputHash: string | null;
   catalogArtifact: string | null;
   maxDirectCostCents: number | null;
   catalogCurrency: CatalogCurrency;
@@ -79,7 +83,8 @@ function orderView(row: SavedOrderRow, payment: PaymentStatus): ReportOrder {
     ...(payment.cardReference && { cardReference: payment.cardReference }),
     bank: { name: row.bankName, bsb: row.bankBsb, accountNumber: row.bankAccount },
     ...(catalogFingerprint !== null && maxDirectCostCents !== null && { catalog: {
-      inputFingerprint: catalogFingerprint, maxDirectCostCents, currency: row.catalogCurrency ?? "USD",
+      inputFingerprint: catalogFingerprint, acceptedInputHash: row.catalogInputHash ?? null,
+      maxDirectCostCents, currency: row.catalogCurrency ?? "USD",
       ...(row.catalogContract && { contract: supplierContract(JSON.parse(row.catalogContract)) }),
       projectedContributionCents: amountCents - maxDirectCostCents,
     } }),
@@ -152,6 +157,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
       artifact TEXT,
       deliveryReceipt TEXT,
       catalogFingerprint TEXT,
+      catalogInputHash TEXT,
       catalogArtifact TEXT,
       maxDirectCostCents INTEGER,
       catalogCurrency TEXT NOT NULL DEFAULT 'USD' CHECK(catalogCurrency IN ('USD','AUD')),
@@ -168,12 +174,15 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
   if (!db.prepare<[], { name: string }>("PRAGMA table_info(bank_report_orders)").all().some(column => column.name === "catalogContract")) {
     db.exec("ALTER TABLE bank_report_orders ADD COLUMN catalogContract TEXT");
   }
+  if (!db.prepare<[], { name: string }>("PRAGMA table_info(bank_report_orders)").all().some(column => column.name === "catalogInputHash")) {
+    db.exec("ALTER TABLE bank_report_orders ADD COLUMN catalogInputHash TEXT");
+  }
   const find = db.prepare<[string], OrderRow>("SELECT * FROM bank_report_orders WHERE id = ?");
-  const insert = db.prepare<[Terms & Pick<OrderRow, "bankName" | "bankBsb" | "bankAccount" | "deliveryKey" | "catalogFingerprint" | "catalogArtifact" | "maxDirectCostCents" | "catalogCurrency" | "catalogContract">]>(`
+  const insert = db.prepare<[Terms & Pick<OrderRow, "bankName" | "bankBsb" | "bankAccount" | "deliveryKey" | "catalogFingerprint" | "catalogInputHash" | "catalogArtifact" | "maxDirectCostCents" | "catalogCurrency" | "catalogContract">]>(`
     INSERT INTO bank_report_orders (id, recipient, amountCents, prompt, invoiceId, bankName, bankBsb, bankAccount, deliveryKey,
-      catalogFingerprint, catalogArtifact, maxDirectCostCents, catalogCurrency, catalogContract)
+      catalogFingerprint, catalogInputHash, catalogArtifact, maxDirectCostCents, catalogCurrency, catalogContract)
     VALUES (@id, @recipient, @amountCents, @prompt, @invoiceId, @bankName, @bankBsb, @bankAccount, @deliveryKey,
-      @catalogFingerprint, @catalogArtifact, @maxDirectCostCents, @catalogCurrency, @catalogContract)
+      @catalogFingerprint, @catalogInputHash, @catalogArtifact, @maxDirectCostCents, @catalogCurrency, @catalogContract)
     ON CONFLICT(id) DO NOTHING
   `);
 
@@ -249,17 +258,32 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
       const catalogContract = contract ? JSON.stringify(contract) : null;
       let maxDirectCostCents: number | null = null;
       let catalogFingerprint: string | null = null;
+      let catalogInputHash: string | null = null;
       let catalogArtifact: string | null = null;
       if (catalog) {
         const cost = audCents(catalog.maxDirectCostAud, 0);
         if (cost >= terms.amountCents) {
           throw new Error("The order price must exceed the declared direct-cost ceiling.");
         }
-        const { fingerprint, artifact } = compareOrderCatalog(catalog.before, catalog.after, currency, contract);
+        const { fingerprint: comparisonFingerprint, artifact } = compareOrderCatalog(catalog.before, catalog.after, currency, contract);
         if (Buffer.byteLength(artifact) > 64 * 1024) {
           throw new Error("The verified catalog report exceeds 64 KiB.");
         }
-        catalogFingerprint = fingerprint;
+        catalogFingerprint = comparisonFingerprint;
+        // Exact accepted bytes remain a separate provenance check from the
+        // semantic fingerprint used for order/correction deduplication.
+        if (catalog.acceptedInputs) {
+          const accepted = compareOrderExports(catalog.acceptedInputs, currency, contract);
+          if (accepted.before !== catalog.before || accepted.after !== catalog.after) {
+            throw new Error("Accepted supplier files do not match the normalized order inputs.");
+          }
+          if (accepted.fingerprint !== comparisonFingerprint) {
+            throw new Error("Accepted supplier files do not match the comparison contract.");
+          }
+          catalogInputHash = accepted.acceptedInputHash;
+        } else {
+          catalogInputHash = acceptedSupplierInputHash(catalog.before, catalog.after, currency, contract, comparisonFingerprint);
+        }
         catalogArtifact = artifact;
         maxDirectCostCents = cost;
       }
@@ -267,13 +291,15 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
         const bank = withFinance(finance => finance.bank());
         if (!bank) throw new Error("Enter your Westpac deposit details before creating invoices.");
         insert.run({ ...terms, bankName: bank.name, bankBsb: bank.bsb, bankAccount: bank.accountNumber,
-          deliveryKey: `archipelago-report-${randomUUID()}`, catalogFingerprint, catalogArtifact, maxDirectCostCents, catalogCurrency: currency, catalogContract });
+          deliveryKey: `archipelago-report-${randomUUID()}`, catalogFingerprint, catalogInputHash, catalogArtifact, maxDirectCostCents,
+          catalogCurrency: currency, catalogContract });
       }
       const order = requireOrder(terms.id);
       if (order.amountCents !== terms.amountCents ||
           order.recipient !== terms.recipient || order.prompt !== terms.prompt ||
           order.catalogFingerprint !== catalogFingerprint || order.catalogArtifact !== catalogArtifact ||
-          order.maxDirectCostCents !== maxDirectCostCents || order.catalogCurrency !== currency || order.catalogContract !== catalogContract) {
+          order.maxDirectCostCents !== maxDirectCostCents || order.catalogCurrency !== currency || order.catalogContract !== catalogContract ||
+          (order.catalogInputHash !== null && order.catalogInputHash !== catalogInputHash)) {
         throw new Error("Report order ID already exists with different terms.");
       }
       return orderView(order, paymentState(order));
