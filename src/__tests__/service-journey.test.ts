@@ -9,6 +9,7 @@ import { privateWrite } from "../inference/chatgpt-session.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { growthCostFingerprint } from "../growth-cost-sources.js";
 import { ownerProgress,recordOwnerReceipt } from "../commerce/owner-progress.js";
+import { serviceOrders } from "../commerce/service-orders.js";
 import { withFinance,withFinanceDatabase } from "../manual-finance.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { commercialTick } from "../dashboard/commercial-operation.js";
@@ -24,6 +25,7 @@ import {communicationEffects} from "../commerce/communication-effects.js";
 import {copySchema} from "../commerce/business-copies.js";
 import {recordProposalCapacity} from "../commerce/service-proposals.js";
 import * as mail from "../sales-mail.js";
+import { chromium, type Browser, type Page } from "playwright";
 
 // Keep real HTTP handlers, SQLite records and commercialTick, but never start
 // provider workers, background timers or real mail polling in this fixture.
@@ -47,6 +49,10 @@ it("runs an authorised service through the dashboard and isolated buyer download
   vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN",undefined);
   vi.stubEnv("ARCHIPELAGO_DELIVERY_ORIGIN",buyer);
   const server=createDashboardServer();
+  let browser:Browser|undefined;
+  let buyerPage:Page|undefined;
+  let ownerPage:Page|undefined;
+  let buyerUpstream="";
   try{
     const gateway=startDeliveryServer(server,0);
     if(!gateway)throw Error("No delivery listener");
@@ -157,6 +163,21 @@ it("runs an authorised service through the dashboard and isolated buyer download
     const {token,reference}=order;
     expect(order.url).toBe(buyer+"/download#"+token);
     expect((await action(issue)).token).toBe(token);
+    browser=await chromium.launch({headless:true});
+    const buyerContext=await browser.newContext({acceptDownloads:true});
+    buyerUpstream=isolated;
+    await buyerContext.route(buyer+"/**",route=>{
+      const requested=new URL(route.request().url());
+      void (async()=>{
+        const response=await route.fetch({url:buyerUpstream+requested.pathname+requested.search});
+        await route.fulfill({response});
+      })();
+    });
+    buyerPage=await buyerContext.newPage();
+    ownerPage=await buyerContext.newPage();
+    await buyerPage.goto(buyer+"/order#"+token);
+    await expect.poll(()=>buyerPage!.getByRole("button",{name:"Download file"}).isDisabled()).toBe(true);
+    await expect.poll(()=>buyerPage!.getByRole("button",{name:"Accept delivery"}).isDisabled()).toBe(true);
     const download=(origin=buyer)=>post(isolated+"/download",{token},origin);
     const preview=()=>post(url+"/service-file",{token});
     expect((await download()).status).toBe(404);
@@ -164,7 +185,22 @@ it("runs an authorised service through the dashboard and isolated buyer download
     const bank={action:"confirm",approved:true,reference,statementId:"stmt-1",amountAud:"49.00",
       date:new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(Date.now())};
     expect((await post(services,{...bank,amountAud:"48.99"})).status).toBe(409);
-    expect((await action(bank)).orders[0]).toMatchObject({paid:true,ready:true,downloadedAt:null});
+    await ownerPage.goto(owner+"/settings#commercial");
+    await ownerPage.getByText("Services and orders",{exact:true}).click();
+    await expect.poll(()=>ownerPage!.locator("details").allTextContents().then(rows=>rows.join(" | "))).toContain("Orders · 1");
+    await ownerPage.getByText("Orders · 1",{exact:true}).click();
+    await ownerPage.locator("summary").filter({hasText:/CSV cleanup.*Awaiting payment/}).click();
+    await ownerPage.getByText("Confirm settlement",{exact:true}).click();
+    await ownerPage.getByLabel("Bank statement ID").fill(bank.statementId);
+    await ownerPage.getByLabel("Amount received (AUD)").fill(bank.amountAud);
+    await ownerPage.getByLabel("Settlement date").fill(bank.date);
+    await ownerPage.getByLabel("I matched this deposit to the invoice in the bank statement.").check();
+    await ownerPage.getByRole("button",{name:"Confirm deposit"}).click();
+    await expect.poll(async()=>((await read()).orders[0] as {paid:boolean}).paid).toBe(true);
+    expect((await read()).orders[0]).toMatchObject({paid:true,ready:true,downloadedAt:null});
+    await buyerPage.reload();
+    await expect.poll(()=>buyerPage!.getByRole("button",{name:"Download file"}).isEnabled()).toBe(true);
+    await expect.poll(()=>buyerPage!.getByRole("button",{name:"Accept delivery"}).isEnabled()).toBe(true);
     const artifact=await preview();
     expect(artifact.status).toBe(200);
     expect((await download(owner)).status).toBe(404);
@@ -192,11 +228,12 @@ it("runs an authorised service through the dashboard and isolated buyer download
     };
     expect(await decision()).toMatchObject({state:"active",netCents:null,
       reason:expect.stringContaining("Download attempts: 1. Orders transmitted: 0.")});
-    const delivered=await download();
-    expect(delivered.status).toBe(200);
-    expect(delivered.headers.get("content-disposition")).toContain("attachment");
-    expect(delivered.headers.get("cache-control")).toContain("no-store");
-    const contents=await delivered.text();
+    const browserDownload=buyerPage.waitForEvent("download");
+    await buyerPage.getByRole("button",{name:"Download file"}).click();
+    const downloadEvent=await browserDownload;
+    const browserFile=join(home,"buyer-download.csv");
+    await downloadEvent.saveAs(browserFile);
+    const contents=readFileSync(browserFile,"utf8");
     expect(contents).toBe(await artifact.text());
     expect((await read()).orders[0]).toMatchObject({downloadAttempts:2,downloadedAt:expect.any(Number),accepted:false});
     expect(contents.match(/Perth/g)).toHaveLength(1);
@@ -209,6 +246,8 @@ it("runs an authorised service through the dashboard and isolated buyer download
     for(const invalid of [{approved:false},{evidence:" "},{evidence:line},{evidence:"accepted"}]){
       expect((await post(services,{...accept,...invalid})).status).toBe(409);
     }
+    await buyerPage.getByRole("button",{name:"Accept delivery"}).click();
+    await expect.poll(()=>buyerPage!.locator("#notice").textContent()).toContain("Delivery acceptance recorded.");
     const accepted=await action(accept);
     expect(accepted.orders[0].accepted).toBe(true);
     expect(accepted.ranks.find((rank:{serviceId:string})=>rank.serviceId===serviceId))
@@ -286,10 +325,32 @@ it("runs an authorised service through the dashboard and isolated buyer download
     expect((await read()).orders[0].downloadAttempts).toBe(2);
     expect((await preview()).status).toBe(409);
     expect((await post(services,cost)).status).toBe(409);
+    expect(reversed.orders[0].buyerAcceptance).toMatchObject({version:expect.any(Number)});
+    // Restart both listeners against the same disposable home and reopen the
+    // buyer URL. Reversal remains effective and the earlier acceptance stays
+    // in the retained order record.
+    await stop(server);
+    const restarted=createDashboardServer();
+    const restartedGateway=startDeliveryServer(restarted,0);
+    if(!restartedGateway)throw Error("No restarted delivery listener");
+    const restartedOwner="http://127.0.0.1:"+await listen(restarted);
+    const restartedAddress=restartedGateway.address();
+    if(!restartedAddress||typeof restartedAddress==="string")throw Error("No restarted delivery address");
+    const restartedIsolated="http://127.0.0.1:"+restartedAddress.port;
+    buyerUpstream=restartedIsolated;
+    await buyerPage.goto(buyer+"/order#"+token);
+    await expect.poll(()=>buyerPage!.locator("#details").textContent()).toContain("Accepted");
+    expect((await fetch(restartedOwner+"/api/commercial-operation/services")).status).toBe(200);
+    expect((await fetch(restartedIsolated+"/download",{method:"POST",headers:{"content-type":"application/json",origin:buyer},
+      body:JSON.stringify({token})})).status).toBe(404);
+    const retained=serviceOrders()[0];
+    expect(retained).toMatchObject({reference,reversed:true,accepted:false,buyerAcceptance:{version:expect.any(Number)}});
+    await stop(restarted);
   }finally{
+    await browser?.close();
     await stop(server);
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     rmSync(home,{recursive:true,force:true});
   }
-});
+},120_000);

@@ -95,6 +95,19 @@ it("withholds completion and retry access when settlement reverses during transm
   expect(serviceOrders()[0]).toMatchObject({downloadAttempts:1,downloadedAt:null,accepted:false,reversed:true});
 });
 
+it("blocks buyer release when a cleared fixture settlement reverses before transmission",()=>{
+  const {reference,token}=issueServiceOrder(request);
+  const bank=settle(reference);
+  expect(confirmServicePayment(bank)).toMatchObject({paid:true,ready:false});
+  expect(serviceOrders()[0]).toMatchObject({transmittedAt:null,downloadAttempts:0,accepted:false,reversed:false});
+  expect(reverseServicePayment({reference,approved:true,reason:"Fixture reversal before buyer release"}))
+    .toMatchObject({paid:false,ready:false,reversed:true});
+  expect(serviceOrders()[0]).toMatchObject({transmittedAt:null,downloadAttempts:0,accepted:false,reversed:true});
+  expect(()=>previewServiceOrder(token)).toThrow();
+  expect(()=>downloadServiceOrder(token)).toThrow();
+  expect(()=>confirmServicePayment(bank)).toThrow();
+});
+
 it("rejects mismatched approvals, input, sender, amount and scope",()=>{
   for(const change of [{approved:false},{inputApproved:false},{serviceId:"webvtt"},{experimentId:1},{replyId:"missing"},{input:""}])
     expect(()=>issueServiceOrder({...request,...change})).toThrow();
