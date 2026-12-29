@@ -299,6 +299,8 @@ function createTurn(message) {
   const received = el("div", "chief-received", qualifier, answer);
   received.hidden = true;
   const details = el("div", "chief-turn-details");
+  const delegationLinks = el("div", "chief-turn-delegation-links");
+  delegationLinks.hidden = true;
   const byline = link(authorAvatar, profileUrl("chief-of-staff", true), "chief-byline");
   byline.append(author);
   byline.dataset.profileKey = message.id;
@@ -307,8 +309,9 @@ function createTurn(message) {
   focusKey(header.copy, `copy-${message.id}`);
   node.append(stamp, el("div", "chief-owner", message.sender !== "You" ? el("p", "chief-meta", message.sender ?? "Sender unavailable") : null, owner),
     el("article", "chief-response",
-      activity?.element, header.element, received, details));
-  return { node, owner, stamp, author, authorAvatar, activity, header, answer, qualifier, received, details, output: "" };
+      activity?.element, header.element, received, details, delegationLinks));
+  return { node, owner, stamp, author, authorAvatar, activity, header, answer, qualifier, received, details, delegationLinks,
+    delegationLinkNodes: new Map(), output: "" };
 }
 
 function createInitialReview() {
@@ -541,9 +544,24 @@ function renderTurn(turn, message) {
           ...files.map(file => el("div", "", focusKey(link(file.path, fileWorkPath(file)), `delegated-file-${row.id}-${file.path}`))))
           : row.outputs?.status === "unavailable" ? el("p", "chief-meta", "Worker output references unavailable.")
           : row.outputs?.status === "restricted" ? el("p", "chief-meta", "Worker output references are not authorized.") : null),
-      row.workerConversationId ? focusKey(link(`View ${row.workerName} conversation`,
-        `/agents?bot=${encodeURIComponent(row.workerId)}&chat=${encodeURIComponent(row.workerConversationId)}`, "button button-quiet"), `delegation-${row.id}`) : null);
+      null);
   });
+  const linkedDelegations = new Set();
+  for (const row of message.delegations ?? []) {
+    if (!row.workerConversationId) continue;
+    linkedDelegations.add(row.id);
+    let anchor = turn.delegationLinkNodes.get(row.id);
+    if (!anchor) {
+      anchor = focusKey(link("", "#", "button button-quiet"), `delegation-${row.id}`);
+      turn.delegationLinkNodes.set(row.id, anchor);
+      turn.delegationLinks.append(anchor);
+    }
+    anchor.textContent = `View ${row.workerName} conversation`;
+    anchor.href = `/agents?bot=${encodeURIComponent(row.workerId)}&chat=${encodeURIComponent(row.workerConversationId)}`;
+    anchor.hidden = false;
+  }
+  for (const [id, anchor] of turn.delegationLinkNodes) anchor.hidden = !linkedDelegations.has(id);
+  turn.delegationLinks.hidden = linkedDelegations.size === 0;
   const notices = presentation.notices;
   update(turn.details, [message.error, message.worker, message.proposal, message.delegations, notices], () => [
     message.error ? el("p", "chief-turn-error", message.error) : null,
