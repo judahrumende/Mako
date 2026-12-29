@@ -1,6 +1,7 @@
 import {directorySource,importDirectorySnapshot} from "../commerce/discovery-source-directory.js";
 import {marketplaceSource,importMarketplaceSnapshot} from "../commerce/discovery-source-marketplace.js";
 import {createServer} from "node:http";
+import {execFileSync} from "node:child_process";
 import {commercialRoute} from "../dashboard/commercial-operation.js";
 import { readSales } from "../sales-store.js";
 import { managerAcquisition } from "../commerce/acquisition-measures.js";
@@ -332,6 +333,65 @@ it("replays the saved page across lost acknowledgement and a later duplicate del
     expect(readSales(()=>true)).toBeUndefined();
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
+
+it("reopens a persisted page in a fresh process before first handoff",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"buying-process-replay-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a]}=await fixture();
+    const scope=[a.businessId,a.managerId] as const;
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    const sourceId="restart-proof";
+    const expectedObservedAt=now-3210;
+    const env={...process.env,ARCHIPELAGO_HOME:home,
+      DISCOVERY_REPLAY_BUSINESS:a.businessId,DISCOVERY_REPLAY_MANAGER:a.managerId,
+      DISCOVERY_REPLAY_NOW:String(now),DISCOVERY_REPLAY_SOURCE:sourceId,
+      DISCOVERY_REPLAY_OBSERVED_AT:String(expectedObservedAt)};
+    const childTest="src/__tests__/fixtures/discovery-replay-process.test.ts";
+    const runChild=(phase:"save"|"restart",requestId="")=>execFileSync(process.execPath,[
+      "node_modules/vitest/vitest.mjs","run",childTest,"--maxWorkers=1"],{
+        cwd:process.cwd(),encoding:"utf8",timeout:60000,
+        env:{...env,DISCOVERY_REPLAY_PHASE:phase,DISCOVERY_REPLAY_REQUEST_ID:requestId}
+      });
+
+    // This disposable process stores the received page, then simulates a crash
+    // at the handoff boundary. It exits before another process resumes work.
+    runChild("save");
+    const checkpoint=operationStore(false,db=>({
+      job:db.prepare<[string,string],{state:string;requestId:string|null;cursor:string|null;page:string|null}>(
+        "SELECT state,requestId,cursor,page FROM discovery_jobs WHERE businessId=? AND sourceId=?"
+      ).get(a.businessId,sourceId),
+      source:db.prepare<[string],{requestId:string;observedAt:number;reads:number}>(
+        "SELECT requestId,observedAt,reads FROM discovery_replay_test_reads WHERE sourceId=?"
+      ).get(sourceId)
+    }));
+    expect(checkpoint.job).toMatchObject({state:"received",cursor:null});
+    expect(checkpoint.job?.requestId).toBe(checkpoint.source?.requestId);
+    expect(checkpoint.source).toMatchObject({observedAt:expectedObservedAt,reads:1});
+    expect(JSON.parse(checkpoint.job!.page!)).toMatchObject({
+      prospects:[expect.objectContaining({observedAt:expectedObservedAt})],nextCursor:"after-page"
+    });
+
+    // A new Node/Vitest process must use the durable page and must not call read.
+    runChild("restart",checkpoint.job!.requestId!);
+    expect(managerProspectHistory(...scope)).toMatchObject([{
+      identity:"restart-buyer",source:"https://buyer.example/request/one",observedAt:expectedObservedAt,
+      need:"Please quote a CSV cleanup"
+    }]);
+    expect(discoveryScheduleStatus(...scope,now+2000,[{
+      id:sourceId,kind:"requests",inventory:()=>({key:"restart-approved",permission:"Fixture",dailyPages:2,
+        dailyCostCents:0,pageCostCents:0,intervalMs:1000}),read:async()=>{throw Error("Saved page was reread.");}
+    }]).sources[0]).toMatchObject({cursor:"after-page",completedPages:1});
+    const attempt=operationStore(false,db=>db.prepare<[string],{state:string;cursor:string|null;resultCursor:string|null;observations:number}>(
+      "SELECT state,cursor,resultCursor,observations FROM discovery_attempts WHERE id=?"
+    ).get(checkpoint.job!.requestId!));
+    expect(attempt).toEqual({state:"complete",cursor:null,resultCursor:"after-page",observations:1});
+    expect(operationStore(false,db=>db.prepare<[string],{reads:number}>(
+      "SELECT reads FROM discovery_replay_test_reads WHERE sourceId=?"
+    ).get(sourceId)?.reads)).toBe(1);
+    expect(buyerCounts(a.businessId)).toEqual({firstSeen:1,renewed:0});
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},120000);
 
 it("keeps a shared original window private and rejects a changed payload under its existing revision",async()=>{
   const home=mkdtempSync(join(tmpdir(),"buying-revisions-"));
