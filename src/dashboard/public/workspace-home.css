@@ -66,6 +66,20 @@
 }
 .owner-home-pause-feedback:empty { display: none; }
 .owner-home > div:empty { display: none; }
+.home-owner-receipts .owner-home-panel-body { display: grid; gap: var(--ac-space-2); }
+.home-owner-receipt-list { display: grid; gap: 0; border-block: 1px solid var(--ac-line); }
+.home-owner-receipt { border-bottom: 1px solid var(--ac-line); }
+.home-owner-receipt:last-child { border-bottom: 0; }
+.workspace-ui .home-owner-receipt summary {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+  gap: var(--ac-space-2); min-height: var(--ac-touch); padding-block: var(--ac-space-2);
+  cursor: pointer; list-style: none;
+}
+.workspace-ui .home-owner-receipt summary::-webkit-details-marker { display: none; }
+.home-owner-receipt summary::after { content: "Show details"; color: var(--ac-muted); font-size: var(--ac-caption); }
+.home-owner-receipt[open] summary::after { content: "Hide details"; }
+.home-owner-receipt > p { margin: 0 0 var(--ac-space-2); overflow-wrap: anywhere; }
+.home-owner-receipt button, .home-owner-receipts button { min-height: var(--ac-touch); }
 .owner-home-panel-head {
   display: flex;
   flex-wrap: wrap;

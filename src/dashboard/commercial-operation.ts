@@ -22,6 +22,7 @@ import { createHmac,randomBytes } from "node:crypto";
 import { publicOffer } from "../commerce/public-offer.js";
 import { commercialChecks, commercialEnabled, commercialMandate, decideOperation } from "../commerce/commercial-mandate.js";
 import { ownerProgress, recordOwnerReceipt } from "../commerce/owner-progress.js";
+import { readOwnerReceiptEvidence } from "../commerce/owner-receipt-evidence.js";
 import { commercialLaunchClock } from "../commerce/commercial-launch-clock.js";
 import { commercialReadiness, confirmCommercialReadiness } from "../commerce/commercial-readiness.js";
 import { teamRoster } from "../commerce/team-dispatch.js";
@@ -73,6 +74,16 @@ function status(clockOnly:boolean){
 }
 
 export const commercialRoute:RouteHandler=async({request,response,pathname,searchParams})=>{
+  if(pathname==="/api/commercial-operation/owner-receipts"){
+    if(!localReadOrMutation(request) || request.method!=="GET")
+      return sendJson(response,request.method==="GET"?403:405,{error:"Owner-only read access required."});
+    const limitValue=searchParams.get("limit");
+    const limit=limitValue===null?20:Number(limitValue);
+    const evidence=readOwnerReceiptEvidence({launchAt:commercialMandate()?.launch??null,now:Date.now(),limit,
+      cursor:searchParams.get("cursor"),receiptRef:searchParams.get("receiptRef"),
+      selectionRevision:searchParams.get("revision")});
+    return sendJson(response,200,evidence);
+  }
   if(pathname==="/api/commercial-operation/partitions"){
     if(!localReadOrMutation(request)||!["GET","POST"].includes(request.method??""))
       return sendJson(response,403,{error:"Local Owner access required."});
