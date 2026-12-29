@@ -4,6 +4,7 @@ import path from "node:path";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { submitAutomaticAgentMessage } from "../conversations/conversation-admission.js";
 import { agentConversation } from "../conversations/history.js";
 import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
@@ -14,7 +15,8 @@ import { JobStore } from "../state/jobs.js";
 import { work } from "../agent/worker.js";
 import { workspaceJob } from "../jobs/workspace-reads.js";
 import { OPENROUTER_MODEL } from "../inference/openrouter.js";
-import { roleLearningList, roleLearningReview } from "../skills/role-learning.js";
+import { roleLearningList, roleLearningReview, catalogLearningProcedure } from "../skills/role-learning.js";
+import { fixtureRoleLearningProof, saveFixtureRoleLearningEvaluation } from "./fixtures/role-learning-evaluation-proof.js";
 import { sharedLearningCommand } from "../skills/shared-learning.js";
 
 it("shares only validated guidance, retains Job pins and restores the previous version after a regression", async () => {
@@ -82,6 +84,10 @@ it("shares only validated guidance, retains Job pins and restores the previous v
       fs.writeFileSync(path.join(dirs.alpha!,"workspace","catalog-after.json"),'{"PrivateBuyer":140}');
       expect((await work("alpha",true)).state).toBe("succeeded");
       const candidate=roleLearningList("manager","alpha").find(x=>x.status==="candidate")!;
+      const candidateDigest=createHash("sha256").update(catalogLearningProcedure).digest("hex");
+      const alphaDb=createDatabase(stateFile(dirs.alpha!));
+      try { saveFixtureRoleLearningEvaluation(alphaDb.raw,candidate.version,fixtureRoleLearningProof(candidateDigest,"none")); }
+      finally { alphaDb.close(); }
       roleLearningReview("manager","alpha",candidate.version,"promote");
       const command=(action:string, extra:Record<string,unknown>={})=>sharedLearningCommand("chief-of-staff",{action,...extra});
       expect(()=>sharedLearningCommand("other-manager",{action:"share",source:"alpha",version:candidate.version,target:"beta"})).toThrow();

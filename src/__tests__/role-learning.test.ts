@@ -10,7 +10,10 @@ import { JobStore } from "../state/jobs.js";
 import { work } from "../agent/worker.js";
 import { workspaceJob } from "../jobs/workspace-reads.js";
 import { OPENROUTER_MODEL } from "../inference/openrouter.js";
-import { roleLearningReview, roleLearningList } from "../skills/role-learning.js";
+import { roleLearningReview, roleLearningList, catalogLearningProcedure } from "../skills/role-learning.js";
+import { roleLearningEvaluationContract } from "../skills/role-learning-evaluation.js";
+import { fixtureRoleLearningProof, saveFixtureRoleLearningEvaluation } from "./fixtures/role-learning-evaluation-proof.js";
+import { createHash } from "node:crypto";
 
 it("reviews a correction from verified Job evidence and pins it on a later Job after restart", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "mako-role-learning-"));
@@ -77,6 +80,33 @@ it("reviews a correction from verified Job evidence and pins it on a later Job a
       expect(candidate).toMatchObject({status:"candidate", error:expect.any(String), correction:expect.any(String),
         tests:{success:true,failure:true,replay:true}});
       version = candidate.version;
+      expect(roleLearningReview("manager","alpha",version,"promote")).toMatchObject({status:"held"});
+      expect(roleLearningList("manager","alpha").find(item=>item.version===version)?.status).toBe("candidate");
+      const candidateDigest = createHash("sha256").update(catalogLearningProcedure).digest("hex");
+      const fixtureProof = fixtureRoleLearningProof(candidateDigest,"none");
+      db = createDatabase(stateFile(agent));
+      try {
+        expect(saveFixtureRoleLearningEvaluation(db.raw,version,{...fixtureProof,customerData:"synthetic-private-sentinel",
+          candidate:{...fixtureProof.candidate,results:{...fixtureProof.candidate.results,"AQ-01":false}}})).toMatchObject({status:"incomplete-review"});
+        expect(db.raw.prepare("SELECT COUNT(*) AS count FROM role_learning_evaluations").get()).toMatchObject({count:1});
+        expect(db.raw.prepare("SELECT proof FROM role_learning_evaluations").pluck().get()).not.toContain("synthetic-private-sentinel");
+      } finally { db.close(); }
+      expect(roleLearningReview("manager","alpha",version,"promote")).toMatchObject({status:"held"});
+      expect((roleLearningList("manager","alpha").find(item=>item.version===version) as {evaluation:{status:string}}).evaluation.status)
+        .toBe("incomplete-review");
+      db = createDatabase(stateFile(agent));
+      try {
+        expect(saveFixtureRoleLearningEvaluation(db.raw,version,fixtureProof)).toMatchObject({
+          status:"qualified",critical:{passed:9,denominator:9},objective:{passed:10,denominator:10},baselineRuns:10,candidateRuns:10,
+        });
+        expect(()=>db.raw.prepare("UPDATE role_learning_evaluations SET proof='{}'").run()).toThrow();
+        expect(()=>db.raw.prepare("DELETE FROM role_learning_evaluations").run()).toThrow();
+      } finally { db.close(); }
+      expect((roleLearningList("manager","alpha").find(item=>item.version===version) as {evaluation:{status:string}}).evaluation.status)
+        .toBe("qualified");
+      expect((roleLearningList("manager","alpha").find(item=>item.version===version) as {evaluation:{metrics:{candidate:{cost:{status:string};duration:{status:string}}}}})
+        .evaluation.metrics.candidate).toEqual({cost:{status:"unknown",reason:"provider-cost-not-instrumented"},
+          duration:{status:"unknown",reason:"duration-not-instrumented"}});
       db = createDatabase(stateFile(manager));
       try { new JobStore(db.raw).enqueue("Review the catalog role guidance."); } finally { db.close(); }
       mode = "manager";

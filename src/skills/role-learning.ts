@@ -5,6 +5,7 @@ import { agentDirectory, fleetDirectory, stateFile } from "../local-config.js";
 import { openWorkspace } from "../agent/workspace.js";
 import { roleForAgent, type Role } from "./role-skills.js";
 import { compareCatalogs, catalogReport } from "./catalog-report.js";
+import { assessRoleLearningEvaluation, type RoleLearningEvaluationProof } from "./role-learning-evaluation.js";
 
 const name = "catalog-report-correction";
 export const catalogLearningProcedure = "For an approved catalog comparison, call prepare_catalog_report to compare both complete inputs. Verify the saved report against both catalogs, including added and removed SKUs. If either input is invalid, stop for review. This guidance grants no tools or spending authority.";
@@ -25,6 +26,16 @@ export function initializeRoleLearning(db: Database.Database) {
       id INTEGER PRIMARY KEY, version INTEGER NOT NULL REFERENCES role_learning_versions(version),
       reviewer TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL
     );
+    -- Reserved for verifier-produced artifacts. This module deliberately exposes no writer for supplied scores.
+    CREATE TABLE IF NOT EXISTS role_learning_evaluations (
+      id INTEGER PRIMARY KEY, version INTEGER NOT NULL REFERENCES role_learning_versions(version),
+      business TEXT NOT NULL, role TEXT NOT NULL, candidate_digest TEXT NOT NULL,
+      proof TEXT NOT NULL, assessment TEXT NOT NULL, digest TEXT NOT NULL, created_at INTEGER NOT NULL
+    );
+    CREATE TRIGGER IF NOT EXISTS role_learning_evaluations_no_update
+      BEFORE UPDATE ON role_learning_evaluations BEGIN SELECT RAISE(ABORT, 'evaluation artifacts are append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS role_learning_evaluations_no_delete
+      BEFORE DELETE ON role_learning_evaluations BEGIN SELECT RAISE(ABORT, 'evaluation artifacts are append-only'); END;
   `);
 }
 
@@ -113,9 +124,42 @@ function readVersions(db: Database.Database, target: Role) {
   if (!exists) return [];
   const rows = db.prepare<[string,string], {version:number; body:string; evidence:string; tests:string; status:string; reviewed_by:string|null}>(
     "SELECT * FROM role_learning_versions WHERE business=? AND role=? ORDER BY version DESC").all(target.business,target.role);
-  return rows.map(row => ({ version:row.version, correction:row.body, ...JSON.parse(row.evidence),
-    tests:JSON.parse(row.tests), status:row.status, reviewedBy:row.reviewed_by,
-    reviews:db.prepare("SELECT reviewer,decision,reason,at FROM role_learning_reviews WHERE version=? ORDER BY id").all(row.version) }));
+  return rows.map(row => {
+    const evaluation = db.prepare<[number], { assessment: string; digest: string; created_at: number }>(
+      "SELECT assessment,digest,created_at FROM role_learning_evaluations WHERE version=? ORDER BY id DESC LIMIT 1").get(row.version);
+    return { version:row.version, correction:row.body, ...JSON.parse(row.evidence),
+      tests:JSON.parse(row.tests), status:row.status, reviewedBy:row.reviewed_by,
+      evaluation: evaluation ? { ...JSON.parse(evaluation.assessment), digest:evaluation.digest, at:evaluation.created_at }
+        : { status:"held", reason:"No saved versioned evaluation evidence." },
+      reviews:db.prepare("SELECT reviewer,decision,reason,at FROM role_learning_reviews WHERE version=? ORDER BY id").all(row.version) };
+  });
+}
+
+function activeBaselineDigest(db: Database.Database, business: string, role: string) {
+  const active = db.prepare<[string,string], { body:string }>(
+    "SELECT body FROM role_learning_versions WHERE business=? AND role=? AND status='active' ORDER BY version DESC LIMIT 1")
+    .get(business,role);
+  return active ? hash(active.body) : "none";
+}
+
+function latestEvaluation(db: Database.Database, row: { version:number; business:string; role:string; body:string }) {
+  const saved = db.prepare<[number,string,string], { proof:string; assessment:string; digest:string; candidate_digest:string }>(
+    "SELECT proof,assessment,digest,candidate_digest FROM role_learning_evaluations WHERE version=? AND business=? AND role=? ORDER BY id DESC LIMIT 1")
+    .get(row.version,row.business,row.role);
+  if (!saved) return { status:"held" as const, reason:"No saved versioned evaluation evidence." };
+  try {
+    const proof = JSON.parse(saved.proof) as RoleLearningEvaluationProof;
+    if (saved.digest !== hash(saved.proof) || saved.candidate_digest !== hash(row.body)) {
+      return { status:"held" as const, reason:"Saved evaluation artifact digest did not match its candidate." };
+    }
+    const assessment = assessRoleLearningEvaluation(proof, hash(row.body), activeBaselineDigest(db,row.business,row.role));
+    const recorded = JSON.parse(saved.assessment) as { status?: string };
+    return assessment.status === "qualified" && recorded.status === "qualified"
+      ? { ...assessment, digest:saved.digest }
+      : { ...assessment, digest:saved.digest, status:"held" as const };
+  } catch {
+    return { status:"held" as const, reason:"Saved evaluation evidence could not be verified." };
+  }
 }
 
 export function readRoleLearning(db: Database.Database, agent: string) {
@@ -141,13 +185,15 @@ export function roleLearningTargets(manager: string) {
 export function roleLearningReview(manager: string, agent: string, version: number, decision: "promote" | "reject" | "rollback") {
   const target = scope(manager, agent);
   return withRole(agent, false, db => db.transaction(() => {
-    const row = db.prepare<[number,string,string], {status:string;body:string;tests:string}>(
+    const row = db.prepare<[number,string,string], {status:string;body:string;tests:string;business:string;role:string;version:number}>(
       "SELECT * FROM role_learning_versions WHERE version=? AND business=? AND role=?").get(version,target.business,target.role);
     if (!row) throw Error("Role guidance not found.");
     if (!["promote","reject","rollback"].includes(decision)) throw Error("Invalid review.");
     if (decision === "promote") {
       const tests = testCatalogRecipe();
       if (row.status !== "candidate" || row.body !== procedure || !Object.values(tests).every(Boolean)) throw Error("Guidance failed review.");
+      const evaluation = latestEvaluation(db,row);
+      if (evaluation.status !== "qualified") return { version, status:"held", reason:evaluation.reason };
       db.prepare("UPDATE role_learning_versions SET status='superseded' WHERE business=? AND role=? AND status='active'")
         .run(target.business,target.role);
     } else if (decision === "rollback" && !["active","superseded"].includes(row.status)) throw Error("Version cannot be restored.");
