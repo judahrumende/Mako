@@ -262,7 +262,16 @@ it("launches approved Autopilot and falls back only to approved Luna after a def
     });
     await page.getByRole("button", { name: "Jump to latest" }).waitFor();
     const sourceTop = await source.evaluate(node => node.getBoundingClientRect().top);
+    const streamingMessageId = await answer.evaluate(node => node.closest(".chief-turn")?.getAttribute("data-message-id"));
+    if (!streamingMessageId) throw new Error("Expected the Luna plan answer to have a message ID.");
+    const streamingJobId = `chief-chat-${streamingMessageId}`;
+    expect((await detail()).jobs.find((job: { id: string }) => job.id === streamingJobId))
+      .toMatchObject({ state: "running" });
     finishStream();
+    await expect.poll(async () => {
+      const job = (await detail()).jobs.find((candidate: { id: string }) => candidate.id === streamingJobId);
+      return { state: job?.state, output: job?.output };
+    }, { timeout: 8_000 }).toEqual({ state: "succeeded", output: finalPlan });
     await expect.poll(() => answer.textContent()).toContain("The Luna fixture plan");
     expect(await page.locator(".chief-provisional-label").isVisible()).toBe(false);
     expect(await answerNode?.evaluate(node => node === document.querySelector("#chief-history .chief-answer"))).toBe(true);
