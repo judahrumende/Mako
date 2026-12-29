@@ -32,6 +32,7 @@ export function identifySource(scope: WorkScope, source: DiscoveredSource): Iden
 }
 
 const defaultLimit = 5;
+export const unknownResearchOutcome = "Brave Search did not return a confirmed result or billing receipt.";
 const day = () => new Date().toISOString().slice(0, 10);
 const file = () => path.join(fleetDirectory(), "research.db");
 
@@ -147,7 +148,12 @@ export function saveResearchAllowance(enabled: unknown, dailyLimit: unknown) {
 export function reserveResearch(scope: WorkScope, query: string | null, unavailable?: string, subagentId?: string) {
   return withResearchWrite(db => db.transaction(() => {
     const utcDay = day(), current = allowance(db, utcDay), at = Date.now();
+    const priorUnresolved = query === null ? undefined : db.prepare<[string,string,string,string,string], { id: number }>(
+      `SELECT id FROM research_searches WHERE agentId=? AND conversationId=? AND jobId=? AND query IS ?
+       AND (status='reserved' OR (status='failed' AND detail LIKE ?)) ORDER BY id DESC LIMIT 1`,
+    ).get(scope.agentId, scope.conversationId, scope.jobId, query, `${unknownResearchOutcome}%`);
     const blocker = query === null ? "Enter a valid public business search query."
+      : priorUnresolved ? "A previous search for this exact query has an unknown outcome. Review it before repeating."
       : !current.enabled ? "Ordinary research is not authorized. Enable the shared allowance in Connectors."
       : unavailable ?? (current.available === 0 ? "The shared daily research allowance is exhausted." : undefined);
     const result = db.prepare(`INSERT INTO research_searches(agentId,conversationId,jobId,subagentId,query,day,at,finishedAt,status,detail)
