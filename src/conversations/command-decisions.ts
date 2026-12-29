@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { CommandRejection, localCommandsEnabled } from "./command-records.js";
 import { readConversationAgent, withConversationAgent } from "./conversation-records.js";
+import { recoverWalletAllocation, walletAllocationFingerprint } from "../dashboard/pay-wallet.js";
+import { validReview, type WalletAllocationIntent, type WalletAllocationReview } from "../dashboard/pay-wallet-review.js";
 
 const chief = "chief-of-staff";
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -28,6 +30,40 @@ type Decision = {
   canonicalArgs: string; reason: string | null;
 };
 
+type SavedReview = WalletAllocationReview & { reserveCents: number; reviewedTermsFingerprint: string };
+
+function validAffordablePreview(value: unknown, operationId: string, proposalId: string, amountCents: number, at: number) {
+  try {
+    const review = value as SavedReview;
+    return !!review && review.operationId === operationId && review.proposalId === proposalId && review.amountCents === amountCents &&
+      review.scope?.kind === "portfolio" && review.recipientId === chief && review.currency === "AUD" &&
+      Number.isSafeInteger(review.reserveCents) && review.reserveCents >= 0 &&
+      Number.isSafeInteger(review.before?.walletCents) && review.before.walletCents >= amountCents &&
+      review.before.budgetCents === review.seedCents && review.after?.walletCents === review.before.walletCents - amountCents &&
+      review.after.budgetCents === review.seedCents + amountCents && Number.isSafeInteger(review.issuedAt) &&
+      Number.isSafeInteger(review.expiresAt) && review.issuedAt <= at && at < review.expiresAt &&
+      typeof review.walletVersion === "string" && typeof review.budgetRevision === "string" &&
+      typeof review.authorityRevision === "string" && typeof review.recipientName === "string" &&
+      review.reviewedTermsFingerprint === walletAllocationFingerprint(review);
+  } catch { return false; }
+}
+
+function validCompletedAllocation(db: Database.Database, operationId: string, ownerRef: string, proposalId: string,
+  amountCents: number, sourcePayload: unknown, receiptRef: string | null) {
+  try {
+    const payload = sourcePayload as { receiptRef?: string };
+    if (payload?.receiptRef !== operationId || receiptRef !== operationId) return false;
+    const accepted = db.prepare<[string], { payload: string }>(
+      "SELECT payload FROM cc_events WHERE operationId=? AND type='accepted' ORDER BY sequence DESC LIMIT 1").get(operationId);
+    if (!accepted) return false;
+    const intent = JSON.parse(accepted.payload) as WalletAllocationIntent;
+    return intent.operationId === operationId && intent.ownerRef === ownerRef && intent.proposalId === proposalId &&
+      intent.amountCents === amountCents && validReview(intent) &&
+      intent.reviewedTermsFingerprint === walletAllocationFingerprint(intent) &&
+      recoverWalletAllocation(intent).status === "committed";
+  } catch { return false; }
+}
+
 // The Chief database is the workspace boundary. A conversation, a price or an
 // observation is not the identity of the obligation.
 function keyOf({ ownerRef, businessId, beneficiaryId, commitmentId }: FundingObligation) {
@@ -35,14 +71,14 @@ function keyOf({ ownerRef, businessId, beneficiaryId, commitmentId }: FundingObl
 }
 
 function summary(row: Decision) {
-  const args: Observation & { allocationChat?: string; sourceOrder?: number; orderingConflict?: boolean } =
+  const args: Observation & { allocationChat?: string; orderingConflict?: boolean } =
     JSON.parse(row.canonicalArgs);
   const { businessId, beneficiaryId, commitmentId, shortfallCents, observedAt, allocationChat } = args;
   const value = "A$" + (shortfallCents / 100).toLocaleString("en-AU", { minimumFractionDigits: shortfallCents % 100 ? 2 : 0 });
   return {
     id: row.id, revision: row.revision, state: row.state, held: row.state !== "resolved", unresolvedAt: row.createdAt, observedAt,
     businessId, beneficiaryId, commitmentId, shortfallCents, reason: row.reason,
-    evidenceStatus: args.orderingConflict ? "ambiguous" as const : args.sourceOrder === undefined ? "incomplete" as const : "verified" as const,
+    evidenceStatus: args.orderingConflict ? "ambiguous" as const : args.sourceSequence === undefined ? "incomplete" as const : "verified" as const,
     impactCode: "authority" as const, reviewPath: "/inbox?group=funding&review=" + row.id,
     title: "Funding gap · " + value, allocationChat,
     action: allocationChat ? "Owner wallet · Operating budget" : [businessId ?? "Portfolio", beneficiaryId, commitmentId].join(" · "),
@@ -76,11 +112,10 @@ export function observeFunding(db: Database.Database, input: Observation) {
   }
   const scope = JSON.parse(turn.scope);
   if (scope.kind !== "portfolio" && (scope.kind !== "business" || scope.businessId !== businessId)) throw Error("Funding scope changed.");
-  let sourceOrder: number | undefined;
   if (input.sourceSequence !== undefined) {
     if (!Number.isSafeInteger(input.sourceSequence) || input.sourceSequence < 1) throw Error("Invalid funding source revision.");
-    const source = db.prepare<[string, string, number], { sourceOrder: number; at: number; type: string; operationType: string; proposalId: string | null; sourceOwner: string | null; sourceArgs: string; sourcePayload: string }>(`
-      SELECT e.rowid AS sourceOrder,e.at,e.type,e.payload AS sourcePayload,o.type AS operationType,o.proposalId,o.canonicalArgs AS sourceArgs,
+    const source = db.prepare<[string, string, number], { at: number; type: string; operationType: string; proposalId: string | null; sourceOwner: string | null; sourceArgs: string; sourcePayload: string }>(`
+      SELECT e.at,e.type,e.payload AS sourcePayload,o.type AS operationType,o.proposalId,o.canonicalArgs AS sourceArgs,
         json_extract(o.canonicalArgs,'$.ownerRef') AS sourceOwner
       FROM cc_events e JOIN cc_operations o ON o.id=e.operationId
       WHERE e.operationId=? AND e.eventId=? AND e.sequence=?`)
@@ -95,11 +130,10 @@ export function observeFunding(db: Database.Database, input: Observation) {
         termsRevision !== digest([operationId, sourceArgs.amountCents, sourcePayload.walletCents])) {
       throw Error("Missing funding source revision.");
     }
-    sourceOrder = source.sourceOrder;
   }
   const key = keyOf(input);
   const latest = latestDecision(db, key);
-  const payload = JSON.stringify({ operationId, conversationId: turn.conversationId, observedAt, shortfallCents, termsRevision, sourceSequence: input.sourceSequence, sourceOrder });
+  const payload = JSON.stringify({ operationId, conversationId: turn.conversationId, observedAt, shortfallCents, termsRevision, sourceSequence: input.sourceSequence });
   const event = digest([key, sourceEventId]);
   const prior = db.prepare<[string], { operationId: string; payload: string }>(
     "SELECT operationId,payload FROM cc_events WHERE type IN ('funding_observed','funding_ordering_conflict') AND sourceEventId=?").get(event);
@@ -107,16 +141,23 @@ export function observeFunding(db: Database.Database, input: Observation) {
     if (prior.payload !== payload) throw Error("Conflicting funding evidence.");
     return prior.operationId;
   }
+  if (input.sourceSequence !== undefined) {
+    const currentSource = db.prepare<[string], { state: string; revision: number }>(
+      "SELECT state,revision FROM cc_operations WHERE id=?").get(operationId);
+    if (!currentSource || currentSource.state !== "shortfall" || currentSource.revision !== input.sourceSequence) {
+      throw Error("Funding source revision is no longer current.");
+    }
+  }
   // Stale evidence cannot erase a correction or restart a closed episode.
-  const latestArgs = latest ? JSON.parse(latest.canonicalArgs) as Observation & { sourceOrder?: number; orderingConflict?: boolean } : undefined;
+  const latestArgs = latest ? JSON.parse(latest.canonicalArgs) as Observation & { orderingConflict?: boolean } : undefined;
   if (latest && latestArgs && observedAt === latestArgs.observedAt && latest.state !== "resolved") {
-    if (sourceOrder !== undefined && latestArgs.sourceOrder !== undefined) {
-      if (sourceOrder < latestArgs.sourceOrder) return latest.id;
-      if (sourceOrder === latestArgs.sourceOrder &&
+    if (input.sourceSequence !== undefined && latestArgs.sourceSequence !== undefined && operationId === latestArgs.operationId) {
+      if (input.sourceSequence < latestArgs.sourceSequence) return latest.id;
+      if (input.sourceSequence === latestArgs.sourceSequence &&
           shortfallCents === latestArgs.shortfallCents && termsRevision === latestArgs.termsRevision) return latest.id;
-      if (sourceOrder === latestArgs.sourceOrder) {
+      if (input.sourceSequence === latestArgs.sourceSequence) {
         return markOrderingConflict(db, latest, event, payload, now,
-          "Equal-time funding evidence conflicts at the same durable source position. The existing result remains held for review.");
+          "Equal-time funding evidence conflicts at the same source revision. The existing result remains held for review.");
       }
     } else if (shortfallCents === latestArgs.shortfallCents && termsRevision === latestArgs.termsRevision && operationId === latestArgs.operationId) {
       return latest.id;
@@ -127,9 +168,11 @@ export function observeFunding(db: Database.Database, input: Observation) {
   }
   if (latest?.state === "resolved" && latestArgs && observedAt <= latest.updatedAt) {
     if (observedAt < latest.updatedAt) return latest.id;
-    if (sourceOrder !== undefined && latestArgs.sourceOrder !== undefined && sourceOrder > latestArgs.sourceOrder) {
+    if (input.sourceSequence !== undefined && latestArgs.sourceSequence !== undefined && operationId === latestArgs.operationId &&
+        input.sourceSequence > latestArgs.sourceSequence) {
       // The durable source event is newer than the event that resolved the prior episode.
-    } else if (sourceOrder !== undefined && latestArgs.sourceOrder !== undefined && sourceOrder < latestArgs.sourceOrder) {
+    } else if (input.sourceSequence !== undefined && latestArgs.sourceSequence !== undefined && operationId === latestArgs.operationId &&
+        input.sourceSequence < latestArgs.sourceSequence) {
       return latest.id;
     } else {
       return markOrderingConflict(db, latest, event, payload, now,
@@ -141,7 +184,7 @@ export function observeFunding(db: Database.Database, input: Observation) {
   const id = current?.id ?? randomUUID();
   const revision = (current?.revision ?? 0) + 1;
   const args = JSON.stringify({ ownerRef, businessId, beneficiaryId, commitmentId, operationId, observedAt, shortfallCents, termsRevision,
-    sourceSequence: input.sourceSequence, sourceOrder, allocationChat, orderingConflict: false });
+    sourceSequence: input.sourceSequence, allocationChat, orderingConflict: false });
   if (current) {
     db.prepare("UPDATE cc_operations SET revision=?,updatedAt=?,canonicalArgs=?,reason=CASE WHEN state='open' THEN NULL ELSE reason END WHERE id=?")
       .run(revision, now, args, id);
@@ -209,9 +252,10 @@ export function linkFundingDecisions(owner: string | undefined, messages: { id: 
 }
 
 function closeReview(db: Database.Database, row: Decision, state: "declined" | "resolved",
-  reason: string, actor: string, sourceEventId: string, at: number, sourceOrder?: number) {
+  reason: string, actor: string, sourceEventId: string, at: number, sourceOperationId?: string, sourceSequence?: number) {
   const revision = row.revision + 1;
-  const args = { ...JSON.parse(row.canonicalArgs), ...(sourceOrder !== undefined && { sourceOrder }), orderingConflict: false };
+  const args = { ...JSON.parse(row.canonicalArgs), ...(sourceOperationId && { operationId: sourceOperationId }),
+    ...(sourceSequence !== undefined && { sourceSequence }), orderingConflict: false };
   db.prepare("UPDATE cc_operations SET state=?,revision=?,updatedAt=?,canonicalArgs=?,reason=? WHERE id=?")
     .run(state, revision, at, JSON.stringify(args), reason, row.id);
   db.prepare(`INSERT INTO cc_events(eventId,operationId,sequence,type,actorRef,at,revision,payload,sourceEventId)
@@ -259,6 +303,9 @@ type Recovery = FundingObligation & {
   sourceOperationId?: string; sourceSequence?: number;
   outcome: "funds_available";
 };
+type RecoverySource = { at: number; type: string; actorRef: string; eventRevision: number; operationType: string;
+  sourceState: string; sourceRevision: number; proposalId: string | null; sourceOwner: string | null;
+  payload: string; receiptRef: string | null; amountCents: number; turnKind: string; turnScope: string };
 const explanations = {
   funds_available: "The latest review found sufficient funds. Any allocation still requires separate confirmation.",
 };
@@ -270,35 +317,51 @@ export function resolveFunding(db: Database.Database, event: Recovery) {
   if (!db.inTransaction || !row || row.id !== event.decisionId ||
       !event.sourceEventId || !Object.hasOwn(explanations, event.outcome) ||
       !Number.isSafeInteger(event.observedAt) || event.observedAt > Date.now()) return false;
-  const currentArgs = JSON.parse(row.canonicalArgs) as Observation & { sourceOrder?: number; orderingConflict?: boolean };
+  const currentArgs = JSON.parse(row.canonicalArgs) as Observation & { orderingConflict?: boolean };
   const recoverySource = event.sourceSequence !== undefined && event.sourceOperationId
-    ? db.prepare<[string, string, number], { sourceOrder: number; at: number; type: string; operationType: string; sourceState: string; sourceRevision: number; proposalId: string | null; sourceOwner: string | null }>(`
-      SELECT e.rowid AS sourceOrder,e.at,e.type,o.type AS operationType,o.proposalId,o.state AS sourceState,o.revision AS sourceRevision,
-        json_extract(o.canonicalArgs,'$.ownerRef') AS sourceOwner
-      FROM cc_events e JOIN cc_operations o ON o.id=e.operationId
+    ? db.prepare<[string, string, number], RecoverySource>(`
+      SELECT e.at,e.type,e.actorRef,e.revision AS eventRevision,e.payload,o.type AS operationType,o.proposalId,
+        o.state AS sourceState,o.revision AS sourceRevision,json_extract(o.canonicalArgs,'$.ownerRef') AS sourceOwner,
+        o.receiptRef,json_extract(o.canonicalArgs,'$.amountCents') AS amountCents,t.kind AS turnKind,
+        json_extract(t.request,'$.scope') AS turnScope
+      FROM cc_events e JOIN cc_operations o ON o.id=e.operationId JOIN cc_turns t ON t.id=o.turnId
       WHERE e.operationId=? AND e.eventId=? AND e.sequence=?`)
       .get(event.sourceOperationId, event.sourceEventId, event.sourceSequence)
     : undefined;
   const recoveryPartial = event.sourceOperationId
-    ? db.prepare<[string, string], { at: number; type: string; operationType: string; sourceState: string; sourceRevision: number; proposalId: string | null; sourceOwner: string | null }>(`
-      SELECT e.at,e.type,o.type AS operationType,o.proposalId,o.state AS sourceState,o.revision AS sourceRevision,
-        json_extract(o.canonicalArgs,'$.ownerRef') AS sourceOwner
-      FROM cc_events e JOIN cc_operations o ON o.id=e.operationId WHERE e.operationId=? AND e.eventId=?`)
+    ? db.prepare<[string, string], RecoverySource>(`
+      SELECT e.at,e.type,e.actorRef,e.revision AS eventRevision,e.payload,o.type AS operationType,o.proposalId,
+        o.state AS sourceState,o.revision AS sourceRevision,json_extract(o.canonicalArgs,'$.ownerRef') AS sourceOwner,
+        o.receiptRef,json_extract(o.canonicalArgs,'$.amountCents') AS amountCents,t.kind AS turnKind,
+        json_extract(t.request,'$.scope') AS turnScope
+      FROM cc_events e JOIN cc_operations o ON o.id=e.operationId JOIN cc_turns t ON t.id=o.turnId
+      WHERE e.operationId=? AND e.eventId=?`)
       .get(event.sourceOperationId, event.sourceEventId)
     : undefined;
   const sourceIdentityMatches = recoveryPartial && recoveryPartial.at === event.observedAt && ["review", "completed"].includes(recoveryPartial.type) &&
     recoveryPartial.operationType === "wallet_allocation" && recoveryPartial.proposalId === event.commitmentId &&
     recoveryPartial.sourceOwner === event.ownerRef && currentArgs.operationId === event.sourceOperationId &&
+    recoveryPartial.eventRevision === event.sourceSequence && ["proposal", "compound"].includes(recoveryPartial.turnKind) &&
+    recoveryPartial.turnScope === JSON.stringify({ kind: "portfolio" }) &&
+    recoveryPartial.actorRef === chief &&
+    Number.isSafeInteger(recoveryPartial.amountCents) && recoveryPartial.amountCents! > 0 &&
     event.businessId === null && event.beneficiaryId === chief;
-  const sourceMatches = Boolean(sourceIdentityMatches && recoverySource && recoverySource.at === event.observedAt &&
+  const sourceMatches = Boolean(Number.isSafeInteger(event.sourceSequence) && event.sourceSequence! > 0 && sourceIdentityMatches && recoverySource && recoverySource.at === event.observedAt &&
     recoverySource.type === recoveryPartial?.type && recoverySource.operationType === recoveryPartial.operationType &&
-    recoverySource.proposalId === recoveryPartial.proposalId && recoverySource.sourceOwner === recoveryPartial.sourceOwner);
+    recoverySource.proposalId === recoveryPartial.proposalId && recoverySource.sourceOwner === recoveryPartial.sourceOwner &&
+    recoverySource.amountCents === recoveryPartial.amountCents && recoverySource.receiptRef === recoveryPartial.receiptRef &&
+    (recoverySource.type === "review"
+      ? validAffordablePreview(JSON.parse(recoverySource.payload), event.sourceOperationId!, event.commitmentId,
+        recoverySource.amountCents, recoverySource.at)
+      : validCompletedAllocation(db, event.sourceOperationId!, event.ownerRef, event.commitmentId,
+        recoverySource.amountCents, JSON.parse(recoverySource.payload), recoverySource.receiptRef)));
   if (row.state === "resolved") {
-    const prior = db.prepare<[string, string], { at: number; payload: string }>(
-      "SELECT at,payload FROM cc_events WHERE operationId=? AND type='resolved' AND sourceEventId=?")
-      .get(row.id, digest(["recovery", event.sourceEventId]));
+    const prior = db.prepare<[string, string, string], { at: number; payload: string }>(
+      "SELECT at,payload FROM cc_events WHERE operationId=? AND type='resolved' AND sourceEventId IN (?,?) ORDER BY sequence DESC LIMIT 1")
+      .get(row.id, event.sourceEventId, digest(["recovery", event.sourceEventId]));
     return Boolean(sourceMatches && prior && prior.at === event.observedAt && event.expectedRevision + 1 === row.revision &&
-      currentArgs.sourceOrder === recoverySource?.sourceOrder && prior.payload === JSON.stringify({ reason: explanations[event.outcome] }));
+      currentArgs.operationId === event.sourceOperationId && currentArgs.sourceSequence === event.sourceSequence &&
+      prior.payload === JSON.stringify({ reason: explanations[event.outcome] }));
   }
   if (row.revision !== event.expectedRevision) return false;
   if (!sourceMatches) {
@@ -306,7 +369,7 @@ export function resolveFunding(db: Database.Database, event: Recovery) {
     if (sourceIdentityMatches) {
       markOrderingConflict(db, row, digest(["recovery", event.sourceEventId]), JSON.stringify({
         observedAt: event.observedAt, sourceSequence: event.sourceSequence, sourceOperationId: event.sourceOperationId,
-      }), Date.now(), "Recovery evidence is not linked to a valid durable source revision. The commitment remains held.");
+      }), Date.now(), "Recovery evidence is not backed by a valid preview or committed receipt. The commitment remains held.");
     }
     return false;
   }
@@ -320,16 +383,16 @@ export function resolveFunding(db: Database.Database, event: Recovery) {
   }
   if (event.observedAt < currentArgs.observedAt) return false;
   if (event.observedAt === currentArgs.observedAt) {
-    if (currentArgs.sourceOrder === undefined ||
-        recoverySource!.sourceOrder <= currentArgs.sourceOrder) {
+    if (currentArgs.operationId !== event.sourceOperationId || currentArgs.sourceSequence === undefined ||
+        event.sourceSequence! <= currentArgs.sourceSequence) {
       markOrderingConflict(db, row, digest(["recovery", event.sourceEventId]), JSON.stringify({
         observedAt: event.observedAt, sourceSequence: event.sourceSequence, sourceOperationId: event.sourceOperationId,
-      }), Date.now(), "Recovery evidence has no newer comparable durable source revision. The commitment remains held.");
+      }), Date.now(), "Recovery evidence has no newer comparable source revision. The commitment remains held.");
       return false;
     }
   }
   closeReview(db, row, "resolved", explanations[event.outcome], chief, digest(["recovery", event.sourceEventId]), event.observedAt,
-    recoverySource?.sourceOrder);
+    event.sourceOperationId, event.sourceSequence);
   return true;
 }
 
@@ -339,9 +402,9 @@ export function resolveFunding(db: Database.Database, event: Recovery) {
 export function syncAllocationDecision(db: Database.Database, operationId: string) {
   if (!db.inTransaction) throw Error("Funding updates require the allocation transaction.");
   const event = db.prepare<[string], {
-    state: string; proposalId: string; canonicalArgs: string; eventId: string; sequence: number; sourceOrder: number; at: number; payload: string;
+    state: string; proposalId: string; canonicalArgs: string; eventId: string; sequence: number; at: number; payload: string;
   }>(`SELECT o.state,o.proposalId,o.canonicalArgs,e.eventId,e.at,e.payload
-      ,e.sequence,e.rowid AS sourceOrder
+      ,e.sequence
     FROM cc_operations o JOIN cc_events e ON e.operationId=o.id AND e.sequence=o.revision
     WHERE o.type='wallet_allocation' AND o.id=? AND e.type=o.state
       AND o.state IN ('shortfall','review','cancelled')`).get(operationId);
@@ -363,8 +426,13 @@ export function syncAllocationDecision(db: Database.Database, operationId: strin
   // Even equal millisecond timestamps are ordered by the authenticated
   // proposal's event sequence. Cancellation remains available on rollback.
   if (event.state === "cancelled") {
-    closeReview(db, row, "declined", "You cancelled the original allocation proposal.", ownerRef, event.eventId, event.at, event.sourceOrder);
+    closeReview(db, row, "declined", "You cancelled the original allocation proposal.", ownerRef, event.eventId, event.at, operationId, event.sequence);
   } else {
-    closeReview(db, row, "resolved", explanations.funds_available, chief, event.eventId, event.at, event.sourceOrder);
+    if (!validAffordablePreview(JSON.parse(event.payload), operationId, event.proposalId, amountCents, event.at)) {
+      markOrderingConflict(db, row, digest(["review", event.eventId]), event.payload, Date.now(),
+        "The saved funding review does not prove an affordable current preview. The commitment remains held.");
+      return;
+    }
+    closeReview(db, row, "resolved", explanations.funds_available, chief, event.eventId, event.at, operationId, event.sequence);
   }
 }

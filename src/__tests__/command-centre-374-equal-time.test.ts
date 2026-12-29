@@ -4,20 +4,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createConfiguredAgent } from "../local-config.js";
-import { withFinance } from "../manual-finance.js";
+import { updateWallet, walletOverview } from "../dashboard/pay-wallet.js";
 import { createDashboardServer } from "../dashboard/server.js";
+import { recordFundingObservation, syncAllocationDecision } from "../conversations/command-decisions.js";
 import { withConversationAgent } from "../conversations/conversation-records.js";
-import { recordFundingObservation, resolveFunding } from "../conversations/command-decisions.js";
+import { withFinance } from "../manual-finance.js";
 
 const ownerRef = "owner-374";
-const obligation = { ownerRef, businessId: null, beneficiaryId: "chief-of-staff", commitmentId: "order-374" };
-let home: string, origin: string, now: number;
+let home: string, origin: string, now: number, cookie: string;
 let server: ReturnType<typeof createDashboardServer>;
 async function start() {
-  server = createDashboardServer({ allocationAuthority: { read: request => request.headers.cookie === "fixture=owner"
-    ? { localOwner: true, sessionValid: true, ownerRef, sessionRef: "local", authorityRevision: "policy-1",
-      scope: { kind: "portfolio" }, limitCents: 0, enabled: false, activeExecutor: false, lockdownClear: true, validUntil: now + 60_000 }
-    : undefined } });
+  server = createDashboardServer({ allocationAuthority: {
+    read: request => request.headers.cookie === cookie ? { localOwner: true, sessionValid: true, ownerRef,
+      sessionRef: "local", authorityRevision: "policy-1", scope: { kind: "portfolio" }, limitCents: 100_000,
+      enabled: true, activeExecutor: true, lockdownClear: true, validUntil: now + 60_000 } : undefined,
+    withExecutor: run => run(),
+  } });
   await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
   const address = server.address();
   if (!address || typeof address === "string") throw Error("Missing listener");
@@ -31,98 +33,112 @@ beforeEach(async () => {
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", undefined);
   vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_LOCAL", "1");
   vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_DECISIONS", "1");
+  vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_ALLOCATIONS", "1");
   now = Date.parse("2026-12-07T08:00:00+08:00");
   vi.spyOn(Date, "now").mockImplementation(() => now);
+  cookie = "fixture=" + randomUUID();
   await createConfiguredAgent({ id: "chief-of-staff", name: "Coral", instructions: "Fixture", openRouterKey: "fixture" });
   withFinance(store => store.saveBudget({ seedCents: 20000, reserveCents: 5000, reinvestPercent: 25, minimumReturnPercent: 200 }));
+  updateWallet({ kind: "issue", holder: "Alex Chen" });
   await start();
 });
 afterEach(async () => { await stop(); vi.restoreAllMocks(); vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); });
-async function api(path: string) {
-  const response = await fetch(origin + "/api/" + path, { headers: { origin, cookie: "fixture=owner" }, redirect: "error" });
+async function api(path: string, body?: unknown) {
+  const response = await fetch(origin + "/api/" + path, { method: body === undefined ? "GET" : "POST",
+    headers: { origin, cookie, "content-type": "application/json" }, ...(body !== undefined && { body: JSON.stringify(body) }), redirect: "error" });
   return { status: response.status, body: await response.json() };
 }
-async function sourceOperation() {
-  const conversationId = randomUUID();
-  const created = await fetch(origin + "/api/chief/conversations", { method: "POST", headers: { origin, cookie: "fixture=owner", "content-type": "application/json" }, body: JSON.stringify({ id: conversationId }) });
-  expect(created.status).toBe(200);
-  const response = await fetch(origin + "/api/chief/commands", { method: "POST", headers: { origin, cookie: "fixture=owner", "content-type": "application/json" }, body: JSON.stringify({ requestId: randomUUID(), conversationId, text: "What are my operating funds?", scope: { kind: "portfolio" }, modelSelection: null }) });
-  expect(response.status).toBe(200);
-  const operationId = (await response.json()).operationId as string;
-  withConversationAgent("chief-of-staff", db => db.prepare(`UPDATE cc_operations SET type='wallet_allocation',canonicalArgs=?,proposalId=? WHERE id=?`)
-    .run(JSON.stringify({ ownerRef, amountCents: 30000 }), obligation.commitmentId, operationId));
-  return operationId;
+function deposit(amount: string) {
+  const { version, seedCents } = walletOverview();
+  const at = now;
+  now += 1_000;
+  try {
+    const detail = "Disposable " + randomUUID().replace(/[0-9]/g, "x");
+    updateWallet({ kind: "deposit", amount, version, seed: seedCents, confirmed: true, settled: true,
+      id: randomUUID(), detail });
+  } finally { now = at; }
 }
-function durableSource(operationId: string, sequence: number, type: "shortfall" | "review" | "completed" = "shortfall", at = now, shortfallCents = 30000) {
-  const eventId = randomUUID();
+async function makeShortfall() {
+  deposit("100");
+  const proposal = await api("chief/commands", { requestId: randomUUID(), conversationId: null,
+    text: "Allocate A$500 from my Owner wallet", scope: { kind: "portfolio" }, modelSelection: null });
+  expect(proposal.status).toBe(200);
+  const path = "chief/operations/" + proposal.body.operationId;
+  const preview = await api(path + "/preview", { expectedRevision: 1 });
+  expect(preview.status).toBe(200);
+  expect(preview.body).toMatchObject({ state: "shortfall", walletCents: 10_000, shortfallCents: 40_000 });
+  const items = (await api("inbox/funding")).body.items as Array<{ id: string }>;
+  return { operationId: proposal.body.operationId as string, proposalId: proposal.body.proposalId as string, path,
+    decisionId: items[0]?.id };
+}
+function source(operationId: string, sequence: number) {
+  return withConversationAgent("chief-of-staff", db => db.prepare<[string, number], { eventId: string; at: number; payload: string }>(
+    "SELECT eventId,at,payload FROM cc_events WHERE operationId=? AND sequence=? AND type='shortfall'").get(operationId, sequence));
+}
+
+it("accepts same-operation equal-time corrections from the real preview sequence and replays them after restart", async () => {
+  const { operationId, path, decisionId } = await makeShortfall();
+  const first = source(operationId, 2);
+  expect(first).toBeTruthy();
+  expect((await api("inbox/funding/" + decisionId)).body).toMatchObject({ shortfallCents: 40_000, evidenceStatus: "verified", held: true });
+
+  deposit("250");
+  const correction = await api(path + "/preview", { expectedRevision: 2 });
+  expect(correction.status).toBe(200);
+  expect(correction.body).toMatchObject({ state: "shortfall", walletCents: 35_000, shortfallCents: 15_000 });
+  const latest = source(operationId, 3);
+  expect(latest).toBeTruthy();
+  const corrected = await api("inbox/funding/" + decisionId);
+  expect(corrected.body).toMatchObject({ id: decisionId, shortfallCents: 15_000, evidenceStatus: "verified", held: true });
+
+  const replay = recordFundingObservation({ ownerRef, businessId: null, beneficiaryId: "chief-of-staff", commitmentId: correction.body.proposalId,
+    operationId, sourceEventId: latest!.eventId, sourceSequence: 3, observedAt: latest!.at,
+    shortfallCents: 15_000, termsRevision: createHash("sha256").update(JSON.stringify([operationId, 50_000, 35_000])).digest("hex") });
+  expect(replay).toBe(decisionId);
+  await stop();
+  await start();
+  expect(await api("inbox/funding/" + decisionId)).toEqual(corrected);
+});
+
+it("marks a real source event incomplete when its authenticated sequence is omitted", async () => {
+  vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_DECISIONS", "0");
+  const { operationId, proposalId } = await makeShortfall();
+  vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_DECISIONS", "1");
+  const first = source(operationId, 2)!;
+  const payload = JSON.parse(first.payload) as { walletCents: number; shortfallCents: number };
+  const result = recordFundingObservation({ ownerRef, businessId: null, beneficiaryId: "chief-of-staff", commitmentId: proposalId,
+    operationId, sourceEventId: first.eventId, observedAt: first.at, shortfallCents: payload.shortfallCents,
+    termsRevision: createHash("sha256").update(JSON.stringify([operationId, 50_000, payload.walletCents])).digest("hex") });
+  expect(typeof result).toBe("string");
+  const held = await api("inbox/funding/" + result);
+  expect(held.body).toMatchObject({ id: result, state: "open", held: true, evidenceStatus: "incomplete" });
+});
+
+it("resolves only from the real affordable preview and keeps allocation effects separate", async () => {
+  const { operationId, path, decisionId } = await makeShortfall();
+  const before = walletOverview();
+  deposit("500");
+  const preview = await api(path + "/preview", { expectedRevision: 2 });
+  expect(preview.status).toBe(200);
+  expect(preview.body).toMatchObject({ state: "review", canConfirm: true, amountCents: 50_000 });
+  expect((await api("inbox/funding/" + decisionId)).body).toMatchObject({ state: "resolved", held: false, evidenceStatus: "verified" });
+  expect(walletOverview().balance).toBe(before.balance + 50_000);
+  expect((await api("jobs")).body.jobs).toEqual([]);
+});
+
+it("keeps the commitment held when the saved preview evidence is tampered before reconciliation", async () => {
+  const { operationId, path, decisionId } = await makeShortfall();
+  deposit("500");
+  const preview = await api(path + "/preview", { expectedRevision: 2 });
+  expect(preview.body.state).toBe("review");
   withConversationAgent("chief-of-staff", db => db.transaction(() => {
-    db.prepare(`INSERT INTO cc_events(eventId,operationId,sequence,type,actorRef,at,revision,payload)
-      VALUES (?,?,?,?,?,?,?,?)`).run(eventId, operationId, sequence, type, ownerRef, at, sequence,
-        JSON.stringify(type === "shortfall" ? { walletCents: 30000 - shortfallCents, shortfallCents } : {}));
-    db.prepare("UPDATE cc_operations SET state=?,revision=?,updatedAt=? WHERE id=? AND revision<?")
-      .run(type, sequence, at, operationId, sequence);
+    db.prepare("UPDATE cc_operations SET state='open' WHERE id=?").run(decisionId);
+    db.prepare("UPDATE cc_events SET payload='{}' WHERE operationId=? AND type='review' AND sequence=(SELECT revision FROM cc_operations WHERE id=?)")
+      .run(operationId, operationId);
+    syncAllocationDecision(db, operationId);
   }).immediate());
-  return { sourceEventId: eventId, sourceSequence: sequence };
-}
-function observe(operationId: string, shortfallCents: number, sourceEventId: string, sourceSequence?: number) {
-  const walletCents = 30000 - shortfallCents;
-  const termsRevision = createHash("sha256").update(JSON.stringify([operationId, 30000, walletCents])).digest("hex");
-  return recordFundingObservation({ ...obligation, operationId, sourceEventId, ...(sourceSequence !== undefined && { sourceSequence }),
-    observedAt: now, shortfallCents, termsRevision });
-}
-
-it("orders equal-time corrections across source operations and ignores exact replay after restart", async () => {
-  const firstOperation = await sourceOperation();
-  const firstSource = durableSource(firstOperation, 2);
-  const id = observe(firstOperation, 30000, firstSource.sourceEventId, firstSource.sourceSequence);
-  const correctionOperation = await sourceOperation();
-  const correctionSource = durableSource(correctionOperation, 2, "shortfall", now, 15000);
-  expect(observe(correctionOperation, 15000, correctionSource.sourceEventId, correctionSource.sourceSequence)).toBe(id);
-  const corrected = await api("inbox/funding/" + id);
-  expect(corrected.body).toMatchObject({ id, shortfallCents: 15000, revision: 2, evidenceStatus: "verified" });
-  durableSource(firstOperation, 3, "review");
-  expect(observe(firstOperation, 30000, firstSource.sourceEventId, firstSource.sourceSequence)).toBe(id);
-  await stop();
-  await start();
-  expect(await api("inbox/funding/" + id)).toEqual(corrected);
-});
-
-it("keeps a conflicting equal-time observation held when its source revision is missing", async () => {
-  const operationId = await sourceOperation();
-  const id = observe(operationId, 30000, randomUUID());
-  observe(operationId, 15000, randomUUID());
-  const detail = await api("inbox/funding/" + id);
-  expect(detail.body).toMatchObject({ id, shortfallCents: 30000, revision: 2, state: "open", held: true,
-    evidenceStatus: "ambiguous", reason: expect.stringContaining("no comparable durable source revision") });
-});
-
-it("resolves equal-time recovery only with newer durable source order and replays after restart", async () => {
-  const operationId = await sourceOperation();
-  const source = durableSource(operationId, 2);
-  const id = observe(operationId, 30000, source.sourceEventId, source.sourceSequence);
-  const recovery = durableSource(operationId, 3, "review");
-  const event = { ...obligation, decisionId: id, expectedRevision: 1, observedAt: now, outcome: "funds_available" as const,
-    sourceEventId: recovery.sourceEventId, sourceOperationId: operationId, sourceSequence: recovery.sourceSequence };
-  const resolve = () => withConversationAgent("chief-of-staff", db => db.transaction(() => resolveFunding(db, event)).immediate());
-  expect(resolve()).toBe(true);
-  expect(await api("inbox/funding/" + id)).toMatchObject({ body: { state: "resolved", held: false, evidenceStatus: "verified" } });
-  durableSource(operationId, 4, "completed");
-  await stop();
-  await start();
-  expect(resolve()).toBe(true);
-  expect(await api("inbox/funding/" + id)).toMatchObject({ body: { state: "resolved", held: false } });
-});
-
-it("keeps equal-time recovery held and reports incomplete ordering without a source sequence", async () => {
-  const operationId = await sourceOperation();
-  const source = durableSource(operationId, 2);
-  const id = observe(operationId, 30000, source.sourceEventId, source.sourceSequence);
-  const recovery = durableSource(operationId, 3, "review");
-  const recovered = withConversationAgent("chief-of-staff", db => db.transaction(() => resolveFunding(db, {
-    ...obligation, decisionId: id, expectedRevision: 1, observedAt: now, sourceEventId: recovery.sourceEventId,
-    sourceOperationId: operationId, outcome: "funds_available",
-  })).immediate());
-  expect(recovered).toBe(false);
-  expect(await api("inbox/funding/" + id)).toMatchObject({ body: { state: "open", held: true, evidenceStatus: "ambiguous",
-    reason: expect.stringContaining("valid durable source revision") } });
+  const detail = await api("inbox/funding/" + decisionId);
+  expect(detail.body).toMatchObject({ id: decisionId, state: "open", held: true, evidenceStatus: "ambiguous",
+    reason: expect.stringContaining("does not prove an affordable current preview") });
+  expect((await api("jobs")).body.jobs).toEqual([]);
 });
