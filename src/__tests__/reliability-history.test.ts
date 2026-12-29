@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   observeIncident,
@@ -95,6 +97,41 @@ describe("Reliability history", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  it.skipIf(!fs.existsSync(path.join(process.cwd(), "dist", "state", "jobs.js")))
+    ("imports the built JobStore from an unpacked package without a lockfile", () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "mako-unpacked-package-"));
+      try {
+        fs.cpSync(path.join(process.cwd(), "dist"), path.join(root, "dist"), { recursive: true });
+        fs.copyFileSync(path.join(process.cwd(), "package.json"), path.join(root, "package.json"));
+        fs.symlinkSync(path.join(process.cwd(), "node_modules"), path.join(root, "node_modules"), "dir");
+        const jobsUrl = pathToFileURL(path.join(root, "dist", "state", "jobs.js")).href;
+        const databaseUrl = pathToFileURL(path.join(root, "dist", "state", "database.js")).href;
+        const historyUrl = pathToFileURL(path.join(root, "dist", "state", "reliability-history.js")).href;
+        const script = `
+          const [{ JobStore }, { createDatabase }, { readReliabilityHistory }] = await Promise.all([
+            import(${JSON.stringify(jobsUrl)}), import(${JSON.stringify(databaseUrl)}), import(${JSON.stringify(historyUrl)})
+          ]);
+          const database = createDatabase(":memory:");
+          try {
+            const jobs = new JobStore(database.raw);
+            const id = jobs.enqueue("synthetic standalone package fixture");
+            jobs.failBeforeStart(id, "synthetic standalone failure detail");
+            const history = readReliabilityHistory();
+            if (history.availability !== "available" || history.records.length !== 1 || history.records[0].buildIdentity !== "mako@0.2.1")
+              throw new Error("Unpacked JobStore did not record a safe incident.");
+            console.log(JSON.stringify({ availability: history.availability, count: history.records.length,
+              buildIdentity: history.records[0].buildIdentity, lockfilePresent: false }));
+          } finally { database.close(); }
+        `;
+        const output = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+          encoding: "utf8", timeout: 15_000,
+          env: { ...process.env, ARCHIPELAGO_HOME: path.join(root, "owner-home") },
+        });
+        expect(fs.existsSync(path.join(root, "pnpm-lock.yaml"))).toBe(false);
+        expect(JSON.parse(output)).toEqual({ availability: "available", count: 1, buildIdentity: "mako@0.2.1", lockfilePresent: false });
+      } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    });
+
   it("commits Job failure before best-effort Reliability storage can block on a lock", () => {
     const database = createDatabase(":memory:");
     observeIncident({ scope: "job-runtime", fingerprint: digest("9"), sourceDigest: digest("b"), buildIdentity: "mako@0.2.1" });
@@ -105,6 +142,27 @@ describe("Reliability history", () => {
       const id = jobs.enqueue("synthetic prompt text");
       const startedAt = Date.now();
       jobs.failBeforeStart(id, "synthetic private error detail");
+      expect(Date.now() - startedAt).toBeLessThan(1000);
+      expect(jobs.get(id)?.state).toBe("failed");
+    } finally {
+      try { lock.exec("ROLLBACK"); } catch {}
+      lock.close();
+      database.close();
+    }
+  });
+
+  it("commits interrupted Job failure before best-effort Reliability storage can block on a lock", () => {
+    const database = createDatabase(":memory:");
+    observeIncident({ scope: "job-runtime", fingerprint: digest("a"), sourceDigest: digest("b"), buildIdentity: "mako@0.2.1" });
+    const lock = new Database(path.join(home, "reliability", "history.db"));
+    try {
+      const jobs = new JobStore(database.raw);
+      const id = jobs.enqueue("synthetic interrupt fixture");
+      const job = jobs.claim(Date.now(), Date.now() + 5_000);
+      expect(job?.id).toBe(id);
+      lock.exec("BEGIN EXCLUSIVE");
+      const startedAt = Date.now();
+      expect(jobs.interrupt(job!, { kind: "internal", description: "synthetic interrupt detail" }, "fail")).toBe("failed");
       expect(Date.now() - startedAt).toBeLessThan(1000);
       expect(jobs.get(id)?.state).toBe("failed");
     } finally {

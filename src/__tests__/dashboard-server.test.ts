@@ -12,7 +12,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
 import { withFinance } from "../manual-finance.js";
 import { fleetPaused, pauseFleet } from "../state/fleet-state.js";
-import { observeIncident } from "../state/reliability-history.js";
+import { observeIncident, observeJobFailure, prepareSyntheticReproduction } from "../state/reliability-history.js";
 
 describe("local agent dashboard server", () => {
   const servers: ReturnType<typeof createDashboardServer>[] = [];
@@ -124,11 +124,20 @@ describe("local agent dashboard server", () => {
       await page.goto(`${origin}/settings`);
       await page.getByText("No maintenance incident has been recorded yet.").waitFor();
 
-      observeIncident({ scope: "job-runtime", fingerprint: `sha256:${"a".repeat(64)}`,
+      observeJobFailure("internal", "before-start", () => undefined);
+      await page.reload();
+      await page.getByText("Installed source identity was unavailable for a recent failure observation.").waitFor();
+      await page.getByText("No maintenance incident has been recorded yet.").waitFor();
+
+      const incident = observeIncident({ scope: "job-runtime", fingerprint: `sha256:${"a".repeat(64)}`,
         sourceDigest: `sha256:${"b".repeat(64)}`, buildIdentity: "mako@0.2.1" });
+      const fixture = prepareSyntheticReproduction({ incidentId: incident.id, sourceDigest: `sha256:${"b".repeat(64)}`,
+        evidence: { scope: "job-runtime", failureKind: "internal" }, synthetic: true });
+      expect(fixture.status).toBe("created");
       await page.reload();
       await page.getByText("Incident · job-runtime").waitFor();
       await page.getByText(/Installed build: mako@0\.2\.1/).waitFor();
+      await page.getByText("Fixture reproduction created. The private artifact expires within seven days.").waitFor();
 
       fs.writeFileSync(path.join(testHome, "reliability", "history.db"), "damaged fixture database", { mode: 0o600 });
       await page.reload();
