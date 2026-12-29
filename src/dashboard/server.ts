@@ -1,6 +1,7 @@
 import { commandSourceRoute } from "./command-source-route.js";
 import { restrictForwardedChief } from "./command-clients.js";
 import {commercialProofRoute} from "./commercial-proof-route.js";
+import {privateExperimentRoute} from "./private-experiment-route.js";
 import {subscriptionRoute} from "./subscription-routes.js";
 import {dealExceptionRoutes} from "./deal-exception-routes.js";
 import { scoreboardRoute } from "./portfolio-scoreboard-route.js";
@@ -50,7 +51,7 @@ export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthorit
     void handleRequest({ request, response, pathname, searchParams, reviewAuthority: options?.reviewAuthority,
       decisionOwner: () => fundingDecisionOwner({ request, authority: options?.allocationAuthority }) });
   });
-  routes.unshift(commandSourceRoute, commercialProofRoute, subscriptionRoute, dealExceptionRoutes, scoreboardRoute, makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
+  routes.unshift(commandSourceRoute, commercialProofRoute, privateExperimentRoute, subscriptionRoute, dealExceptionRoutes, scoreboardRoute, makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
   server.once("close", sandbox.close);
   startDashboardRuntime(server, pendingUpgrades,options?.onStartupReviewComplete, options?.reviewAuthority);
   return server;
