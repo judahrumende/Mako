@@ -66,7 +66,7 @@ it("migrates legacy text-only unknown searches into the durable typed outcome fi
   const original = reserveResearch(scope, "Legacy uncertain query");
   finishResearch(original.id, { status: "failed", detail: `${unknownResearchOutcome} Old row.` });
   const legacy = new Database(filename);
-  legacy.exec("ALTER TABLE research_searches DROP COLUMN outcome");
+  legacy.exec("ALTER TABLE research_searches DROP COLUMN outcome; ALTER TABLE research_searches DROP COLUMN retryAfterAt");
   legacy.close();
 
   const blocked = reserveResearch(scope, "Legacy uncertain query");

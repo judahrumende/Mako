@@ -10,7 +10,7 @@ type SearchStatus = "blocked" | "reserved" | "succeeded" | "failed";
 type SearchOutcome = "not-dispatched" | "pending" | "confirmed" | "rejected" | "unknown";
 type SearchRow = WorkScope & {
   subagentId: string | null;
-  id: number; query: string | null; at: number; finishedAt: number | null;
+  id: number; query: string | null; at: number; finishedAt: number | null; retryAfterAt: number | null;
   status: SearchStatus; outcome: SearchOutcome; detail: string;
 };
 type IdentifiedSource = DiscoveredSource & { sourceId: string };
@@ -87,7 +87,8 @@ function initializeResearch(db: Database.Database): void {
         query TEXT, day TEXT NOT NULL, at INTEGER NOT NULL, finishedAt INTEGER,
         status TEXT NOT NULL CHECK(status IN ('blocked','reserved','succeeded','failed')),
         detail TEXT NOT NULL, subagentId TEXT,
-        outcome TEXT NOT NULL DEFAULT 'pending' CHECK(outcome IN ('not-dispatched','pending','confirmed','rejected','unknown'))
+        outcome TEXT NOT NULL DEFAULT 'pending' CHECK(outcome IN ('not-dispatched','pending','confirmed','rejected','unknown')),
+        retryAfterAt INTEGER
       );
       CREATE INDEX IF NOT EXISTS research_day ON research_searches(day,status);
       CREATE INDEX IF NOT EXISTS research_agent ON research_searches(agentId,jobId);
@@ -115,6 +116,8 @@ function initializeResearch(db: Database.Database): void {
       db.exec("ALTER TABLE research_searches ADD COLUMN outcome TEXT NOT NULL DEFAULT 'pending' CHECK(outcome IN ('not-dispatched','pending','confirmed','rejected','unknown'))");
       db.exec("UPDATE research_searches SET outcome=CASE WHEN status='blocked' THEN 'not-dispatched' WHEN status='reserved' THEN 'pending' WHEN status='succeeded' THEN 'confirmed' WHEN detail LIKE 'The search outcome is unknown.%' THEN 'unknown' ELSE 'rejected' END");
     }
+    const hasRetryAfter = Boolean(db.prepare("SELECT 1 FROM pragma_table_info('research_searches') WHERE name='retryAfterAt'").get());
+    if (!hasRetryAfter) db.exec("ALTER TABLE research_searches ADD COLUMN retryAfterAt INTEGER");
   }).immediate();
 }
 
@@ -155,30 +158,32 @@ export function saveResearchAllowance(enabled: unknown, dailyLimit: unknown) {
 export function reserveResearch(scope: WorkScope, query: string | null, unavailable?: string, subagentId?: string) {
   return withResearchWrite(db => db.transaction(() => {
     const utcDay = day(), current = allowance(db, utcDay), at = Date.now();
-    const priorUnresolved = query === null ? undefined : db.prepare<[string,string,string,string], { id: number }>(
-      `SELECT id FROM research_searches WHERE agentId=? AND conversationId=? AND jobId=? AND query IS ?
-       AND (status='reserved' OR (status='failed' AND outcome='unknown')) ORDER BY id DESC LIMIT 1`,
-    ).get(scope.agentId, scope.conversationId, scope.jobId, query);
+    const priorUnresolved = query === null ? undefined : db.prepare<[string,string,string,string,number], { id: number; outcome: SearchOutcome; retryAfterAt: number | null }>(
+      `SELECT id,outcome,retryAfterAt FROM research_searches WHERE agentId=? AND conversationId=? AND jobId=? AND query IS ?
+       AND (status='reserved' OR (status='failed' AND (outcome='unknown' OR retryAfterAt>?))) ORDER BY id DESC LIMIT 1`,
+    ).get(scope.agentId, scope.conversationId, scope.jobId, query, at);
     const blocker = query === null ? "Enter a valid public business search query."
-      : priorUnresolved ? "A previous search for this exact query has an unknown outcome. Review it before repeating."
+      : priorUnresolved ? priorUnresolved.retryAfterAt !== null && priorUnresolved.retryAfterAt > at
+        ? "A previous search for this exact query is still within the provider retry window. Wait before repeating."
+        : "A previous search for this exact query has an unknown outcome. Review it before repeating."
       : !current.enabled ? "Ordinary research is not authorized. Enable the shared allowance in Connectors."
       : unavailable ?? (current.available === 0 ? "The shared daily research allowance is exhausted." : undefined);
-    const result = db.prepare(`INSERT INTO research_searches(agentId,conversationId,jobId,subagentId,query,day,at,finishedAt,status,detail,outcome)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(scope.agentId, scope.conversationId, scope.jobId, subagentId ?? null, query, utcDay, at,
+    const result = db.prepare(`INSERT INTO research_searches(agentId,conversationId,jobId,subagentId,query,day,at,finishedAt,status,detail,outcome,retryAfterAt)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL)`).run(scope.agentId, scope.conversationId, scope.jobId, subagentId ?? null, query, utcDay, at,
       blocker ? at : null, blocker ? "blocked" : "reserved", blocker ?? "One request reserved; outcome not yet confirmed.", blocker ? "not-dispatched" : "pending");
     return blocker ? { status: "blocked", id: result.lastInsertRowid, detail: blocker } as const
       : { status: "reserved", id: result.lastInsertRowid } as const;
   }).immediate());
 }
 
-type Outcome = { status: "succeeded"; sources: DiscoveredSource[] } | { status: "failed"; detail: string; outcome?: "not-dispatched" | "rejected" | "unknown" };
+type Outcome = { status: "succeeded"; sources: DiscoveredSource[] } | { status: "failed"; detail: string; outcome?: "not-dispatched" | "rejected" | "unknown"; retryAfterAt?: number };
 
 export function finishResearch(id: number | bigint, outcome: Outcome) {
   withResearchWrite(db => db.transaction(() => {
     const detail = outcome.status === "succeeded" ? `${outcome.sources.length} search results discovered.` : outcome.detail;
     const classification = outcome.status === "failed" ? outcome.outcome ?? "rejected" : "confirmed";
-    const updated = db.prepare("UPDATE research_searches SET status=?,detail=?,finishedAt=?,outcome=? WHERE id=? AND status='reserved'")
-      .run(outcome.status, detail, Date.now(), classification, id);
+    const updated = db.prepare("UPDATE research_searches SET status=?,detail=?,finishedAt=?,outcome=?,retryAfterAt=? WHERE id=? AND status='reserved'")
+      .run(outcome.status, detail, Date.now(), classification, outcome.status === "failed" ? outcome.retryAfterAt ?? null : null, id);
     if (updated.changes !== 1) throw new Error("Search reservation is unavailable.");
     if (outcome.status === "succeeded") {
       const insert = db.prepare("INSERT INTO research_sources(searchId,rank,title,url,snippet) VALUES(?,?,?,?,?)");
@@ -205,7 +210,7 @@ function readResearch(db: Database.Database, agentId: string, jobIds?: readonly 
   const args = discoveryArgs(agentId, jobIds);
   const attribution = hasAttribution(db, "research_searches") ? "subagentId" : "NULL AS subagentId";
   const searches = db.prepare<{ agent: string; jobs: string | null }, SearchRow>(
-    `SELECT id,agentId,conversationId,jobId,${attribution},query,at,finishedAt,status,outcome,detail FROM research_searches
+    `SELECT id,agentId,conversationId,jobId,${attribution},query,at,finishedAt,status,outcome,retryAfterAt,detail FROM research_searches
      WHERE agentId=@agent AND (@jobs IS NULL OR jobId IN (SELECT value FROM json_each(@jobs))) ORDER BY id DESC`,
   ).all(args);
   const bySearch = new Map<number, DiscoveredSource[]>();

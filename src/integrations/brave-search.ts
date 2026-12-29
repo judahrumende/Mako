@@ -110,8 +110,19 @@ async function requestSearch(key: string, query: string, count: number): Promise
     });
   } catch { throw new SearchOutcomeUnknown(); }
   if (!response.ok) {
+    if (response.status === 429) {
+      let body: unknown;
+      try { body = await response.json(); } catch { throw new SearchOutcomeUnknown(); }
+      if (!record(body) || !record(body.error) || (body.error.code !== "RATE_LIMITED" && body.error.code !== "QUOTA_LIMITED")) {
+        throw new SearchOutcomeUnknown();
+      }
+      const resets = response.headers.get("X-RateLimit-Reset")?.split(",").map(value => Number(value.trim()));
+      const seconds = resets?.[body.error.code === "RATE_LIMITED" ? 0 : 1];
+      if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) throw new SearchOutcomeUnknown();
+      throw new SearchRejected(response.status, Date.now() + Math.ceil(seconds * 1000));
+    }
     try { await response.body?.cancel(); } catch {}
-    if ([401, 402, 403, 422, 429].includes(response.status)) throw new SearchRejected(response.status);
+    if ([401, 402, 403, 422].includes(response.status)) throw new SearchRejected(response.status);
     throw new SearchOutcomeUnknown();
   }
   let data: unknown;
@@ -125,7 +136,7 @@ async function requestSearch(key: string, query: string, count: number): Promise
 }
 
 class SearchRejected extends Error {
-  constructor(readonly status: number) { super("Brave Search rejected the request."); }
+  constructor(readonly status: number, readonly retryAfterAt?: number) { super("Brave Search rejected the request."); }
 }
 
 class SearchOutcomeUnknown extends Error {}
@@ -133,7 +144,7 @@ class SearchOutcomeUnknown extends Error {}
 function evidence(operation: SearchEvidence["operation"], error?: unknown): SearchEvidence {
   const common = { operation, checkedAt: Date.now() };
   if (error === undefined) return { ...common, result: "accepted" };
-  const result = error instanceof SearchRejected && [401, 403, 422].includes(error.status) ? "rejected"
+  const result = error instanceof SearchRejected && [401, 402, 403, 422].includes(error.status) ? "rejected"
     : error instanceof SearchRejected && error.status === 429 ? "rate-limited" : "unavailable";
   return { ...common, result };
 }
@@ -218,6 +229,7 @@ export async function searchBraveForResearch(scope: FileWorkScope, query: string
     finishResearch(reservation.id, {
       status: "failed", detail,
       ...(error instanceof SearchOutcomeUnknown ? { outcome: "unknown" as const } : {}),
+      ...(error instanceof SearchRejected && error.retryAfterAt !== undefined ? { retryAfterAt: error.retryAfterAt } : {}),
     });
     return JSON.stringify({ status: "failed", searchId, detail });
   }
