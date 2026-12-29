@@ -49,6 +49,14 @@ it("assesses actual scoped queues without hiring or touching another Business",a
       expect(next.evidenceChange).toContain("capacity");
       expect(jobs.running()).toBeUndefined();
       expect(db.prepare("SELECT count(*) FROM agent_jobs WHERE state='queued'").pluck().get()).toBe(40);
+
+      jobs.enqueueOnce("paused","Paused fixture");
+      const pausedPlan:WorkloadPlan={units:[{id:"paused",ownerId:"worker",kind:"order",dueAt:28000,
+        estimateMs:1000,independent:true,blocker:"paused",arrivedAt:3000}],capacity:[plan.capacity[0]]};
+      evidence.recordPlan("manager",scope,pausedPlan);
+      const paused=evidence.read("worker",scope,3000);
+      expect(paused.blockers).toEqual([{id:"paused",reason:"paused"}]);
+      expect(paused.recommendation).toBe("block");
     }finally{db.close();vi.restoreAllMocks();}
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });

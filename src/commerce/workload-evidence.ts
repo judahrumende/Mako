@@ -45,7 +45,7 @@ function validatePlan(plan:WorkloadPlan,scope:WorkloadScope,team:Team){
   if(plan.units.some(u=>!members.has(u.ownerId)||!u.id||!u.kind||!number(u.arrivedAt)||
       !(u.dueAt===null||number(u.dueAt))||!(u.estimateMs===null||number(u.estimateMs))||
       typeof u.independent!=="boolean"||
-      !(u.blocker===null||["buyer input","serial review","provider throttling","funding","carrier outage","other"].includes(u.blocker)))||
+      !(u.blocker===null||["buyer input","serial review","provider throttling","funding","carrier outage","paused","other"].includes(u.blocker)))||
     plan.capacity.some(c=>c.businessId!==scope.businessId||c.role!==scope.role||!members.has(c.agentId)||
       (team.roles && team.roles[c.agentId]!==scope.role)||c.kind!=="active"||!number(c.start)||!number(c.end)||c.end<c.start||!number(c.observedAt)||!c.source||
       !Array.isArray(c.unavailable)||!Array.isArray(c.commitments)||
