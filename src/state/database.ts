@@ -57,6 +57,9 @@ export function createDatabase(dbPath: string): AutomatonDatabase {
   const db = new Database(dbPath);
 
   try {
+    // Refuse databases written by a newer runtime before changing any SQLite
+    // settings or allowing older code to operate on unknown schema state.
+    assertSupportedAgentSchemaVersion(db);
     db.pragma("journal_mode = WAL");
     db.pragma("wal_autocheckpoint = 1000");
     db.pragma("foreign_keys = ON");
@@ -89,10 +92,20 @@ export function agentSchemaVersion(db: DatabaseType): number {
   return db.prepare<[], { version: number | null }>("SELECT MAX(version) AS version FROM schema_version").get()?.version ?? 0;
 }
 
+/** Fail closed when a database was written by a runtime newer than this one. */
+export function assertSupportedAgentSchemaVersion(db: DatabaseType): void {
+  const version = agentSchemaVersion(db);
+  if (version > SCHEMA_VERSION) {
+    throw new Error(`Unsupported agent schema version ${version}; this runtime supports up to ${SCHEMA_VERSION}. Refusing to open or migrate this database.`);
+  }
+}
+
 export function ensureAgentSchema(db: DatabaseType): void {
-  if (agentSchemaVersion(db) >= SCHEMA_VERSION) return;
+  assertSupportedAgentSchemaVersion(db);
+  if (agentSchemaVersion(db) === SCHEMA_VERSION) return;
   db.transaction(() => {
-    if (agentSchemaVersion(db) >= SCHEMA_VERSION) return;
+    assertSupportedAgentSchemaVersion(db);
+    if (agentSchemaVersion(db) === SCHEMA_VERSION) return;
     db.exec(CREATE_TABLES);
     applyMigrations(db);
   }).immediate();
