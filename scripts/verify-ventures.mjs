@@ -12,7 +12,7 @@ try{
   const now=Date.now(),startedAt=now-96*3600000;
   saveOperationReport(0,now,{});
   const db=new Database(join(fixture.fleet,"commercial-operation.db"));
-  db.prepare("INSERT INTO operation VALUES (1,?,0,1,'fixture',NULL,NULL)").run(startedAt);
+  db.prepare("INSERT INTO operation(id,launch,enabled,revision,binding,lastCheck,report) VALUES (1,?,0,1,'fixture',NULL,NULL)").run(startedAt);
   db.close();
   const inputs=Array.from({length:12},(_,i)=>({
     key:"fixture-"+i,name:"Business "+i,brief:"Fixture review",startedAt,exposure:20,
