@@ -62,14 +62,14 @@ export function recordProposalCapacity(input:Capacity){
   }).immediate());
 }
 
-function capacity(db:DB,serviceId:string,exclude?:string,currency:"AUD"|"USD"="AUD"){
+function capacity(db:DB,serviceId:string,exclude?:string,currency:"AUD"|"USD"="AUD",now=Date.now()){
   if(!has(db,"proposal_capacity"))throw Error("Record current delivery cost and capacity evidence.");
   const row=db.prepare<[string,string],{revision:number;terms:string;recordedAt:number}>(
     "SELECT revision,terms,recordedAt FROM proposal_capacity WHERE serviceId=? AND COALESCE(json_extract(terms,'$.currency'),'AUD')=? ORDER BY revision DESC LIMIT 1").get(serviceId,currency);
   const identity=readFinanceProjection((_db,f)=>f.businessIdentity());
   if(!row || !identity)throw Error("Confirm seller identity and delivery cost evidence.");
   const c=JSON.parse(row.terms) as Capacity;
-  if(c.validUntil<=Date.now())throw Error("Delivery cost and capacity evidence expired.");
+  if(c.validUntil<=now)throw Error("Delivery cost and capacity evidence expired.");
   const cost=Math.ceil(c.minutes*c.hourlyCents/60)+c.otherCents;
   const taxBps=currency==="USD"?c.taxBps!:identity.gst==="registered-taxable"?1000:0;
   const floorCents=Math.ceil(cost*(10000+taxBps)/10000);
@@ -83,7 +83,7 @@ function capacity(db:DB,serviceId:string,exclude?:string,currency:"AUD"|"USD"="A
       WHERE p.revision=(SELECT MAX(p2.revision) FROM service_proposals p2 WHERE p2.messageId=p.messageId)
       AND m.state IN ('sending','unconfirmed','sent') AND m.leadId<>?
       AND NOT EXISTS(SELECT 1 FROM accepted_proposals a WHERE a.messageId=p.messageId)`).all(lead??"");
-    for(const r of rows){const p=JSON.parse(r.terms) as Proposal;if(p.serviceId===serviceId && p.expiresAt>Date.now())used+=Math.max(p.minutes,c.minutes);}
+    for(const r of rows){const p=JSON.parse(r.terms) as Proposal;if(p.serviceId===serviceId && p.expiresAt>now)used+=Math.max(p.minutes,c.minutes);}
   }
   if(has(db,"service_orders")){
     const columns=db.prepare<[],{name:string}>("PRAGMA table_info(service_orders)").all();
@@ -98,6 +98,35 @@ function capacity(db:DB,serviceId:string,exclude?:string,currency:"AUD"|"USD"="A
     }
   }
   return {revision:row.revision,recordedAt:row.recordedAt,identity,c,floorCents,used,availableSlots:Math.max(0,Math.floor((c.availableMinutes-used)/c.minutes))};
+}
+
+export type OpportunityCapacityEvidence={
+  revision:number;recordedAt:number;validUntil:number;availableMinutes:number;usedMinutes:number;
+  minutesPerOrder:number;availableSlots:number;floorCents:number;queueCount:number;
+  routeP95Ms:number;routeSampleCount:number;routeSource:"measured-p95"|"approved-turnaround-bound";
+};
+/** Read current saved route capacity and conservative route timing without reserving a slot. */
+export function readOpportunityCapacity(serviceId:string,now=Date.now()):OpportunityCapacityEvidence{
+  if(typeof serviceId!=="string"||!serviceId||!Number.isSafeInteger(now)||now<=0)
+    throw Error("Choose a valid opportunity route and time.");
+  return withSales(db=>{
+    const current=capacity(db,serviceId,undefined,"AUD",now);
+    const columns=has(db,"service_orders")?db.prepare<[],{name:string}>("PRAGMA table_info(service_orders)").all():[];
+    const hasTransmission=columns.some(column=>column.name==="transmittedAt");
+    const samples=hasTransmission?db.prepare<[string,number,number],{duration:number}>(`
+      SELECT transmittedAt-issuedAt duration FROM service_orders
+      WHERE serviceId=? AND review=0 AND transmittedAt IS NOT NULL AND transmittedAt>=issuedAt
+        AND issuedAt>=? AND transmittedAt<=?
+      ORDER BY transmittedAt-issuedAt`).all(serviceId,now-90*86_400_000,now).map(row=>row.duration):[];
+    const measured=samples.length>=20;
+    const p95=measured?samples[Math.ceil(samples.length*.95)-1]:current.c.turnaroundHours*3_600_000;
+    if(!Number.isSafeInteger(p95)||p95<=0)throw Error("Current route timing evidence is unavailable.");
+    return {revision:current.revision,recordedAt:current.recordedAt,validUntil:current.c.validUntil,
+      availableMinutes:current.c.availableMinutes,usedMinutes:current.used,minutesPerOrder:current.c.minutes,
+      availableSlots:current.availableSlots,floorCents:current.floorCents,
+      queueCount:Math.ceil(current.used/current.c.minutes),routeP95Ms:p95,routeSampleCount:samples.length,
+      routeSource:measured?"measured-p95":"approved-turnaround-bound"};
+  });
 }
 // A dispatched proposal reserves capacity until its order is delivered. Recheck
 // the current assessment without repricing or replacing the accepted contract.

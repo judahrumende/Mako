@@ -9,6 +9,7 @@ import {reconcileBusinessStaffing,latestStaffingLifecycles} from "./team-staffin
 import {reconcileCustomerFinders} from "./customer-finder.js";
 import {runCommercialDecisions} from "./commercial-decisions.js";
 import {recordOpportunityShadowDecisions,recordOpportunityShadowFailure} from "./opportunity-sniper.js";
+export {commercialCycleIntervalMs} from "./opportunity-sniper.js";
 import {runDiscoverySchedules} from "./discovery-scheduler.js";
 import {discoverySources} from "./discovery-sources.js";
 import {nextEditionBrief,publishEditions} from "./edition-publication.js";

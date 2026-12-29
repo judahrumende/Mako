@@ -40,7 +40,8 @@ function statusText(){
 }
 
 function text(item){
-  const state=item.disposition==="held"?"Held":"Skipped";
+  const candidate=item.evidence?.candidate;
+  const state=candidate?.status==="eligible"?`Shadow rank ${candidate.rank??"pending"}`:item.disposition==="held"?"Held":"Skipped";
   const revision=item.isCurrentRevision?`Request revision ${item.requestRevision}`
     :item.currentRevision===null?`Recorded revision ${item.requestRevision} · current revision unavailable`
       :`Recorded revision ${item.requestRevision} · current revision ${item.currentRevision}`;
@@ -55,7 +56,9 @@ function renderItem(item){
   button.dataset.id=item.id;
   button.setAttribute("aria-pressed",String(item.id===selectedId));
   button.setAttribute("aria-label",text(item));
-  const title=el("strong","",item.disposition==="held"?"Held":"Skipped");
+  const candidate=item.evidence?.candidate;
+  const title=el("strong","",candidate?.status==="eligible"?`Eligible · shadow rank ${candidate.rank??"pending"}`:
+    item.disposition==="held"?"Held":"Skipped");
   const reason=el("span","opportunity-decision-reason",item.reason);
   const meta=el("span","ws-meta",`${item.isCurrentRevision?"Current":"Superseded or unavailable"} · Request revision ${item.requestRevision} · ${recordedTime(item.decisionAt)}`);
   button.append(title,reason,meta);
@@ -70,22 +73,46 @@ function renderItem(item){
 
 function evidence(item){
   const source=item.evidence?.sourceObservation;
+  const canonical=item.evidence?.canonicalRequest;
   const buyer=item.evidence?.buyerResolution;
   const restrictions=item.evidence?.restrictions;
   const radar=item.evidence?.radarFinding;
+  const candidate=item.evidence?.candidate;
+  const route=item.evidence?.route;
+  const capacity=item.evidence?.capacity;
+  const contribution=item.evidence?.contribution;
+  const timing=item.evidence?.timing;
+  const money=value=>Number.isSafeInteger(value)?new Intl.NumberFormat(undefined,{style:"currency",currency:"AUD"}).format(value/100):"Unavailable";
   const heading=el("h3","","Decision evidence");
   const reason=el("p","",item.reason);
   const facts=el("dl","opportunity-decision-facts");
   for(const [term,value] of [
     ["Disposition",item.disposition],
+    ["Shadow eligibility",candidate?.status??"Unavailable"],
+    ["Deterministic rank",candidate?.rank===null||candidate?.rank===undefined?"Not ranked":String(candidate.rank)],
     ["Decision time",recordedTime(item.decisionAt)],
     ["Freshness",item.freshness],
     ["Request revision",String(item.requestRevision)],
     ["Current revision",item.currentRevision===null?"Unavailable":String(item.currentRevision)],
+    ["Canonical Buying request",canonical?.status??"Unavailable"],
     ["Buyer resolution",buyer?.status??"Unavailable"],
     ["Restrictions",restrictions?.status??"Unavailable"],
+    ["Offer",item.evidence?.offer?.status??"Unavailable"],
+    ["Route permission",route?.permission?.status??"Unavailable"],
+    ["Route authority",route?.authority?.status??"Unavailable"],
+    ["Route fit",route?.status??"Unavailable"],
+    ["Same-route queue",Number.isSafeInteger(route?.queueCount)?`${route.queueCount} committed item${route.queueCount===1?"":"s"} · ${Math.round((route.queueMs??0)/60000)} min`:"Unavailable"],
+    ["Route p95",Number.isSafeInteger(route?.p95Ms)?`${Math.round(route.p95Ms/60000)} min · ${route.p95Source}`:"Unavailable"],
+    ["Uncommitted capacity",Number.isSafeInteger(capacity?.availableSlots)?String(capacity.availableSlots):"Unavailable"],
+    ["Conservative expected net",money(contribution?.expectedNetCents)],
+    ["Contribution evidence",contribution?.status??"Unavailable"],
+    ["Deadline assessment",timing?.status??"Unavailable"],
+    ["Safe completion estimate",Number.isSafeInteger(timing?.safeCompletionAt)?recordedTime(timing.safeCompletionAt):"Unavailable"],
+    ["Recovery margin",Number.isSafeInteger(timing?.recoveryMarginMs)?`${Math.round(timing.recoveryMarginMs/1000)} sec`:"Unavailable"],
     ["Opportunity Radar",radar?.status??"Unavailable"],
   ])facts.append(el("dt","",term),el("dd","",value));
+  const missing=Array.isArray(item.evidence?.missingEvidence)?item.evidence.missingEvidence:[];
+  if(missing.length)facts.append(el("dt","","Missing evidence"),el("dd","",missing.join(" · ")));
   const sourceLink=source?.href?link("Open public source",source.href,"button button-quiet"):null;
   if(sourceLink){sourceLink.target="_blank";sourceLink.rel="noreferrer";sourceLink.setAttribute("aria-label","Open the public source in a new tab");}
   const requestLink=link("Open Buying requests","/jobs/sales?view=requests","button button-quiet");
@@ -109,7 +136,9 @@ function render(){
     let node=existing.get(item.id);
     if(!node)node=renderItem(item);
     else{
-      node.querySelector("strong").textContent=item.disposition==="held"?"Held":"Skipped";
+      const candidate=item.evidence?.candidate;
+      node.querySelector("strong").textContent=candidate?.status==="eligible"?`Eligible · shadow rank ${candidate.rank??"pending"}`:
+        item.disposition==="held"?"Held":"Skipped";
       node.querySelector(".opportunity-decision-reason").textContent=item.reason;
       node.querySelector(".ws-meta").textContent=`${item.isCurrentRevision?"Current":"Superseded or unavailable"} · Request revision ${item.requestRevision} · ${recordedTime(item.decisionAt)}`;
       const button=node.querySelector("button");

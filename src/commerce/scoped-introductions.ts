@@ -12,7 +12,7 @@ import { readFinanceOverview } from "../manual-finance.js";
 import { businessSalesStatus } from "../integrations/business-sales.js";
 import { readSales, salesEmail, salesText } from "../sales-store.js";
 import {
-  queueCommunicationEffect, supersedeCommunicationEffect, dispatchCommunicationEffect,
+  queueCommunicationEffect, inspectCommunicationEffect, supersedeCommunicationEffect, dispatchCommunicationEffect,
   reconcileCommunicationEffect, communicationEffects, type EffectSpec, type EffectReceipt, type ResolveEffect
 } from "./communication-effects.js";
 import type { SalesLease } from "../dispatch-lock.js";
@@ -128,12 +128,12 @@ function stalePermission(p:Permission,source:string){
     return rows.some(r=>!!buyingRequestRestrictionInStore(db,{...JSON.parse(r.evidence),businessId:p.businessId}));
   });
 }
-function plan(businessId:string,buyerId:string):EffectSpec{
+function plan(businessId:string,buyerId:string,now=Date.now()):EffectSpec{
   const f=finderAssignment(businessId), seller=sellerFor(businessId), permission=permissionFor(businessId,buyerId);
-  if(!f || f.status!=="active" || !seller?.enabled || !permission?.enabled || permission.expiresAt<=Date.now() ||
+  if(!f || f.status!=="active" || !seller?.enabled || !permission?.enabled || permission.expiresAt<=now ||
     permission.offerId!==seller.offerId || permission.sellerRevision!==seller.revision)
     throw Error("Current Business, seller or recipient permission is unavailable.");
-  const buyer=managerQualificationById(businessId,f.managerId,buyerId,seller.offerId);
+  const buyer=managerQualificationById(businessId,f.managerId,buyerId,seller.offerId,now);
   if(!buyer || buyer.qualification.state!=="qualified" || buyer.evidence.contact==="denied")
     throw Error("The buyer is no longer qualified.");
   if(stalePermission(permission,buyer.evidence.source) ||
@@ -151,7 +151,7 @@ function plan(businessId:string,buyerId:string):EffectSpec{
       service.scope+" Fixed price A$"+(service.priceCents/100).toFixed(2)+".",
       "Please reply if you would like to discuss the inputs. Reply stop to opt out."].join("\n\n")};
 }
-export const resolveIntroduction:ResolveEffect=(db,spec)=>{
+export const resolveIntroduction:ResolveEffect=(db,spec,now=Date.now())=>{
   const seller=sellerFor(spec.businessId);
   if(!seller)throw Error("No seller binding.");
   // Resolve the stable slot against the scoped permission records.
@@ -163,7 +163,7 @@ export const resolveIntroduction:ResolveEffect=(db,spec)=>{
     WHERE businessId=? AND recipient=? AND json_extract(spec,'$.messageClass')='introduction'
     AND state IN ('sending','unconfirmed','sent') LIMIT 1`).get(spec.businessId,spec.recipient))
     throw Error("This recipient already has an introduction or an unconfirmed send.");
-  const expected=plan(spec.businessId,id);
+  const expected=plan(spec.businessId,id,now);
   const matches=(Object.keys(expected) as (keyof EffectSpec)[]).every(k=>expected[k]===spec[k]);
   const scope=communicationMandate().scopes.find(s=>s.businessId===spec.businessId && s.seller===spec.seller);
   const channel=channelEligibility(spec.businessId,spec.seller,spec.offerId,scope?.revision??0);
@@ -171,12 +171,12 @@ export const resolveIntroduction:ResolveEffect=(db,spec)=>{
   const suppressed=readSales(db=>!!db.prepare("SELECT 1 FROM sales_suppressed WHERE email=?").get(spec.recipient) ||
     !!db.prepare("SELECT 1 FROM sales_leads WHERE lower(email)=? AND stage='declined'").get(spec.recipient))??true;
   const f=finderAssignment(spec.businessId)!;
-  const buyer=managerQualificationById(spec.businessId,f.managerId,id,spec.offerId)!;
+  const buyer=managerQualificationById(spec.businessId,f.managerId,id,spec.offerId,now)!;
   const permission=permissionFor(spec.businessId,id)!;
   return {businessId:spec.businessId,seller:spec.seller,offerId:spec.offerId,recipient:spec.recipient,
     channel:"email",messageClass:spec.messageClass,permission:"confirmed",...channel,
     disclosure:spec.body.includes(spec.seller) && spec.body.includes("Reply stop to opt out."),
-    owned:box.mailboxActive && box.pollComplete && !box.pollError && Date.now()-box.lastPoll<=15*60_000 &&
+    owned:box.mailboxActive && box.pollComplete && !box.pollError && now-box.lastPoll<=15*60_000 &&
       box.email===spec.seller && spec.mailbox===spec.seller,
     optedOut:suppressed,termsUnchanged:matches,
     fundsAvailable:budget.configured && budget.reserveShortfallCents===0 && budget.availableCents>0 &&
@@ -186,6 +186,64 @@ export const resolveIntroduction:ResolveEffect=(db,spec)=>{
       permissionRevision:permission.revision,permissionEvidence:permission.evidence,
       permissionExpiresAt:permission.expiresAt,sellerBindingRevision:seller.revision}};
 };
+
+export type ScopedIntroductionInspection={
+  status:"eligible"|"held"|"denied";buyerRef:string;sourceRef:string;
+  permission:{status:"current"|"missing"|"stale"|"revoked";revision:number|null};
+  restrictions:{status:"clear"|"denied"|"unavailable";ref:string|null};
+  authority:{status:"current"|"missing"|"out-of-scope";revision:number|null};
+  sellerBinding:{status:"current"|"missing";revision:number|null};
+  reasons:string[];
+};
+/** Resolve today's introduction authority without writing an effect or claiming capacity. */
+export function inspectScopedIntroduction(businessId:string,buyerId:string,source:string,offerId:string,
+  now=Date.now()):ScopedIntroductionInspection{
+  if(!businessId||!buyerId||!source||!offerId||!Number.isSafeInteger(now)||now<=0)
+    throw Error("Choose a valid scoped introduction and time.");
+  const buyerRef=`buyer:${buyerId}`,sourceRef=`buying-source:${createHash("sha256").update(source).digest("hex")}`;
+  const permission=permissionFor(businessId,buyerId),seller=sellerFor(businessId);
+  const base:ScopedIntroductionInspection={status:"held",buyerRef,sourceRef,
+    permission:{status:"missing",revision:null},restrictions:{status:"unavailable",ref:null},
+    authority:{status:"missing",revision:null},sellerBinding:{status:seller?.enabled?"current":"missing",revision:seller?.revision??null},reasons:[]};
+  const f=finderAssignment(businessId);
+  if(!f || f.status!=="active")base.reasons.push("Current Business operating authority is unavailable.");
+  const buyer=f?.managerId?managerQualificationById(businessId,f.managerId,buyerId,offerId,now):undefined;
+  if(!buyer || buyer.qualification.state!=="qualified" || buyer.evidence.source!==source ||
+    buyer.evidence.offerId!==offerId){
+    base.reasons.push("Current Buyer route fit does not match this request.");
+  }
+  if(permission && permission.enabled===1 && permission.expiresAt>now && permission.buyerId===buyerId &&
+    permission.offerId===offerId && permission.source===source && permission.identity===buyer?.evidence.identity &&
+    seller?.enabled===1 && permission.sellerRevision===seller.revision){
+    base.permission={status:"current",revision:permission.revision};
+  }else{
+    base.permission={status:!permission?"missing":permission.enabled!==1?"revoked":"stale",revision:permission?.revision??null};
+    base.reasons.push("Exact current recipient permission is missing or stale.");
+  }
+  if(buyer){
+    const restriction=buyingRequestRestriction({businessId,...buyer.evidence,
+      ...(permission?{recipient:permission.recipient}:{})});
+    base.restrictions={status:restriction?"denied":"clear",ref:restriction?`buying-restriction:${createHash("sha256").update(JSON.stringify([businessId,buyerId,source,offerId])).digest("hex")}`:null};
+    if(restriction){base.status="denied";base.reasons.push(restriction.label);}
+  }
+  const mandate=communicationMandate().scopes.find(row=>row.businessId===businessId && row.seller===seller?.seller && row.enabled);
+  if(mandate){
+    base.authority={status:mandate.scope.offerId===offerId && mandate.scope.recipients.includes(permission?.recipient??"") &&
+      mandate.scope.classes.includes("introduction")?"current":"out-of-scope",revision:mandate.revision};
+    if(base.authority.status!=="current")base.reasons.push("Current communication authority does not cover the exact recipient and purpose.");
+  }else base.reasons.push("Current communication authority is unavailable.");
+  if(!seller?.enabled || seller.offerId!==offerId)base.reasons.push("Current seller and offer binding is unavailable.");
+  if(base.reasons.length)return base;
+  try{
+    const spec=plan(businessId,buyerId,now);
+    const decision=inspectCommunicationEffect(spec,resolveIntroduction,now);
+    const status=decision.evidence?.optedOut===true?"denied":decision.allowed?"eligible":"held";
+    return {...base,status,reasons:decision.reasons};
+  }catch(error){
+    const message=error instanceof Error?error.message:"Current route evidence is unavailable.";
+    return {...base,reasons:[message]};
+  }
+}
 export type IntroductionAdapter={
   send:(lease:SalesLease,spec:EffectSpec,id:string)=>Promise<EffectReceipt>;
   confirm:(lease:SalesLease,spec:EffectSpec,id:string)=>Promise<EffectReceipt|null>;

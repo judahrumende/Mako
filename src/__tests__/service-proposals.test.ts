@@ -6,7 +6,7 @@ import {withFinance} from "../manual-finance.js";
 import {withSales} from "../sales-store.js";
 import {demandStore} from "../sales-demand.js";
 import {selectServices,catalogueRevision} from "../commerce/service-mandate.js";
-import {recordProposalCapacity,proposalFloor} from "../commerce/service-proposals.js";
+import {recordProposalCapacity,proposalFloor,readOpportunityCapacity} from "../commerce/service-proposals.js";
 
 let home:string;
 beforeEach(()=>{
@@ -124,6 +124,9 @@ it("keeps the quote-time observation and capacity when research is replaced",()=
   const order=issueServiceOrder({leadId:"buyer",replyId:"reply",experimentId:2,serviceId:"csv-cleanup",
     approved:true,inputApproved:true,input:"city,total\nPerth,10"});
   expect(acceptedProposalFor(order.reference)?.proposal.quoteEvidence).toEqual(pinned);
+  expect(readOpportunityCapacity("csv-cleanup",Date.now())).toMatchObject({
+    availableMinutes:40,usedMinutes:20,availableSlots:1,queueCount:1,
+    routeP95Ms:48*3_600_000,routeSampleCount:0,routeSource:"approved-turnaround-bound"});
 });
 
 function draft(){

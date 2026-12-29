@@ -9,7 +9,7 @@ import { etsyTick } from "../commerce/etsy-publisher.js";
 import { syncMarketplace } from "../commerce/marketplace-store.js";
 import { startDeliveryServer } from "./service-delivery.js";
 import { commercialTick } from "./commercial-operation.js";
-import { discoveryTick } from "../commerce/commercial-cycle.js";
+import { commercialCycleIntervalMs,discoveryTick } from "../commerce/commercial-cycle.js";
 import type { Server } from "node:http";
 import { dashboardRunsEnabled } from "./dashboard-http.js";
 import { maxConcurrentWorkers, withWorkerLock } from "../dispatch-lock.js";
@@ -109,9 +109,9 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[],
     try{await discoveryTick();}catch(error){onError?.(error);console.warn("Customer Finder intake unavailable.");}
     finally{discovering=false;}
   }
-  const discoveryTimer=setInterval(()=>void discover(),30_000);
+  const discoveryTimer=setInterval(()=>void discover(),commercialCycleIntervalMs);
   discoveryTimer.unref();
-  const commercialTimer=setInterval(()=>void review(),30_000);
+  const commercialTimer=setInterval(()=>void review(),commercialCycleIntervalMs);
   commercialTimer.unref();
   server.once("listening",()=>{
     refresh();
