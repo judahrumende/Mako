@@ -53,11 +53,12 @@ function validCompletedAllocation(db: Database.Database, operationId: string, ow
   try {
     const payload = sourcePayload as { receiptRef?: string };
     if (payload?.receiptRef !== operationId || receiptRef !== operationId) return false;
-    const accepted = db.prepare<[string], { payload: string }>(
-      "SELECT payload FROM cc_events WHERE operationId=? AND type='accepted' ORDER BY sequence DESC LIMIT 1").get(operationId);
+    const accepted = db.prepare<[string], { payload: string; actorRef: string; sequence: number; revision: number; sourceEventId: string | null }>(
+      "SELECT payload,actorRef,sequence,revision,sourceEventId FROM cc_events WHERE operationId=? AND type='accepted' ORDER BY sequence DESC LIMIT 1").get(operationId);
     if (!accepted) return false;
     const intent = JSON.parse(accepted.payload) as WalletAllocationIntent;
-    return intent.operationId === operationId && intent.ownerRef === ownerRef && intent.proposalId === proposalId &&
+    return accepted.actorRef === ownerRef && accepted.sequence === accepted.revision && accepted.sourceEventId === intent.approvalId &&
+      Number.isSafeInteger(accepted.sequence) && intent.operationId === operationId && intent.ownerRef === ownerRef && intent.proposalId === proposalId &&
       intent.amountCents === amountCents && validReview(intent) &&
       intent.reviewedTermsFingerprint === walletAllocationFingerprint(intent) &&
       recoverWalletAllocation(intent).status === "committed";
@@ -114,15 +115,16 @@ export function observeFunding(db: Database.Database, input: Observation) {
   if (scope.kind !== "portfolio" && (scope.kind !== "business" || scope.businessId !== businessId)) throw Error("Funding scope changed.");
   if (input.sourceSequence !== undefined) {
     if (!Number.isSafeInteger(input.sourceSequence) || input.sourceSequence < 1) throw Error("Invalid funding source revision.");
-    const source = db.prepare<[string, string, number], { at: number; type: string; operationType: string; proposalId: string | null; sourceOwner: string | null; sourceArgs: string; sourcePayload: string }>(`
-      SELECT e.at,e.type,e.payload AS sourcePayload,o.type AS operationType,o.proposalId,o.canonicalArgs AS sourceArgs,
+    const source = db.prepare<[string, string, number], { at: number; type: string; actorRef: string; eventRevision: number; operationType: string; proposalId: string | null; sourceOwner: string | null; sourceArgs: string; sourcePayload: string }>(`
+      SELECT e.at,e.type,e.actorRef,e.revision AS eventRevision,e.payload AS sourcePayload,o.type AS operationType,o.proposalId,o.canonicalArgs AS sourceArgs,
         json_extract(o.canonicalArgs,'$.ownerRef') AS sourceOwner
       FROM cc_events e JOIN cc_operations o ON o.id=e.operationId
       WHERE e.operationId=? AND e.eventId=? AND e.sequence=?`)
       .get(operationId, sourceEventId, input.sourceSequence);
     const sourceArgs = source && JSON.parse(source.sourceArgs) as { amountCents?: number };
     const sourcePayload = source && JSON.parse(source.sourcePayload) as { walletCents?: number; shortfallCents?: number };
-    if (!source || source.at !== observedAt || source.type !== "shortfall" || source.operationType !== "wallet_allocation" ||
+    if (!source || source.at !== observedAt || source.type !== "shortfall" || source.actorRef !== ownerRef ||
+        source.eventRevision !== input.sourceSequence || source.operationType !== "wallet_allocation" ||
         source.proposalId !== commitmentId || source.sourceOwner !== ownerRef || businessId !== null || beneficiaryId !== chief ||
         !sourceArgs || !sourcePayload || !Number.isSafeInteger(sourceArgs.amountCents) ||
         !Number.isSafeInteger(sourcePayload.walletCents) || sourcePayload.walletCents! < 0 ||
@@ -343,7 +345,7 @@ export function resolveFunding(db: Database.Database, event: Recovery) {
     recoveryPartial.sourceOwner === event.ownerRef && currentArgs.operationId === event.sourceOperationId &&
     recoveryPartial.eventRevision === event.sourceSequence && ["proposal", "compound"].includes(recoveryPartial.turnKind) &&
     recoveryPartial.turnScope === JSON.stringify({ kind: "portfolio" }) &&
-    recoveryPartial.actorRef === chief &&
+    recoveryPartial.actorRef === (recoveryPartial.type === "review" ? event.ownerRef : chief) &&
     Number.isSafeInteger(recoveryPartial.amountCents) && recoveryPartial.amountCents! > 0 &&
     event.businessId === null && event.beneficiaryId === chief;
   const sourceMatches = Boolean(Number.isSafeInteger(event.sourceSequence) && event.sourceSequence! > 0 && sourceIdentityMatches && recoverySource && recoverySource.at === event.observedAt &&
