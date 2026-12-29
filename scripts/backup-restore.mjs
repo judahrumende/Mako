@@ -13,7 +13,7 @@ function openVerified(file) {
   return db;
 }
 
-async function snapshotDatabase(source, target) {
+async function snapshotDatabase(source, target, { agentState = false } = {}) {
   const db = openVerified(source);
   try {
     await db.backup(target);
@@ -23,7 +23,10 @@ async function snapshotDatabase(source, target) {
   fs.chmodSync(target, 0o600);
   const snapshot = new Database(target, { fileMustExist: true });
   try {
-    snapshot.pragma("journal_mode = DELETE");
+    // Agent state is reopened by the concurrent dashboard and Worker paths.
+    // Keep portable snapshots in WAL mode so a restored fleet is ready for
+    // concurrent readers and writers before its first application open.
+    snapshot.pragma(agentState ? "journal_mode = WAL" : "journal_mode = DELETE");
   } finally {
     snapshot.close();
   }
@@ -31,6 +34,8 @@ async function snapshotDatabase(source, target) {
 }
 
 const manifestName = "backup-manifest.json";
+// Keep aligned with SCHEMA_VERSION in src/state/schema.ts.
+const supportedAgentSchemaVersion = 17;
 const fleetFiles = [
   "automation.paused", "commercial-operation.db", "commercial-pilot.db", "key-assignments.db",
   "manual-finance.db", "onlinepay.db", "revenue-goals.db", "skill-roles.json", "sales.db", "research.db", "ordinary-mail.db", "doop-allocations.db",
@@ -75,6 +80,28 @@ function fleetEntries(root) {
   return entries;
 }
 
+function schemaVersion(db) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'").get()) return 0;
+  return db.prepare("SELECT MAX(version) AS version FROM schema_version").get()?.version ?? 0;
+}
+
+function normalizeRestoredAgentState(file) {
+  // The temporary restore tree is private to this restore process and has no
+  // app owner yet, so WAL normalization cannot race a runtime schema upgrade.
+  const preflight = new Database(file, { readonly: true, fileMustExist: true });
+  let version;
+  try { version = schemaVersion(preflight); }
+  finally { preflight.close(); }
+  if (version > supportedAgentSchemaVersion) return;
+
+  const db = new Database(file, { fileMustExist: true });
+  try {
+    if (schemaVersion(db) <= supportedAgentSchemaVersion) db.pragma("journal_mode = WAL");
+  } finally {
+    db.close();
+  }
+}
+
 async function fleetManifest(root, entries) {
   const files = [];
   for (const entry of entries) {
@@ -117,7 +144,7 @@ async function copyFleet(command, source, target) {
       if (entry.kind === "directory") {
         fs.mkdirSync(output, { mode: 0o700 });
       } else if (entry.kind === "sqlite" && !restoring) {
-        await snapshotDatabase(input, output);
+        await snapshotDatabase(input, output, { agentState: /^agents\/[^/]+\/state\.db$/.test(entry.path) });
         if (entry.path === "commercial-operation.db") {
           // Carry the original timeline across restores, never active permission.
           const operation = new Database(output, { fileMustExist: true });
@@ -135,6 +162,11 @@ async function copyFleet(command, source, target) {
       if (!isDeepStrictEqual(expectedManifest, manifest)) throw new Error("Fleet backup does not match its manifest.");
       for (const entry of entries) {
         if (entry.kind === "sqlite") openVerified(path.join(temporary, entry.path)).close();
+      }
+      for (const entry of entries) {
+        if (entry.kind === "sqlite" && /^agents\/[^/]+\/state\.db$/.test(entry.path)) {
+          normalizeRestoredAgentState(path.join(temporary, entry.path));
+        }
       }
     } else {
       fs.writeFileSync(path.join(temporary, manifestName), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 });

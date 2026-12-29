@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -405,7 +406,54 @@ try {
         writeFileSync(join(home, managedKeys, "openrouter.key"), "fixture-key", { mode: 0o600 });
         await cli("fleet-pause");
         await runBackup("backup-fleet", home, backup);
+        // Exercise a portable legacy archive whose agent snapshots use DELETE
+        // mode. Restore owns a private temporary tree and can normalize only
+        // supported agent schemas to WAL before exposing the destination.
+        const backupManifestPath = join(backup, "backup-manifest.json");
+        const backupManifest = JSON.parse(readFileSync(backupManifestPath, "utf8"));
+        for (const entry of backupManifest.entries) {
+          if (entry.kind !== "sqlite" || !/^agents\/[^/]+\/state\.db$/.test(entry.path)) continue;
+          const archivedState = join(backup, entry.path);
+          const portable = new Database(archivedState, { fileMustExist: true });
+          try { portable.pragma("journal_mode = DELETE"); }
+          finally { portable.close(); }
+          entry.sha256 = createHash("sha256").update(readFileSync(archivedState)).digest("hex");
+        }
+        const futureEntry = backupManifest.entries.find(entry => entry.kind === "sqlite" &&
+          /^agents\/[^/]+\/state\.db$/.test(entry.path) && entry.path !== `agents/${id}/state.db`);
+        assert.ok(futureEntry, "fixture needs a second agent state database");
+        const futureArchiveState = new Database(join(backup, futureEntry.path), { fileMustExist: true });
+        try {
+          futureArchiveState.exec("CREATE TABLE future_restore_marker (value TEXT NOT NULL); INSERT INTO future_restore_marker VALUES ('keep-v18'); INSERT INTO schema_version (version) VALUES (18);");
+        } finally { futureArchiveState.close(); }
+        futureEntry.sha256 = createHash("sha256").update(readFileSync(join(backup, futureEntry.path))).digest("hex");
+        writeFileSync(backupManifestPath, JSON.stringify(backupManifest, null, 2) + "\n");
         await runBackup("restore-fleet", backup, restored);
+        const restoredStateFile = join(restored, "agents", id, "state.db");
+        const restoredState = new Database(restoredStateFile, { fileMustExist: true });
+        const snapshotReader = new Database(restoredStateFile, { readonly: true, fileMustExist: true });
+        try {
+          assert.equal(restoredState.pragma("journal_mode")[0].journal_mode, "wal");
+          snapshotReader.exec("BEGIN");
+          assert.equal(snapshotReader.prepare("SELECT value FROM identity WHERE key=?").get("restore-wal-probe"), undefined);
+          restoredState.prepare("INSERT INTO identity(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+            .run("restore-wal-probe", "written-during-reader-snapshot");
+          assert.equal(snapshotReader.prepare("SELECT value FROM identity WHERE key=?").get("restore-wal-probe"), undefined);
+          snapshotReader.exec("COMMIT");
+          assert.deepEqual(restoredState.prepare("SELECT value FROM identity WHERE key=?").get("restore-wal-probe"),
+            { value: "written-during-reader-snapshot" });
+          restoredState.prepare("DELETE FROM identity WHERE key=?").run("restore-wal-probe");
+        } finally {
+          if (snapshotReader.inTransaction) snapshotReader.exec("ROLLBACK");
+          snapshotReader.close();
+          restoredState.close();
+        }
+        const unsupportedRestoredState = new Database(join(restored, futureEntry.path), { readonly: true, fileMustExist: true });
+        try {
+          assert.equal(unsupportedRestoredState.pragma("journal_mode")[0].journal_mode, "delete");
+          assert.equal(unsupportedRestoredState.prepare("SELECT value FROM future_restore_marker").get().value, "keep-v18");
+          assert.equal(unsupportedRestoredState.prepare("SELECT MAX(version) AS version FROM schema_version").get().version, 18);
+        } finally { unsupportedRestoredState.close(); }
         const restoredCli = async (...args) => JSON.parse(await runCli({ ARCHIPELAGO_HOME: restored }, ...args));
         assert.deepEqual(await restoredCli("jobs", id), await jobs(id));
         assert.deepEqual(await restoredCli("orders", id, "show", orderId), shown);

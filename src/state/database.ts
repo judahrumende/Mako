@@ -55,6 +55,16 @@ export function createDatabase(dbPath: string): AutomatonDatabase {
   }
 
   const databaseExisted = dbPath !== ":memory:" && fs.existsSync(dbPath);
+  if (databaseExisted) {
+    // Reject a stable future-schema file through a readonly handle, before a
+    // writable SQLite open can perform any optional journal maintenance.
+    const preflight = new Database(dbPath, { readonly: true, fileMustExist: true });
+    try {
+      assertSupportedAgentSchemaVersion(preflight);
+    } finally {
+      preflight.close();
+    }
+  }
   const db = new Database(dbPath);
 
   try {

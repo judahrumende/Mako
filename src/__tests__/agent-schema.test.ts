@@ -93,8 +93,12 @@ it("refuses a future schema before writes and leaves the v18 database intact", a
     ).all();
     const journalModeBefore = (fixture.pragma("journal_mode") as { journal_mode: string }[])[0].journal_mode;
     fixture.close();
+    const bytesBeforeOpen = fs.readFileSync(file);
+    const sidecarsBeforeOpen = fs.readdirSync(home).filter(name => name.startsWith(path.basename(file) + "-"));
 
     expect(() => createDatabase(file)).toThrow(/Unsupported agent schema version 18/);
+    expect(fs.readFileSync(file)).toEqual(bytesBeforeOpen);
+    expect(fs.readdirSync(home).filter(name => name.startsWith(path.basename(file) + "-"))).toEqual(sidecarsBeforeOpen);
 
     const direct = new Database(file);
     try {
@@ -122,6 +126,100 @@ it("refuses a future schema before writes and leaves the v18 database intact", a
       expect((verify.pragma("journal_mode") as { journal_mode: string }[])[0].journal_mode).toBe(journalModeBefore);
     } finally {
       verify.close();
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    vi.unstubAllEnvs();
+  }
+});
+
+it("refuses a future WAL schema without changing its schema or journal mode", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-future-wal-schema-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  const agentId = "future-wal-schema-agent";
+  let pinnedReader: Database.Database | undefined;
+  try {
+    const directory = await createConfiguredAgent({ id: agentId, name: agentId, instructions: "Fixture", openRouterKey: "fixture" });
+    const file = stateFile(directory);
+    createDatabase(file).close();
+
+    pinnedReader = new Database(file, { readonly: true, fileMustExist: true });
+    pinnedReader.exec("BEGIN");
+    expect(pinnedReader.prepare("SELECT MAX(version) AS version FROM schema_version").get()).toEqual({ version: SCHEMA_VERSION });
+    const writer = new Database(file);
+    try {
+      writer.exec("CREATE TABLE future_wal_marker (value TEXT NOT NULL); INSERT INTO future_wal_marker VALUES ('keep-v18'); INSERT INTO schema_version (version) VALUES (18);");
+    } finally {
+      writer.close();
+    }
+
+    const walPath = `${file}-wal`;
+    expect(fs.existsSync(walPath)).toBe(true);
+    const walBefore = fs.readFileSync(walPath);
+    const walSidecarsBefore = fs.readdirSync(home).filter(name => name.startsWith(path.basename(file) + "-"));
+    const schemaBefore = new Database(file, { readonly: true, fileMustExist: true });
+    let before: Array<{ name: string; sql: string | null }>;
+    try {
+      before = schemaBefore.prepare<[], { name: string; sql: string | null }>(
+        "SELECT name,sql FROM sqlite_master WHERE type IN ('table','index','trigger','view') ORDER BY type,name",
+      ).all();
+    } finally {
+      schemaBefore.close();
+    }
+
+    expect(() => createDatabase(file)).toThrow(/Unsupported agent schema version 18/);
+
+    const after = new Database(file, { readonly: true, fileMustExist: true });
+    try {
+      expect(after.prepare("SELECT value FROM future_wal_marker").get()).toEqual({ value: "keep-v18" });
+      expect(after.prepare("SELECT MAX(version) AS version FROM schema_version").get()).toEqual({ version: 18 });
+      expect(after.prepare<[], { name: string; sql: string | null }>(
+        "SELECT name,sql FROM sqlite_master WHERE type IN ('table','index','trigger','view') ORDER BY type,name",
+      ).all()).toEqual(before);
+      expect((after.pragma("journal_mode") as { journal_mode: string }[])[0].journal_mode).toBe("wal");
+      expect(fs.readFileSync(walPath)).toEqual(walBefore);
+      expect(fs.readdirSync(home).filter(name => name.startsWith(path.basename(file) + "-"))).toEqual(walSidecarsBefore);
+    } finally {
+      after.close();
+    }
+  } finally {
+    pinnedReader?.exec("ROLLBACK");
+    pinnedReader?.close();
+    fs.rmSync(home, { recursive: true, force: true });
+    vi.unstubAllEnvs();
+  }
+});
+
+it("pins snapshot schema validation to the read transaction when a newer runtime commits", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-snapshot-schema-race-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  const agentId = "snapshot-schema-race";
+  try {
+    const directory = await createConfiguredAgent({ id: agentId, name: agentId, instructions: "Fixture", openRouterKey: "fixture" });
+    const file = stateFile(directory);
+    createDatabase(file).close();
+
+    const originalTransaction = Database.prototype.transaction;
+    const transactionSpy = vi.spyOn(Database.prototype, "transaction");
+    transactionSpy.mockImplementation(function (this: Database.Database, callback) {
+      const run = originalTransaction.call(this, callback);
+      return ((...args: unknown[]) => {
+        const newer = new Database(file);
+        try {
+          newer.exec("CREATE TABLE future_snapshot_marker (value TEXT NOT NULL); INSERT INTO future_snapshot_marker VALUES ('v18'); INSERT INTO schema_version (version) VALUES (18);");
+        } finally {
+          newer.close();
+        }
+        return run(...args as never[]);
+      }) as typeof run;
+    });
+
+    const reader = vi.fn(() => "must not read a newer schema");
+    try {
+      expect(() => readAgentSnapshot(agentId, reader)).toThrow(/Unsupported agent schema version 18/);
+      expect(reader).not.toHaveBeenCalled();
+    } finally {
+      transactionSpy.mockRestore();
     }
   } finally {
     fs.rmSync(home, { recursive: true, force: true });

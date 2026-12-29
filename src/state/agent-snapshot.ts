@@ -9,8 +9,13 @@ export function readAgentSnapshot<T>(id: string, read: (db: Database.Database, c
   const config = loadAgent(directory);
   const db = new Database(stateFile(directory), { readonly: true, fileMustExist: true, timeout: 100 });
   try {
-    assertSupportedAgentSchemaVersion(db);
-    return db.transaction(() => read(db, config, directory))();
+    return db.transaction(() => {
+      // Make the schema check the first read in this snapshot. Otherwise a
+      // newer runtime can commit a schema upgrade after the check but before
+      // this read transaction begins.
+      assertSupportedAgentSchemaVersion(db);
+      return read(db, config, directory);
+    })();
   } finally {
     db.close();
   }
