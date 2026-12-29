@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type Page, type Route } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
 
@@ -194,8 +194,32 @@ describe.sequential("commercial work through Jobs", () => {
     await page.getByLabel("Buyer approval reference").fill("fixture-approved-correction");
     await chooseFiles(page, after.replace("12.50", "12.60"));
     await page.getByRole("button", { name: "Prepare correction" }).click();
-    await page.getByRole("button", { name: "Open verified report" }).click();
-    await page.getByLabel("Sent message or submission reference").fill("fixture-corrected-delivery");
+    const correctedDelivery = page.getByLabel("Sent message or submission reference");
+    let releasePrepare!: () => void;
+    let resolvePrepareStarted!: () => void;
+    const prepareGate = new Promise<void>(resolve => { releasePrepare = resolve; });
+    const prepareStarted = new Promise<void>(resolve => { resolvePrepareStarted = resolve; });
+    const gatePrepare = async (route: Route) => {
+      const request = route.request();
+      const body = request.method() === "POST" ? request.postDataJSON() as { kind?: string } : undefined;
+      if (body?.kind === "prepare") {
+        resolvePrepareStarted();
+        await prepareGate;
+      }
+      await route.continue();
+    };
+    await page.route("**/api/work", gatePrepare);
+    try {
+      await page.getByRole("button", { name: "Open verified report" }).click();
+      await prepareStarted;
+      expect(await correctedDelivery.count()).toBe(0);
+      releasePrepare();
+      await correctedDelivery.waitFor();
+    } finally {
+      releasePrepare();
+      await page.unroute("**/api/work", gatePrepare);
+    }
+    await correctedDelivery.fill("fixture-corrected-delivery");
     await submit("Record corrected delivery");
     await page.getByLabel("Buyer response reference", { exact: true }).fill("fixture-accepted");
     await submit("Record final buyer response");
