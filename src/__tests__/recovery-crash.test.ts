@@ -78,10 +78,12 @@ it("reserves token-count usage before paid dispatch and retains the reservation 
   expect(fixture.map(entry => entry.kind)).toEqual(["token_count", "accepted"]);
   db = createDatabase(dbPath).raw;
   let attemptId = "";
+  let reservedCostNanos = 0;
   try {
     const attempt = db.prepare("SELECT attempt_id,provider,status,reserved_tokens,reserved_cost_nanos,cost_nanos FROM provider_usage").get() as
       { attempt_id: string; provider: string; status: string; reserved_tokens: number; reserved_cost_nanos: number; cost_nanos: number | null };
     attemptId = attempt.attempt_id;
+    reservedCostNanos = attempt.reserved_cost_nanos;
     expect(attempt).toMatchObject({ provider: "openai", status: "pending", reserved_tokens: expect.any(Number),
       reserved_cost_nanos: expect.any(Number), cost_nanos: null });
     const restarted = await run("openai-restart", dbPath, fixtureLedger, jobId);
@@ -106,7 +108,7 @@ it("reserves token-count usage before paid dispatch and retains the reservation 
     expect(detail).toMatchObject({ id: jobId, state: "needs_review" });
     expect(detail.attempts).toHaveLength(1);
     expect(detail.attempts[0]).toMatchObject({ id: attemptId, provider: "openai", status: "pending",
-      reservedCostNanos: expect.any(Number) });
+      reservedCostNanos });
     expect(JSON.parse(fs.readFileSync(fixtureLedger, "utf8"))).toHaveLength(2);
   } finally {
     await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
