@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { operationStore } from "../commerce/commercial-store.js";
-import { homeEvidenceRoute } from "../dashboard/home-evidence-route.js";
+import { homeCoverageAvailability, homeEvidenceRoute } from "../dashboard/home-evidence-route.js";
 
 let home: string;
 let server: Server;
@@ -34,13 +34,20 @@ afterEach(async () => {
 
 const files = () => readdirSync(home).sort().map(name => [name, readFileSync(join(home, name))]);
 
+it("does not mark mixed current and missing coverage fields fully current", () => {
+  expect(homeCoverageAvailability("current")).toBe("partial");
+  expect(homeCoverageAvailability("partial")).toBe("partial");
+  expect(homeCoverageAvailability("unavailable")).toBe("unavailable");
+});
+
 it("returns explicit unknowns when the portfolio source is absent and performs a read-only GET", async () => {
   const before = files();
   const response = await fetch(`${origin}/api/home/evidence?scope=portfolio`);
   const body = await response.json() as Record<string, any>;
   expect(response.status).toBe(200);
   expect(body).toMatchObject({ source: { availability: "unavailable" },
-    coverage: { availability: "unavailable", operatingCount: null, launchedCount: null, closedCount: null },
+    coverage: { availability: "unavailable", operatingAvailability: "unavailable", lifecycleAvailability: "unavailable",
+      operatingCount: null, launchedCount: null, closedCount: null },
     performance: { availability: "unavailable", qualified: null, unassessedCount: null },
     consequentialChanges: { availability: "unavailable", items: [] },
     chiefSummary: { availability: "unavailable", text: null } });
@@ -59,7 +66,8 @@ it("keeps incomplete live operating evidence unknown, scopes one Business, and n
   const body = await response.json() as Record<string, any>;
   expect(response.status).toBe(200);
   expect(body.scope).toEqual({ kind: "business", businessId: "business-a" });
-  expect(body.coverage).toMatchObject({ availability: "partial", operatingCount: null, launchedCount: null });
+  expect(body.coverage).toMatchObject({ availability: "partial", operatingAvailability: "partial", lifecycleAvailability: "unavailable",
+    operatingCount: null, launchedCount: null });
   expect(JSON.stringify(body)).not.toContain("business-b");
   expect(body.businesses).toEqual([{ businessId: "business-a", status: "unresolved", operating: null,
     openedAt: 0, closedAt: null, purpose: "initial" }]);

@@ -11,7 +11,11 @@ export interface HomeEvidenceResponse {
   observedAt: number;
   source: { availability: "current" | "partial" | "unavailable"; revision: string | null };
   coverage: {
-    availability: "current" | "partial" | "unavailable";
+    /** This section includes lifecycle fields whose source is not complete. */
+    availability: "partial" | "unavailable";
+    operatingAvailability: "current" | "partial" | "unavailable";
+    lifecycleAvailability: "unavailable";
+    coverageReason: string;
     operatingCount: number | null;
     /** Unknown until a durable admission-history completeness marker exists. */
     launchedCount: null;
@@ -48,6 +52,9 @@ export interface HomeEvidenceResponse {
 }
 
 const routePath = "/api/home/evidence";
+export function homeCoverageAvailability(source: HomeEvidenceResponse["source"]["availability"]): HomeEvidenceResponse["coverage"]["availability"] {
+  return source === "unavailable" ? "unavailable" : "partial";
+}
 function parseScope(params: URLSearchParams): HomeScope | null {
   const kind = params.get("scope");
   if (kind === "portfolio" && params.get("businessId") === null) return { kind: "portfolio" };
@@ -95,7 +102,10 @@ export async function homeEvidenceRoute({ request, response, pathname, searchPar
       observedAt,
       source: { availability: sourceAvailability, revision: source.sources[0]?.revision ?? null },
       coverage: {
-        availability: sourceAvailability,
+        availability: homeCoverageAvailability(sourceAvailability),
+        operatingAvailability: sourceAvailability,
+        lifecycleAvailability: "unavailable",
+        coverageReason: "Operating evidence and lifecycle totals have different coverage. The public source has no durable complete admissions ledger.",
         operatingCount: summary.operating,
         // Table presence alone cannot prove the lifetime admissions ledger is complete.
         launchedCount: null,
