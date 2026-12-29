@@ -31,7 +31,7 @@ vi.mock("../inference/chatgpt-session.js",async orig=>({...await orig<typeof imp
 const week=7*86400000;
 function afterProcessRestart(source:string){
   return execFileSync(process.execPath,["--import","tsx","--input-type=module","-e",source],
-    {cwd:process.cwd(),encoding:"utf8"}).trim();
+    {cwd:process.cwd(),encoding:"utf8",env:{...process.env,ARCHIPELAGO_ALLOW_PAID:"0"}}).trim();
 }
 async function fleet(now:number){
   const home=mkdtempSync(join(tmpdir(),"managed-drain-"));
@@ -262,6 +262,80 @@ it("does not count a historical review with unknown commitments",async()=>{
     expect(()=>proposeManagedRetirement("retail",business,peer,now+week)).toThrow();
     expect(readManagedDrain("retail",business,peer)?.state).toBe("draining");
   }finally{close();}
+},30000);
+
+it("starts a fresh continuous window after missing evidence returns",async()=>{
+  const now=Date.now();
+  const {business,peer,close}=await fleet(now);
+  try{
+    operationStore(true,db=>db.prepare("DELETE FROM business_operating_evidence WHERE business=? AND manager=?")
+      .run(business,"retail"));
+    beginManagedDrain("retail",business,peer,now);
+    expect(readManagedDrain("retail",business,peer)?.snapshot.commitments).toBeNull();
+
+    recordAuthorizedStaffingEvidence(business,"retail",0,{offer:{revision:"offer-restored",description:"Stocked goods",
+      fulfilment:"stock"},channels:[],commitments:[],access:[],needs:[]},now+1000);
+    const recoveredAt=now+2000;
+    reconcileManagedDrains(recoveredAt);
+    expect(readManagedDrain("retail",business,peer)?.startedAt).toBe(recoveredAt);
+    expect(()=>proposeManagedRetirement("retail",business,peer,recoveredAt+week-1)).toThrow();
+
+    for(let day=1;day<=7;day++)reconcileManagedDrains(recoveredAt+day*86400000);
+    expect(proposeManagedRetirement("retail",business,peer,recoveredAt+week).state).toBe("proposed");
+  }finally{close();}
+},30000);
+
+it("persists same-day unknown evidence and resets its review on recovery",async()=>{
+  const now=Date.now();
+  const {business,peer,close}=await fleet(now);
+  try{
+    beginManagedDrain("retail",business,peer,now);
+    reconcileManagedDrains(now+86400000);
+    operationStore(true,db=>db.prepare("DELETE FROM business_operating_evidence WHERE business=? AND manager=?")
+      .run(business,"retail"));
+    reconcileManagedDrains(now+86400000+1);
+    const unknown=operationStore(false,db=>db.prepare(`SELECT body FROM managed_drain_events
+      WHERE agentId=? AND at=? AND event='review' ORDER BY seq DESC LIMIT 1`).pluck()
+      .get(peer,now+86400000+1) as string|undefined);
+    expect(unknown && (JSON.parse(unknown) as {snapshot:{commitments:number|null}}).snapshot.commitments).toBeNull();
+
+    recordAuthorizedStaffingEvidence(business,"retail",0,{offer:{revision:"offer-midwindow",description:"Stocked goods",
+      fulfilment:"stock"},channels:[],commitments:[],access:[],needs:[]},now+86400000+2);
+    const recoveredAt=now+86400000+3;
+    reconcileManagedDrains(recoveredAt);
+    expect(readManagedDrain("retail",business,peer)?.startedAt).toBe(recoveredAt);
+    expect(()=>proposeManagedRetirement("retail",business,peer,now+week)).toThrow();
+    for(let day=1;day<=7;day++)reconcileManagedDrains(recoveredAt+day*86400000);
+    expect(proposeManagedRetirement("retail",business,peer,recoveredAt+week).state).toBe("proposed");
+  }finally{close();}
+},30000);
+
+it("rejects malformed persisted review observations",async()=>{
+  for(const malformed of ["missing","negative","wrong-shape","invalid-json","wrong-identity","wrong-time"] as const){
+    const now=Date.now();
+    const {business,peer,close}=await fleet(now);
+    try{
+      beginManagedDrain("retail",business,peer,now);
+      for(let day=1;day<=7;day++)reconcileManagedDrains(now+day*86400000);
+      operationStore(true,db=>{
+        const row=db.prepare<[string],{seq:number;body:string}>(`SELECT seq,body FROM managed_drain_events
+          WHERE agentId=? AND event='review' ORDER BY at,seq LIMIT 1`).get(peer);
+        expect(row).toBeDefined();
+        if(malformed==="invalid-json"){
+          db.prepare("UPDATE managed_drain_events SET body='{' WHERE seq=?").run(row!.seq);
+          return;
+        }
+        const body=JSON.parse(row!.body) as {agentId:string;snapshot:unknown};
+        if(malformed==="wrong-shape")body.snapshot={};
+        else if(malformed==="wrong-identity")body.agentId="another-agent";
+        else if(malformed==="missing")delete (body.snapshot as Record<string,unknown>).commitments;
+        else if(malformed==="negative")(body.snapshot as Record<string,unknown>).commitments=-1;
+        else (body.snapshot as Record<string,unknown>).at=(body.snapshot as {at:number}).at+1;
+        db.prepare("UPDATE managed_drain_events SET body=? WHERE seq=?").run(JSON.stringify(body),row!.seq);
+      });
+      expect(()=>proposeManagedRetirement("retail",business,peer,now+week)).toThrow();
+    }finally{close();}
+  }
 },30000);
 
 it("keeps an ambiguous effect and its owner until reconciliation",async()=>{
