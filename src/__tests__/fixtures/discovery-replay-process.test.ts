@@ -20,13 +20,15 @@ const source:DiscoverySource={
   inventory:()=>({key:"restart-approved",permission:"Fixture public request",dailyPages:2,
     dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
   async read(input){
-    if(phase!=="save")throw Error("Restart must deliver the persisted page without rereading its source.");
+    if(phase!=="save" && phase!=="ack-loss")throw Error("Restart must deliver the persisted page without rereading its source.");
     operationStore(true,db=>{
       db.exec(`CREATE TABLE IF NOT EXISTS discovery_replay_test_reads(
         sourceId TEXT PRIMARY KEY,requestId TEXT NOT NULL,observedAt INTEGER NOT NULL,reads INTEGER NOT NULL)`);
       db.prepare(`INSERT INTO discovery_replay_test_reads VALUES(?,?,?,1)
         ON CONFLICT(sourceId) DO UPDATE SET requestId=excluded.requestId,observedAt=excluded.observedAt,reads=discovery_replay_test_reads.reads+1`)
         .run(sourceId,input.requestId,observedAt);
+      if(phase==="ack-loss")db.exec(`CREATE TRIGGER lose_process_ack BEFORE UPDATE OF cursor ON discovery_jobs
+        WHEN OLD.state='received' BEGIN SELECT RAISE(ABORT,'process ended before cursor acknowledgement'); END;`);
     });
     return {nextCursor:"after-page",costCents:0,prospects:[{
       identity:"restart-buyer",source:"https://buyer.example/request/one",observedAt,
@@ -37,9 +39,9 @@ const source:DiscoverySource={
 };
 
 it.skipIf(!phase)("saves in one process and replays in a new process",async()=>{
-  if(phase==="save"){
+  if(phase==="save" || phase==="ack-loss"){
     const finder=await import("../../commerce/customer-finder.js");
-    vi.spyOn(finder,"handoffProspects").mockImplementation(()=>{throw Error("Simulated process loss at handoff.");});
+    if(phase==="save")vi.spyOn(finder,"handoffProspects").mockImplementation(()=>{throw Error("Simulated process loss at handoff.");});
     await runDiscoverySchedules(now,[source]);
     const job=operationStore(false,db=>db.prepare<[string,string],{state:string;requestId:string|null;cursor:string|null;page:string|null}>(
       "SELECT state,requestId,cursor,page FROM discovery_jobs WHERE businessId=? AND sourceId=?"

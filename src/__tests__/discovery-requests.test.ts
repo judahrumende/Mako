@@ -299,14 +299,19 @@ it("replays the saved page across lost acknowledgement and a later duplicate del
     const scope=[a.businessId,a.managerId] as const;
     selectServices(["csv-cleanup"],0,catalogueRevision,true);
     importPublicRequest(snapshot(a.businessId,now));
+    importPublicRequest({...snapshot(a.businessId,now),window:"second-occasion",url:"https://buyer.example/requests/43",
+      observedAt:now-1000,text:"Please quote to clean our CSV file of suppliers."});
     let reads=0;
+    const sourceCursors:(string|null)[]=[];
     const source:DiscoverySource={...requestsSource,localBulk:false,async read(input){
-      const page=await requestsSource.read({...input,cursor:null});
+      sourceCursors.push(input.cursor);
+      const page=await requestsSource.read(input);
       // Simulate process loss precisely between Finder commit and cursor acknowledgement.
       if(++reads===1)operationStore(true,db=>db.exec(`
         CREATE TRIGGER lose_ack BEFORE UPDATE OF cursor ON discovery_jobs
         WHEN OLD.state='received' BEGIN SELECT RAISE(ABORT,'lost acknowledgement'); END;`));
-      return {...page,exhausted:false,nextCursor:String(reads)};
+      if(input.cursor===null)return {...page,exhausted:false,nextCursor:"1",prospects:page.prospects.slice(0,1)};
+      return page;
     }};
     const status=()=>discoveryScheduleStatus(...scope,now,[source]);
     await runDiscoverySchedules(now,[source]);
@@ -324,12 +329,18 @@ it("replays the saved page across lost acknowledgement and a later duplicate del
     await runDiscoverySchedules(now+4000,[source]);
     expect(reads).toBe(2);
     expect(status().sources[0]).toMatchObject({cursor:"2",completedPages:2,costTodayCents:0});
-    expect(managerBuyingRequests(...scope)).toEqual(original);
-    expect(managerBuyingRequestHistory(...scope)).toEqual(observations);
-    expect(managerProspectHistory(...scope)).toMatchObject([{contact:"unknown"}]);
+    expect(sourceCursors).toEqual([null,"1"]);
+    const finalRequests=managerBuyingRequests(...scope),finalObservations=managerBuyingRequestHistory(...scope);
+    expect(finalRequests).toEqual(expect.arrayContaining(original));
+    expect(finalRequests).toHaveLength(2);
+    expect(finalObservations).toEqual(expect.arrayContaining(observations));
+    expect(new Set(finalObservations.map(row=>row.requestId)).size).toBe(finalObservations.length);
+    expect(managerProspectHistory(...scope)).toEqual(expect.arrayContaining([
+      expect.objectContaining({identity:"org:buyer.example",need:"Please quote to clean our CSV file of inventory.",contact:"unknown"})
+    ]));
     expect(managerAcquisition(...scope,Date.now(),[source])).toMatchObject({
-      raw:1,distinctRelevant:1,contactable:0,contacted:0,sourceCostCents:0,sourceReservedCents:0});
-    expect(buyerCounts(a.businessId)).toEqual({firstSeen:1,renewed:0});
+      raw:2,distinctRelevant:1,contactable:0,contacted:0,sourceCostCents:0,sourceReservedCents:0});
+    expect(buyerCounts(a.businessId)).toEqual({firstSeen:1,renewed:1});
     expect(readSales(()=>true)).toBeUndefined();
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
@@ -390,6 +401,65 @@ it("reopens a persisted page in a fresh process before first handoff",async()=>{
       "SELECT reads FROM discovery_replay_test_reads WHERE sourceId=?"
     ).get(sourceId)?.reads)).toBe(1);
     expect(buyerCounts(a.businessId)).toEqual({firstSeen:1,renewed:0});
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},120000);
+
+it("replays after Finder admission when a fresh process died before cursor acknowledgement",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"buying-process-ack-loss-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a]}=await fixture();
+    const scope=[a.businessId,a.managerId] as const;
+    const sourceId="restart-after-admission-proof";
+    const expectedObservedAt=now-4321;
+    const env={...process.env,ARCHIPELAGO_HOME:home,
+      DISCOVERY_REPLAY_BUSINESS:a.businessId,DISCOVERY_REPLAY_MANAGER:a.managerId,
+      DISCOVERY_REPLAY_NOW:String(now),DISCOVERY_REPLAY_SOURCE:sourceId,
+      DISCOVERY_REPLAY_OBSERVED_AT:String(expectedObservedAt)};
+    const childTest="src/__tests__/fixtures/discovery-replay-process.test.ts";
+    const runChild=(phase:"ack-loss"|"restart",requestId="")=>execFileSync(process.execPath,[
+      "node_modules/vitest/vitest.mjs","run",childTest,"--maxWorkers=1"],{
+        cwd:process.cwd(),encoding:"utf8",timeout:60000,
+        env:{...env,DISCOVERY_REPLAY_PHASE:phase,DISCOVERY_REPLAY_REQUEST_ID:requestId}
+      });
+
+    // The first process commits Finder admission, then its cursor update fails.
+    runChild("ack-loss");
+    const checkpoint=operationStore(false,db=>({
+      job:db.prepare<[string,string],{state:string;requestId:string|null;cursor:string|null;page:string|null}>(
+        "SELECT state,requestId,cursor,page FROM discovery_jobs WHERE businessId=? AND sourceId=?"
+      ).get(a.businessId,sourceId),
+      source:db.prepare<[string],{requestId:string;observedAt:number;reads:number}>(
+        "SELECT requestId,observedAt,reads FROM discovery_replay_test_reads WHERE sourceId=?"
+      ).get(sourceId)
+    }));
+    expect(checkpoint.job).toMatchObject({state:"received",cursor:null});
+    expect(checkpoint.job?.requestId).toBe(checkpoint.source?.requestId);
+    expect(checkpoint.source).toMatchObject({observedAt:expectedObservedAt,reads:1});
+    expect(managerProspectHistory(...scope)).toMatchObject([{
+      identity:"restart-buyer",source:"https://buyer.example/request/one",observedAt:expectedObservedAt
+    }]);
+    expect(buyerCounts(a.businessId)).toEqual({firstSeen:1,renewed:0});
+    expect(discoveryScheduleStatus(...scope,now,[{
+      id:sourceId,kind:"requests",inventory:()=>({key:"restart-approved",permission:"Fixture public request",
+        dailyPages:2,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      read:async()=>{throw Error("The crash checkpoint should not be reread before restart.");}
+    }]).sources[0]).toMatchObject({state:"received",cursor:null,completedPages:0});
+
+    operationStore(true,db=>db.exec("DROP TRIGGER lose_process_ack"));
+    runChild("restart",checkpoint.job!.requestId!);
+    expect(buyerCounts(a.businessId)).toEqual({firstSeen:1,renewed:0});
+    expect(discoveryScheduleStatus(...scope,now+2000,[{
+      id:sourceId,kind:"requests",inventory:()=>({key:"restart-approved",permission:"Fixture public request",
+        dailyPages:2,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      read:async()=>{throw Error("Restart must replay the stored page.");}
+    }]).sources[0]).toMatchObject({cursor:"after-page",completedPages:1});
+    expect(operationStore(false,db=>db.prepare<[string],{state:string;cursor:string|null;resultCursor:string|null;observations:number}>(
+      "SELECT state,cursor,resultCursor,observations FROM discovery_attempts WHERE id=?"
+    ).get(checkpoint.job!.requestId!))).toEqual({state:"complete",cursor:null,resultCursor:"after-page",observations:1});
+    expect(operationStore(false,db=>db.prepare<[string],{reads:number}>(
+      "SELECT reads FROM discovery_replay_test_reads WHERE sourceId=?"
+    ).get(sourceId)?.reads)).toBe(1);
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 },120000);
 
