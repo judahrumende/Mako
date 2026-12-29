@@ -1,3 +1,4 @@
+import { askChief } from "./command-entry.js";
 import {portfolioScoreboard} from "./portfolio-scoreboard.js";
 import { finderPanel } from "./commercial-finders.js";
 import {el,get,button,link,primary,aud} from "./workspace-ui.js";
@@ -87,6 +88,8 @@ function businesses(summary){
     const item=disclosure(v.name+" · "+state+" · "+amount(v.netCents),
       note(v.reason),note("Manager · "+v.managerId+" · Generation "+v.generation),note("Business · "+v.id));
     const details=item.lastElementChild;
+    const ask = askChief("business", v.id);
+    if (ask) details.append(ask);
     if(v.lesson)details.append(note(v.lesson));
     if(v.predecessor)details.append(note("Replaces "+v.predecessor));
     if(v.successor)details.append(note("Replaced by "+v.successor));

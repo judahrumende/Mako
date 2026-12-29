@@ -1,3 +1,4 @@
+import type { ReviewAuthority } from "../conversations/command-execution.js";
 import type { LoadedAgentConfig } from "../local-config.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
 import { reviewedJobProvider, type ApprovedModelSpending } from "../inference/approved-model-spending.js";
@@ -9,7 +10,7 @@ import { createOpenRouter } from "../inference/openrouter.js";
 import type { providerOptions } from "./provider.js";
 
 type ConversationDispatch = { requestId: string; prompt: string } & (
-  { kind: "worker-chat" } | { kind: "chief-chat"; modelSelection?: ChiefModelSelection }
+  { kind: "worker-chat" } | { kind: "chief-chat"; modelSelection?: ChiefModelSelection; reviewAuthority?: ReviewAuthority }
 );
 
 export type Dispatch =
@@ -19,6 +20,7 @@ export type Dispatch =
 
 type ExecutionMode =
   | { kind: "queue" }
+  | { kind: "review"; selection: ChiefModelSelection }
   | { kind: "text"; origin: "dashboard" | ConversationDispatch["kind"]; selection?: ChiefModelSelection }
   | { kind: "conversation"; scope: FileWorkScope; selection?: ChiefModelSelection };
 
@@ -26,6 +28,7 @@ export function executionMode(dispatch: Dispatch, fileScope: FileWorkScope | und
   if (dispatch.kind === "queue") return { kind: "queue" };
   if (dispatch.kind === "dashboard") return { kind: "text", origin: "dashboard" };
   const selection = dispatch.kind === "chief-chat" ? dispatch.modelSelection : undefined;
+  if (dispatch.kind === "chief-chat" && dispatch.reviewAuthority && selection && !fileScope) return { kind: "review", selection };
   return fileScope ? { kind: "conversation", scope: fileScope, selection }
     : { kind: "text", origin: dispatch.kind, selection };
 }
@@ -52,7 +55,7 @@ export function admittedInference({ id, directory, config, policy, mode, unatten
   if (!providerId || bounded && providerId === "chatgpt") {
     throw new InferenceStop("budget", "Workspace file work requires a provider with an approved monetary request limit. ChatGPT plan charges cannot be reserved.");
   }
-  const fileWork = mode.kind === "conversation";
+  const fileWork = mode.kind === "conversation" || mode.kind === "review";
   if (fileWork && !process.env.ARCHIPELAGO_FIXTURE_URL && !config.unattended) {
     throw new InferenceStop("budget", "Approve a request spending ceiling with mako unattended before enabling workspace file work.");
   }

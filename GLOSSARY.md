@@ -13,6 +13,26 @@ The identity an **Owner** uses to access Mako across devices.
 **Workspace**:
 A private environment belonging to one **Owner account**, with its own **Chief of Staff**, fleet, credentials, records and budget. Several **Businesses** can operate within one Workspace.
 
+**Command Centre**:
+The part of Chief chat where the **Owner** can inspect evidence, explore a **Simulation** or give the **Chief of Staff** an **Owner instruction** across the portfolio or within a chosen scope.
+
+**Conversation scope**:
+The portfolio, **Business** or specific record that the **Owner** is asking the **Chief of Staff** about. Changing scope affects subsequent requests without changing earlier answers or granting additional authority.
+
+**Simulation**:
+A comparison of conditions recorded at a particular time with a hypothetical change under stated assumptions. It grants no authority and remains separate from any proposal or **Owner decision**.
+_Avoid_: Approval, commitment
+
+**Action proposal**:
+A specific change awaiting an **Owner decision**. The same proposal can remain open when its **Action preview** expires or relevant circumstances change.
+
+**Action preview**:
+The time-limited presentation of an **Action proposal** under current conditions, including its exact scope, consequences and limits. Reviewing it grants no authority.
+_Avoid_: Simulation, approval
+
+**Owner instruction**:
+A direction from the **Owner** to the **Chief of Staff** to carry out work. It permits routine work within existing authority and cannot replace a required **Owner decision**.
+
 **Cloud upgrade**:
 An **Owner decision** to move fleet operations from the Owner's computer to hosting managed by Mako at a disclosed recurring cost.
 
@@ -152,6 +172,66 @@ An agent's retained knowledge of its prior conversations and work, available acr
 
 **Source**:
 A record of information discovered, accessed, or referenced during work, with evidence of how the agent encountered or used it.
+
+**Buyer**:
+A person or organisation seeking a product, service or solution. One **Buyer** can have several distinct **Buying requests**.
+
+**Buying intent**:
+Evidence that a **Buyer** is actively seeking a solution to a specific need. A directory listing alone establishes neither intent nor permission to make contact.
+
+**Buying request**:
+A specific need expressed by a **Buyer** or their authorised representative during one purchasing period. Asking for provider recommendations can be a **Buying request** without a commitment to purchase.
+
+**Evidence correction**:
+A reasoned amendment to how a **Source observation** is interpreted, with the original evidence preserved. A correction can call a conclusion into question without establishing a new **Verified request** or granting permission.
+
+**Verified request**:
+A **Buying request** supported by attributable evidence that a **Buyer** explicitly sought a particular deliverable on one purchasing occasion. Verification establishes neither fit for a particular **Business** nor permission to contact the buyer.
+
+**Repost**:
+Another appearance of the same **Buying request**. It adds a **Source observation** without adding a **Verified request** or renewing the original request’s age.
+
+**Source observation**:
+Evidence encountered at a particular time in a **Source** about a **Buyer** or a possible **Buying request**. Several observations can describe the same request.
+
+**Independent buyer**:
+A purchasing organisation verified as distinct from the others counted for the same need. Multiple requests from one organisation count as one buyer, including requests made through representatives.
+
+**Possible duplicate**:
+A **Source observation** that may describe an existing **Buying request** but lacks enough evidence to establish whether it is a **Repost** or a distinct purchase.
+
+**Request age**:
+The time since the **Buyer** originally expressed the need. When that date is unknown, time since discovery is a separate measure.
+
+**Renewed demand**:
+Fresh evidence from the **Buyer** or an authoritative source that a previously inactive need is open again. A **Repost** alone does not establish renewed demand.
+
+**Qualified demand**:
+A current **Verified request** for which a **Business** has established **Strong offer fit**. It can exist even when commercial contact is prohibited.
+
+**Ready to pursue**:
+The status of **Qualified demand** when the responsible **Business** has current authority and permission for the proposed commercial action, can deliver in time and has evidence that pursuit is financially justified. Readiness describes eligibility at the time of assessment and confers no authority of its own.
+
+**Strong offer fit**:
+An approved offer covers the material outcome and requirements of a **Buying request**. The ability to deliver on time is a separate assessment.
+
+**Buyer discovery**:
+The first identification of a **Buyer** within a **Business**, regardless of when a particular purchasing need becomes known.
+
+**Request discovery**:
+The first **Source observation** that establishes a particular **Verified request**. Later supporting evidence does not earn a second discovery or an additional sale.
+
+**Commercial contact prohibition**:
+A restriction expressed by a **Buyer** against commercial approaches within its stated scope. It overrides older permission in that scope and survives expiry of the **Buying request**.
+
+**Commercial contact responsibility**:
+The exclusive assignment of commercial contact with a **Buyer** to one **Business** across the portfolio. It does not grant permission to make contact or transfer another Business’s private evidence.
+
+**Commercial demonstration of buying intent**:
+One **Accepted sale** attributable to a **Buying request** with positive reconciled **Order contribution**.
+
+**Commercial validation of buying intent**:
+Repeated attributable **Accepted sales** across independent paying buyers and eligible **Businesses**, with positive aggregate contribution after acquisition and unsuccessful pursuit costs. A single **Commercial demonstration of buying intent** does not establish repeatability.
 
 **Connector**:
 An authorized connection to an external service available to an agent, with a defined access scope and recorded usage.

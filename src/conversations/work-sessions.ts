@@ -28,13 +28,20 @@ export function createWorkSession(db: Database.Database, conversationId: string,
     .run(randomUUID(), conversationId, workIdentity, relatedSessionId, grouping);
 }
 
-type SessionHistory = { turns: string; hasActivity: boolean };
+type SessionHistory = { turns: string; hasActivity: boolean; commands?: string };
+
+function hasLocalTurns(db: Database.Database) {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cc_turns'").get());
+}
 
 function sessions(db: Database.Database, prefix: string, conversationId: string | null = null, history?: SessionHistory): Session[] {
+  const commands = history?.commands ?? "cc_turns";
+  const localActivity = prefix === "chief-chat-" && hasLocalTurns(db)
+    ? `COALESCE((SELECT MAX(createdAt) FROM ${commands} WHERE conversationId=c.id),0)` : "0";
   const activity = history?.hasActivity === false ? "0" : "COALESCE((SELECT MAX(at) FROM chief_activity WHERE job_id=m.jobId),0)";
   const rows = db.prepare<[string | null, string | null], Omit<Session, "active"> & { active: number }>(`
     SELECT s.id,s.conversationId,s.workIdentity,s.relatedSessionId,s.grouping,c.archived,prior.conversationId AS relatedConversationId,
-      NULLIF(MAX(MAX(COALESCE(m.createdAt,0), COALESCE(m.lastEventAt,0), COALESCE(m.startedAt,0),
+      NULLIF(MAX(MAX(${localActivity}, COALESCE(m.createdAt,0), COALESCE(m.lastEventAt,0), COALESCE(m.startedAt,0),
         COALESCE(m.finishedAt,0), ${activity})),0) AS lastActivityAt,
       MAX(CASE WHEN m.id IS NOT NULL AND ${activeSessionTurn} THEN 1 ELSE 0 END) AS active
     FROM work_sessions s JOIN chief_conversations c ON c.id=s.conversationId
@@ -42,6 +49,20 @@ function sessions(db: Database.Database, prefix: string, conversationId: string 
     LEFT JOIN ${history?.turns ?? conversationTurnRelation(db, prefix)} m ON m.conversationId=c.id
     WHERE (? IS NULL OR s.conversationId=?) GROUP BY s.id`).all(conversationId, conversationId)
     .map(row => ({ ...row, active: Boolean(row.active) }));
+  if (prefix === "chief-chat-" && hasLocalTurns(db)) {
+    const reviews = db.prepare<[], { conversationId: string; active: number; at: number }>(`
+      SELECT t.conversationId,MAX(j.state IN ('queued','running','needs_review')) AS active,MAX(j.transition_at) AS at
+      FROM cc_operations o JOIN ${commands} t ON t.id=o.turnId JOIN agent_jobs j ON j.id=o.jobId
+      WHERE o.type='business_review' GROUP BY t.conversationId`).all();
+    const byId = new Map(rows.map(row => [row.conversationId, row]));
+    for (const review of reviews) {
+      const row = byId.get(review.conversationId);
+      if (row) {
+        row.active ||= Boolean(review.active);
+        row.lastActivityAt = Math.max(row.lastActivityAt ?? 0, review.at);
+      }
+    }
+  }
   if (prefix !== "chief-chat-" || !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chief_delegations'").get()) return rows;
   const delegated = new Map(db.prepare<[], { conversationId: string; active: number; lastActivityAt: number }>(
     `SELECT originConversationId AS conversationId, MAX(updatedAt) AS lastActivityAt,
@@ -94,7 +115,8 @@ function relatedSessions(db: Database.Database, candidates: Session[], route: Ex
   }
   if (!workTopic(text)) return [];
   const matches = new Set<string>();
-  for (const row of db.prepare<[], { conversationId: string; text: string }>("SELECT conversationId,text FROM chief_messages").iterate()) {
+  const local = hasLocalTurns(db) ? " UNION ALL SELECT conversationId,json_extract(request,'$.text') AS text FROM cc_turns" : "";
+  for (const row of db.prepare<[], { conversationId: string; text: string }>("SELECT conversationId,text FROM chief_messages" + local).iterate()) {
     if (matches.has(row.conversationId)) continue;
     if (relatedWorkTopic(row.text, text, row.conversationId === route.contextConversationId)) {
       matches.add(row.conversationId);
@@ -108,11 +130,17 @@ export type SessionDecision =
   | { kind: "start"; relatedSessionId: string | null; grouping: "new-work" | "inactivity"; workIdentity: string | null };
 
 /** Caller resolves and persists the decision inside the same agent database write transaction. */
-export function decideWorkSession(db: Database.Database, prefix: string, route: SessionRoute, text: string, now: number): SessionDecision {
+export function decideWorkSession(db: Database.Database, prefix: string, route: SessionRoute, text: string, now: number,
+  { continueContext = false } = {}): SessionDecision {
   if (route.kind === "selected") return { kind: "continue", conversationId: route.conversationId };
   const records = sessions(db, prefix);
-  const related = relatedSessions(db, records.filter(session => !session.archived), route, text)
-    .sort((a, b) => Number(b.active) - Number(a.active) || (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0));
+  const available = records.filter(session => !session.archived);
+  // A scoped follow-up has a known topic even when the new words do not overlap.
+  // The normal inactivity and active-session rules still apply.
+  const related = continueContext && route.contextConversationId
+    ? available.filter(session => session.conversationId === route.contextConversationId)
+    : relatedSessions(db, available, route, text);
+  related.sort((a, b) => Number(b.active) - Number(a.active) || (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0));
   const candidate = related[0];
   const byId = new Map(records.map(session => [session.id, session]));
   function lineage(session: Session): string {

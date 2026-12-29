@@ -1,3 +1,4 @@
+import {conversationRestriction} from "./buying-request-restrictions.js";
 import {allServices} from "./service-catalog.js";
 import {copy,translated,type Language} from "./offer-translations.js";
 // Read only authenticated, original inbox records. A source observation never
@@ -9,6 +10,7 @@ import { sellerFor, copyFor, sellersFor, copiesFor } from "./introduction-seller
 import { communicationMandate } from "./communication-mandate.js";
 import { approvedServiceIds, serviceDecision } from "./service-mandate.js";
 import { matchService } from "./service-discovery.js";
+import type { ProspectEvidence } from "./prospect-qualification.js";
 import type { DiscoverySource } from "./discovery-scheduler.js";
 
 type InboundRow={seq:number;id:string;account:string;threadId:string;from:string;subject:string;text:string;receivedAt:number};
@@ -48,15 +50,19 @@ function buyerPage(r:InboundRow,offerId:string){
     return marker && marker[2]===lang && marker[3]===offerId?"buyer "+marker[1]+" ("+lang+", unverified attribution)":"buyer enquiry";
   }
 }
-function rows(businessId:string,now:number):InboundRow[]{
+function rows(businessId:string,now:number,observation?:ProspectEvidence):InboundRow[]{
   const b=binding(businessId,now);
-  if(!b)return [];
+  if(!b || (observation && b.seller.offerId!==observation.offerId))return [];
   return readSales(db=>{
     if(!has(db,"communication_inbound") || !has(db,"sales_suppressed"))return [];
     // Only the first message of an unambiguous original thread can establish
     // discovery. Replies remain on the existing scoped conversation.
-    const all=db.prepare<[string],InboundRow>(`
-      SELECT i.rowid seq,i.* FROM communication_inbound i WHERE i.account=?
+    // A qualification read checks one original message, never the full inbox.
+    if(observation)db.function("finder_inbound_source",(account:string,thread:string)=>"inbound:"+digest(account,thread));
+    const all=db.prepare<[{account:string;identity?:string;observedAt?:number;source?:string}],InboundRow>(`
+      SELECT i.rowid seq,i.* FROM communication_inbound i WHERE i.account=@account
+      ${observation?`AND i.receivedAt=@observedAt AND i."from"=@identity
+        AND finder_inbound_source(i.account,i.threadId)=@source`:""}
       AND NOT EXISTS(SELECT 1 FROM communication_inbound p WHERE p.account=i.account
         AND p.threadId=i.threadId AND (p.receivedAt<i.receivedAt OR
           (p.receivedAt=i.receivedAt AND p.rowid<i.rowid)))
@@ -64,7 +70,8 @@ function rows(businessId:string,now:number):InboundRow[]{
         AND p.threadId=i.threadId AND p."from"!=i."from")
       AND NOT EXISTS(SELECT 1 FROM sales_suppressed x WHERE lower(x.email)=lower(i."from"))
       AND i.receivedAt BETWEEN ${now-30*day} AND ${now}
-      ORDER BY i.rowid`).all(b.seller.seller);
+      ORDER BY i.rowid ${observation?"LIMIT 1":""}`).all({account:b.seller.seller,...(observation?
+        {observedAt:observation.observedAt,identity:observation.identity,source:observation.source}:{})});
     const brand=b.copy.brand.normalize("NFKC").trim().toLowerCase().replace(/\s+/g," ");
     let unique:boolean|undefined;
     return all.filter(r=>{
@@ -78,10 +85,12 @@ function rows(businessId:string,now:number):InboundRow[]{
     });
   })??[];
 }
-export function inboundDisposition(businessId:string,source:string,now=Date.now()){
+export function inboundDisposition(businessId:string,source:string,now=Date.now(),observation?:ProspectEvidence){
   if(!/^inbound:[a-f0-9]{64}$/.test(source))return;
-  const current=rows(businessId,now).some(r=>"inbound:"+digest(r.account,r.threadId)===source);
-  return {disposition:current?"eligible":"withdrawn"};
+  const current=rows(businessId,now,observation).find(r=>"inbound:"+digest(r.account,r.threadId)===source);
+  if(!current)return {disposition:"withdrawn"};
+  const restriction=readSales(db=>conversationRestriction(db,current.account,current.threadId,current.from));
+  return {disposition:"eligible",...(restriction?{contact:restriction.contact}:{})};
 }
 function inboundScope(businessId:string,seller:NonNullable<ReturnType<typeof sellerFor>>,
   scope:ReturnType<typeof communicationMandate>["scopes"][number]){
@@ -145,13 +154,13 @@ export const inboundSource:DiscoverySource={
     const remaining=rows(businessId,Date.now()).filter(r=>r.seq>Number(cursor??0));
     const page=remaining.slice(0,100);
     return {nextCursor:remaining.length>100?String(page[page.length-1].seq):null,costCents:0,
-      prospects:page.map(r=>({
+      prospects:readSales(db=>page.map(r=>({
         identity:r.from,source:"inbound:"+digest(r.account,r.threadId),observedAt:r.receivedAt,
         costCents:0,sourceKind:"inbound" as const,offerId:b.seller.offerId,fitEvidence:"supported" as const,
         fit:clean("Original enquiry for "+b.seller.offerId+" · "+(buyerPage(r,b.seller.offerId)??r.subject)),
         need:clean(r.text),permission:clean("Original inbox "+r.account+" · thread "+r.threadId+" · message "+r.id+
           " · requested response only, no marketing"),
-        contact:"unknown" as const
-      }))};
+        contact:conversationRestriction(db,r.account,r.threadId,r.from)?.contact??"unknown" as const
+      })))??[]};
   }
 };

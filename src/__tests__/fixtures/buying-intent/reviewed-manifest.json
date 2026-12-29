@@ -1,0 +1,6 @@
+{
+  "version": "457-v1-adjudicated-d-01",
+  "adjudicationManifestSha256": "2beff3f66d5a5c2c7ceb70362b45d8af002bd6361e50baf4c36b40b49daea5e8",
+  "reviewSha256": "cd94d24ce4a4bebfe2d5c1ec801e1deef82d778df0c8947ba29ae2e6890a129f",
+  "projection": "D tags are an ordered set. Removed a second directory tag on 500 registry rows. All raw ballots are preserved."
+}

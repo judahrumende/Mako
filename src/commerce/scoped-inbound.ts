@@ -1,3 +1,4 @@
+import {conversationRestriction,buyingRequestRestriction} from "./buying-request-restrictions.js";
 import {deliveredFollowUp} from "./customer-retention.js";
 import {serviceInput} from "./service-samples.js";
 import { suppressBuyerContact } from "./portfolio-buyers.js";
@@ -161,6 +162,11 @@ function intent(text:string):Intent {
   throw Error("The enquiry needs a reviewed response. No unsupported promises or new terms are permitted.");
 }
 
+function assertCommercialReply(db:Database.Database,event:Event,route:Route){
+  const block=conversationRestriction(db,event.account,event.threadId,event.from) ??
+    buyingRequestRestriction({businessId:route.businessId,recipient:event.from,offerId:route.offerId});
+  if(block)throw Error(block.label+". "+block.nextAction+".");
+}
 function plan(db:Database.Database,event:Event):EffectSpec {
   if(!commercialEnabled() || fleetPaused()) throw Error("Commercial operation is paused or unconfirmed.");
   const latest=db.prepare<[string,string],Event>(`SELECT * FROM communication_inbound WHERE account=? AND threadId=?
@@ -168,6 +174,7 @@ function plan(db:Database.Database,event:Event):EffectSpec {
   if(!latest || latest.id!==event.id) throw Error("A newer enquiry superseded this response.");
   if(optOut.test(event.text) || optOut.test(event.subject)) throw Error("Recipient opted out.");
   const route=routeFor(db,event);
+  assertCommercialReply(db,event,route);
   const service=allServices.find(s=>s.id===route.offerId);
   if(!service) throw Error("The service is unavailable.");
   let i:Intent;
@@ -344,6 +351,7 @@ function inboundDecision(db:Database.Database,account:string,id:string){
 }
 function inboundBinding(db:Database.Database,event:Event){
   const route=routeFor(db,event);
+  assertCommercialReply(db,event,route);
   const latest=db.prepare<[string,string],{id:string}>(`SELECT id FROM communication_inbound
     WHERE account=? AND threadId=? ORDER BY receivedAt DESC,rowid DESC LIMIT 1`).get(event.account,event.threadId);
   const service=allServices.find(s=>s.id===route.offerId);

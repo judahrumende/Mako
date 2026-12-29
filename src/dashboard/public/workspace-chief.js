@@ -1,6 +1,13 @@
+import { renderCompound } from "./command-compound.js";
+import { keepCommandContext, mountCommandScope } from "./command-scope.js";
+import { isLocalChiefQuestion } from "./command-routing.js";
+import { bindComparisonEditor, fundingQuestion } from "./command-comparison.js";
+import { renderAllocation } from "./command-approval.js";
+import { chiefPosition, revealChiefPosition } from "./command-continuity.js";
 import { metricText } from "./workspace-dom.js";
 import { chatMain, chiefElement as $, avatar, createChiefPanels, createChiefProfile, empty, error, focusKey, label, text, time, update } from "./workspace-chief-panels.js";
 import { el, link, button, get, jobPath, proposalPath, fileWorkPath, ownerResolutionLabel, retainJobEvidence } from "./workspace-ui.js";
+import { commandAnnouncement, renderCommandAnswer } from "./command-answer.js";
 import { renderConversationAnswer } from "./job-export.js";
 import { currentChiefOverview, observeChiefOverview, refreshChiefOverview, teamStatus } from "./workspace-activity.js";
 import { createRunActivity, executionPresentation } from "./workspace-run-activity.js";
@@ -9,15 +16,33 @@ import { mountComposer } from "./workspace-composer.js";
 import { message as chatMessage } from "./workspace-library.js";
 import { createChatPages } from "./workspace-chat-pages.js";
 import { conversationSelection, conversationUrl, createConversation, createReplyHeader, fitConversationEditor, presentTurn, readingPosition } from "./workspace-conversation.js";
-import { profileUrl, trackProfileReturn } from "./profile-navigation.js";
+import { mountCommandInspector } from "./command-inspector.js";
+import { chiefSelection, profileUrl, trackProfileReturn } from "./profile-navigation.js";
+
+chatMain.addEventListener("command-review", event => {
+  const { container, operationId, requestId, conversationId } = event.detail;
+  const command = thread.conversation?.messages.find(message => message.id === requestId)?.command;
+  if (pendingPosition || positionError || event.target !== container || !container.isConnected || conversationId !== thread.selection.id ||
+      command?.kind !== "proposal" || command.operationType !== "wallet_allocation" ||
+      command.operationId !== operationId || !command.allocation) return;
+  renderAllocation(container, operationId);
+});
 
 const visibleChat = () => chatMain.getRootNode() === document;
 const params = new URLSearchParams(visibleChat() ? location.search : "");
+const position = chiefPosition(params);
+let pendingPosition = position?.turn ? position : undefined;
+let revealingPosition = false;
+let positionError = position === null ? "This saved message is unavailable." : "";
 const agentsWorkspace = document.body.classList.contains("ws-agents-workspace");
 const launched = !agentsWorkspace && params.get("launch") === "1";
 const controller = createConversation({ agentId: "chief-of-staff", base: "/api/chief/conversations",
-  initialSelection: conversationSelection(params), changed: conversationChanged });
+  initialSelection: position === null ? { id: null, automatic: false } : agentsWorkspace ? conversationSelection(params) : chiefSelection(params),
+  changed: conversationChanged,
+  followingLatest: () => followsLatest && !pendingPosition && !positionError && !scroll.contains(document.activeElement)
+    && !document.querySelector("dialog[open]") });
 const thread = controller.state;
+bindComparisonEditor(chatMain, controller, () => overview?.localComparisons && !overviewError && !commandScope?.selection && !commandScope?.blocked);
 let overview = null;
 let overviewError = "";
 let historyRefresh;
@@ -36,10 +61,13 @@ let stampDay = "";
 let restoredAgentsScroll = false;
 const scroll = $("scroll");
 const restorePosition = trackProfileReturn("chief-of-staff", controller, scroll, turnNodes, syncScrollEdge);
-const profileLinks = chatMain.querySelectorAll(".chief-identity, .chief-card-identity, #chief-welcome-avatar");
 const editor = $("message");
 const fitEditor = fitConversationEditor(editor);
 const updateComposer = mountComposer($("composer"), editor, $("composer").querySelector(".chief-composer-tools"));
+const commandScope = agentsWorkspace ? null : mountCommandScope($("composer"), params, () => {
+  syncProfileLinks();
+  renderComposer();
+}, announce, () => thread.selection.id);
 const initialReviewPath = jobPath("chief-of-staff", "initial-review");
 let initialReview, initialReviewRequest, initialReviewError;
 const initialReviewView = launched ? createInitialReview() : null;
@@ -89,8 +117,16 @@ let scrollSize = `${scroll.clientWidth}:${scroll.clientHeight}`;
 function rememberScrollAnchor() {
   if (!followsLatest || thread.loadingEarlier) return readingPosition(scroll);
 }
-function restoreScrollAnchor(anchor, follow = followsLatest) {
-  if (follow && (turnNodes.size || initialReviewView)) scroll.scrollTop = scroll.scrollHeight;
+function restoreScrollAnchor(anchor, follow = followsLatest, revealAnswer = false) {
+  if (follow && (turnNodes.size || initialReviewView)) {
+    scroll.scrollTop = scroll.scrollHeight;
+    // When a comparison is taller than the viewport, start with the recommendation.
+    const latest = revealAnswer && $("history").lastElementChild?.querySelector(".command-answer");
+    if (latest) {
+      const offset = latest.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+      if (offset < 0) scroll.scrollTop += offset - 12;
+    }
+  }
   else anchor?.();
   syncScrollEdge();
 }
@@ -119,7 +155,9 @@ scroll.addEventListener("toggle", syncScrollEdge, true);
 scroll.addEventListener("transitionend", event => {
   if (event.pseudoElement === "::details-content") syncScrollEdge();
 });
-new ResizeObserver(() => restoreScrollAnchor(scrollAnchor)).observe(scroll);
+// Showing the jump control can also change the transcript height. Restore the
+// reading position on the next frame, outside the current resize delivery.
+new ResizeObserver(() => requestAnimationFrame(() => restoreScrollAnchor(scrollAnchor))).observe(scroll);
 $("jump").addEventListener("click", () => {
   scroll.focus({ preventScroll: true });
   scroll.scrollTo({ top: scroll.scrollHeight, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
@@ -142,6 +180,7 @@ async function post(path, data) {
 function chatUrl(id, automatic = false, blank = false) {
   const base = agentsWorkspace ? new URL(location.href) : new URL("/chief", location.origin);
   if (agentsWorkspace) base.searchParams.set("bot", "chief-of-staff");
+  if (agentsWorkspace) for (const key of ["turn", "operation", "source", "claim"]) base.searchParams.delete(key);
   return conversationUrl(base, { id, automatic: id ? automatic : !blank });
 }
 
@@ -197,21 +236,43 @@ function renderOverview() {
   }
 }
 
+let chatSearch;
+async function searchChats(earlier = false) {
+  const query = $("chat-search").value.trim();
+  const before = earlier ? chatSearch?.next : null;
+  const result = { query, archived: showingArchived, loading: true, rows: earlier ? chatSearch.rows : [], next: before };
+  chatSearch = query ? result : undefined;
+  renderChats();
+  if (!query) return;
+  try {
+    const page = await post("/conversations/search", { query, archived: showingArchived, before });
+    if (chatSearch !== result) return;
+    result.rows = [...new Map([...result.rows, ...page.rows].map(row => [row.id, row])).values()];
+    result.next = page.next;
+  } catch {
+    result.error = "Couldn’t search your conversations. Try again.";
+  } finally {
+    result.loading = false;
+    if (chatSearch === result) renderChats();
+  }
+}
+
 function renderChats() {
   const chatId = thread.selection.id;
   const query = $("chat-search").value.trim().toLocaleLowerCase();
   if (!overviewError && !overview?.conversationsUnavailable) chatPages.update(overview);
-  const page = chatPages.page(showingArchived);
-  const list = page.rows.filter(chat => chat.title.toLocaleLowerCase().includes(query));
+  const page = chatSearch ?? chatPages.page(showingArchived);
+  const list = page.rows;
   update($("conversations"), [list, query, chatId, Boolean(overview), overviewError, showingArchived, page.next, page.loading, page.error], () => {
     if (!overview) return [empty(overviewError || "Loading chats…")];
+    if (query && !list.length && (page.loading || page.error)) return [empty(page.error || "Searching chats…")];
     const rows = list.length ? el("ul", "chief-chat-list", ...list.map(chat => {
       const item = focusKey(link("", chatUrl(chat.id), "chief-chat-link"), `chat-${chat.id}`);
       item.append(el("strong", "", chat.title), el("span", "chief-meta", time(chat.updatedAt)));
       if (chat.id === chatId) item.setAttribute("aria-current", "page");
       return el("li", "", item);
     })) : empty(query ? page.next ? "No matching loaded chats." : "No matching chats." : showingArchived ? "No archived conversations." : "No conversations yet.");
-    const more = focusKey(button(page.loading ? "Loading older chats…" : "Load older chats", () => void chatPages.load(showingArchived), "chief-control"), "older-chats");
+    const more = focusKey(button(page.loading ? "Loading older chats…" : "Load older chats", () => void (query ? searchChats(true) : chatPages.load(showingArchived)), "chief-control"), "older-chats");
     more.disabled = page.loading;
     return [rows, page.error ? empty(page.error) : null, page.next ? more : null].filter(Boolean);
   });
@@ -220,6 +281,7 @@ function renderChats() {
 function createTurn(message) {
   const node = el("article", "chief-turn");
   node.setAttribute("aria-label", "Message and response");
+  node.dataset.messageId = message.id;
   const stamp = el("time", "chief-date-stamp", dateStamp(message.createdAt));
   stamp.dateTime = new Date(message.createdAt).toISOString();
   stamp.title = time(message.createdAt);
@@ -230,7 +292,7 @@ function createTurn(message) {
   const authorAvatar = el("span", "chief-avatar");
   authorAvatar.setAttribute("aria-hidden", "true");
   const author = el("h2", "", "Chief of Staff");
-  const activity = createRunActivity(`chief-of-staff/${message.jobId || `chief-chat-${message.id}`}`, { conversation: true });
+  const activity = message.command ? null : createRunActivity(`chief-of-staff/${message.jobId || `chief-chat-${message.id}`}`, { conversation: true });
   const answer = el("div", "chief-answer");
   const qualifier = el("p", "chief-meta chief-provisional-label");
   qualifier.hidden = true;
@@ -245,7 +307,7 @@ function createTurn(message) {
   focusKey(header.copy, `copy-${message.id}`);
   node.append(stamp, el("div", "chief-owner", message.sender !== "You" ? el("p", "chief-meta", message.sender ?? "Sender unavailable") : null, owner),
     el("article", "chief-response",
-      activity.element, header.element, received, details));
+      activity?.element, header.element, received, details));
   return { node, owner, stamp, author, authorAvatar, activity, header, answer, qualifier, received, details, output: "" };
 }
 
@@ -347,7 +409,92 @@ function refreshInitialReview() {
   return initialReviewRequest;
 }
 
+function renderReview(turn, message) {
+  const { command } = message;
+  const stale = Boolean(thread.historyError) && command.cancellable;
+  const output = stale ? "Review status unconfirmed." : command.output;
+  const name = overview?.profile?.name || "Chief of Staff";
+  turn.author.textContent = name;
+  avatar(turn.authorAvatar, name, overview?.profile?.avatar);
+  turn.activity.element.hidden = true;
+  turn.activity.element.dataset.state = stale || command.state === "unconfirmed" ? "unconfirmed" : message.state;
+  turn.received.hidden = turn.details.hidden = false;
+  turn.header.update({ state: message.state, finishedAt: message.finishedAt, result: { text: output } });
+  if (!turn.review) {
+    turn.received.prepend(el("p", "chief-meta chief-turn-scope",
+      [command.scopeLabel, "Received " + time(command.createdAt)].filter(Boolean).join(" · ")));
+    const record = link("View Job", jobPath("chief-of-staff", command.jobId), "button button-quiet");
+    const notice = el("span", "chief-meta");
+    notice.setAttribute("role", "status");
+    const cancellationId = crypto.randomUUID();
+    const stop = button("Stop review", async () => {
+      if (stop.getAttribute("aria-disabled") === "true") return;
+      stop.setAttribute("aria-disabled", "true");
+      notice.textContent = "Requesting stop…";
+      try {
+        await post("/operations/" + encodeURIComponent(command.operationId) + "/stop", {
+          conversationId: command.conversationId, cancellationId,
+        });
+        notice.textContent = "";
+      } catch {
+        notice.textContent = "Stop unconfirmed. Check the Job before trying again.";
+        if (turn.review.cancellable) stop.setAttribute("aria-disabled", "false");
+      }
+      if (!thread.suspended && thread.selection.id === command.conversationId) await controller.refresh();
+    });
+    stop.addEventListener("blur", () => { if (!turn.review.cancellable) stop.hidden = true; });
+    turn.details.append(record, stop, notice);
+    turn.review = { stop, notice, record };
+    turn.answer.setAttribute("role", "status");
+  }
+  const { stop, notice, record } = turn.review;
+  record.hidden = !message.jobExists;
+  turn.review.cancellable = command.cancellable;
+  if (!command.cancellable) {
+    notice.textContent = "";
+    stop.setAttribute("aria-disabled", "true");
+    stop.hidden = document.activeElement !== stop;
+  }
+  renderConversationAnswer(turn, output, []);
+}
+
+function currentCommandScope(command) {
+  return !pendingPosition && !positionError && !thread.suspended && !thread.conversation?.archived && !thread.historyError && !commandScope?.blocked &&
+    thread.selection.id === command.conversationId && JSON.stringify(command.scope) ===
+      JSON.stringify(commandScope?.selection?.scope ?? { kind: "portfolio" });
+}
+
+async function respondToChoice(command, text) {
+  if (!currentCommandScope(command)) return "Return to the original chat and scope to choose this action.";
+  if (!navigator.onLine || !overview?.localCommands || thread.pending.length) return "Check the connection and pending message first.";
+  const id = await controller.submit({ text, command: true, workMode: "text", referenceId: command.requestId,
+    context: commandScope?.selection });
+  if (!id || thread.composerError) return thread.composerError || "Check the conversation before trying again.";
+}
+
+function fundingDraft(command, text) {
+  if (!currentCommandScope(command) || command.scope.kind !== "portfolio") return "Return to the original chat and scope.";
+  if (editor.value || editor.readOnly || editor.disabled) return "Finish your current draft first.";
+  editor.value = text;
+  editor.dispatchEvent(new Event("input", { bubbles: true }));
+  editor.focus({ preventScroll: true });
+  return "Review the draft before sending. No funds have moved.";
+}
+
 function renderTurn(turn, message) {
+  if (message.command?.operationType === "business_review") return renderReview(turn, message);
+  if (message.command) {
+    const name = overview?.profile?.name || "Chief of Staff";
+    turn.author.textContent = name;
+    avatar(turn.authorAvatar, name, overview?.profile?.avatar);
+    turn.details.hidden = true;
+    turn.received.hidden = false;
+    turn.header.update({ state: message.command.state, finishedAt: message.finishedAt, result: { text: message.output } });
+    if (!renderCompound(turn.answer, message.command, respondToChoice, fundingDraft, Boolean(pendingPosition || positionError))) {
+      renderCommandAnswer(turn.answer, message.command);
+    }
+    return;
+  }
   const presentation = executionPresentation(message, { stale: Boolean(thread.historyError) });
   const { result } = presentation;
   const final = result.kind === "committed";
@@ -422,7 +569,7 @@ function dateStamp(value) {
   return `${day} ${date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
 }
 
-function renderConversation(arrivingId) {
+function renderConversation(arrivingId, appended = false) {
   const { conversation, historyError: conversationError } = thread;
   const chatId = thread.selection.id;
   const anchor = rememberScrollAnchor();
@@ -445,35 +592,64 @@ function renderConversation(arrivingId) {
   $("welcome").hidden = launched || Boolean(messages.length);
   const profile = overview?.profile;
   const disconnected = profile && !overviewError && overview?.canSend === false && !conversation?.archived && !overview.paused;
-  let welcome = disconnected ? "Start a chat" : "What can I help with?";
+  let welcome = disconnected && overview.localCommands ? "What would you like to know?" : disconnected ? "Start a chat" : "What can I help with?";
   if (conversationError && !conversation) welcome = "Couldn’t load this conversation.";
   else if (chatId && !conversation) welcome = "Opening conversation…";
   else if (!overview) welcome = overviewError ? "Couldn’t load your workspace." : "Checking your workspace…";
   else if (!profile) welcome = overview.partial ? "Chief of Staff status unavailable." : "Set up your Chief of Staff.";
   else if (conversation?.archived) welcome = "This conversation is archived.";
   text("welcome-title", welcome);
-  text("welcome-description", !profile && overview && !overview.partial ? "Start with a Chief of Staff to bring your team and business updates together." : profile?.description || "");
+  text("welcome-description", !profile && overview && !overview.partial ? "Start with a Chief of Staff to bring your team and business updates together." : disconnected && overview.localCommands ? "I can check your operating funds on this device." : profile?.description || "");
   $("setup").hidden = !overview || Boolean(profile) || overview.partial || Boolean(overviewError);
   $("connect").hidden = !disconnected || Boolean(conversationError);
   $("connect-footer").hidden = !disconnected || !$("welcome").hidden;
+  text("connect-footer", overview?.localCommands ? "Connect AI for other questions" : "Connect AI to send messages");
   $("prompts").hidden = disconnected || !profile || Boolean(conversation?.archived || conversationError || (chatId && !conversation));
+  const local = Boolean(overview?.localCommands && profile && !overviewError);
+  $("layout").toggleAttribute("data-commands", local || messages.some(message => message.command));
+  $("default-scope").hidden = !agentsWorkspace || !local;
+  const suggest = local && !launched && !conversation?.archived && !conversationError && !(chatId && !conversation);
+  $("command-prompts").hidden = !suggest;
+  if (suggest) {
+    $("prompts").hidden = true;
+    text("welcome-title", "What would you like to know?");
+    text("welcome-description", disconnected ? "I can check your records on this device." : "");
+    $("connect-footer").hidden = true;
+  }
+  const inline = suggest && !messages.length;
+  const footer = $("footer");
+  if (inline !== $("welcome").contains(footer)) {
+    const focused = footer.contains(document.activeElement) ? document.activeElement : null;
+    if (inline) $("command-prompts").before(footer);
+    else $("announcement").before(footer);
+    focused?.focus({ preventScroll: true });
+  }
   const history = $("history");
-  const nearBottom = !thread.loadingEarlier && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 80;
+  const nearBottom = !thread.loadingEarlier && followsLatest;
   const first = !turnNodes.size;
   let changed = false;
   const today = new Date().toDateString();
   const refreshDates = today !== stampDay;
   stampDay = today;
-  const ids = new Set(messages.map(message => message.id));
-  for (const [id, turn] of turnNodes) {
-    if (!ids.has(id)) {
-      turn.node.remove();
-      turnNodes.delete(id);
-      changed = true;
+  // Only a matched POST appends a single known turn. Every history page
+  // still reconciles all visible data including withdrawals and corrections.
+  if (!appended) {
+    const ids = new Set(messages.map(message => message.id));
+    for (const [id, turn] of turnNodes) {
+      if (!ids.has(id)) {
+        turn.node.remove();
+        turnNodes.delete(id);
+        changed = true;
+      }
     }
   }
-  for (const [index, message] of messages.entries()) {
+  for (let index = appended && !refreshDates ? messages.length - 1 : 0; index < messages.length; index++) {
+    const message = messages[index];
     let turn = turnNodes.get(message.id);
+    if (turn && Boolean(turn.activity) === Boolean(message.command)) {
+      turn.node.remove();
+      turn = null;
+    }
     if (!turn) {
       turn = createTurn(message);
       turnNodes.set(message.id, turn);
@@ -484,22 +660,35 @@ function renderConversation(arrivingId) {
       const displayDate = dateStamp(message.createdAt);
       if (stamp.textContent !== displayDate) stamp.textContent = displayDate;
     }
-    stamp.hidden = Boolean(previous && new Date(previous.createdAt).toDateString() === new Date(message.createdAt).toDateString()
+    const hideStamp = Boolean(previous && new Date(previous.createdAt).toDateString() === new Date(message.createdAt).toDateString()
       && message.createdAt - previous.createdAt < 30 * 60000);
+    if (stamp.hidden !== hideStamp) stamp.hidden = hideStamp;
     if (history.children[index] !== node) {
       history.insertBefore(node, history.children[index] ?? null);
       changed = true;
     }
     const { checkedAt, ...visible } = message;
-    const signature = JSON.stringify([visible, Boolean(conversationError), profile?.name, profile?.avatar]);
+    const reviewBlocked = ["proposal", "compound", "clarification"].includes(message.command?.kind) && Boolean(pendingPosition || positionError);
+    const content = message.command
+      ? [message.command, message.funding, message.output, message.finishedAt]
+      : [visible, Boolean(conversationError)];
+    const signature = JSON.stringify([content, Boolean(conversationError), profile?.name, profile?.avatar, reviewBlocked]);
     if (rendered.get(node) !== signature) {
       renderTurn(turn, message);
+      if (turn.funding || message.funding?.length) {
+        turn.funding ??= el("div", "ws-actions");
+        turn.funding.hidden = !message.funding?.length;
+        turn.funding.replaceChildren(...(message.funding ?? []).map(item => focusKey(
+          link(item.title + (item.state === "open" ? "" : " · " + item.state), item.reviewPath),
+          "funding-" + item.id)));
+        if (!turn.received.contains(turn.funding)) turn.received.append(turn.funding);
+      }
       presentTurn(turn, message.id === arrivingId, nearBottom);
       rendered.set(node, signature);
       changed = true;
     }
   }
-  if (changed) restoreScrollAnchor(anchor, nearBottom || first);
+  if (changed) restoreScrollAnchor(anchor, nearBottom || first, first || Boolean(arrivingId));
   if (agentsWorkspace && !restoredAgentsScroll && chatId && messages.length) {
     restoredAgentsScroll = true;
     try {
@@ -507,13 +696,14 @@ function renderConversation(arrivingId) {
       if (saved !== null) { scroll.scrollTop = Number(saved); syncScrollEdge(); }
     } catch {}
   }
+  if (!pendingPosition && !positionError) restoreEvidence();
   const last = messages.at(-1);
   if (last) {
-    const state = turnNodes.get(last.id).activity.element.dataset.state;
+    const state = last.command?.state ?? turnNodes.get(last.id).activity.element.dataset.state;
     const transition = `${last.id}:${state}`;
     if (lastResponseAnnouncement !== transition) {
       lastResponseAnnouncement = transition;
-      announce(ownerResolutionLabel(last) ?? (
+      announce(last.command ? commandAnnouncement(last.command) : ownerResolutionLabel(last) ?? (
         state === "unconfirmed" ? "Execution status unconfirmed. Showing the last recorded activity." :
         state === "streaming" ? "A provisional response is available." :
         state === "running" ? "Response started." :
@@ -524,9 +714,14 @@ function renderConversation(arrivingId) {
 }
 
 function renderNotice() {
-  const message = [overviewError, thread.historyError, overview?.partial ? "Some workspace records are unavailable." : ""].filter(Boolean).join(" ");
+  const message = [overviewError, thread.historyError, positionError, overview?.partial ? "Some workspace records are unavailable." : ""].filter(Boolean).join(" ");
   text("notice-text", message);
   $("notice").hidden = !message;
+}
+
+function localQuestion() {
+  const question = editor.value.trim().replace(/\s+/g, " ");
+  return Boolean(commandScope?.selection) || isLocalChiefQuestion(question) || fundingQuestion(question, overview?.localComparisons ? thread.conversation : null);
 }
 
 function renderComposer() {
@@ -537,8 +732,9 @@ function renderComposer() {
   const subscriptionFirst = models?.defaultProvider === "chatgpt";
   const canAuthorize = models?.canAuthorizeWork && modelPicker.selection?.provider !== "chatgpt";
   const ready = Boolean(overview?.profile);
-  const observed = !overviewError && !overview?.conversationsUnavailable;
-  const eligibility = controller.composer({ ready, observed, paused: overview?.paused, allowPaused: false,
+  const observed = !pendingPosition && !positionError && !overviewError && !overview?.conversationsUnavailable;
+  const local = localQuestion();
+  const eligibility = controller.composer({ ready, observed, local, paused: overview?.paused, allowPaused: false,
     canSend: overview?.canSend !== false, canRetry: ready && observed, canCheck: ready && !overviewError, canAuthorize, subscriptionFirst });
   const { recoveryNotice, blockedWork, active } = eligibility;
   $("pending").hidden = !pending.length;
@@ -558,9 +754,12 @@ function renderComposer() {
     locked: eligibility.modeLocked,
     pending: pendingHere, workMode: mode.value,
   });
-  updateComposer(model, !eligibility.sendAllowed || !modelPicker.available);
+  updateComposer(model, commandScope?.blocked || Boolean(commandScope?.selection && !overview?.localCommands) || !eligibility.sendAllowed || !local && !modelPicker.available);
   $("new").disabled = !overview?.profile || creatingChat;
-  const hint = conversation?.archived ? "This chat is read-only." : overview?.paused ? "Work is paused." :
+  const hint = conversation?.archived ? "This chat is read-only." :
+    local && !overview?.localCommands ? "Local answers are disabled. Your question stays on this device." :
+    local && modelPicker.selection ? "Choose Auto to check local records." :
+    local ? "Local records only. No AI request." : overview?.paused ? "Work is paused." :
     overview?.canSend === false ? "" :
     overview?.profile && !modelPicker.available ? "Choose an available model to send a message." :
     blockedWork ? "Authorized work needs an available bounded model. Choose another model or Text reply." :
@@ -574,6 +773,13 @@ function renderComposer() {
   $("previous").disabled = !conversation?.olderConversationId;
   $("next").disabled = !conversation?.newerConversationId;
   $("prompt-menu").hidden = editor.disabled || editor.readOnly;
+  const suggestion = $("command-prompts").querySelector("[data-prompt]");
+  const prompt = commandScope?.selection ? "What is the status?" : "What are my operating funds?";
+  suggestion.hidden = Boolean(commandScope?.blocked);
+  if (suggestion.dataset.prompt !== prompt) {
+    suggestion.dataset.prompt = prompt;
+    suggestion.firstChild.textContent = prompt + " ";
+  }
 }
 
 async function refresh() {
@@ -594,10 +800,21 @@ function acceptOverview(data) {
   renderComposer();
   renderInitialReview();
   void refreshInitialReview();
-  historyRefresh = controller.refresh().then(() => {
+  historyRefresh = controller.refresh().then(async () => {
     if (thread.suspended) return;
-    renderConversation();
+    if (!thread.selection.id) renderConversation();
     renderNotice();
+    if (pendingPosition && !revealingPosition && thread.conversation && !thread.historyError) {
+      const target = pendingPosition;
+      revealingPosition = true;
+      const found = await revealChiefPosition(target, controller, turnNodes, scroll, syncScrollEdge);
+      revealingPosition = false;
+      if (pendingPosition !== target || found === undefined) return;
+      pendingPosition = undefined;
+      if (!found) positionError = "This saved message is unavailable.";
+      renderConversation();
+      renderNotice();
+    }
     return restorePosition?.();
   });
 }
@@ -613,7 +830,7 @@ function overviewInterval(data) {
 
 function syncProfileLinks() {
   const href = profileUrl("chief-of-staff", true);
-  for (const item of profileLinks) {
+  for (const item of chatMain.querySelectorAll(".chief-identity, .chief-card-identity, #chief-welcome-avatar, a.chief-byline")) {
     if (overview?.profile) item.href = href;
     else item.removeAttribute("href");
   }
@@ -622,9 +839,12 @@ function syncProfileLinks() {
 let lastControllerError = "";
 function conversationChanged({ type: event, restoreDraft: draftChanged, historyChanged, arrivingId }) {
   if (event === "selection" && visibleChat()) {
+    pendingPosition = undefined;
+    positionError = "";
     const { id, automatic } = thread.selection;
     const url = new URL(chatUrl(id, automatic, !automatic), location.origin);
     if (launched) url.searchParams.set("launch", "1");
+    if (commandScope) keepCommandContext(url);
     history.replaceState(history.state, "", url);
     syncProfileLinks();
     if (agentsWorkspace) document.dispatchEvent(new CustomEvent("chief-chat-selected"));
@@ -638,18 +858,27 @@ function conversationChanged({ type: event, restoreDraft: draftChanged, historyC
   const message = thread.composerError;
   if (message || lastControllerError && $("send-error").textContent === lastControllerError) error("send-error", message);
   lastControllerError = message;
+  if (event === "loading") $("earlier").disabled = thread.loading;
   if (historyChanged) {
-    renderConversation(arrivingId);
+    renderConversation(arrivingId, event === "accepted");
     renderNotice();
   } else renderComposer();
 }
 
 async function sendMessage() {
-  if ($("send").disabled) return;
-  await controller.submit({ text: editor.value, modelSelection: modelPicker.selection, workMode: $("work-mode").value });
+  if ($("send").disabled || commandScope?.blocked) return;
+  const command = localQuestion(), context = commandScope?.selection;
+  const text = editor.value, modelSelection = modelPicker.selection;
+  if (context && !thread.selection.id && !await commandScope.confirmCurrent()) return;
+  if (thread.suspended || $("send").disabled || editor.value !== text || modelPicker.selection !== modelSelection) return;
+  const submitted = await controller.submit({ text, modelSelection, command, context,
+    workMode: $("work-mode").value });
   if (thread.suspended) return;
-  if (!thread.pendingHere && !editor.disabled) editor.focus({ preventScroll: true });
-  await refresh();
+  if (commandScope?.selection && thread.composerError) await commandScope.recheck();
+  if (!thread.pendingHere && !editor.disabled && (document.activeElement === document.body ||
+      $("composer").contains(document.activeElement))) editor.focus({ preventScroll: true });
+  // Accepted messages already requested a fresh overview in chiefChanged.
+  if (!submitted || thread.pending.length || thread.composerError || thread.historyError) await refresh();
 }
 
 function resizeEditor() {
@@ -734,7 +963,7 @@ function openDialog(id, origin = document.activeElement) {
     activityOrigin = origin;
     reopenCard = cardDialog.open;
     if (cardDialog.open) cardDialog.close();
-    if (cardFits()) {
+    if (cardFits() && !origin?.closest("dialog:modal")) {
       delete dialog.dataset.edge;
       dialog.show();
       const anchor = rememberScrollAnchor();
@@ -750,7 +979,7 @@ function openDialog(id, origin = document.activeElement) {
 
 function syncInspector() {
   if (activityDialog.open) {
-    const inline = cardFits();
+    const inline = cardFits() && !activityOrigin?.closest("dialog:modal");
     if (inline !== layout.classList.contains("has-inspector")) {
       const focused = activityDialog.contains(document.activeElement) ? document.activeElement : null;
       activityDialog.close();
@@ -791,6 +1020,17 @@ cardDialog.addEventListener("close", () => {
     cardExplicit = false;
     $("card-open").focus({ preventScroll: true });
   }
+});
+
+const restoreEvidence = mountCommandInspector({
+  dialog: activityDialog, title: $("activity-title"), scroll, thread, syncScrollEdge, announce,
+  open(origin) {
+    activityOrigin = origin;
+    openDialog("activity", origin);
+    $("activity-open").setAttribute("aria-expanded", "false");
+  },
+  enabled: () => overview?.commandEvidence === true && !positionError && !thread.suspended,
+  positionChanged: syncProfileLinks,
 });
 
 function openEdit(mode) {
@@ -838,12 +1078,12 @@ $("activity-open").addEventListener("click", event => {
   if (activityDialog.open) activityDialog.close();
   else openDialog("activity", event.currentTarget);
 });
-$("chat-search").addEventListener("input", renderChats);
+$("chat-search").addEventListener("input", () => void searchChats());
 $("archived-toggle").addEventListener("click", () => {
   showingArchived = !showingArchived;
   $("archived-toggle").setAttribute("aria-pressed", String(showingArchived));
   text("archived-toggle", showingArchived ? "Active chats" : "Archived");
-  renderChats();
+  void searchChats();
 });
 $("unarchive").addEventListener("click", async () => {
   if (!thread.conversation?.archived || $("unarchive").disabled) return;

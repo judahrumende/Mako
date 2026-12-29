@@ -9,6 +9,7 @@ for (const engine of [chromium, webkit]) {
     const page=await browser.newPage({viewport:engine===webkit?{width:360,height:810}:{width:1320,height:880},
       reducedMotion:engine===webkit?"reduce":"no-preference"});
     page.setDefaultTimeout(8500);
+    page.setDefaultNavigationTimeout(30000);
     const writes=[], errors=[];
     page.on("pageerror",e=>errors.push(e.message));
     page.on("request",r=>{if(r.method()==="POST")writes.push(r.postDataJSON());});
@@ -50,6 +51,9 @@ for (const engine of [chromium, webkit]) {
     assert.equal(after.seedCents,original.seedCents+2000);
     assert.equal(after.entries.length,2);
     assert.equal(writes.length,3);
+    const lookup=id=>fetch(origin+"/api/pay-wallet?receiptId="+encodeURIComponent(id));
+    assert.deepEqual(await (await lookup(writes[2].id)).json(),{receipt:after.entries[0]});
+    assert.equal((await lookup(crypto.randomUUID())).status,404);
     assert.equal((await send(writes[2])).status,200);
     assert.equal((await send({...writes[2],id:crypto.randomUUID()})).status,400);
     assert.equal((await send({...writes[1],id:crypto.randomUUID(),version:after.version,seed:after.seedCents})).status,400);
@@ -60,6 +64,31 @@ for (const engine of [chromium, webkit]) {
     await page.evaluate(()=>window.archipelagoTheme.setPreference("dark"));
     await page.emulateMedia({media:"print"});
     assert.ok((await page.locator(".printer-paper").boundingBox()).width>200);
+    // Start the reviewed Chief allocation with A$800 set aside and an A$200 operating budget.
+    const {withFinance}=await import("../src/manual-finance.ts");
+    withFinance(f=>f.saveBudget({...f.budget(),seedCents:20000,reserveCents:5000}));
+    assert.ok((await send({...writes[1],id:crypto.randomUUID(),amount:"770.00",detail:"DEP-502",
+      version:after.version,seed:20000})).ok);
+    const {reviewedAllocation}=await import("../src/__tests__/fixtures/wallet-review.ts");
+    const {allocateReviewedWallet,recoverWalletAllocation}=await import("../src/dashboard/pay-wallet.ts");
+    const {intent,authority}=reviewedAllocation();
+    process.env.ARCHIPELAGO_COMMAND_CENTRE_ALLOCATIONS="1";
+    try {
+      allocateReviewedWallet(intent,()=>authority); // Discard the acknowledgement.
+    } finally { delete process.env.ARCHIPELAGO_COMMAND_CENTRE_ALLOCATIONS; }
+    await page.emulateMedia({media:"screen"});
+    await page.reload();
+    await page.locator(".pay-history button").first().click();
+    await page.locator(".printer-paper").waitFor();
+    assert.match(await page.locator(".printer-paper").innerText(),/Coral[\s\S]*500.00/);
+    assert.deepEqual(await page.locator(".pay-recipient strong").allTextContents(),["$300.00","$700.00"]);
+    const reopened=await wallet();
+    assert.equal(reopened.balance,30000);
+    assert.equal(reopened.seedCents,70000);
+    assert.equal(reopened.entries.filter(r=>r.id===intent.operationId).length,1);
+    const recovered=recoverWalletAllocation(intent);
+    assert.deepEqual(recovered,{status:"committed",receipt:reopened.entries[0]});
+    assert.deepEqual(await (await lookup(intent.operationId)).json(),{receipt:recovered.receipt});
     assert.deepEqual(errors,[]);
     console.log(engine.name(),"wallet, tap, allocation, receipt, print and replay passed");
   } finally {await fixture.dispose();}

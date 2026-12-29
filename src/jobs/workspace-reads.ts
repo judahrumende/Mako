@@ -1,3 +1,4 @@
+import { visibleHistory, visibleJobs, type CommandAccess } from "../conversations/command-visibility.js";
 import Database from "better-sqlite3";
 import { agentDirectory, agentIds } from "../fleet-paths.js";
 import { loadAgent, stateFile } from "../local-config.js";
@@ -80,7 +81,7 @@ export function parseJobGroup(value: string | null): JobGroup {
 function readJobPage<T extends { id: string; agentId: string; dueAt: number }>(
   group: JobGroup, selected: string | null, pageSize: number,
   project: (records: WorkRow[], db: Database.Database, agentId: string, agentName: string, now: number) => T[],
-  cursor?: JobCursor, title = "",
+  cursor?: JobCursor, title = "", access?: CommandAccess,
 ) {
   const ids = selected === null ? agentIds({ order: "filesystem" }) : [selected];
   const partial: string[] = [];
@@ -96,7 +97,7 @@ function readJobPage<T extends { id: string; agentId: string; dueAt: number }>(
               .normalize("NFKC").toLocaleLowerCase().includes(query) ? 1 : 0);
         }
         const records = db.prepare(`SELECT id, state, due_at AS dueAt, substr(${displayPrompt}, 1, 96) AS title,
-          error, output, attempts, lease_until AS leaseUntil, ${jobEvidenceFields(db)} FROM agent_jobs WHERE ${groupFilters[group]}
+          error, output, attempts, lease_until AS leaseUntil, ${jobEvidenceFields(db)} FROM agent_jobs WHERE ${visibleJobs(db, agentId, access)} AND (${groupFilters[group]})
           ${query ? `AND matches_sidebar_title(${displayPrompt}) = 1` : ""}
           AND (@due IS NULL OR due_at < @due OR (due_at = @due
             AND (@agent < @cursorAgent OR (@agent = @cursorAgent AND id < @cursorId))))
@@ -118,7 +119,7 @@ function readJobPage<T extends { id: string; agentId: string; dueAt: number }>(
   return { jobs, partial, next: rows.length > pageSize && last ? `${last.dueAt}:${last.agentId}:${last.id}` : null };
 }
 
-export function workspaceJobs(group: JobGroup, selected: string | null, cursor?: JobCursor, title = "") {
+export function workspaceJobs(group: JobGroup, selected: string | null, cursor?: JobCursor, title = "", access?: CommandAccess) {
   return readJobPage(group, selected, title ? 12 : 30, (records, db, agentId, agentName, now) => {
     const reader = jobExecutionEvidence(db, agentId, now);
     return records.map(row => {
@@ -128,7 +129,7 @@ export function workspaceJobs(group: JobGroup, selected: string | null, cursor?:
         ...(conversationId ? { conversationId } : {}), ...reader.summary(row),
       };
     });
-  }, cursor, title);
+  }, cursor, title, access);
 }
 
 export function supportingJobs(group: "active" | "review" | "finished") {
@@ -144,7 +145,7 @@ export function supportingJobs(group: "active" | "review" | "finished") {
   };
 }
 
-export function workspaceJobPreviews(refs: readonly { agentId: string; id: string }[]) {
+export function workspaceJobPreviews(refs: readonly { agentId: string; id: string }[], access?: CommandAccess) {
   const now = Date.now();
   const knownAgents = new Set(agentIds({ order: "filesystem" }));
   const grouped = new Map<string, Set<string>>();
@@ -161,7 +162,7 @@ export function workspaceJobPreviews(refs: readonly { agentId: string; id: strin
         const reader = jobExecutionEvidence(db, agentId, now);
         const read = db.prepare<[string], WorkRow>(
           `SELECT id, state, due_at AS dueAt, substr(${jobTitleExpression(db)}, 1, 96) AS title,
-            error, output, attempts, lease_until AS leaseUntil, ${jobEvidenceFields(db)} FROM agent_jobs WHERE id = ?`,
+            error, output, attempts, lease_until AS leaseUntil, ${jobEvidenceFields(db)} FROM agent_jobs WHERE id = ? AND ${visibleJobs(db, agentId, access)}`,
         );
         return Array.from(ids).flatMap(id => {
           const record = read.get(id);
@@ -177,8 +178,9 @@ export function workspaceJobPreviews(refs: readonly { agentId: string; id: strin
   return { jobs, partial };
 }
 
-export function workspaceJob(agentId: string, jobId: string) {
+export function workspaceJob(agentId: string, jobId: string, access?: CommandAccess) {
   return readAgent(agentId, (db, agentName) => {
+    if (!db.prepare(`SELECT 1 FROM agent_jobs WHERE id=? AND ${visibleJobs(db, agentId, access)}`).get(jobId)) return null;
     const job = new JobStore(db, false).get(jobId);
     if (!job) return null;
     const { id, state, dueAt, trigger, output, error } = job;
@@ -208,22 +210,27 @@ export function parseWorkspaceWork(params: URLSearchParams): WorkspaceWork {
   return { kind: "agent" };
 }
 
-export function workspaceAgentWork(agentId: string, work: WorkspaceWork) {
+export function workspaceAgentWork(agentId: string, work: WorkspaceWork, access?: CommandAccess) {
   return readAgent(agentId, (db, agentName) => {
     const jobs = new JobStore(db, false);
     const checkedAt = Date.now();
     const reader = jobExecutionEvidence(db, agentId, checkedAt);
     const hasMessages = hasConversationMessages(db);
     const prefix = conversationJobPrefix(agentId);
+    const visible = visibleJobs(db, agentId, access);
+    const conversations = agentId === "chief-of-staff" && hasTable(db, "cc_turns")
+      ? visibleHistory(db, access).conversations : "chief_conversations";
+    const jobAvailable = work.kind === "job" && Boolean(db.prepare(`SELECT 1 FROM agent_jobs WHERE id=? AND ${visible}`).get(work.id));
     const conversationId = work.kind === "conversation" ? work.id
-      : work.kind === "job" ? messageForJob(db, work.id)?.conversationId : undefined;
+      : work.kind === "job" && jobAvailable ? messageForJob(db, work.id)?.conversationId : undefined;
     const conversation = conversationId && hasMessages && hasTable(db, "chief_conversations")
       ? db.prepare<[string], { id: string; title: string; updatedAt: number; archived: number }>(
-        "SELECT id,title,updatedAt,archived FROM chief_conversations WHERE id=?",
+        `SELECT id,title,updatedAt,archived FROM ${conversations} WHERE id=?`,
       ).get(conversationId) : undefined;
-    const available = work.kind === "agent" || (work.kind === "job" ? Boolean(jobs.get(work.id)) : Boolean(conversation));
-    const filter = work.kind === "agent" ? "1=1" : work.kind === "job" ? "id=@id"
+    const available = work.kind === "agent" || (work.kind === "job" ? jobAvailable : Boolean(conversation));
+    const scope = work.kind === "agent" ? "1=1" : work.kind === "job" ? "id=@id"
       : available ? `id IN (SELECT jobId FROM ${conversationTurnRelation(db, prefix)} WHERE conversationId=@id)` : "0=1";
+    const filter = `${visible} AND ${scope}`;
     const id = work.kind === "agent" ? null : work.id;
     const jobIds = work.kind !== "agent" ? db.prepare<{ id: string | null }, { id: string }>(
       `SELECT id FROM agent_jobs WHERE ${filter}`,
@@ -334,7 +341,7 @@ export type ChiefOutput = Pick<WorkRow, "id" | "title" | "finishedAt" | "convers
   agentName: string;
 };
 
-export function workspaceChiefEvidence(now = Date.now()): {
+export function workspaceChiefEvidence(now = Date.now(), access?: CommandAccess): {
   chiefPresence: ChiefPresence;
   chiefOutputs: ChiefOutput[];
   chiefOutputsPartial: boolean;
@@ -343,10 +350,12 @@ export function workspaceChiefEvidence(now = Date.now()): {
   try {
     return readAgent(agentId, (db, agentName) => {
       const jobs = new JobStore(db, false);
-      const running = jobs.running();
+      const visible = visibleJobs(db, agentId, access);
+      const runningId = db.prepare<[], string>(`SELECT id FROM agent_jobs WHERE state='running' AND ${visible} LIMIT 1`).pluck().get();
+      const running = runningId ? jobs.get(runningId) : undefined;
       const execution = running ? jobExecutionEvidence(db, agentId, now).summary(running) : undefined;
       const pending = unlinkedConversationMessages(db, agentId, { limit: 1 }).length > 0;
-      const queued = pending || (jobs.next()?.dueAt ?? Infinity) <= now;
+      const queued = pending || Boolean(db.prepare(`SELECT 1 FROM agent_jobs WHERE state='queued' AND due_at<=? AND ${visible} LIMIT 1`).get(now));
       const state: ChiefPresence["state"] = execution?.fresh ? "running"
         : execution?.execution === "unconfirmed" ? "unconfirmed"
         : fleetPaused() || jobs.pauseReason() ? "paused" : queued ? "queued" : "idle";
@@ -360,7 +369,7 @@ export function workspaceChiefEvidence(now = Date.now()): {
           COUNT(CASE WHEN state IN ('succeeded','failed') AND finishedAt IS NULL THEN 1
             WHEN state IN ('running','needs_review') AND lastEventAt IS NULL THEN 1 END) AS partial,
           COUNT(CASE WHEN ${hasOutput} AND finishedAt IS NULL THEN 1 END) AS outputsPartial
-        FROM (SELECT state, output, ${jobEvidenceFields(db)} FROM agent_jobs)`).get()!;
+        FROM (SELECT state, output, ${jobEvidenceFields(db)} FROM agent_jobs WHERE ${visible})`).get()!;
       const eventTimes = ["chief_activity", "job_transitions"].flatMap(table =>
         hasTable(db, table) ? [db.prepare<[], { at: number | null }>(`SELECT MAX(at) AS at FROM ${table}`).get()?.at] : []);
       const lastActivityAt = [history.startedAt, history.finishedAt, history.lastEventAt, history.lastObservedAt,
@@ -368,7 +377,7 @@ export function workspaceChiefEvidence(now = Date.now()): {
         typeof at === "number" && (latest === null || at > latest) ? at : latest, null);
       const outputs = db.prepare<[], Pick<WorkRow, "id" | "title" | "finishedAt">>(`SELECT id,
         substr(${jobTitleExpression(db)},1,96) AS title, ${jobEvidenceFields(db)}
-        FROM agent_jobs WHERE ${hasOutput} ORDER BY finishedAt IS NULL, finishedAt DESC, id DESC LIMIT 3`).all();
+        FROM agent_jobs WHERE ${visible} AND ${hasOutput} ORDER BY finishedAt IS NULL, finishedAt DESC, id DESC LIMIT 3`).all();
       return {
         chiefPresence: { lastActivityAt, lastCompletedAt: history.lastCompletedAt, state,
           activity: execution?.activity, partial: history.partial > 0 },
@@ -389,7 +398,7 @@ export function workspaceChiefEvidence(now = Date.now()): {
 type DispatchState = "manual" | "available" | "paused" | "unknown";
 const utcDayMs = 86_400_000;
 
-export function workspaceActivity(at?: number) {
+export function workspaceActivity(at?: number, access?: CommandAccess) {
   const checkedAt = at ?? Date.now();
   const recentSince = Math.floor(checkedAt / utcDayMs) * utcDayMs - 6 * utcDayMs;
   const daily = Array.from({ length: 7 }, (_, index) => ({
@@ -426,8 +435,9 @@ export function workspaceActivity(at?: number) {
         const prefix = conversationJobPrefix(agentId);
         const fields = `id, state, due_at AS dueAt, substr(${jobTitleExpression(db)}, 1, 96) AS title,
           error, output, attempts, lease_until AS leaseUntil, ${jobEvidenceFields(db)}`;
+        const visible = visibleJobs(db, agentId, access);
         const read = (where: string, order: string, limit: number) => db.prepare<[], WorkRow>(
-          `SELECT ${fields} FROM agent_jobs WHERE ${where} ORDER BY ${order} LIMIT ${limit}`,
+          `SELECT ${fields} FROM agent_jobs WHERE ${visible} AND (${where}) ORDER BY ${order} LIMIT ${limit}`,
         ).all();
         const reader = jobExecutionEvidence(db, agentId, checkedAt);
         const present = (row: WorkRow) => ({
@@ -440,11 +450,11 @@ export function workspaceActivity(at?: number) {
             SUM(CASE WHEN dueAt > ${checkedAt} THEN 1 ELSE 0 END) AS scheduled,
             SUM(CASE WHEN finishedAt >= ${recentSince} AND finishedAt <= ${checkedAt} THEN 1 ELSE 0 END) AS recent,
             SUM(CASE WHEN finishedAt IS NULL THEN 1 ELSE 0 END) AS undated
-          FROM (SELECT due_at AS dueAt, state, ${jobEvidenceFields(db)} FROM agent_jobs) GROUP BY state`).all();
+          FROM (SELECT due_at AS dueAt, state, ${jobEvidenceFields(db)} FROM agent_jobs WHERE ${visible}) GROUP BY state`).all();
         const days = db.prepare<[number, number], { day: string; completed: number; failed: number }>(`
           SELECT date(finishedAt/1000,'unixepoch') AS day,
             SUM(state='succeeded') AS completed, SUM(state='failed') AS failed
-          FROM (SELECT state, ${jobEvidenceFields(db)} FROM agent_jobs)
+          FROM (SELECT state, ${jobEvidenceFields(db)} FROM agent_jobs WHERE ${visible})
           WHERE state IN ('succeeded','failed') AND finishedAt>=? AND finishedAt<=? GROUP BY day
         `).all(recentSince, checkedAt);
         const waiting = unlinkedConversationMessages(db, agentId, { limit: 20 });
@@ -470,9 +480,9 @@ export function workspaceActivity(at?: number) {
         const upcoming = dispatcherState === "paused" ? [] : [
           scheduled[0]?.dueAt, schedules.find(row => row.dueAt > checkedAt)?.dueAt,
         ].filter((at): at is number => at !== undefined);
-        const nextJob = jobs.next();
+        const nextJob = read("state='queued'", "due_at,id", 1)[0];
         const next = [
-          ...(nextJob ? [{ kind: "job" as const, id: nextJob.id, title: visibleJobPrompt(db, nextJob).slice(0, 96), dueAt: nextJob.dueAt }] : []),
+          ...(nextJob ? [{ kind: "job" as const, id: nextJob.id, title: nextJob.title, dueAt: nextJob.dueAt }] : []),
           ...pending.slice(0, 1).map(row => ({ kind: "job" as const, id: row.id, title: row.title, dueAt: row.dueAt })),
           ...schedules.slice(0, 1).map(row => ({ kind: "schedule" as const, id: row.id, title: row.prompt.slice(0, 96), dueAt: row.dueAt })),
         ].map(row => ({ ...row, agentId, agentName,

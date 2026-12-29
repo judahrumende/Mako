@@ -1,3 +1,4 @@
+import {salesContactRestriction} from "../commerce/buying-request-restrictions.js";
 import { hasEligibleDiscoverySources } from "../commerce/discovery-scheduler.js";
 import { decideCommunicationChannel, revokeCommunicationChannel, communicationChannels } from "../commerce/communication-channel.js";
 import { communicationEffects } from "../commerce/communication-effects.js";
@@ -315,9 +316,10 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
         acceptedOrders.has(link.orderId)).map(link => link.organizationId)).size,
     }));
     const reviewed = salesDraftReviews(leads).map(({ lead, review }) => {
-      if (!review) return lead;
+      const restriction=salesContactRestriction(lead);
+      if (!review) return {...lead,restriction};
       const draft = presentDraft({ lead, review }, business, gmail);
-      return { ...lead, messages: [...lead.messages.slice(0, -1), draft] };
+      return { ...lead, restriction, messages: [...lead.messages.slice(0, -1), draft] };
     });
     return {
       communicationMandate: communicationMandate(), communicationChannels:communicationChannels(),

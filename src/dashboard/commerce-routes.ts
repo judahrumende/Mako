@@ -28,8 +28,13 @@ export async function commerceRoutes({ request, response, pathname, searchParams
   if (pathname === "/api/pay-wallet") {
     if (!localReadOrMutation(request) || !["GET","POST"].includes(request.method ?? "")) return sendJson(response, 403, {error:"Local access only."});
     try {
-      const { walletOverview, updateWallet } = await import("./pay-wallet.js");
-      if (request.method === "GET") return sendJson(response, 200, walletOverview());
+      const { walletOverview, walletReceipt, updateWallet } = await import("./pay-wallet.js");
+      if (request.method === "GET") {
+        const id = searchParams.get("receiptId");
+        if (id === null) return sendJson(response, 200, walletOverview());
+        const receipt = walletReceipt(id);
+        return receipt ? sendJson(response, 200, { receipt }) : sendJson(response, 404, { error: "Receipt not found." });
+      }
       const body = await readJsonBody(request, 2048);
       if (!body || typeof body !== "object" || Array.isArray(body)) return sendJson(response, 400, {error:"Invalid transfer."});
       const fields = body as Record<string, unknown>;

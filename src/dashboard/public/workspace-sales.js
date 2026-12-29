@@ -416,6 +416,7 @@ function demandPanel(state) {
 function stage(lead, order) {
   if (lead.stage === "declined") return "Closed";
   if (lead.messages.some(message => ["sending", "unconfirmed"].includes(message.state))) return "Send outcome unconfirmed";
+  if (lead.restriction && !lead.orderId) return lead.restriction.label;
   if (permissionExpired(lead)) return "Permission expired";
   if (lead.stage === "invoiced" && order?.state === "reversed") return "Payment reversed";
   if (lead.messages.some(message => message.state === "draft")) return "Draft to review";
@@ -446,9 +447,10 @@ function leadAttention(lead, order, demand) {
   if (lead.messages.some(message => ["sending", "unconfirmed"].includes(message.state))) {
     return [0, "Check unconfirmed email", "Check the original mailbox. Don’t resend this message."];
   }
+  if (lead.restriction && !lead.orderId) return null;
   if (permissionExpired(lead)) return [1, "Renew recipient permission", "Record current permission before further outreach."];
   if (order?.state === "reversed") return [1, "Review reversed payment", "Check the invoice before releasing any report."];
-  if (lead.messages.some(message => message.state === "draft")) return [2, "Review email draft", "Check the exact message and recipient. Sending requires your approval."];
+  if (lead.messages.some(message => message.state === "draft" && (!lead.restriction || message.orderId))) return [2, "Review email draft", "Check the exact message and recipient. Sending requires your approval."];
   if (lead.stage === "qualified" && serviceScope(lead, demand)) {
     if (lead.replies.length) return [3, "Review buyer reply", "Check accepted service orders in Settings."];
     if (!lead.serviceId) return null;
@@ -502,7 +504,8 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       el("p", "sales-message-text", lead.enquiry.text)) : el("p", "ws-meta", "Public source: ", external(lead.sourceUrl, lead.sourceUrl)),
     el("p", "ws-meta", `Found ${localTime(lead.discoveredAt)}`));
   const expiredPermission = permissionExpired(lead);
-  if (lead.stage === "found" || expiredPermission) {
+  if (lead.restriction) body.prepend(el("p", "ws-meta", lead.restriction.label+". "+lead.restriction.nextAction+"."));
+  if (!lead.restriction && (lead.stage === "found" || expiredPermission)) {
     body.append(form(expiredPermission ? "Renew permission" : "Record permission", [
       field("Approved recipient email", "email", { type: "email", max: 254, value: lead.email ?? lead.enquiry?.from }),
       field("Evidence of recipient permission", "consent", { multiline: true, max: 600 }),
@@ -510,7 +513,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       field("The recipient agreed to receive this offer.", "approved", { type: "checkbox" }),
     ], values => post({ action: "qualify", id: lead.id, email: values.get("email"), consent: values.get("consent"), expiry: values.get("expiry"), approved: values.has("approved") })));
   }
-  if (lead.email) body.append(el("p", "ws-meta", `Approved recipient: ${lead.email}`), el("p", "ws-meta", lead.consent));
+  if (lead.email) body.append(el("p", "ws-meta", `${lead.restriction ? "Recorded" : "Approved"} recipient: ${lead.email}`), el("p", "ws-meta", lead.consent));
   if (demand && !demand.blocker) body.append(disclosure("Record buyer evidence",
     form("Record conversation", [field("Recent problem, current solution, budget and deadline", "evidence", { multiline: true, max: 1200 })],
       values => post({ action: "record-demand-evidence", kind: "conversation", leadId: lead.id, evidence: values.get("evidence"), approved: true })),
@@ -527,7 +530,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         field("I verified the organization identity.", "approved", { type: "checkbox" }),
       ], values => post({ action: "link-demand-organization", leadId: lead.id, ...Object.fromEntries(values), approved: values.has("approved") }))));
   }
-  if (lead.stage === "qualified" && lead.messages.length === 0) {
+  if (!lead.restriction && lead.stage === "qualified" && lead.messages.length === 0) {
     if (service) {
       body.append(lead.serviceId
         ? action("Prepare service offer", { action: "draft", id: lead.id }, "primary")
@@ -553,6 +556,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       (message.repeatOffer || message.id.startsWith("invoice-") && messageOrder ||
         delivery && ["queued", "delivering"].includes(messageOrder?.state) ||
         correction && messageOrder?.state === "delivered");
+    if (lead.restriction && !message.orderId && message.state === "draft") return item;
     if (message.actions?.includes("replace")) {
       const replace = () => post({ action: "replace-draft", id: lead.id, draftId: message.id });
       item.append(button(message.staleReplyAnchor ? "Refresh buyer reply" : "Replace outdated draft", event =>
@@ -599,7 +603,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
     (pending ? reply.id === previous.replyId : reply.receivedAt >= previous.acceptedAt && reply.receivedAt > priorReply?.receivedAt));
   const latest = lead.messages.at(-1);
   const freshRequest = latest?.state === "sent" && freshReplies.some(reply => reply.receivedAt >= latest.sentAt && reply.id !== latest.replyId);
-  if (!service && lead.stage === "invoiced" && !pending && freshRequest) {
+  if (!lead.restriction && !service && lead.stage === "invoiced" && !pending && freshRequest) {
     body.append(disclosure("Prepare a repeat offer",
       el("p", "ws-meta", "Use the original conversation only when the buyer requests another comparison. Monitoring covers one comparison in one prepaid UTC month. No automatic renewal."),
       form("Prepare repeat offer draft", [...offerFields(), currencyField(previous.scope.includes("AUD currency") ? "AUD" : "USD"),

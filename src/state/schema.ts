@@ -5,7 +5,7 @@
  * The database IS the automaton's memory.
  */
 
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 17;
 
 export const CREATE_TABLES = `
   -- Schema version tracking
@@ -678,4 +678,41 @@ export const MIGRATION_V10 = `
 
   CREATE INDEX idx_knowledge_category ON knowledge_store(category);
   CREATE INDEX idx_knowledge_key ON knowledge_store(key);
+`;
+
+export const MIGRATION_V14 = `
+  CREATE TABLE IF NOT EXISTS conversation_attachments (
+    id TEXT PRIMARY KEY,
+    name TEXT,
+    mime TEXT,
+    bytes INTEGER,
+    digest TEXT,
+    content TEXT,
+    stagedAt INTEGER NOT NULL,
+    removedAt INTEGER,
+    messageId TEXT REFERENCES chief_messages(id),
+    position INTEGER,
+    CHECK ((removedAt IS NOT NULL AND content IS NULL AND messageId IS NULL AND position IS NULL)
+      OR (removedAt IS NULL AND name IS NOT NULL AND mime IS NOT NULL AND bytes > 0 AND digest IS NOT NULL
+        AND content IS NOT NULL AND ((messageId IS NULL AND position IS NULL) OR (messageId IS NOT NULL AND position IS NOT NULL))))
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS conversation_attachment_position ON conversation_attachments(messageId, position);
+  CREATE INDEX IF NOT EXISTS conversation_attachment_stage ON conversation_attachments(stagedAt) WHERE messageId IS NULL AND removedAt IS NULL;
+`;
+
+export const MIGRATION_V15 = `
+  CREATE TABLE IF NOT EXISTS conversation_file_versions (
+    operationId INTEGER PRIMARY KEY REFERENCES conversation_file_operations(id),
+    digest TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    content TEXT NOT NULL
+  );
+`;
+
+export const MIGRATION_V16 = `
+  CREATE TABLE IF NOT EXISTS chief_stop_requests (
+    jobId TEXT PRIMARY KEY REFERENCES agent_jobs(id),
+    messageId TEXT NOT NULL REFERENCES chief_messages(id),
+    requestedAt INTEGER NOT NULL
+  );
 `;

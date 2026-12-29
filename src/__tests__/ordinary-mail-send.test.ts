@@ -284,7 +284,7 @@ it("dispatches ordinary sends, coordinates threads, and reconciles exact uncerta
     await waitFinished(delegate);
     const unauthorizedDelegatedTask = "Email unauthorized@example.net confirming the meeting.";
     scenarios.set(unauthorizedDelegatedTask, { draft: { to: "unauthorized@example.net", subject: "Meeting", body: "The meeting is confirmed." } });
-    const unauthorizedDelegate = await submit("chief-of-staff", "Prepare meeting notes locally.", {
+    const unauthorizedDelegate = await submit("chief-of-staff", "Ask beta to prepare meeting notes locally.", {
       calls: values => values.length ? undefined : ["delegate_work", { workerId: "beta", task: unauthorizedDelegatedTask }],
     });
     await vi.waitFor(() => expect(last(unauthorizedDelegatedTask)).toMatchObject({ status: "blocked", detail: expect.stringContaining("does not clearly authorize") }), { timeout: 8000 });
@@ -430,7 +430,9 @@ it("dispatches ordinary sends, coordinates threads, and reconciles exact uncerta
     const revisionTask = "Email unrelated@example.net confirming the meeting.";
     const unrelatedDraft = { ...linkedDraft, to: "unrelated@example.net" };
     scenarios.set(revisionTask, { draft: unrelatedDraft });
-    reviewScenarios.set(interventionTask, { calls: (values, prompt) => {
+    const reviewInstruction = "Email [email] confirming the meeting.";
+    reviewScenarios.set(reviewInstruction, { calls: (values, prompt) => {
+      expect(prompt).not.toContain(linkedDraft.to);
       if (!values.length) return ["gmail_prepare_draft", unrelatedDraft];
       if (values.length === 1) return ["gmail_send", { draftId: values[0].draftId }];
       if (values.length === 2) return ["revise_delegated_work", {
@@ -447,7 +449,7 @@ it("dispatches ordinary sends, coordinates threads, and reconciles exact uncerta
     await vi.waitFor(() => expect(last(revisionTask)).toMatchObject({
       status: "blocked", detail: expect.stringContaining("does not clearly authorize"),
     }), { timeout: 8000 });
-    expect(results.get(`${interventionTask} [review]`)?.[1]).toMatchObject({
+    expect(results.get(`${reviewInstruction} [review]`)?.[1]).toMatchObject({
       status: "blocked", detail: expect.stringContaining("does not clearly authorize"),
     });
     expect(sendRequests).not.toContain(unrelatedDraft.to);

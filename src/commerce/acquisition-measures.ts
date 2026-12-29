@@ -7,7 +7,7 @@ import {operationStore} from "./commercial-mandate.js";
 import {finderAssignment} from "./customer-finder.js";
 import {discoveryCapacity,type DiscoverySource} from "./discovery-scheduler.js";
 import {qualifyProspect,type ProspectEvidence} from "./prospect-qualification.js";
-import {approvedServiceIds} from "./service-mandate.js";
+import {finderSourceDisposition} from "./finder-source-disposition.js";
 import {readCustomerPaymentLedger} from "./customer-payment-ledger.js";
 
 const DAY=86400000, TARGET=100_000;
@@ -44,36 +44,18 @@ function cohort(db:Database.Database,business:string|null,now:number){
     WHERE b.review=0`).get(args)?.n??0;
   let qualified=0,contactable=0;
   if(has(db,"finder_qualification_sources") && has(db,"portfolio_buyers")){
-    const approved=new Set(approvedServiceIds());
-    db.function("acq_qualification",(raw:string,disposition:string|null,suppressed:number)=>{
+    const disposition=finderSourceDisposition(db,now);
+    db.function("acq_qualification",(businessId:string,raw:string,facts:string|null,suppressed:number)=>{
       const p=JSON.parse(raw) as ProspectEvidence;
-      if(disposition && disposition!=="eligible")p.disposition=disposition;
-      const q=qualifyProspect(p,now);
-      return q.state==="qualified"?(p.contact==="allowed" && !suppressed?2:1):0;
+      const evidence={...p,...disposition.changes(businessId,p,facts)};
+      const q=qualifyProspect(evidence,now);
+      return q.state==="qualified"?(q.contact==="allowed" && !suppressed?2:1):0;
     });
-    // Source status is read from its current record, including withdrawals.
-    const requests=has(db,"public_request_observations")?`
-      (SELECT CASE WHEN x.disposition='eligible' AND (x.deadline<=@now OR x.observedAt<@now-2592000000)
-        THEN 'expired' WHEN x.disposition='eligible' AND NOT acq_approved(x.serviceId)
-        THEN 'service no longer approved' ELSE x.disposition END
-       FROM public_request_observations x WHERE x.businessId=s.businessId AND x.source=s.source
-       ORDER BY x.seq DESC LIMIT 1)`:"NULL";
-    const directory=has(db,"directory_observations")?`
-      (SELECT CASE WHEN x.disposition='eligible' AND x.observedAt<@now-2592000000
-        THEN 'expired' ELSE x.disposition END FROM directory_observations x
-        WHERE x.businessId=s.businessId AND x.source=s.source ORDER BY x.seq DESC LIMIT 1)`:"NULL";
-    const referrals=has(db,"referral_observations")?`
-      (SELECT CASE WHEN g.enabled IS NULL OR g.enabled=0 OR g.revision!=x.revision THEN 'withdrawn'
-        WHEN NOT acq_approved(x.purpose) THEN 'service no longer approved'
-        WHEN x.disposition='eligible' AND x.observedAt<@now-2592000000 THEN 'expired'
-        ELSE x.disposition END FROM referral_observations x LEFT JOIN referral_grants g
-        ON g.businessId=x.businessId AND g.partnerId=x.partnerId AND g.purpose=x.purpose
-        WHERE x.businessId=s.businessId AND x.source=s.source ORDER BY x.seq DESC LIMIT 1)`:"NULL";
-    db.function("acq_approved",(id:string)=>+approved.has(id));
     const q=db.prepare<typeof args,{qualified:number;contactable:number}>(`WITH credited AS (${credited}),
-      scored AS (SELECT s.buyer,acq_qualification(s.evidence,coalesce(${requests},${directory},${referrals}),b.suppressed) score
+      scored AS (SELECT s.buyer,acq_qualification(s.businessId,s.evidence,${disposition.facts},b.suppressed) score
         FROM credited f JOIN finder_qualification_sources s ON s.businessId=f.business AND s.buyer=f.buyer
-        JOIN portfolio_buyers b ON b.id=s.buyer AND b.review=0),
+        JOIN portfolio_buyers b ON b.id=s.buyer AND b.review=0
+        WHERE json_extract(s.evidence,'$.sourceKind') IN ('request','inbound') AND ${disposition.available}),
       best AS (SELECT buyer,max(score) score FROM scored GROUP BY buyer)
       SELECT coalesce(sum(score>=1),0) qualified,coalesce(sum(score=2),0) contactable FROM best`).get(args)!;
     qualified=q.qualified;contactable=q.contactable;
