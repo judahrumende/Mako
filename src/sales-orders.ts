@@ -12,11 +12,13 @@ import {
 export function approvedSalesOrder(input: {
   id: string; replyId: string; approved: boolean; terms: OfferTerms;
   inputFingerprint: string; priorFingerprints: ReadonlyMap<string, string>;
+  acceptedInputHash?: string | null;
   currency?: CatalogCurrency;
   contract?: SupplierContract;
   version?: AuditVersion;
 }) {
   const { id, replyId, approved, terms, inputFingerprint, priorFingerprints } = input;
+  const acceptedInputHash = input.acceptedInputHash ?? null;
   const version = input.version ?? "standard";
   const contract = supplierContract(input.contract);
   if (terms.offer !== "audit" && version !== "standard") throw new Error("Choose the standard monitoring offer.");
@@ -37,6 +39,7 @@ export function approvedSalesOrder(input: {
       if (existing.offer !== terms.offer || existing.period !== terms.period ||
           existing.amountCents !== offer.amountCents || existing.currency !== (input.currency ?? "USD") || existing.version !== version ||
           JSON.stringify(supplierContract(existing.contractJson ? JSON.parse(existing.contractJson) : undefined)) !== JSON.stringify(contract) ||
+          (existing.acceptedInputHash !== null && existing.acceptedInputHash !== acceptedInputHash) ||
           (existing.inputFingerprint ?? priorFingerprints.get(existing.orderId) ?? inputFingerprint) !== inputFingerprint) {
         throw new Error("This reply already accepted an order with different terms or files.");
       }
@@ -72,10 +75,12 @@ export function approvedSalesOrder(input: {
     const key = previous ? JSON.stringify([id, replyId]) : id;
     const orderId = `sale-${digest(key).slice(0, 24)}`;
     const acceptance = { ...terms, orderId, leadId: id, replyId, amountCents: offer.amountCents, scope,
-      acceptedAt: Date.now(), issuedAt: null, inputFingerprint, currency: input.currency ?? "USD", version,
+      acceptedAt: Date.now(), issuedAt: null, inputFingerprint, acceptedInputHash, currency: input.currency ?? "USD", version,
       contractJson: contract ? JSON.stringify(contract) : null };
-    db.prepare(`INSERT INTO sales_orders (orderId,leadId,replyId,offer,period,acceptedAt,amountCents,scope,inputFingerprint,contractJson,currency,version)
-      VALUES (@orderId,@leadId,@replyId,@offer,@period,@acceptedAt,@amountCents,@scope,@inputFingerprint,@contractJson,@currency,@version)`).run(acceptance);
+    db.prepare(`INSERT INTO sales_orders (orderId,leadId,replyId,offer,period,acceptedAt,amountCents,scope,inputFingerprint,
+      acceptedInputHash,contractJson,currency,version)
+      VALUES (@orderId,@leadId,@replyId,@offer,@period,@acceptedAt,@amountCents,@scope,@inputFingerprint,
+      @acceptedInputHash,@contractJson,@currency,@version)`).run(acceptance);
     const { demand, parallel } = leadDemand(db, id);
     const linked = demand.linkOrder(orderId, id, reply.receivedAt, acceptance);
     if (parallel && !previous && !linked) throw new Error("Choose the original attributed quote for this buyer.");
@@ -106,27 +111,30 @@ export function salesTaxEvidence() {
 
 export function markSalesInvoiced(acceptance: SalesAcceptance, order: ReportOrder) {
   return withSales(db => db.transaction(() => {
-    const { leadId: id, replyId } = acceptance;
+    const accepted = db.prepare<[string], SalesAcceptance>("SELECT * FROM sales_orders WHERE orderId=?").get(acceptance.orderId);
+    if (!accepted) throw new Error("The accepted sales order is missing.");
+    const { leadId: id, replyId } = accepted;
     const lead = requireLead(db, id);
-    if (order.id !== acceptance.orderId || order.amountCents !== acceptance.amountCents || lead.email !== order.recipient ||
-        !order.catalog || order.catalog.currency !== acceptedCurrency(acceptance) ||
-        (acceptance.inputFingerprint !== null && order.catalog.inputFingerprint !== acceptance.inputFingerprint)) {
+    if (order.id !== accepted.orderId || order.amountCents !== accepted.amountCents || lead.email !== order.recipient ||
+        !order.catalog || order.catalog.currency !== acceptedCurrency(accepted) ||
+        (accepted.inputFingerprint !== null && order.catalog.inputFingerprint !== accepted.inputFingerprint) ||
+        (accepted.acceptedInputHash !== null && order.catalog.acceptedInputHash !== accepted.acceptedInputHash)) {
       throw new Error("The invoice does not match the accepted offer.");
     }
-    if (acceptance.issuedAt !== null) {
+    if (accepted.issuedAt !== null) {
       db.prepare("UPDATE sales_orders SET inputFingerprint=? WHERE orderId=? AND inputFingerprint IS NULL").run(order.catalog.inputFingerprint, order.id);
       return lead;
     }
-    const identity = invoiceIdentity(order.amountCents, order.recipient, acceptance.acceptedAt);
+    const identity = invoiceIdentity(order.amountCents, order.recipient, accepted.acceptedAt);
     db.prepare("UPDATE sales_orders SET issuedAt=?,invoiceIdentity=?,gstCents=? WHERE orderId=?").run(Date.now(), identity.text, identity.gstCents, order.id);
     db.prepare("UPDATE sales_leads SET stage='invoiced',acceptedReplyId=?,orderId=? WHERE id=? AND stage IN ('qualified','invoiced')")
       .run(replyId, order.id, id);
     const last = db.prepare<[string], Message>("SELECT * FROM sales_messages WHERE leadId = ? AND state = 'sent' ORDER BY createdAt DESC LIMIT 1").get(id);
     const subject = last ? last.subject.startsWith("Re: ") ? last.subject : `Re: ${last.subject}` : "Supplier price-change audit invoice";
-    const description = acceptance.offer === "audit" ? "supplier price-change audit" : `prepaid monitoring month (${acceptance.period}, UTC) for one comparison`;
+    const description = accepted.offer === "audit" ? "supplier price-change audit" : `prepaid monitoring month (${accepted.period}, UTC) for one comparison`;
     const body = `${identity.text}Thank you for confirming the agreed ${description}.\n\nInvoice ${order.invoiceId}\nAmount due: AUD $${(order.amountCents / 100).toFixed(2)}\nBank: Westpac\nAccount name: ${order.bank.name}\nBSB: ${order.bank.bsb}\nAccount number: ${order.bank.accountNumber}\nPayment reference: ${order.invoiceId}\n\nWe will prepare the verified report after the matching bank deposit is confirmed.`;
     db.prepare("INSERT INTO sales_messages (id,leadId,subject,body,state,createdAt,replyId,orderId,kind,paymentRoute) VALUES (?,?,?,?,'draft',?,?,?,'invoice','bank')")
-      .run(orderMessageId(db, acceptance, "invoice"), id, subject, body, Date.now(), replyId, order.id);
+      .run(orderMessageId(db, accepted, "invoice"), id, subject, body, Date.now(), replyId, order.id);
     return requireLead(db, id);
   }).immediate());
 }

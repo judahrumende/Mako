@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -8,6 +9,11 @@ import {
   qualifySalesLead, recordDemandEvidence, recordSalesReply, restartSalesDemandTest,
   salesDemandHistory, salesOfferTerms, salesLead,
 } from "../sales.js";
+import { compareOrderExports } from "../skills/supplier-export.js";
+import { createOrderStore } from "../orders.js";
+import { markSalesInvoiced } from "../sales-orders.js";
+import { readSales } from "../sales-store.js";
+import { withFinance } from "../manual-finance.js";
 
 let home: string;
 beforeEach(() => {
@@ -62,6 +68,116 @@ it("counts linked organizations once and retains suppression across their contac
     evidence: "Another contact at the same organization.", approved: true });
   const draft = defaultSalesDraft(third.id);
   expect(() => claimSalesMail(draft.id, "fixture-mail@example.net", true, true)).toThrow("opted out");
+});
+
+it("deduplicates a fresh buyer reply by semantic comparison while raw hashes remain distinct", () => {
+  restartSalesDemandTest({ hypothesis: "Test supplier review", approved: true });
+  const person = buyer(1);
+  sendQuote(person.id, 1);
+  const originalFiles = { before: "sku,unit_price\nSKU-1,1.00\n", after: "sku,unit_price\nSKU-1,1.25\n" };
+  const equivalentFiles = { ...originalFiles, before: "sku,unit_price\nSKU-1,1.00\n\n" };
+  const original = compareOrderExports(originalFiles, "USD");
+  const equivalent = compareOrderExports(equivalentFiles, "USD");
+  expect(equivalent.fingerprint).toBe(original.fingerprint);
+  expect(equivalent.acceptedInputHash).not.toBe(original.acceptedInputHash);
+
+  recordSalesReply(person.id, { id: "first-acceptance", from: person.email, text: "Accept the audit.", receivedAt: Date.now() });
+  const first = approvedSalesOrder({ id: person.id, replyId: "first-acceptance", approved: true,
+    terms: salesOfferTerms("audit", null), inputFingerprint: original.fingerprint, priorFingerprints: new Map() }).acceptance;
+  const db = new Database(path.join(home, "sales.db"));
+  try { db.prepare("UPDATE sales_orders SET issuedAt=? WHERE orderId=?").run(Date.now(), first.orderId); }
+  finally { db.close(); }
+  recordSalesReply(person.id, { id: "second-acceptance", from: person.email, text: "Accept the audit again.", receivedAt: Date.now() + 1_000 });
+  expect(() => approvedSalesOrder({ id: person.id, replyId: "second-acceptance", approved: true,
+    terms: salesOfferTerms("audit", null), inputFingerprint: equivalent.fingerprint, priorFingerprints: new Map() }))
+    .toThrow("fresh comparison");
+});
+
+it("recovers an accepted report after a crash gap and rejects changed files before order creation", async () => {
+  restartSalesDemandTest({ hypothesis: "Test supplier report recovery", approved: true });
+  const person = buyer(1);
+  sendQuote(person.id, 1);
+  const acceptedFiles = { before: "sku,unit_price\nSKU-1,1.00\n", after: "sku,unit_price\nSKU-1,1.25\n" };
+  const compared = compareOrderExports(acceptedFiles, "USD");
+  recordSalesReply(person.id, { id: "accepted-report", from: person.email, text: "Accept the audit.", receivedAt: Date.now() });
+  // Persist acceptance in a child process, then terminate before report creation.
+  const fixture = path.join(process.cwd(), "src/__tests__/fixtures/sales-acceptance-crash-child.ts");
+  const crash = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+    const child = spawn(process.execPath, ["--import", "tsx", fixture, person.id, "accepted-report", compared.fingerprint,
+      compared.acceptedInputHash], { env: process.env, stdio: "ignore" });
+    child.once("error", reject);
+    child.once("close", (code, signal) => resolve({ code, signal }));
+  });
+  expect(crash).toEqual({ code: 86, signal: null });
+  const firstAcceptance = salesLead(person.id).orderHistory[0];
+  expect(salesLead(person.id).orderHistory).toMatchObject([{ orderId: firstAcceptance.orderId,
+    inputFingerprint: compared.fingerprint, acceptedInputHash: compared.acceptedInputHash, issuedAt: null }]);
+  expect(JSON.stringify(salesLead(person.id).orderHistory)).not.toContain(acceptedFiles.before);
+  expect(fs.existsSync(path.join(home, "report-orders.db"))).toBe(false);
+
+  const changedFiles = { ...acceptedFiles, before: "sku,unit_price\nSKU-1,1.00\n\n" };
+  const changed = compareOrderExports(changedFiles, "USD");
+  expect(changed.fingerprint).toBe(compared.fingerprint);
+  expect(changed.acceptedInputHash).not.toBe(compared.acceptedInputHash);
+  const retry = { id: person.id, replyId: "accepted-report", approved: true, terms: salesOfferTerms("audit", null),
+    inputFingerprint: compared.fingerprint, priorFingerprints: new Map<string, string>(), currency: "USD" as const };
+  expect(() => approvedSalesOrder({ ...retry, acceptedInputHash: changed.acceptedInputHash }))
+    .toThrow("different terms or files");
+  expect(salesLead(person.id).orderHistory).toHaveLength(1);
+
+  // A retry from the same accepted bytes reuses the persisted acceptance and creates one invoice.
+  const retriedAcceptance = approvedSalesOrder({ ...retry, acceptedInputHash: compared.acceptedInputHash }).acceptance;
+  expect(retriedAcceptance.orderId).toBe(firstAcceptance.orderId);
+  withFinance(finance => finance.saveBank({ name: "Fixture Owner", bsb: "032001", accountNumber: "123456" }));
+  const db = new Database(path.join(home, "report-orders.db"));
+  try {
+    const reports = createOrderStore(db, "fixture-sales", { enqueue: key => key, get: () => undefined });
+    const reportInput = { id: retriedAcceptance.orderId, optedIn: true, recipient: person.email, amountAud: "299.00",
+      prompt: "Prepare the verified fixture report.", catalog: { before: compared.before, after: compared.after,
+        maxDirectCostAud: "10.00", currency: "USD" as const, acceptedInputs: acceptedFiles } };
+    const report = reports.create(reportInput);
+    expect(reports.create(reportInput)).toEqual(report);
+    const mismatched = { ...report, catalog: { ...report.catalog!, acceptedInputHash: changed.acceptedInputHash } };
+    expect(() => markSalesInvoiced(retriedAcceptance, mismatched)).toThrow("invoice does not match");
+    const forgedAcceptance = { ...retriedAcceptance, acceptedInputHash: changed.acceptedInputHash };
+    expect(() => markSalesInvoiced(forgedAcceptance, mismatched)).toThrow("invoice does not match");
+    markSalesInvoiced(forgedAcceptance, report);
+    markSalesInvoiced(retriedAcceptance, report);
+    markSalesInvoiced(salesLead(person.id).orderHistory[0], report);
+    expect(db.prepare("SELECT COUNT(*) FROM bank_report_orders WHERE id=?").pluck().get(report.id)).toBe(1);
+    const salesDb = new Database(path.join(home, "sales.db"));
+    try { expect(salesDb.prepare("SELECT COUNT(*) FROM sales_messages WHERE orderId=? AND kind='invoice'").pluck().get(report.id)).toBe(1); }
+    finally { salesDb.close(); }
+  } finally { db.close(); }
+});
+
+it("does not backfill an unavailable legacy acceptance hash on a semantic replay", () => {
+  restartSalesDemandTest({ hypothesis: "Test legacy accepted report", approved: true });
+  const person = buyer(1);
+  sendQuote(person.id, 1);
+  const acceptedFiles = { before: "sku,unit_price\nSKU-1,1.00\n", after: "sku,unit_price\nSKU-1,1.25\n" };
+  const compared = compareOrderExports(acceptedFiles, "USD");
+  recordSalesReply(person.id, { id: "legacy-report", from: person.email, text: "Accept the audit.", receivedAt: Date.now() });
+  const input = { id: person.id, replyId: "legacy-report", approved: true, terms: salesOfferTerms("audit", null),
+    inputFingerprint: compared.fingerprint, acceptedInputHash: compared.acceptedInputHash,
+    priorFingerprints: new Map<string, string>(), currency: "USD" as const };
+  const initial = approvedSalesOrder(input).acceptance;
+  const db = new Database(path.join(home, "sales.db"));
+  try { db.exec("ALTER TABLE sales_orders DROP COLUMN acceptedInputHash"); }
+  finally { db.close(); }
+
+  const projected = readSales(db => db.prepare("SELECT * FROM sales_orders WHERE orderId=?").get(initial.orderId), { projectLegacy: true });
+  expect(projected).toMatchObject({ orderId: initial.orderId, acceptedInputHash: null });
+  const readonlyDb = new Database(path.join(home, "sales.db"), { readonly: true });
+  try {
+    expect(readonlyDb.prepare<[], { name: string }>("PRAGMA table_info(sales_orders)").all().some(column => column.name === "acceptedInputHash")).toBe(false);
+  } finally { readonlyDb.close(); }
+
+  const changed = compareOrderExports({ ...acceptedFiles, before: acceptedFiles.before + "\n" }, "USD");
+  const replay = approvedSalesOrder({ ...input, acceptedInputHash: changed.acceptedInputHash }).acceptance;
+  expect(replay.orderId).toBe(initial.orderId);
+  expect(replay.inputFingerprint).toBe(compared.fingerprint);
+  expect(replay.acceptedInputHash).toBeNull();
 });
 
 it("pins a reduced paid scope only after a changed, approved experiment", () => {
