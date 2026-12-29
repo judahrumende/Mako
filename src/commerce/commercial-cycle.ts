@@ -184,7 +184,7 @@ async function executeCommercialCycle(now:number,separateBulk:boolean){
         ? proposeSuccessor(now,ventureJobId,revision) : undefined);
     if(next)linkVentureTrial(next);
     const assignment=next && dispatchVenture(next,now);
-    if(assignment?.jobId)markVentureAdmitted(assignment.jobId);
+    if(assignment?.jobId)markVentureAdmitted(assignment.jobId,now);
     saveOperationReport(revision,now,{chief,teams,specialistHires,staffing,specialistWork,judge,growthPlan,ventures,assignment,parallel,fulfilled,checkoutRefresh,focus});
   }catch{
     saveOperationReport(revision,now,{error:"Review unavailable. Check Jobs and Finance."});

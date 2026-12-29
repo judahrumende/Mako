@@ -7,6 +7,7 @@ import { fleetDirectory } from "../fleet-paths.js";
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { commercialEnabled, operationStore } from "./commercial-mandate.js";
+import {ensureVentureAutonomySchema,resolveVentureAutonomyAttempt} from "./autonomy-cohorts.js";
 
 export type VentureInput = {
   key:string; name:string; brief:string; managerId?:string; startedAt:number;
@@ -192,8 +193,21 @@ function bind(db:Store,id:string,business:string,revision?:number){
     .run(id,business,revision??null);
 }
 
-export function markVentureAdmitted(jobId:string){
-  operationStore(true,db=>db.prepare("UPDATE venture_assignments SET admitted=1 WHERE jobId=?").run(jobId));
+export function markVentureAdmitted(jobId:string,at=Date.now()){
+  operationStore(true,db=>{
+    ensureVentureAutonomySchema(db);
+    db.transaction(()=>{
+      const changed=db.prepare("UPDATE venture_assignments SET admitted=1 WHERE jobId=?").run(jobId).changes;
+      if(changed!==1)return;
+      const pending=db.prepare<[string,number,number],{attemptId:string}>(`SELECT a.attemptId FROM venture_autonomy_attempts a
+        JOIN venture_autonomy_cohorts c ON c.id=a.cohortId
+        WHERE a.jobId=? AND a.at<=? AND c.endsAt>?
+          AND NOT EXISTS(SELECT 1 FROM venture_autonomy_attempt_events e WHERE e.attemptId=a.attemptId)
+        ORDER BY a.at,a.attemptId`).all(jobId,at,at);
+      for(const attempt of pending)resolveVentureAutonomyAttempt(db,{attemptId:attempt.attemptId,
+        outcome:"admitted",at,reason:null});
+    }).immediate();
+  });
 }
 
 export function proposeSuccessor(now:number,jobId:(v:Venture)=>string,revision:number){
