@@ -94,3 +94,52 @@ it("rejects a corrupt SQLite snapshot even when the manifest hash matches it", a
   await expect(run(process.execPath, [script, "preflight-fleet", backup]))
     .rejects.toMatchObject({ stderr: expect.stringMatching(/integrity check|not a database/i) });
 });
+
+it("rejects manifest path traversal and leaves an outside sentinel unchanged", async () => {
+  const { source, backup } = fixture();
+  const script = path.resolve("scripts/backup-restore.mjs");
+  await run(process.execPath, [script, "backup-fleet", source, backup]);
+  const outside = path.join(root, "outside-sentinel");
+  fs.writeFileSync(outside, "keep outside state unchanged");
+  const manifestFile = path.join(backup, "backup-manifest.json");
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8")) as {
+    entries: { path: string; sha256?: string }[];
+  };
+  manifest.entries[0].path = "../outside-sentinel";
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+  const before = snapshot(backup);
+  await expect(run(process.execPath, [script, "preflight-fleet", backup]))
+    .rejects.toMatchObject({ stderr: expect.stringMatching(/does not match its manifest/i) });
+  expect(fs.readFileSync(outside, "utf8")).toBe("keep outside state unchanged");
+  expect(snapshot(backup)).toEqual(before);
+});
+
+it("rejects symlinked backup entries without following them", async () => {
+  const { source, backup } = fixture();
+  const script = path.resolve("scripts/backup-restore.mjs");
+  await run(process.execPath, [script, "backup-fleet", source, backup]);
+  const outside = path.join(root, "outside-file");
+  fs.writeFileSync(outside, "outside bytes");
+  const skills = path.join(backup, "skills");
+  fs.mkdirSync(skills);
+  fs.symlinkSync(outside, path.join(skills, "linked-file"));
+  const before = snapshot(backup);
+  await expect(run(process.execPath, [script, "preflight-fleet", backup]))
+    .rejects.toMatchObject({ stderr: expect.stringMatching(/expected a regular file/i) });
+  expect(fs.readFileSync(outside, "utf8")).toBe("outside bytes");
+  expect(snapshot(backup)).toEqual(before);
+});
+
+it("rejects a symlinked manifest", async () => {
+  const { source, backup } = fixture();
+  const script = path.resolve("scripts/backup-restore.mjs");
+  await run(process.execPath, [script, "backup-fleet", source, backup]);
+  const manifestFile = path.join(backup, "backup-manifest.json");
+  const outside = path.join(root, "external-manifest.json");
+  fs.renameSync(manifestFile, outside);
+  fs.symlinkSync(outside, manifestFile);
+  const before = snapshot(backup);
+  await expect(run(process.execPath, [script, "preflight-fleet", backup]))
+    .rejects.toMatchObject({ stderr: expect.stringMatching(/no regular manifest/i) });
+  expect(snapshot(backup)).toEqual(before);
+});
