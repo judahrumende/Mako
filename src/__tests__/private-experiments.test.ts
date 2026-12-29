@@ -47,6 +47,18 @@ it("creates only a private scoped record, preserves immutable revisions, and exp
   expect(() => revisePrivateExperiment("main","business-a",created.experimentId,2,{...input,requestId:"rev-4",expiresAt:input.expiresAt+1})).toThrow(/expiry/i);
 });
 
+it("keeps stale and unknown scoped evidence references explicitly unavailable", () => {
+  const home = mkdtempSync(join(tmpdir(),"mako-experiment-unknown-evidence-")); homes.push(home); vi.stubEnv("ARCHIPELAGO_HOME",home);
+  const stale = ref("observation","missing-observation",999);
+  const experiment = createPrivateExperiment({...input,requestId:"unknown-evidence",evidenceRefs:[stale]},1_800_000_000_000);
+  expect(experiment.evidenceRefs).toEqual([stale]);
+  expect(experiment).toMatchObject({evidenceAvailability:"unavailable",evidenceLevel:null,actualCostMinor:null,reservedCostMinor:null});
+  expect(readPrivateExperiment("main","business-a",experiment.experimentId)).toMatchObject({
+    evidenceAvailability:"unavailable",evidenceLevel:null,actualCostMinor:null,reservedCostMinor:null,
+  });
+  expect(() => createPrivateExperiment({...input,requestId:"foreign-evidence",evidenceRefs:[{...stale,businessId:"business-b"}]})).toThrow(/scope/i);
+});
+
 it("pins a synthetic rehearsal to exact scoped refs and durably holds it without invoking a runtime", () => {
   const home = mkdtempSync(join(tmpdir(),"mako-held-rehearsal-")); homes.push(home); vi.stubEnv("ARCHIPELAGO_HOME",home);
   const experiment = createPrivateExperiment(input,1_800_000_000_000);
@@ -91,12 +103,25 @@ it("serves the actual local dashboard endpoint with scope-safe read and idempote
     revision:{...input,requestId:"route-revision",hypothesis:"A revised synthetic parsing hypothesis."}});
   expect(changed.status).toBe(201);
   expect(await changed.json()).toMatchObject({experimentId:plan.experimentId,revision:2,hypothesis:"A revised synthetic parsing hypothesis."});
+  const replayed = await revise({workspaceId:"main",businessId:"business-a",experimentId:plan.experimentId,expectedRevision:1,
+    revision:{...input,requestId:"route-revision",hypothesis:"A revised synthetic parsing hypothesis."}});
+  expect(replayed.status).toBe(201);
+  expect(await replayed.json()).toMatchObject({experimentId:plan.experimentId,revision:2,hypothesis:"A revised synthetic parsing hypothesis."});
+  const stale = await revise({workspaceId:"main",businessId:"business-a",experimentId:plan.experimentId,expectedRevision:1,
+    revision:{...input,requestId:"stale-route-revision",hypothesis:"This stale revision must not replace revision two."}});
+  expect(stale.status).toBe(400);
+  expect((await stale.json()).error).toMatch(/unavailable or invalid/i);
   const originalRevision = await fetch(origin+`/api/private-experiments?workspaceId=main&businessId=business-a&experimentId=${plan.experimentId}&revision=1`);
   expect(originalRevision.status).toBe(200);
   expect(await originalRevision.json()).toMatchObject({availability:"available",experiment:{revision:1,hypothesis:input.hypothesis}});
+  const currentRevision = await fetch(origin+`/api/private-experiments?workspaceId=main&businessId=business-a&experimentId=${plan.experimentId}`);
+  expect(await currentRevision.json()).toMatchObject({availability:"available",experiment:{revision:2,hypothesis:"A revised synthetic parsing hypothesis."}});
   expect((await fetch(origin+`/api/private-experiments?workspaceId=other&businessId=business-a&experimentId=${plan.experimentId}`)).status).toBe(403);
   expect((await fetch(origin+`/api/private-experiments?workspaceId=main&businessId=business-a`,{headers:{"x-mako-forwarded":"1"}})).status).toBe(403);
   expect((await post({...input,workspaceId:"other",requestId:"cross-scope"})).status).toBe(403);
+  expect((await revise({workspaceId:"other",businessId:"business-a",experimentId:plan.experimentId,expectedRevision:2,revision:{...input,requestId:"cross-scope-revision"}})).status).toBe(403);
+  const rehearsal = {workspaceId:"other",businessId:"business-a",experimentId:plan.experimentId,revision:2,requestId:"cross-scope-rehearsal"};
+  expect((await fetch(origin+"/api/private-experiments/rehearsal",{method:"POST",headers:{origin,"content-type":"application/json"},body:JSON.stringify(rehearsal)})).status).toBe(403);
   expect((await post({...input,requestId:"cross-origin"},"https://evil.example.invalid")).status).toBe(403);
 });
 
