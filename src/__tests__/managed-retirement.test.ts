@@ -31,7 +31,7 @@ vi.mock("../inference/chatgpt-session.js",async orig=>({...await orig<typeof imp
 const week=7*86400000;
 function afterProcessRestart(source:string){
   return execFileSync(process.execPath,["--import","tsx","--input-type=module","-e",source],
-    {cwd:process.cwd(),encoding:"utf8"}).trim();
+    {cwd:process.cwd(),encoding:"utf8",env:{...process.env,ARCHIPELAGO_ALLOW_PAID:"0"}}).trim();
 }
 async function fleet(now:number){
   const home=mkdtempSync(join(tmpdir(),"managed-drain-"));
@@ -139,6 +139,101 @@ it("preserves a retained Agent and retires only after a sustained Chief review",
     expect(businessWorkMember(business,peer)).toBe(false);
     expect(baselineRoster(business)).toHaveLength(6);
   }finally{close();}
+},30000);
+
+it("holds unacknowledged work, retires after exact handover, and preserves confirmed cost through restart",async()=>{
+  const now=Date.now();
+  const {business,peer,close}=await fleet(now);
+  const clock=vi.spyOn(Date,"now");
+  try{
+    const successor=await provisionManagedAgent({id:managedAgentId("retirement-successor"),businessId:business,
+      managerId:"retail",managerGeneration:1,role:"inventory-manager",revision:"business-stack-1",
+      maximumCostNanos:10000000,reviewCondition:"Review demand",
+      origin:{kind:"clone",id:"retirement-successor",revision:"r1"}},now,()=>true);
+    withCommercialJobs(peer,(_jobs,db)=>db.prepare(`INSERT INTO provider_usage
+      (attempt_id,started_at,purpose,provider,model,status,cost_nanos)
+      VALUES('confirmed-before-handover',?,'fixture','openai','fixture','actual',12345)`)
+      .run(new Date(now).toISOString()));
+    clock.mockReturnValue(now-2000);
+    withCommercialJobs(peer,jobs=>jobs.enqueueOnce("history-before-handover","Completed historical Job"));
+    const history=withCommercialJobs(peer,jobs=>jobs.claim(now-2000,now+5000,false,"history-before-handover"))!;
+    clock.mockReturnValue(now-1000);
+    withCommercialJobs(peer,jobs=>jobs.complete(history,"Verified before handover"));
+    clock.mockRestore();
+    const subject={kind:"order",id:"retirement-handover"};
+    const work=offerBusinessWork("retail",{businessId:business,subject,action:"review",revision:"r1",
+      eligible:[peer,successor.id],ownerId:peer,prompt:"Review order",dueAt:now});
+    beginManagedDrain("retail",business,peer,now+1);
+    const handover=proposeManagedHandover("retail",business,peer,successor.id,subject,now+2);
+    for(let day=1;day<=7;day++)reconcileManagedDrains(now+day*86400000);
+    const blockedAt=now+week+2;
+    reconcileManagedDrains(blockedAt);
+    expect(readManagedDrain("retail",business,peer)?.snapshot.obligations).toEqual(
+      ["Responsibility order:retirement-handover requires acknowledged transfer."]);
+    expect(()=>proposeManagedRetirement("retail",business,peer,blockedAt))
+      .toThrow("A sustained, settled review without returning demand is required.");
+    expect(readManagedDrain("retail",business,peer)).toMatchObject({state:"draining",decision:null});
+    expect(operationStore(false,db=>db.prepare("SELECT state FROM managed_handover WHERE id=?").pluck().get(handover)))
+      .toBe("proposed");
+    const pending=JSON.parse(afterProcessRestart(`import {operationStore} from "./src/commerce/commercial-mandate.ts";
+      console.log(JSON.stringify(operationStore(false,db=>({
+        handover:db.prepare("SELECT state,body FROM managed_handover WHERE id=?").get(${JSON.stringify(handover)}),
+        work:db.prepare("SELECT generation,effectId FROM business_work WHERE key=?").get(${JSON.stringify(work.key)})
+      }))));`));
+    expect(pending.handover.state).toBe("proposed");
+    expect(JSON.parse(pending.handover.body).acknowledgedAt).toBeNull();
+    expect(pending.work).toEqual({generation:work.generation,effectId:work.effectId});
+
+    acknowledgeManagedHandover(successor.id,business,handover,blockedAt+1);
+    const transferred=businessWorkClaims(business).find(w=>w.key===work.key)!;
+    expect(transferred).toMatchObject({generation:work.generation+1,effectId:work.effectId,state:"ready",claimant:null});
+    expect(operationStore(false,db=>db.prepare(`SELECT ownerId FROM business_work_subjects
+      WHERE businessId=? AND kind=? AND subjectId=?`).pluck().get(business,subject.kind,subject.id))).toBe(successor.id);
+    const finalReview=blockedAt+2;
+    reconcileManagedDrains(finalReview);
+    expect(readManagedDrain("retail",business,peer)?.snapshot.obligations).toEqual([]);
+    expect(proposeManagedRetirement("retail",business,peer,finalReview).state).toBe("proposed");
+    expect(decideManagedRetirement("chief-of-staff",business,peer,"retire",finalReview).state).toBe("authorized");
+    expect((await executeManagedRetirement("retail",business,peer,finalReview)).state).toBe("retired");
+    expect(operationStore(false,db=>db.prepare("SELECT ceiling FROM managed_allocations WHERE agent=?").pluck().get(peer)))
+      .toBe(12345);
+    const firstRows=operationStore(false,db=>({
+      retirementEvents:db.prepare("SELECT COUNT(*) FROM managed_drain_events WHERE agentId=? AND event='retired'").pluck().get(peer),
+      owners:db.prepare(`SELECT COUNT(*) FROM business_work_subjects
+        WHERE businessId=? AND kind=? AND subjectId=? AND ownerId=?`).pluck().get(business,subject.kind,subject.id,successor.id)
+    }));
+    const restarted=JSON.parse(afterProcessRestart(`import {reconcileManagedDrains,readManagedDrain} from
+      "./src/commerce/managed-retirement.ts";
+      import {operationStore} from "./src/commerce/commercial-mandate.ts";
+      import Database from "better-sqlite3";
+      import {agentDirectory} from "./src/fleet-paths.ts";
+      import {stateFile} from "./src/local-config.ts";
+      reconcileManagedDrains(${finalReview+1});
+      const agentDb=new Database(stateFile(agentDirectory(${JSON.stringify(peer)})),{readonly:true,fileMustExist:true});
+      const cost=agentDb.prepare("SELECT COUNT(*) count,SUM(cost_nanos) total FROM provider_usage WHERE attempt_id='confirmed-before-handover'").get();
+      agentDb.close();
+      console.log(JSON.stringify({drain:readManagedDrain("retail",${JSON.stringify(business)},${JSON.stringify(peer)}),
+        retirementEvents:operationStore(false,db=>db.prepare(
+          "SELECT COUNT(*) FROM managed_drain_events WHERE agentId=? AND event='retired'").pluck().get(${JSON.stringify(peer)})),
+        ceiling:operationStore(false,db=>db.prepare(
+          "SELECT ceiling FROM managed_allocations WHERE agent=?").pluck().get(${JSON.stringify(peer)})),cost}));`));
+    expect(restarted.drain.state).toBe("retired");
+    expect(restarted.retirementEvents).toBe(1);
+    expect(restarted.ceiling).toBe(12345);
+    expect(restarted.cost).toEqual({count:1,total:12345});
+    expect(firstRows.retirementEvents).toBe(1);
+    expect(firstRows.owners).toBe(1);
+    const retiredStore=new Database(stateFile(agentDirectory(peer)),{readonly:true,fileMustExist:true});
+    try{expect(retiredStore.prepare("SELECT state FROM agent_jobs WHERE id=?").pluck().get("history-before-handover")).toBe("succeeded");}
+    finally{retiredStore.close();}
+    const costDb=new Database(stateFile(agentDirectory(peer)),{readonly:true,fileMustExist:true});
+    let costRows:{count:number;total:number|null}|undefined;
+    try{costRows=costDb.prepare(
+      "SELECT COUNT(*) count,SUM(cost_nanos) total FROM provider_usage WHERE attempt_id='confirmed-before-handover'").get() as
+        {count:number;total:number|null};}
+    finally{costDb.close();}
+    expect(costRows).toEqual({count:1,total:12345});
+  }finally{clock.mockRestore();close();}
 },30000);
 
 it("restores the same Agent when demand returns after Chief authorization",async()=>{
@@ -262,6 +357,122 @@ it("does not count a historical review with unknown commitments",async()=>{
     expect(()=>proposeManagedRetirement("retail",business,peer,now+week)).toThrow();
     expect(readManagedDrain("retail",business,peer)?.state).toBe("draining");
   }finally{close();}
+},30000);
+
+it("starts a fresh continuous window after missing evidence returns",async()=>{
+  const now=Date.now();
+  const {business,peer,close}=await fleet(now);
+  try{
+    operationStore(true,db=>db.prepare("DELETE FROM business_operating_evidence WHERE business=? AND manager=?")
+      .run(business,"retail"));
+    beginManagedDrain("retail",business,peer,now);
+    expect(readManagedDrain("retail",business,peer)?.snapshot.commitments).toBeNull();
+
+    recordAuthorizedStaffingEvidence(business,"retail",0,{offer:{revision:"offer-restored",description:"Stocked goods",
+      fulfilment:"stock"},channels:[],commitments:[],access:[],needs:[]},now+1000);
+    const recoveredAt=now+2000;
+    reconcileManagedDrains(recoveredAt);
+    expect(readManagedDrain("retail",business,peer)?.startedAt).toBe(recoveredAt);
+    expect(()=>proposeManagedRetirement("retail",business,peer,recoveredAt+week-1)).toThrow();
+
+    for(let day=1;day<=7;day++)reconcileManagedDrains(recoveredAt+day*86400000);
+    expect(proposeManagedRetirement("retail",business,peer,recoveredAt+week).state).toBe("proposed");
+  }finally{close();}
+},30000);
+
+it("persists same-day unknown evidence and resets its review on recovery",async()=>{
+  const now=Date.now();
+  const {business,peer,close}=await fleet(now);
+  try{
+    beginManagedDrain("retail",business,peer,now);
+    reconcileManagedDrains(now+86400000);
+    operationStore(true,db=>db.prepare("DELETE FROM business_operating_evidence WHERE business=? AND manager=?")
+      .run(business,"retail"));
+    reconcileManagedDrains(now+86400000+1);
+    const unknown=operationStore(false,db=>db.prepare(`SELECT body FROM managed_drain_events
+      WHERE agentId=? AND at=? AND event='review' ORDER BY seq DESC LIMIT 1`).pluck()
+      .get(peer,now+86400000+1) as string|undefined);
+    expect(unknown && (JSON.parse(unknown) as {snapshot:{commitments:number|null}}).snapshot.commitments).toBeNull();
+
+    recordAuthorizedStaffingEvidence(business,"retail",0,{offer:{revision:"offer-midwindow",description:"Stocked goods",
+      fulfilment:"stock"},channels:[],commitments:[],access:[],needs:[]},now+86400000+2);
+    const recoveredAt=now+86400000+3;
+    reconcileManagedDrains(recoveredAt);
+    expect(readManagedDrain("retail",business,peer)?.startedAt).toBe(recoveredAt);
+    expect(()=>proposeManagedRetirement("retail",business,peer,now+week)).toThrow();
+    for(let day=1;day<=7;day++)reconcileManagedDrains(recoveredAt+day*86400000);
+    expect(proposeManagedRetirement("retail",business,peer,recoveredAt+week).state).toBe("proposed");
+  }finally{close();}
+},30000);
+
+it("invalidates prior proposed and authorized retirement after unknown evidence and requires fresh decisions",async()=>{
+  const now=Date.now();
+  const {business,peer,close}=await fleet(now);
+  try{
+    beginManagedDrain("retail",business,peer,now);
+    for(let day=1;day<=7;day++)reconcileManagedDrains(now+day*86400000);
+    const first=now+week;
+    proposeManagedRetirement("retail",business,peer,first);
+    expect(decideManagedRetirement("chief-of-staff",business,peer,"retire",first).state).toBe("authorized");
+    const allocationBefore=operationStore(false,db=>db.prepare(
+      "SELECT ceiling FROM managed_allocations WHERE agent=?").pluck().get(peer));
+
+    operationStore(true,db=>db.prepare("DELETE FROM business_operating_evidence WHERE business=? AND manager=?")
+      .run(business,"retail"));
+    const unknownAt=first+1;
+    await expect(executeManagedRetirement("retail",business,peer,unknownAt)).rejects.toThrow();
+    expect(readManagedDrain("retail",business,peer)?.state).toBe("authorized");
+    expect(operationStore(false,db=>db.prepare("SELECT ceiling FROM managed_allocations WHERE agent=?").pluck().get(peer)))
+      .toBe(allocationBefore);
+    reconcileManagedDrains(unknownAt);
+    expect(readManagedDrain("retail",business,peer)).toMatchObject({state:"draining",decision:null,
+      snapshot:{commitments:null}});
+    const persistedReset=JSON.parse(afterProcessRestart(`import {readManagedDrain} from "./src/commerce/managed-retirement.ts";
+      console.log(JSON.stringify(readManagedDrain("retail",${JSON.stringify(business)},${JSON.stringify(peer)})));`));
+    expect(persistedReset).toMatchObject({state:"draining",decision:null,snapshot:{commitments:null}});
+    expect(()=>proposeManagedRetirement("retail",business,peer,unknownAt)).toThrow();
+    expect(()=>decideManagedRetirement("chief-of-staff",business,peer,"retire",unknownAt)).toThrow();
+
+    recordAuthorizedStaffingEvidence(business,"retail",0,{offer:{revision:"offer-after-authorized-unknown",
+      description:"Stocked goods",fulfilment:"stock"},channels:[],commitments:[],access:[],needs:[]},unknownAt+1);
+    const recoveredAt=unknownAt+2;
+    reconcileManagedDrains(recoveredAt);
+    expect(readManagedDrain("retail",business,peer)).toMatchObject({state:"draining",startedAt:recoveredAt,
+      decision:null,snapshot:{commitments:0}});
+    expect(()=>proposeManagedRetirement("retail",business,peer,recoveredAt+week-1)).toThrow();
+    for(let day=1;day<=7;day++)reconcileManagedDrains(recoveredAt+day*86400000);
+    const fresh=recoveredAt+week;
+    expect(proposeManagedRetirement("retail",business,peer,fresh).state).toBe("proposed");
+    expect(decideManagedRetirement("chief-of-staff",business,peer,"retire",fresh).state).toBe("authorized");
+  }finally{close();}
+},30000);
+
+it("rejects malformed persisted review observations",async()=>{
+  for(const malformed of ["missing","negative","wrong-shape","invalid-json","wrong-identity","wrong-time"] as const){
+    const now=Date.now();
+    const {business,peer,close}=await fleet(now);
+    try{
+      beginManagedDrain("retail",business,peer,now);
+      for(let day=1;day<=7;day++)reconcileManagedDrains(now+day*86400000);
+      operationStore(true,db=>{
+        const row=db.prepare<[string],{seq:number;body:string}>(`SELECT seq,body FROM managed_drain_events
+          WHERE agentId=? AND event='review' ORDER BY at,seq LIMIT 1`).get(peer);
+        expect(row).toBeDefined();
+        if(malformed==="invalid-json"){
+          db.prepare("UPDATE managed_drain_events SET body='{' WHERE seq=?").run(row!.seq);
+          return;
+        }
+        const body=JSON.parse(row!.body) as {agentId:string;snapshot:unknown};
+        if(malformed==="wrong-shape")body.snapshot={};
+        else if(malformed==="wrong-identity")body.agentId="another-agent";
+        else if(malformed==="missing")delete (body.snapshot as Record<string,unknown>).commitments;
+        else if(malformed==="negative")(body.snapshot as Record<string,unknown>).commitments=-1;
+        else (body.snapshot as Record<string,unknown>).at=(body.snapshot as {at:number}).at+1;
+        db.prepare("UPDATE managed_drain_events SET body=? WHERE seq=?").run(JSON.stringify(body),row!.seq);
+      });
+      expect(()=>proposeManagedRetirement("retail",business,peer,now+week)).toThrow();
+    }finally{close();}
+  }
 },30000);
 
 it("keeps an ambiguous effect and its owner until reconciliation",async()=>{
