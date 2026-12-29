@@ -232,3 +232,48 @@ it("never repeats an outstanding paid read after authority changes",async()=>{
     expect(discoveryScheduleStatus(finders[0].businessId,finders[0].managerId,now+2000,[source]).sources[0].state).toBe("blocked");
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
+
+it("holds a paid v1 receipt across v2 and admits that same receipt only when v1 returns",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"directory-paid-scope-recovery-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture(),target=finders[0];
+    let revision=1,calls=0,started!:()=>void,release!:()=>void;
+    const ready=new Promise<void>(r=>{started=r;}),hold=new Promise<void>(r=>{release=r;});
+    const source:DiscoverySource={id:"paid-scope-recovery",kind:"directory",candidates:()=>[target.businessId],
+      inventory:()=>({key:"v"+revision,permission:"Synthetic paid research",dailyPages:3,dailyCostCents:30,pageCostCents:10,intervalMs:1000}),
+      async read({scope,requestId}){calls++;if(scope.key==="v1"){started();await hold;}
+        return {nextCursor:"receipt-v1",costCents:10,prospects:[{identity:"domain:paid.example",source:"receipt-v1",requestId,
+          observedAt:now-1000,fit:"Synthetic identity",need:"Original authorized request",contact:"unknown"}]};}};
+    const first=runDiscoverySchedules(now,[source]);
+    await ready;
+    revision=2;
+    await runDiscoverySchedules(now+1000,[source]);
+    release();
+    await first;
+    const held=operationStore(false,db=>({
+      job:db.prepare("SELECT scopeKey,cursor,state,requestId FROM discovery_jobs WHERE businessId=? AND sourceId=?").get(target.businessId,source.id),
+      attempt:db.prepare("SELECT scopeKey,state,reserved,cost,resultCursor FROM discovery_attempts WHERE businessId=? AND sourceId=?").get(target.businessId,source.id)
+    }));
+    expect(calls).toBe(1);
+    expect(managerProspects(target.businessId,target.managerId)).toHaveLength(0);
+    expect(held.job).toMatchObject({scopeKey:"v1",cursor:null,state:"received"});
+    expect(held.job.requestId).toBeTruthy();
+    expect(held.attempt).toMatchObject({scopeKey:"v1",state:"received",reserved:10,cost:10,resultCursor:"receipt-v1"});
+    const originalRequestId=held.job.requestId;
+    await runDiscoverySchedules(now+2000,[source]);
+    expect(calls).toBe(1);
+    expect(managerProspects(target.businessId,target.managerId)).toHaveLength(0);
+    revision=1;
+    await runDiscoverySchedules(now+3000,[source]);
+    expect(calls).toBe(1);
+    expect(managerProspectHistory(target.businessId,target.managerId).map(p=>p.source)).toEqual(["receipt-v1"]);
+    const completed=operationStore(false,db=>({
+      job:db.prepare("SELECT scopeKey,cursor,state,requestId FROM discovery_jobs WHERE businessId=? AND sourceId=?").get(target.businessId,source.id),
+      attempt:db.prepare("SELECT id,scopeKey,state,reserved,cost FROM discovery_attempts WHERE businessId=? AND sourceId=?").get(target.businessId,source.id)
+    }));
+    expect(completed.job).toMatchObject({scopeKey:"v1",cursor:"receipt-v1",state:"ready",requestId:null});
+    expect(completed.attempt).toMatchObject({id:originalRequestId,scopeKey:"v1",state:"complete",reserved:10,cost:10});
+    expect(managerProspects(target.businessId,target.managerId)).toHaveLength(1);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});

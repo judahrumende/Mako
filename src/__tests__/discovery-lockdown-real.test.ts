@@ -15,7 +15,7 @@ import {fleetPaused,pauseFleet} from "../state/fleet-state.js";
 vi.mock("../commerce/commercial-launch-clock.js",async original=>({...await original<typeof import("../commerce/commercial-launch-clock.js")>(),startCommercialClockIfReady:()=>{}}));
 vi.mock("../commerce/growth-service.js",async original=>({...await original<typeof import("../commerce/growth-service.js")>(),growthWorkerActive:()=>true}));
 
-it.each(["fleet-lockdown","mandate-disabled"] as const)("holds a received paid page under real %s and resumes without another read",async boundary=>{
+it.each(["fleet-lockdown","mandate-disabled","emergency-marker"] as const)("observes the discovery gate under real %s",async boundary=>{
   const home=mkdtempSync(join(tmpdir(),"discovery-real-lockdown-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);
   vi.stubEnv("ARCHIPELAGO_FIXTURE_URL",undefined);
@@ -54,12 +54,28 @@ it.each(["fleet-lockdown","mandate-disabled"] as const)("holds a received paid p
     const running=runDiscoverySchedules(now,[source]);
     await ready;
     if(boundary==="fleet-lockdown")pauseFleet(true);
-    else decideOperation(false,commercialMandate()!.revision,true,now+1);
+    else if(boundary==="mandate-disabled")decideOperation(false,commercialMandate()!.revision,true,now+1);
+    else writeFileSync(join(home,"emergency-lock.json"),"{}");
     expect(fleetPaused()).toBe(boundary==="fleet-lockdown");
     expect(commercialMandate()!.enabled).toBe(boundary==="mandate-disabled"?0:1);
     expect(commercialEnabled()).toBe(false);
     release();
     await running;
+    if(boundary==="emergency-marker"){
+      expect(managerProspects(finder.businessId,finder.managerId)).toHaveLength(0);
+      expect(operationStore(false,db=>db.prepare("SELECT state,cursor FROM discovery_jobs WHERE businessId=? AND sourceId=?").get(finder.businessId,source.id)))
+        .toEqual({state:"received",cursor:null});
+      let additionalReads=0;
+      const additional:DiscoverySource={...source,id:"paid-lockdown-second",async read(){additionalReads++;return {nextCursor:null,costCents:10,prospects:[]};}};
+      await runDiscoverySchedules(now+1000,[additional]);
+      expect(additionalReads).toBe(0);
+      rmSync(join(home,"emergency-lock.json"),{force:true});
+      expect(commercialEnabled()).toBe(true);
+      await runDiscoverySchedules(now+2000,[source]);
+      expect(reads).toBe(1);
+      expect(managerProspects(finder.businessId,finder.managerId)).toHaveLength(1);
+      return;
+    }
     expect(managerProspects(finder.businessId,finder.managerId)).toHaveLength(0);
     expect(discoveryScheduleStatus(finder.businessId,finder.managerId,now,[source]).sources[0]).toMatchObject({state:"blocked",cursor:null,pagesToday:1,costTodayCents:10,completedPages:0});
     expect(operationStore(false,db=>db.prepare("SELECT state,cursor FROM discovery_jobs WHERE businessId=? AND sourceId=?").get(finder.businessId,source.id))).toEqual({state:"received",cursor:null});
