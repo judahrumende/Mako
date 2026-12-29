@@ -9,6 +9,10 @@ import { privateWrite } from "../inference/chatgpt-session.js";
 import { createOpenAi } from "../inference/chatgpt.js";
 import { queueCommunicationEffect, communicationEffects } from "../commerce/communication-effects.js";
 import { decideCommunication } from "../commerce/communication-mandate.js";
+import { createConfiguredAgent, stateFile } from "../local-config.js";
+import { JobStore } from "../state/jobs.js";
+import { withWorkerLock } from "../dispatch-lock.js";
+import { createDashboardServer } from "../dashboard/server.js";
 
 const homes: string[] = [];
 const child = path.join(process.cwd(), "src/__tests__/fixtures/recovery-process.ts");
@@ -55,19 +59,32 @@ it("keeps an accepted model request reserved after a hard worker crash and block
 });
 
 it("reserves token-count usage before paid dispatch and retains the reservation after a hard crash", async () => {
-  const root = home(), dbPath = path.join(root, "agent.db"), fixtureLedger = path.join(root, "openai-fixture.json");
-  createDatabase(dbPath).close();
-  const crashed = await run("openai-accept-and-crash", dbPath, fixtureLedger);
+  const root = home(), fixtureLedger = path.join(root, "openai-fixture.json");
+  vi.stubEnv("ARCHIPELAGO_HOME", root);
+  privateWrite("chatgpt-session.json", JSON.stringify({ clientId: "fixture", subject: "fixture", email: "fixture@example.com",
+    accessToken: "fixture-session", refreshToken: "fixture-refresh", idToken: "fixture-token", expiresAt: Date.now() + 3_600_000,
+    checkedAt: Date.now(), refreshedAt: Date.now(), model: "gpt-6-luna", scopes: ["chatgpt.tokens.use.direct"] }));
+  const directory = await createConfiguredAgent({ id: "recovery-agent", name: "Recovery agent",
+    instructions: "Review local fixture evidence.", provider: "openai" });
+  const dbPath = stateFile(directory), jobId = "initial-review";
+  let db = createDatabase(dbPath).raw;
+  const jobs = new JobStore(db);
+  const now = Date.now();
+  expect(jobs.claim(now, now + 60_000, true, jobId)?.state).toBe("running");
+  db.close();
+  const crashed = await run("openai-accept-and-crash", dbPath, fixtureLedger, jobId);
   expect(crashed.signal).toBe("SIGKILL");
   const fixture = JSON.parse(fs.readFileSync(fixtureLedger, "utf8")) as Array<{ kind: string }>;
   expect(fixture.map(entry => entry.kind)).toEqual(["token_count", "accepted"]);
-  const db = createDatabase(dbPath).raw;
+  db = createDatabase(dbPath).raw;
+  let attemptId = "";
   try {
     const attempt = db.prepare("SELECT attempt_id,provider,status,reserved_tokens,reserved_cost_nanos,cost_nanos FROM provider_usage").get() as
       { attempt_id: string; provider: string; status: string; reserved_tokens: number; reserved_cost_nanos: number; cost_nanos: number | null };
+    attemptId = attempt.attempt_id;
     expect(attempt).toMatchObject({ provider: "openai", status: "pending", reserved_tokens: expect.any(Number),
       reserved_cost_nanos: expect.any(Number), cost_nanos: null });
-    const restarted = await run("openai-restart", dbPath, fixtureLedger);
+    const restarted = await run("openai-restart", dbPath, fixtureLedger, jobId);
     expect(restarted).toMatchObject({ code: 0, signal: null });
     expect(restarted.output).toContain("operator reconciliation");
     expect(JSON.parse(fs.readFileSync(fixtureLedger, "utf8"))).toHaveLength(2);
@@ -75,7 +92,25 @@ it("reserves token-count usage before paid dispatch and retains the reservation 
       attempt_id: attempt.attempt_id, provider: "openai", status: "pending", reserved_tokens: attempt.reserved_tokens,
       reserved_cost_nanos: attempt.reserved_cost_nanos,
     });
+    const recoveredJobs = new JobStore(db, false);
+    await withWorkerLock(directory, async lease => recoveredJobs.recover(lease));
+    expect(recoveredJobs.get(jobId)?.state).toBe("needs_review");
   } finally { db.close(); }
+
+  const server = createDashboardServer();
+  try {
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw Error("Expected a local test server.");
+    const detail = await fetch(`http://127.0.0.1:${address.port}/api/jobs/recovery-agent/${jobId}`).then(response => response.json());
+    expect(detail).toMatchObject({ id: jobId, state: "needs_review" });
+    expect(detail.attempts).toHaveLength(1);
+    expect(detail.attempts[0]).toMatchObject({ id: attemptId, provider: "openai", status: "pending",
+      reservedCostNanos: expect.any(Number) });
+    expect(JSON.parse(fs.readFileSync(fixtureLedger, "utf8"))).toHaveLength(2);
+  } finally {
+    await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+  }
 });
 
 it("reconciles one accepted mail effect by its original identity after a hard worker crash", async () => {

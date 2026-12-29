@@ -54,7 +54,7 @@ if (mode === "openai-accept-and-crash" || mode === "openai-restart") {
       return new Response(`data: ${JSON.stringify({ type: "response.completed", response })}\n\n`,
         { headers: { "Content-Type": "text/event-stream" } });
     };
-    const model = createOpenAi({ db, jobId: "fixture-job", transport },
+    const model = createOpenAi({ db, jobId: effectId === "-" ? "fixture-job" : effectId, transport },
       { monthlyLimitNanos: 10_000_000, maxRequestNanos: 2_000_000 });
     await model.chat([{ role: "user", content: "fixture request" }]);
     process.stdout.write("dispatched\n");
