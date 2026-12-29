@@ -5,6 +5,7 @@ import { approvedServiceIds,serviceMandate } from "./service-mandate.js";
 import { publicRequestRows, publicRequestCurrent } from "./public-request-records.js";
 import type { DiscoverySource } from "./discovery-scheduler.js";
 export { importPublicRequest } from "./public-request-records.js";
+const day=86_400_000;
 
 function requestScope(businessId:string,version=serviceMandate().version){
   return {key:"owner-public-requests-v2:"+version+":"+businessId,permission:"Owner-attested public request snapshots for this Business",
@@ -29,12 +30,15 @@ export const requestsSource:DiscoverySource={
     return requestScope(businessId);
   },
   remaining(businessId,cursor,now){
+    const services=approvedServiceIds();
+    if(!services.length)return 0;
     return operationStore(false,db=>{
       if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='public_request_observations'").get())return 0;
-      return db.prepare<[string,number,number],{n:number}>(`SELECT count(*) n FROM public_request_observations o
+      return db.prepare<[string,number,number,number,string],{n:number}>(`SELECT count(*) n FROM public_request_observations o
         WHERE o.businessId=? AND o.seq>? AND o.deadline>? AND o.disposition='eligible'
+        AND o.observedAt>=? AND o.serviceId IN (SELECT value FROM json_each(?))
         AND NOT EXISTS(SELECT 1 FROM public_request_observations n WHERE n.businessId=o.businessId
-          AND n.requestKey=o.requestKey AND n.seq>o.seq)`).get(businessId,Number(cursor??0),now)!.n;
+          AND n.requestKey=o.requestKey AND n.seq>o.seq)`).get(businessId,Number(cursor??0),now,now-30*day,JSON.stringify(services))!.n;
     });
   },
   async read({businessId,scope,cursor,signal}){
