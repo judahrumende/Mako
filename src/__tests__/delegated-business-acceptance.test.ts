@@ -271,11 +271,17 @@ it("completes a delegated office collection with live sources, overlapping helpe
     await send(page, "Message your Chief of Staff", owner);
     const chiefChat = chiefId();
     const chiefPath = `/api/chief/conversations/${chiefChat}`;
-    await page.getByRole("link", { name: "View Alpha conversation" }).click();
+    const alphaConversation = page.getByRole("link", { name: "View Alpha conversation" });
+    await alphaConversation.waitFor();
+    const alphaConversationNode = await alphaConversation.elementHandle();
+    await vi.waitFor(() => expect(childStarts.size).toBe(childTasks.length), { timeout: 10_000 });
+    expect(await alphaConversation.getAttribute("href")).toMatch(/\/agents\?bot=alpha&chat=/);
+    expect(alphaConversationNode).not.toBeNull();
+    expect(await alphaConversationNode!.evaluate(node => node.isConnected)).toBe(true);
+    await alphaConversation.click();
     const workerChat = new URL(page.url()).searchParams.get("chat");
     const workerPath = `${alphaBase}/${workerChat}`;
     const workerMessage = async () => (await read(workerPath)).messages[0];
-    await vi.waitFor(() => expect(childStarts.size).toBe(childTasks.length), { timeout: 10_000 });
     const running = await workerMessage();
     expect(running).toMatchObject({ text: assignment, sender: "Chief of Staff", state: "running",
       delegation: { id: delegationId, originConversationId: chiefChat } });
