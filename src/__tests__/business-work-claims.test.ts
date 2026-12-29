@@ -66,25 +66,6 @@ it("claims one canonical action and leaves another item available to the losing 
   }finally{close();}
 });
 
-it.skipIf(!process.env.CLAIM_CHILD)("dispatch process",async()=>{
-  const home=process.env.ARCHIPELAGO_HOME!, agent=process.env.CLAIM_CHILD!;
-  writeFileSync(join(home,"ready-"+agent),"ready");
-  const until=Date.now()+15000;
-  while (!existsSync(join(home,"go"))) {
-    if (Date.now()>until) throw Error("Barrier timed out.");
-    await delay(10);
-  }
-  const claim=dispatchBusinessWork(business,agent,1000);
-  if (claim) {
-    expect(startBusinessWork(agent,claim.jobId,1001).kind).toBe("started");
-    const effect=beginBusinessEffect(claim,1002);
-    appendFileSync(join(home,"provider-receipts"),effect+"\n");
-    confirmBusinessEffect(claim,"fixture-receipt",1003);
-    completeBusinessWork(claim,"verified",1004);
-  }
-  writeFileSync(join(home,"result-"+agent),JSON.stringify(claim?.jobId??null));
-},20000);
-
 it("serializes independent dispatchers and records one effect across restart",async()=>{
   const close=await fleet();
   try {
@@ -92,13 +73,18 @@ it("serializes independent dispatchers and records one effect across restart",as
     offerBusinessWork("mira",{...unit("canonical"),aliases:["alternate"]});
     const alias=offerBusinessWork("mira",{...unit("alternate")});
     expect(alias.subject.id).toBe("canonical");
+    const childFile=join(process.cwd(),"src/__tests__/fixtures/business-work-claim-dispatch-child.ts");
+    const gateRegister=join(process.cwd(),"src/__tests__/fixtures/business-work-claim-gates-register.mjs");
     const children=["mira","lee"].map(agent=>{
-      const child=spawn(process.execPath,["node_modules/vitest/vitest.mjs","run","src/__tests__/business-work-claims.test.ts","--maxWorkers=1","-t","^dispatch process$"],
-        {env:{...process.env,CLAIM_CHILD:agent},stdio:["ignore","pipe","pipe"]});
+      const child=spawn(process.execPath,["--import","tsx","--import",gateRegister,childFile,agent,home],
+        {env:{...process.env,ARCHIPELAGO_HOME:home},stdio:["ignore","pipe","pipe"]});
       let output="";
       child.stdout.on("data",data=>output+=data);
       child.stderr.on("data",data=>output+=data);
-      const done=new Promise<void>((resolve,reject)=>child.once("exit",code=>code===0?resolve():reject(Error(output))));
+      const done=new Promise<void>((resolve,reject)=>{
+        child.once("error",reject);
+        child.once("close",(code,signal)=>code===0?resolve():reject(Error(`Child ${agent} exited ${code??signal}: ${output}`)));
+      });
       return {child,done};
     });
     try {
@@ -240,6 +226,67 @@ it("reclaims an expired unstarted claim and fences its old claimant",async()=>{
     startBusinessWork("lee",next.jobId,901003);
     completeBusinessWork(next,"verified",901004);
   } finally { close(); }
+});
+
+it("seed 3812026 recovers one Business without replaying or leaking work into its healthy peer",async()=>{
+  const close=await fleet(true);
+  try{
+    const base=1_700_000_000_000+381_2026;
+    const otherBusiness="method-10-plan-1-v1";
+    const funding=withFinanceDatabase(db=>db.prepare(`SELECT a.agentId,a.assignment,c.reference,c.amountCents
+      FROM worker_approvals a JOIN growth_worker_commitments c ON c.jobId=a.jobId
+      WHERE a.agentId IN ('mira','nora') ORDER BY a.agentId`).all());
+    expect(funding.map(row=>({agentId:row.agentId,method:JSON.parse(row.assignment).method,
+      reference:row.reference,amountCents:row.amountCents}))).toEqual([
+      {agentId:"mira",method:9,reference:"mira",amountCents:100},
+      {agentId:"nora",method:10,reference:"nora",amountCents:100},
+    ]);
+    const subject={kind:"order",id:"same-label"};
+    const alphaOffer={...unit(subject.id),subject,ownerId:"mira"};
+    const betaOffer={...unit(subject.id),businessId:otherBusiness,subject,ownerId:"nora",eligible:["nora","zoe"]};
+    offerBusinessWork("mira",alphaOffer);
+    offerBusinessWork("nora",betaOffer);
+
+    const interrupted=dispatchBusinessWork(business,"mira",base)!;
+    startBusinessWork("mira",interrupted.jobId,base+1);
+    expect(dispatchBusinessWork(otherBusiness,"mira",base+2)).toBeUndefined();
+
+    const healthy=dispatchBusinessWork(otherBusiness,"nora",base+3)!;
+    expect(healthy.effectId).not.toBe(interrupted.effectId);
+    startBusinessWork("nora",healthy.jobId,base+4);
+    const binding={provider:"fixture-provider",account:"synthetic-account-beta",operationId:"op-beta-same-label",reservationId:"reserve-beta-1"};
+    beginBusinessEffect(healthy,base+5,binding);
+    const ledger=join(process.env.ARCHIPELAGO_HOME!,"fixture-provider-ledger.jsonl");
+    const receipt={businessId:otherBusiness,account:binding.account,operationId:binding.operationId,id:"receipt-beta-1"};
+    appendFileSync(ledger,JSON.stringify(receipt)+"\n");
+    confirmBusinessEffect(healthy,receipt.id,base+6);
+    completeBusinessWork(healthy,"Beta order verified",base+7);
+    expect(dispatchBusinessWork(otherBusiness,"nora",base+8)).toBeUndefined();
+
+    const recovered=recoverExpiredBusinessWork(business,base+15*60_000+2);
+    expect(recovered).toMatchObject([{businessId:business,subject,state:"blocked",generation:expect.any(Number)}]);
+    expect(recovered[0].generation).toBeGreaterThan(interrupted.generation);
+    expect(businessWorkClaims(otherBusiness)).toMatchObject([{state:"completed",output:"Beta order verified"}]);
+    expect(()=>startBusinessWork("mira",interrupted.jobId,base+15*60_000+3)).toThrow();
+    expect(()=>completeBusinessWork(interrupted,"late Alpha result",base+15*60_000+3)).toThrow();
+
+    handoverBusinessSubject(business,"mira",subject,"mira","lee","Fixture owner authorizes the retry handover",base+15*60_000+4);
+    const alpha=businessWorkClaims(business)[0];
+    reconcileBusinessWork("mira",alpha,{kind:"retry-safe",evidence:"Local fixture confirms dispatch never began."},base+15*60_000+5);
+    const replacement=dispatchBusinessWork(business,"lee",base+15*60_000+6)!;
+    expect(replacement.subject).toEqual(subject);
+    expect(replacement.effectId).toBe(interrupted.effectId);
+    expect(replacement.generation).toBeGreaterThan(interrupted.generation);
+    startBusinessWork("lee",replacement.jobId,base+15*60_000+7);
+    completeBusinessWork(replacement,"Alpha order verified",base+15*60_000+8);
+
+    const receipts=readFileSync(ledger,"utf8").trim().split("\n").map(line=>JSON.parse(line));
+    expect(receipts).toEqual([receipt]);
+    expect(businessWorkClaims(business).map(claim=>claim.state)).toEqual(["completed"]);
+    expect(businessWorkClaims(otherBusiness).map(claim=>claim.state)).toEqual(["completed"]);
+    expect(()=>reconcileBusinessWork("mira",businessWorkClaims(otherBusiness)[0],
+      {kind:"retry-safe",evidence:"wrong Business"},base+15*60_000+8)).toThrow();
+  }finally{close();}
 });
 
 it("divides forty independent results as peers become available without moving active work",async()=>{
