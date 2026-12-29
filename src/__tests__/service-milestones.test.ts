@@ -27,6 +27,10 @@ beforeEach(()=>{
   vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_ACCOUNT","acct_fixture");
   vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_ABN","51824753556");
   vi.spyOn(mandate,"commercialEnabled").mockReturnValue(true);
+  const startedAt=Date.now()-1000;
+  vi.spyOn(mandate,"commercialMandate").mockReturnValue({launch:startedAt,enabled:1,revision:1,binding:"fixture",
+    lastCheck:null,report:null,term_run_id:"00000000-0000-4000-8000-000000000021",term_version:1,
+    term_started_at:startedAt,expires_at:startedAt+30*86400000});
   selectServices(["csv-cleanup"],0,catalogueRevision,true);
   withFinance(f=>{
     f.saveBank({name:"Fixture",bsb:"032001",accountNumber:"123456"});
@@ -183,4 +187,69 @@ it("rechecks the finance lock at milestone transmission and rejects quote eviden
   reverseMilestonePayment(stages[0].reference,"Fixture reversal",true);
   expect(()=>transfer.complete()).toThrow(/active milestone payment/i);
   expect(serviceOrders()[0].milestones![0].released).toBe(false);
+});
+
+it("does not release a paid milestone from an old or missing run binding under a new run",()=>{
+  const ticket=order(),stage=serviceOrders()[0].milestones![0];
+  bank(stage.reference,"10.00","stmt-run-boundary");
+  vi.mocked(mandate.commercialEnabled).mockReturnValue(false);
+  expect(()=>downloadServiceOrder(ticket.token,0)).toThrow();
+  vi.mocked(mandate.commercialEnabled).mockReturnValue(true);
+  const startedAt=Date.now()-1000;
+  vi.spyOn(mandate,"commercialMandate").mockReturnValue({launch:startedAt,enabled:1,revision:2,binding:"new-run",
+    lastCheck:null,report:null,term_run_id:"00000000-0000-4000-8000-000000000022",term_version:1,
+    term_started_at:startedAt,expires_at:startedAt+30*86400000});
+  expect(()=>downloadServiceOrder(ticket.token,0)).toThrow();
+  withSales(db=>db.prepare(`UPDATE service_orders SET commercialRunId=NULL,commercialTermVersion=NULL,
+    commercialTermStartedAt=NULL,commercialTermExpiresAt=NULL WHERE reference=?`).run(ticket.reference));
+  expect(()=>downloadServiceOrder(ticket.token,0)).toThrow();
+  expect(serviceOrders()[0].milestones![0].released).toBe(false);
+});
+
+it("continues only paid transmitted milestones from the original run after expiry",()=>{
+  const startedAt=Date.now()-1000,expiresAt=startedAt+30*86400000;
+  vi.mocked(mandate.commercialMandate).mockReturnValue({launch:startedAt,enabled:1,revision:1,binding:"fixture",
+    lastCheck:null,report:null,term_run_id:"00000000-0000-4000-8000-000000000041",term_version:1,
+    term_started_at:startedAt,expires_at:expiresAt});
+  const clock=vi.spyOn(Date,"now").mockReturnValue(startedAt+1000);
+  const ticket=order(),stages=serviceOrders()[0].milestones!;
+  bank(stages[0].reference,"10.00","stmt-transmitted-stage");
+  const sent=downloadServiceOrder(ticket.token,0);
+  sent.complete();
+  bank(stages[1].reference,"18.00","stmt-unreleased-stage");
+  clock.mockReturnValue(expiresAt+1);
+  vi.mocked(mandate.commercialEnabled).mockReturnValue(false);
+  const retry=downloadServiceOrder(ticket.token,0);
+  expect(retry.file.filename).toBe(stages[0].filename);
+  retry.complete();
+  expect(serviceOrders()[0].milestones![0].released).toBe(true);
+  expect(()=>downloadServiceOrder(ticket.token,1)).toThrow();
+  expect(serviceOrders()[0].milestones![1].released).toBe(false);
+});
+
+it("bounds milestone acknowledgement to the original customer delivery window",()=>{
+  const startedAt=Date.now()-1000,expiresAt=startedAt+30*86400000;
+  vi.mocked(mandate.commercialMandate).mockReturnValue({launch:startedAt,enabled:1,revision:1,binding:"fixture",
+    lastCheck:null,report:null,term_run_id:"00000000-0000-4000-8000-000000000042",term_version:1,
+    term_started_at:startedAt,expires_at:expiresAt});
+  const clock=vi.spyOn(Date,"now").mockReturnValue(startedAt+1000);
+  const ticket=order(),stages=serviceOrders()[0].milestones!;
+  for(const [ordinal,stage] of stages.entries()){
+    bank(stage.reference,(stage.amountCents/100).toFixed(2),"stmt-ack-window-"+ordinal);
+    downloadServiceOrder(ticket.token,ordinal).complete();
+  }
+  clock.mockReturnValue(startedAt+90*86400000+1000);
+  expect(()=>acceptMilestoneDelivery(ticket.reference,"Buyer accepted all delivered stages",true)).toThrow();
+});
+
+it("rejects milestone acknowledgement when any transmitted stage predates its order",()=>{
+  const ticket=order(),stages=serviceOrders()[0].milestones!;
+  for(const [ordinal,stage] of stages.entries()){
+    bank(stage.reference,(stage.amountCents/100).toFixed(2),"stmt-stage-time-"+ordinal);
+    downloadServiceOrder(ticket.token,ordinal).complete();
+  }
+  const issuedAt=serviceOrders()[0].issuedAt;
+  withSales(db=>db.prepare("UPDATE service_milestones SET transmittedAt=? WHERE reference=?")
+    .run(issuedAt-1,stages[0].reference));
+  expect(()=>acceptMilestoneDelivery(ticket.reference,"Buyer accepted all delivered stages",true)).toThrow();
 });

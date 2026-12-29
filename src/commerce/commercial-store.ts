@@ -22,8 +22,16 @@ export function operationStore<T>(write:boolean, action:(db:Database.Database)=>
   try{
     if(write) db.exec(`CREATE TABLE IF NOT EXISTS operation (
       id INTEGER PRIMARY KEY CHECK(id=1), launch INTEGER NOT NULL, enabled INTEGER NOT NULL,
-      revision INTEGER NOT NULL, binding TEXT NOT NULL, lastCheck INTEGER, report TEXT);
+      revision INTEGER NOT NULL, binding TEXT NOT NULL, lastCheck INTEGER, report TEXT,
+      term_run_id TEXT, term_version INTEGER, term_started_at INTEGER, expires_at INTEGER);
       CREATE TABLE IF NOT EXISTS decisions(revision INTEGER PRIMARY KEY, at INTEGER, enabled INTEGER, binding TEXT);`);
+    if(write){
+      const columns=new Set((db.pragma("table_info(operation)") as {name:string}[]).map(column=>column.name));
+      if(!columns.has("term_run_id"))db.exec("ALTER TABLE operation ADD COLUMN term_run_id TEXT");
+      if(!columns.has("term_version"))db.exec("ALTER TABLE operation ADD COLUMN term_version INTEGER");
+      if(!columns.has("term_started_at"))db.exec("ALTER TABLE operation ADD COLUMN term_started_at INTEGER");
+      if(!columns.has("expires_at"))db.exec("ALTER TABLE operation ADD COLUMN expires_at INTEGER");
+    }
     return action(db);
   }finally{db.close();}
 }

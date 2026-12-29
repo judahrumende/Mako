@@ -10,7 +10,7 @@ import { selectServices,catalogueRevision,recordServiceCost } from "../commerce/
 import { issueServiceOrder,serviceInvoice,serviceOrders,confirmServicePayment,reverseServicePayment,
   downloadServiceOrder,previewServiceOrder,fulfilServiceOrders,acceptServiceDelivery } from "../commerce/service-orders.js";
 
-import { acceptBuyerDelivery } from "../commerce/buyer-portal.js";
+import { acceptBuyerDelivery,buyerStatus,downloadBuyerOrder } from "../commerce/buyer-portal.js";
 import { createDeliveryServer } from "../dashboard/service-delivery.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import type { Server } from "node:http";
@@ -26,6 +26,10 @@ const settle=(reference:string)=>({reference,statementId:"stmt-1",amountAud:"49.
 beforeEach(()=>{
   state.enabled=true;
   vi.spyOn(mandate,"commercialEnabled").mockImplementation(()=>state.enabled);
+  const startedAt=Date.now()-1000;
+  vi.spyOn(mandate,"commercialMandate").mockReturnValue({launch:startedAt,enabled:1,revision:1,binding:"fixture",
+    lastCheck:null,report:null,term_run_id:"00000000-0000-4000-8000-000000000001",term_version:1,
+    term_started_at:startedAt,expires_at:startedAt+30*86400000});
   home=mkdtempSync(join(tmpdir(),"service-order-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);
   selectServices([request.serviceId],0,catalogueRevision,true);
@@ -110,6 +114,41 @@ it("distinguishes separately recorded acceptance from a buyer portal response",(
   expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:null,recordedAcceptance:true,accepted:true});
   reverseServicePayment({reference,approved:true,reason:"Fixture reversal"});
   expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:null,recordedAcceptance:true,accepted:false,reversed:true});
+});
+
+it("preserves a transmitted customer obligation after expiry without reopening new work",()=>{
+  const startedAt=Date.now()-1000,expiresAt=startedAt+30*86400000;
+  vi.spyOn(mandate,"commercialMandate").mockReturnValue({launch:startedAt,enabled:1,revision:1,binding:"fixture",
+    lastCheck:null,report:null,term_run_id:"00000000-0000-4000-8000-000000000002",term_version:1,
+    term_started_at:startedAt,expires_at:expiresAt});
+  const {reference,token}=issueServiceOrder(request);
+  confirmServicePayment(settle(reference));
+  expect(fulfilServiceOrders()).toBe(1);
+  const issued=serviceOrders()[0];
+  const customerDeadline=issued.issuedAt+90*86400000;
+  const termBinding=withSales(db=>db.prepare("SELECT commercialRunId,commercialTermVersion,commercialTermStartedAt,commercialTermExpiresAt FROM service_orders WHERE reference=?")
+    .get(reference));
+  expect(termBinding).toMatchObject({commercialRunId:"00000000-0000-4000-8000-000000000002",
+    commercialTermVersion:1,commercialTermStartedAt:startedAt,commercialTermExpiresAt:expiresAt});
+  const delivery=downloadServiceOrder(token);
+  delivery.complete();
+  const transmitted=serviceOrders()[0];
+  expect(transmitted).toMatchObject({reference,issuedAt:issued.issuedAt,transmittedAt:expect.any(Number)});
+  expect(transmitted.transmittedAt).toBeLessThan(expiresAt);
+
+  vi.spyOn(Date,"now").mockReturnValue(expiresAt+1);
+  state.enabled=false;
+  expect(fulfilServiceOrders()).toBe(0);
+  expect(()=>issueServiceOrder({...request,replyId:"another-reply"})).toThrow();
+  expect(buyerStatus(token)).toMatchObject({availability:"available",acceptance:"pending"});
+  expect(acceptBuyerDelivery(token,1)).toEqual({accepted:true});
+  const continued=serviceOrders()[0];
+  expect(continued).toMatchObject({reference,issuedAt:issued.issuedAt,transmittedAt:transmitted.transmittedAt,
+    buyerAcceptance:{version:1,at:expiresAt+1},accepted:true});
+  expect(withSales(db=>db.prepare("SELECT commercialRunId,commercialTermVersion,commercialTermStartedAt,commercialTermExpiresAt FROM service_orders WHERE reference=?")
+    .get(reference))).toEqual(termBinding);
+  expect(continued.issuedAt+90*86400000).toBe(customerDeadline);
+  expect(downloadBuyerOrder(token).file).toEqual(expect.any(Object));
 });
 
 it("reviews a correction once, preserves the original and rechecks Business and settlement",async()=>{

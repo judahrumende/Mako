@@ -20,7 +20,7 @@ import { reconcileCustomerFinders, finderStatus, finderAssignment, managerProspe
 import { approvedServiceIds } from "../commerce/service-mandate.js";
 import { createHmac,randomBytes } from "node:crypto";
 import { publicOffer } from "../commerce/public-offer.js";
-import { commercialChecks, commercialEnabled, commercialMandate, decideOperation } from "../commerce/commercial-mandate.js";
+import { commercialChecks, commercialEnabled, commercialMandate, commercialTermActive, decideOperation } from "../commerce/commercial-mandate.js";
 import { ownerProgress, recordOwnerReceipt } from "../commerce/owner-progress.js";
 import { commercialLaunchClock } from "../commerce/commercial-launch-clock.js";
 import { commercialReadiness, confirmCommercialReadiness } from "../commerce/commercial-readiness.js";
@@ -54,7 +54,10 @@ function status(clockOnly:boolean){
   const progress=ownerProgress(launch,now);
   const enabled=mandate?.enabled===1;
   const running=enabled && commercialEnabled();
-  const basic={launch,now,enabled,running,progress,commercialClock:commercialLaunchClock(now)};
+  const term=mandate?{runId:mandate.term_run_id??null,version:mandate.term_version??null,
+    startedAt:mandate.term_started_at??null,expiresAt:mandate.expires_at??null,
+    active:commercialTermActive(mandate,now)}:null;
+  const basic={launch,now,enabled,running,progress,term,commercialClock:commercialLaunchClock(now)};
   if(clockOnly) return basic;
   // An unavailable connector or ledger must never hide the stop control.
   const revision=mandate?.revision??0;

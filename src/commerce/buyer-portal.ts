@@ -3,7 +3,7 @@ import type Database from "better-sqlite3";
 import {readSales} from "../sales-store.js";
 import {allServices,fulfilService,verifyService,validateServiceInput} from "./service-catalog.js";
 import {checkEditionOutput} from "./service-quotes.js";
-import {downloadServiceOrder,paidResult,preflight,serviceOrderReferenceForToken,serviceOrders,verifiedOutput,type RecordRow} from "./service-orders.js";
+import {downloadExistingBuyerOrder,paidResult,preflight,serviceOrderReferenceForToken,serviceOrders,verifiedOutput,type RecordRow} from "./service-orders.js";
 
 const hash=(value:string)=>createHash("sha256").update(value).digest("hex");
 type Correction={id:string;reference:string;requestKey:string;version:number;message:string;requestedAt:number;
@@ -34,8 +34,8 @@ function authenticate(token:string){
   if(!order || !reference || Date.now()>=order.issuedAt+90*86400000)throw Error("Unavailable.");
   return {reference,order};
 }
-function originalAvailable(db:Database.Database,row:RecordRow){
-  preflight(db,row);
+function originalAvailable(db:Database.Database,row:RecordRow,allowDeliveredContinuation=false){
+  preflight(db,row,false,allowDeliveredContinuation);
   if(row.review || !row.output || hash(row.output)!==row.checksum)throw Error("Original unavailable.");
 }
 function checkExpiry(row:RecordRow){
@@ -52,7 +52,7 @@ export function buyerStatus(token:string){
     try{
       permitted=paidResult(reference,(db,row)=>{
         const current=released(db,reference);
-        if(current)correctedFile(db,row,current); else verifiedOutput(db,row);
+        if(current)correctedFile(db,row,current); else verifiedOutput(db,row,true);
         return true;
       });
     }catch{ /* Rights or output require review. */ }
@@ -134,7 +134,7 @@ function correctedFile(db:Database.Database,row:RecordRow,c:Correction){
 export function downloadBuyerOrder(token:string){
   const {reference}=authenticate(token);
   const correction=readSales(db=>released(db,reference));
-  if(!correction)return downloadServiceOrder(token);
+  if(!correction)return downloadExistingBuyerOrder(token);
   return paidResult(reference,(db,row)=>{
     checkExpiry(row);
     const current=released(db,reference);
@@ -154,7 +154,7 @@ export function downloadBuyerOrder(token:string){
 export function acceptBuyerDelivery(token:string,version:unknown){
   const {reference}=authenticate(token);
   return paidResult(reference,(db,row)=>{
-    checkExpiry(row); originalAvailable(db,row); schema(db);
+    checkExpiry(row); originalAvailable(db,row,true); schema(db);
     const current=released(db,reference);
     const expected=current?.version??1;
     if(version!==expected || !(expected===1?row.transmittedAt:current?.transmittedAt))throw Error("Delivery required.");

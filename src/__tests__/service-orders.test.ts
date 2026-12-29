@@ -21,6 +21,10 @@ const settle=(reference:string)=>({reference,statementId:"stmt-1",amountAud:"49.
 beforeEach(()=>{
   state.enabled=true;
   vi.spyOn(mandate,"commercialEnabled").mockImplementation(()=>state.enabled);
+  const startedAt=Date.now()-1000;
+  vi.spyOn(mandate,"commercialMandate").mockReturnValue({launch:startedAt,enabled:1,revision:1,binding:"fixture",
+    lastCheck:null,report:null,term_run_id:"00000000-0000-4000-8000-000000000003",term_version:1,
+    term_started_at:startedAt,expires_at:startedAt+30*86400000});
   home=mkdtempSync(join(tmpdir(),"service-order-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);
   selectServices([request.serviceId],0,catalogueRevision,true);
@@ -129,6 +133,31 @@ it("does not accept a legacy download timestamp after an interrupted retry",()=>
   expect(serviceOrders()[0].transmittedAt).toBeNull();
   downloadServiceOrder(token).complete();
   expect(serviceOrders()[0].transmittedAt).toEqual(expect.any(Number));
+});
+
+it("does not let a new run adopt a paid unready order from the prior run",()=>{
+  const invoice=issueServiceOrder(request),{reference,token}=invoice;
+  expect(confirmServicePayment(settle(reference))).toMatchObject({paid:true,ready:false});
+  const old=serviceOrders()[0];
+  const startedAt=Date.now()-1000;
+  vi.spyOn(mandate,"commercialMandate").mockReturnValue({launch:startedAt,enabled:1,revision:2,binding:"new-run",
+    lastCheck:null,report:null,term_run_id:"00000000-0000-4000-8000-000000000005",term_version:1,
+    term_started_at:startedAt,expires_at:startedAt+30*86400000});
+  expect(state.enabled).toBe(true);
+  expect(fulfilServiceOrders()).toBe(0);
+  expect(()=>previewServiceOrder(token)).toThrow();
+  expect(serviceOrders()[0]).toMatchObject({reference,issuedAt:old.issuedAt,paid:true,ready:false});
+  expect(serviceOrders()[0].transmittedAt).toBeNull();
+});
+
+it("fails closed for a paid legacy order without persisted run binding",()=>{
+  const {reference,token}=issueServiceOrder(request);
+  expect(confirmServicePayment(settle(reference))).toMatchObject({paid:true,ready:false});
+  withSales(db=>db.prepare(`UPDATE service_orders SET commercialRunId=NULL,commercialTermVersion=NULL,
+    commercialTermStartedAt=NULL,commercialTermExpiresAt=NULL WHERE reference=?`).run(reference));
+  expect(fulfilServiceOrders()).toBe(0);
+  expect(()=>previewServiceOrder(token)).toThrow();
+  expect(serviceOrders()[0]).toMatchObject({reference,paid:true,ready:false,transmittedAt:null});
 });
 
 it("replaces an expired service offer with a fresh approval identity",async()=>{

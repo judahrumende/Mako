@@ -655,10 +655,16 @@ export function operationPanel(){
     if(checks.length)body.append(...checks.map(note));
     if(s.changed)body.append(note("The receiving account or model limits changed. Stop and review before restarting."));
     if(s.enabled){
-      body.append(button("Stop commercial reviews",()=>read({action:"stop",revision:s.revision})),
-        note("Existing sales connections and jobs have separate controls. Use fleet pause to stop all new dispatch."));
+      body.append(button("Stop commercial reviews",()=>read({action:"stop",revision:s.revision})));
+      if(s.term?.expiresAt!==null && s.term?.expiresAt!==undefined){
+        const expiry=new Date(s.term.expiresAt);
+        body.append(note(Number.isFinite(expiry.getTime())
+          ? "This Owner-approved 30-day term expires "+expiry.toISOString()+"."
+          : "Saved 30-day term expiry is invalid. Stop and review before restarting."));
+      }
+      body.append(note("Existing sales connections and jobs have separate controls. Use fleet pause to stop all new dispatch."));
     }else if(!checks.length && s.readiness?.ready){
-      const start=button(s.launch?"Resume commercial reviews":"Launch commercial reviews",()=>read({action:"start",confirmed:true,revision:s.revision,confirmation:s.confirmation}),primary);
+      const start=button(s.term?.active?"Resume commercial reviews":"Launch 30-day term",()=>read({action:"start",confirmed:true,revision:s.revision,confirmation:s.confirmation}),primary);
       start.disabled=true;
       body.append(note("Chief API limit · US$"+(s.limits.monthlyLimitNanos/1e9).toFixed(2)+" per month. Each funded Worker keeps its own approved cap."),
         toggle("I’m authorised to operate for this seller. Required guardian and provider permissions are in place. The account can receive business payments and we can deliver the service.",false,yes=>{start.disabled=!yes;}),
