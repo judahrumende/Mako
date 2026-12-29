@@ -32,6 +32,22 @@ it("checks links, dates and matching before publishing comparisons",()=>{
   expect(()=>render("affiliate-guide",row.replace("https:","javascript:"))).toThrow();
 });
 
+it("discloses affiliate links and limits comparisons to supplied specifications",()=>{
+  const output=render("affiliate-guide",[
+    "USB-C",
+    "Orbit | USB-C | 2026-03-01 | https://example.org/orbit | affiliate",
+    "Desk | USB-A | 2026-03-02 | https://example.org/desk | direct",
+  ].join("\n"));
+  expect(output).toContain("Connector needed — USB-C");
+  expect(output).toContain("Affiliate links may earn the publisher a commission.");
+  expect(output).toContain("Based on supplied specifications only. No hands-on testing.");
+  expect(output).toContain("Check power, data protocol and device generation before purchase.");
+  expect(output).toContain("1 MATCH | Orbit | USB-C | 2026-03-01\naffiliate · https://example.org/orbit");
+  expect(output).toContain("2 DIFFERENT | Desk | USB-A | 2026-03-02\ndirect · https://example.org/desk");
+  expect(output).not.toContain("verified purchase");
+  expect(output).not.toContain("available now");
+});
+
 it("converts whole words and preserves case",()=>{
   expect(render("ebook-localisation","Color COLOR multicolor")).toContain("Colour COLOUR multicolor");
 });
