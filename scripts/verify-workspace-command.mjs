@@ -5,6 +5,8 @@ import { chromium, webkit } from "playwright";
 import { createBrowserFixture } from "./verification-fixture.mjs";
 
 const fixture = await createBrowserFixture({ prefix: "workspace-command-" });
+const engines = process.env.PLAYWRIGHT_ENGINE === "webkit" ? [webkit]
+  : process.env.PLAYWRIGHT_ENGINE === "chromium" ? [chromium] : [chromium, webkit];
 try {
   const { createDashboardServer } = await import("../src/dashboard/server.ts");
   const { agentDirectory, createConfiguredAgent, stateFile } = await import("../src/local-config.ts");
@@ -21,8 +23,8 @@ try {
     }
   }
   let alphaJob;
-  for (const engine of [chromium, webkit]) {
-    const browser = await fixture.launchBrowser(engine, engine === chromium ? { channel: "chrome" } : {});
+  for (const engine of engines) {
+    const browser = await fixture.launchBrowser(engine);
     for (const theme of ["dark", "light"]) {
       for (const width of [1280, 320]) {
         const narrow = width < 768;
@@ -94,9 +96,6 @@ try {
         await undo.click();
         await sidebar.getByRole("button", { name: "Pin Quarterly review", exact: true }).waitFor();
         await opener.click();
-        await input.fill("Live");
-        await dialog.getByText(/No matching destinations/).waitFor();
-        assert.equal(await dialog.getByRole("option", { name: /^Live/ }).count(), 0);
         await input.fill("Alpha");
         await dialog.getByRole("option", { name: /^Alpha/ }).click();
         await page.waitForURL(url => url.pathname === "/agents/alpha");
@@ -112,6 +111,20 @@ try {
         await dialog.getByText(/agent is no longer available/i).waitFor();
         assert.equal(page.url(), `${origin}/jobs/alpha/${alphaJob}`);
         await rename(removed, agentDirectory("beta"));
+        await input.fill("Receipts view");
+        const receipts = dialog.getByRole("option", { name: "Receipts view", exact: true });
+        await receipts.waitFor();
+        assert.ok((await receipts.getAttribute("id")).endsWith("-option-/finance/live"));
+        const receiptsPage = await context.newPage();
+        const receiptsResponse = await receiptsPage.goto(origin + "/finance/live");
+        assert.equal(receiptsResponse?.status(), 200);
+        await receiptsPage.close();
+        await input.fill("Live");
+        const live = dialog.getByRole("option", { name: "Live", exact: true });
+        await live.waitFor();
+        assert.equal(await dialog.getByRole("option", { name: /^Live/ }).count(), 1);
+        await live.click();
+        await page.waitForURL(`${origin}/live`);
         console.log(engine.name(), theme, width, "passed");
         await context.close();
       }
