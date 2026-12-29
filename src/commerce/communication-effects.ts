@@ -30,6 +30,7 @@ type Row = {
   id: string; spec: string; revision: number; evidence: string; state: State;
   createdAt: number; claimedAt: number | null; receipt: string | null; reasons: string;
 };
+const hasTable=(db:Database.Database,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(name);
 
 function schema(db: Database.Database) {
   db.exec(`CREATE TABLE IF NOT EXISTS communication_effects (
@@ -75,23 +76,41 @@ function observe(db: Database.Database, spec: EffectSpec, resolve: ResolveEffect
     throw Error("Communication evidence does not match the effect.");
   const scope = communicationMandate().scopes.find(s => s.businessId === spec.businessId && s.seller === spec.seller)?.scope;
   const since = now - (scope?.windowHours ?? 0) * 3600000;
-  const n = db.prepare<[{businessId:string;seller:string;recipient:string;since:number}], { total: number; recipient: number }>(`
+  const n = hasTable(db,"communication_effects")?db.prepare<[{businessId:string;seller:string;recipient:string;since:number}], { total: number; recipient: number }>(`
     SELECT COUNT(*) total, COALESCE(SUM(recipient=@recipient),0) recipient FROM communication_effects
     WHERE businessId=@businessId AND seller=@seller
       AND (state IN ('sending','unconfirmed') OR (state='sent' AND claimedAt>=@since))
-  `).get({ businessId:spec.businessId, seller:spec.seller, recipient:spec.recipient, since })!;
+  `).get({ businessId:spec.businessId, seller:spec.seller, recipient:spec.recipient, since })!:{total:0,recipient:0};
   // Older individually approved sends also consume the mailbox frequency
   // allowance. Where legacy records lack Business attribution, count them
   // conservatively for this seller. Uncertain sends never age out.
-  const legacy = db.prepare<[{seller:string;recipient:string;since:number;slot:string}], { total:number; recipient:number }>(`
+  const legacy = hasTable(db,"sales_messages")&&hasTable(db,"sales_leads")?db.prepare<[{seller:string;recipient:string;since:number;slot:string}], { total:number; recipient:number }>(`
     SELECT COUNT(*) total,COALESCE(SUM(lower(l.email)=@recipient),0) recipient
     FROM sales_messages m JOIN sales_leads l ON l.id=m.leadId
     WHERE lower(m.account)=@seller AND
       (m.state IN ('sending','unconfirmed') OR (m.state='sent' AND COALESCE(m.sentAt,m.createdAt)>=@since))
-      AND NOT EXISTS(SELECT 1 FROM communication_effects e WHERE e.slot='proposal:'||m.id
-        AND (e.state IN ('sending','unconfirmed','sent') OR e.slot=@slot))
-  `).get({seller:spec.seller,recipient:spec.recipient,since,slot:spec.slot})!;
+      ${hasTable(db,"communication_effects")?`AND NOT EXISTS(SELECT 1 FROM communication_effects e WHERE e.slot='proposal:'||m.id
+        AND (e.state IN ('sending','unconfirmed','sent') OR e.slot=@slot))`:""}
+  `).get({seller:spec.seller,recipient:spec.recipient,since,slot:spec.slot})!:{total:0,recipient:0};
   return { ...raw, recipientCount:n.recipient+legacy.recipient, windowCount:n.total+legacy.total };
+}
+
+/** Run the same current authority and frequency checks as queue admission without creating a draft. */
+export function inspectCommunicationEffect(input:EffectSpec,resolve:ResolveEffect,now=Date.now()){
+  const spec=checked(input);
+  if(!Number.isSafeInteger(now)||now<=0)throw Error("Choose a valid communication inspection time.");
+  return withSales(db=>{
+    const revision=communicationMandate().scopes.find(s=>s.businessId===spec.businessId&&s.seller===spec.seller)?.revision;
+    if(!revision)return {allowed:false as const,revision:null,evidence:null,reasons:["No current communication authority."]};
+    try{
+      const evidence=observe(db,spec,resolve,now);
+      const decision=communicationEligibility(evidence,revision,now);
+      return {allowed:decision.allowed,revision,evidence,reasons:decision.reasons};
+    }catch(error){
+      const message=error instanceof Error?error.message:"Current communication evidence is unavailable.";
+      return {allowed:false as const,revision,evidence:null,reasons:[message]};
+    }
+  });
 }
 
 // Call this when a draft is edited or withdrawn, even if its replacement
