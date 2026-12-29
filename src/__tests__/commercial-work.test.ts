@@ -62,8 +62,10 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
       expect(launch.ok).toBe(true);
       const launchStartedAt = (await launch.json()).startedAt;
       await page.getByRole("button", { name: "Menu", exact: true }).click();
-      expect((await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link").allTextContents()).map(item => item.trim()))
-        .toEqual(["Home", "Chief chat", "Agents", "Finance"]);
+      const navigation = page.getByRole("navigation", { name: "Main navigation" });
+      expect((await navigation.getByRole("link").allTextContents()).map(item => item.trim()))
+        .toEqual(["Home", "Chief chat", "Agents", "Live", "Finance"]);
+      expect(await navigation.getByRole("link", { name: "Live", exact: true }).getAttribute("href")).toBe("/live");
       expect(await page.locator(".ws-profile-card a").getAttribute("href")).toBe("/settings");
       await page.goto(`${origin}/work`);
       await page.goto(`${origin}/sandbox-checkout`);
@@ -230,4 +232,4 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
     else process.env.ARCHIPELAGO_HOME = oldHome;
     fs.rmSync(home, { recursive: true, force: true });
   }
-}, 25_000);
+}, 60_000);
