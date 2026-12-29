@@ -20,12 +20,21 @@ export function ownerDirection(text: string) {
 }
 
 /** Keep JSON types and opaque references intact while removing sensitive text and mail headers. */
-export function minimiseToolEvidence(raw: string) {
+const stableDelegationIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function minimiseToolEvidence(raw: string, toolName?: string) {
   if (!/^\s*[\[{]/.test(raw)) return minimiseEvidence(raw);
   try {
-    return JSON.stringify(JSON.parse(raw), (key, value: unknown) => {
+    const parsed: unknown = JSON.parse(raw);
+    const isDelegationResult = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) &&
+      typeof (parsed as Record<string, unknown>).workerId === "string" &&
+      typeof (parsed as Record<string, unknown>).state === "string";
+    return JSON.stringify(parsed, function (key, value: unknown) {
       if (["mailbox", "from", "messageId"].includes(key)) return undefined;
       if (/^(?:apiKey|accessToken|refreshToken|clientSecret|password|passcode|authorization|secret|token|bsb|accountNumber|cardNumber|customerId|buyerId)$/i.test(key)) return "[private]";
+      if (isDelegationResult && this === parsed && stableDelegationIdPattern.test(String(value)) &&
+          ((toolName === "delegate_work" && key === "id") ||
+           (toolName === "revise_delegated_work" && (key === "id" || key === "parentId")))) return value;
       return typeof value === "string" ? minimiseEvidence(value) : value;
     });
   } catch { return minimiseEvidence(raw); }
