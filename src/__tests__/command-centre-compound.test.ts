@@ -307,7 +307,7 @@ it("checks review and wallet authority independently on saved results, linked ch
   }).then(result => expect(result).toBe(true));
 }, 20000);
 
-it("holds dependent work even with a Pay receipt until the exact funding gap is resolved", async () => {
+it("keeps dependent work held when a Pay receipt has no linked funding recovery event", async () => {
   reviews();
   vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_DECISIONS", "1");
   await withWorkerLock(directory, async () => {
@@ -324,12 +324,20 @@ it("holds dependent work even with a Pay receipt until the exact funding gap is 
     expect((await api("chief/commands/" + work.requestId)).children.slice(4)).toMatchObject([
       { state: "waiting_approval" }, { state: "waiting_approval" },
     ]);
-    vi.mocked(Date.now).mockReturnValue(now + 1);
-    withConversationAgent("chief-of-staff", db => db.transaction(() => expect(resolveFunding(db, {
-      ...obligation, decisionId, expectedRevision: 1, observedAt: now + 1, sourceEventId: randomUUID(), outcome: "funds_available",
-    })).toBe(true)).immediate());
+    const receiptEvent = withConversationAgent("chief-of-staff", db => db.prepare<[string], { eventId: string; at: number }>(`
+      SELECT eventId,at FROM cc_events WHERE operationId=? AND type='completed' ORDER BY sequence DESC LIMIT 1`)
+      .get(funding.operationId));
+    expect(receiptEvent).toBeDefined();
+    vi.mocked(Date.now).mockReturnValue(receiptEvent!.at + 1);
+    expect(withConversationAgent("chief-of-staff", db => db.transaction(() => resolveFunding(db, {
+      ...obligation, decisionId, expectedRevision: 1, observedAt: receiptEvent!.at, sourceEventId: receiptEvent!.eventId,
+      sourceOperationId: funding.operationId, outcome: "funds_available",
+    })).immediate())).toBe(false);
+    expect((await api("chief/commands/" + work.requestId)).children.slice(4)).toMatchObject([
+      { state: "waiting_approval" }, { state: "waiting_approval" },
+    ]);
     await api(endpoint + "/confirm", approval);
-    expect((await api("jobs")).jobs).toHaveLength(4);
+    expect((await api("jobs")).jobs).toHaveLength(2);
     return true;
   }).then(result => expect(result).toBe(true));
 }, 20000);
