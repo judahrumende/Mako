@@ -63,7 +63,8 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
       const launchStartedAt = (await launch.json()).startedAt;
       await page.getByRole("button", { name: "Menu", exact: true }).click();
       expect((await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link").allTextContents()).map(item => item.trim()))
-        .toEqual(["Home", "Chief chat", "Agents", "Finance"]);
+        .toEqual(["Home", "Chief chat", "Agents", "Live", "Finance"]);
+      expect(await page.getByRole("navigation", { name: "Payments, records and help" }).getByRole("link", { name: "Receipt view" }).getAttribute("href")).toBe("/finance/live");
       expect(await page.locator(".ws-profile-card a").getAttribute("href")).toBe("/settings");
       await page.goto(`${origin}/work`);
       await page.goto(`${origin}/sandbox-checkout`);
