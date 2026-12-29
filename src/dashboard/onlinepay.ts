@@ -1,9 +1,11 @@
+import { fleetPaused } from "../state/fleet-state.js";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { fleetDirectory } from "../fleet-paths.js";
-import { audCents, withFinance, readFinanceProjection } from "../manual-finance.js";
+import { audCents, withFinance, readFinanceProjection, readFinanceProjectionEvidence,
+  markExistingFinanceCardPayment, settleExistingFinanceCardBatch } from "../manual-finance.js";
 import { withFleetLock } from "../dispatch-lock.js";
 import { bankPayment, orderOperations } from "../order-operations.js";
 import type { ReportOrder } from "../orders.js";
@@ -92,6 +94,63 @@ function privateDatabase() {
   }
 }
 
+const invoiceColumns = ["reference", "mode", "entityId", "contractId", "threeDsId", "description", "amountCents",
+  "checkoutId", "url", "transactionId", "state", "checkedAt", "message", "orderReference", "orderId", "createdAt", "verifiedAt"];
+const connectionColumns = ["mode", "userId", "apiKey", "entityId", "contractId", "threeDsId"];
+
+function existingPrivateFile(name: string): string | undefined {
+  const file = path.join(fleetDirectory(), name);
+  let fd: number;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error("OnlinePay evidence is unavailable or incomplete.");
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o077)) {
+      throw new Error("OnlinePay evidence is unavailable or incomplete.");
+    }
+  } finally { fs.closeSync(fd); }
+  return file;
+}
+
+function requireCurrentTable(db: Database.Database, table: string, expectedColumns: string[], schema = "main") {
+  const exists = db.prepare<[string], { name: string }>(
+    `SELECT name FROM ${schema}.sqlite_schema WHERE type='table' AND name=?`).get(table);
+  const columns = exists ? db.prepare<[], { name: string }>(`PRAGMA ${schema}.table_info(${table})`).all().map(row => row.name).sort() : [];
+  const version = db.prepare<[], { user_version: number }>(`PRAGMA ${schema}.user_version`).get()?.user_version;
+  if (version !== 0 ||
+      JSON.stringify(columns) !== JSON.stringify([...expectedColumns].sort())) {
+    throw new Error("OnlinePay evidence is unavailable or incomplete.");
+  }
+}
+
+function readConnectionRows(db: Database.Database, schema = "main"): Credentials[] {
+  requireCurrentTable(db, "merchant_connections", connectionColumns, schema);
+  const rows = db.prepare<[], Credentials>(`SELECT mode,userId,apiKey,entityId,contractId,threeDsId FROM ${schema}.merchant_connections ORDER BY mode`).all();
+  if (rows.some(row => !["test", "live"].includes(row.mode) || !uuid.test(row.userId) ||
+      !/^[\x21-\x7e]{1,4096}$/.test(row.apiKey) || !uuid.test(row.entityId) || !uuid.test(row.contractId) || !uuid.test(row.threeDsId))) {
+    throw new Error("OnlinePay evidence is unavailable or incomplete.");
+  }
+  return rows;
+}
+
+function readSavedConnectionSnapshot(file: string | undefined): { present: boolean; rows: Credentials[] } {
+  if (!file) return { present: false, rows: [] };
+  const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
+  try {
+    db.exec("BEGIN");
+    const rows = readConnectionRows(db);
+    db.exec("COMMIT");
+    return { present: true, rows };
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch {}
+    throw error;
+  } finally { db.close(); }
+}
+
 class OnlinePayHttpError extends Error {
   constructor(readonly status: number) {
     super(`OnlinePay returned HTTP ${status}. Check your merchant access and contracts.`);
@@ -130,11 +189,12 @@ function checkoutUrl(value: unknown, id: string) {
 }
 
 function connection(db: Database.Database, mode: Mode) {
-  return db.prepare<[Mode], Credentials>("SELECT * FROM credentials.merchant_connections WHERE mode = ?").get(mode);
+  return db.prepare<[Mode], Credentials>(
+    "SELECT mode,userId,apiKey,entityId,contractId,threeDsId FROM credentials.merchant_connections WHERE mode = ?").get(mode);
 }
 
 function invoiceFor(db: Database.Database, reference: string) {
-  const row = db.prepare<[string], Invoice>("SELECT * FROM merchant_invoices WHERE reference = ?").get(reference);
+  const row = db.prepare<[string], Invoice>(`SELECT ${invoiceColumns.join(", ")} FROM merchant_invoices WHERE reference = ?`).get(reference);
   if (!row) throw new Error("OnlinePay invoice not found.");
   return row;
 }
@@ -171,24 +231,95 @@ export async function customerOnlinePayRequest(sellerAbn: string, entityId: stri
 export { lookupPath as onlinePayLookupPath, checkoutUrl as onlinePayCheckoutUrl };
 
 export function linkedCheckoutStatus(reference: string) {
-  if (!fs.existsSync(path.join(fleetDirectory(), "onlinepay.db"))) return null;
-  const db = privateDatabase();
+  const file = existingPrivateFile("onlinepay.db");
+  if (!file) return null;
+  const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
   try {
-    return db.prepare<[string], Invoice>("SELECT * FROM merchant_invoices WHERE reference=? AND orderReference IS NOT NULL").get(reference) ?? null;
+    db.exec("BEGIN");
+    requireCurrentTable(db, "merchant_invoices", invoiceColumns);
+    const result = db.prepare<[string], Pick<Invoice, "reference" | "state" | "url">>(
+      "SELECT reference,state,url FROM merchant_invoices WHERE reference=? AND orderReference IS NOT NULL").get(reference) ?? null;
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch {}
+    throw error;
   } finally { db.close(); }
 }
 
-function overview(db: Database.Database) {
-  const invoices = db.prepare<[], Invoice>("SELECT * FROM merchant_invoices ORDER BY rowid DESC").all();
-  const settled = invoices.some(invoice => invoice.orderReference)
-    ? new Set(withFinance(finance => finance.orderPayments("chief-of-staff")).map(row => row.reference)) : new Set<string>();
+function overview(db: Database.Database, connections: Array<Pick<Credentials, "mode">>) {
+  const invoices = db.prepare<[], Invoice>(`SELECT ${invoiceColumns.join(", ")} FROM merchant_invoices ORDER BY rowid DESC`).all();
+  const projectFinance = (_financeDb: Database.Database, projection: ReturnType<typeof import("../manual-finance.js").financeProjection>) => ({
+    businessIdentity: projection.businessIdentity() ?? null,
+    adjustments: projection.onlinePayAdjustmentHistory(),
+    linkedRoutes: new Set(invoices.filter(invoice => invoice.orderReference).filter(invoice => {
+      const route = projection.cardRoute(invoice.orderReference!);
+      return route?.merchantReference === invoice.reference && route.agent === "chief-of-staff" &&
+        route.amountCents === invoice.amountCents;
+    }).map(invoice => invoice.reference)),
+    settled: invoices.some(invoice => invoice.orderReference)
+      ? new Set(projection.orderPayments("chief-of-staff").filter(row => row.rail === "card").map(row => row.reference)) : new Set<string>(),
+  });
+  const linkedInvoice = invoices.some(invoice => invoice.orderReference);
+  const financeEvidence = linkedInvoice
+    ? readFinanceProjectionEvidence(projectFinance)
+    : { available: true as const, value: readFinanceProjection(projectFinance), paymentEvidenceAvailable: true };
+  const finance = financeEvidence.available && financeEvidence.paymentEvidenceAvailable ? financeEvidence.value : undefined;
+  const visible = invoices.filter(invoice => !invoice.orderReference || finance?.linkedRoutes.has(invoice.reference));
+  const incomplete = visible.length !== invoices.length;
   return {
     liveEnabled: liveEnabled(),
-    businessIdentity: withFinance(finance => finance.businessIdentity()) ?? null,
-    adjustments: withFinance(finance => finance.cardAdjustmentHistory()),
-    connections: db.prepare<[], Pick<Credentials, "mode" | "entityId">>("SELECT mode, entityId FROM credentials.merchant_connections").all(),
-    invoices: invoices.map(invoice => ({ ...invoice, settled: Boolean(invoice.orderReference && settled.has(invoice.orderReference)) })),
+    businessIdentity: finance?.businessIdentity ?? null,
+    adjustments: finance?.adjustments ?? [],
+    connections,
+    invoices: visible.map(invoice => ({
+      ...invoice,
+      settled: Boolean(invoice.state === "captured" && invoice.orderReference && finance?.settled.has(invoice.orderReference)),
+    })),
+    evidenceStatus: incomplete ? "incomplete" as const : "available" as const,
+    evidenceReason: !incomplete ? null : !financeEvidence.available && financeEvidence.reason === "missing"
+      ? "finance-source-missing" as const : "finance-source-unavailable" as const,
   };
+}
+
+function readOverview() {
+  const file = existingPrivateFile("onlinepay.db");
+  if (!file) {
+    const credentials = readSavedConnectionSnapshot(existingPrivateFile("onlinepay-credentials.db"));
+    const finance = readFinanceProjection((_db, projection) => ({
+      businessIdentity: projection.businessIdentity() ?? null,
+      adjustments: projection.onlinePayAdjustmentHistory(),
+      cardEvidence: projection.hasOnlinePayCardEvidence(),
+    }));
+    const evidenceReason = credentials.present ? "saved-credentials" as const
+      : finance.cardEvidence ? "finance-card-records" as const : null;
+    return {
+      liveEnabled: liveEnabled(),
+      businessIdentity: finance.businessIdentity,
+      adjustments: finance.adjustments,
+      connections: credentials.rows.map(({ mode }) => ({ mode })),
+      invoices: [],
+      evidenceStatus: evidenceReason ? "incomplete" as const : "not-configured" as const,
+      evidenceReason,
+    };
+  }
+  const credentials = readSavedConnectionSnapshot(existingPrivateFile("onlinepay-credentials.db"));
+  const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
+  try {
+    db.pragma("query_only = ON");
+    db.exec("BEGIN");
+    requireCurrentTable(db, "merchant_invoices", invoiceColumns);
+    const result = overview(db, credentials.rows.map(({ mode }) => ({ mode })));
+    const output = {
+      ...result,
+      invoices: result.invoices.map(({ entityId: _entityId, contractId: _contractId, threeDsId: _threeDsId, ...invoice }) => invoice),
+    };
+    db.exec("COMMIT");
+    return output;
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch {}
+    throw error;
+  } finally { db.close(); }
 }
 
 async function connect(db: Database.Database, fields: Record<string, unknown>, mode: Mode) {
@@ -222,26 +353,55 @@ function matchesCheckout(checkout: Record<string, unknown>, invoice: Invoice) {
     checkout.interaction_type === "PAYMENT_LINK";
 }
 
-function mark(db: Database.Database, invoice: Invoice, state: Invoice["state"], message: string) {
-  if (invoice.orderReference && state !== "captured") withFinance(finance => finance.markCardPayment(invoice.reference, false));
-  db.prepare("UPDATE merchant_invoices SET state = ?, message = ?, checkedAt = ?, verifiedAt=CASE WHEN ?='captured' THEN ? ELSE verifiedAt END WHERE reference = ?")
-    .run(state, message, Date.now(), state, Date.now(), invoice.reference);
-  if (invoice.orderReference && state === "captured") withFinance(finance => finance.markCardPayment(invoice.reference, true));
+function mark(db: Database.Database, invoice: Invoice, state: Invoice["state"], message: string, transactionId?: string) {
+  const now = Date.now();
+  if (invoice.orderReference && !markExistingFinanceCardPayment(
+    invoice.orderReference, invoice.reference, "chief-of-staff", invoice.amountCents, state === "captured", transactionId, now)) {
+    if (financeEvidenceCurrent(invoice)) {
+      db.prepare("UPDATE merchant_invoices SET state='review',message=?,checkedAt=? WHERE reference=?")
+        .run("Finance could not confirm the payment update. Check again before settlement.", Date.now(), invoice.reference);
+    }
+    return false;
+  }
+  const update = db.prepare(`UPDATE merchant_invoices SET state = ?, message = ?, checkedAt = ?,
+      verifiedAt=CASE WHEN ?='captured' THEN ? ELSE verifiedAt END, transactionId=COALESCE(?,transactionId)
+    WHERE reference = ?`)
+    .run(state, message, now, state, now, transactionId ?? null, invoice.reference);
+  const persisted = invoiceFor(db, invoice.reference);
+  return update.changes === 1 && persisted.state === state && persisted.checkedAt === now &&
+    (state !== "captured" || persisted.verifiedAt === now) &&
+    (!transactionId || persisted.transactionId === transactionId);
 }
 
-async function reconcile(db: Database.Database, invoice: Invoice) {
+function financeEvidenceCurrent(invoice: Invoice) {
+  return hasFinanceSettlementEvidence(invoice);
+}
+
+async function reconcile(db: Database.Database, invoice: Invoice, savedCredentials?: Credentials) {
   if (invoice.state === "held" || invoice.state === "failed") return;
+  const credentials = savedCredentials ?? connection(db, invoice.mode);
+  function current() {
+    if (!credentials || fleetPaused() || !financeEvidenceCurrent(invoice)) return false;
+    try {
+      const saved = readSavedConnectionSnapshot(existingPrivateFile("onlinepay-credentials.db")).rows
+        .find(row => row.mode === invoice.mode);
+      const persisted = invoiceFor(db, invoice.reference);
+      return persisted.state === invoice.state && persisted.checkedAt === invoice.checkedAt &&
+        persisted.orderReference === invoice.orderReference && persisted.orderId === invoice.orderId &&
+        persisted.amountCents === invoice.amountCents && persisted.transactionId === invoice.transactionId &&
+        saved && connectionMatchesInvoice(persisted, saved) && connectionMatchesInvoice(invoice, saved) &&
+        saved.userId === credentials.userId && saved.apiKey === credentials.apiKey;
+    } catch { return false; }
+  }
+  if (!credentials || !current()) return false;
   try {
-    const credentials = connection(db, invoice.mode);
-    if (!credentials || credentials.entityId !== invoice.entityId ||
-        credentials.contractId !== invoice.contractId || credentials.threeDsId !== invoice.threeDsId) {
-      throw new Error("Reconnect the original merchant to check this invoice.");
-    }
     let checkout: Record<string, unknown>;
     if (invoice.checkoutId) {
       checkout = record(await request(credentials, `/checkout-service/v2/checkout/${invoice.checkoutId}`));
+      if (!current()) return false;
     } else {
       const found = await request(credentials, lookupPath(invoice.entityId, invoice.reference));
+      if (!current()) return false;
       if (!Array.isArray(found) || found.length !== 1) {
         mark(db, invoice, "creating", "Checkout creation is unconfirmed. Check again before issuing another invoice.");
         return;
@@ -255,6 +415,7 @@ async function reconcile(db: Database.Database, invoice: Invoice) {
     const id = identifier(checkout.id);
     if (!invoice.checkoutId) {
       const url = checkoutUrl(checkout.url, id);
+      if (!current()) return false;
       db.prepare("UPDATE merchant_invoices SET checkoutId = ?, url = ? WHERE reference = ?").run(id, url, invoice.reference);
     }
     if (!checkout.transaction_id) {
@@ -267,6 +428,7 @@ async function reconcile(db: Database.Database, invoice: Invoice) {
     }
     const transactionId = identifier(checkout.transaction_id);
     const transaction = record(await request(credentials, `/api/v2/transaction/${transactionId}`));
+    if (!current()) return false;
     if (transaction.id !== transactionId || transaction.entity_id !== invoice.entityId ||
         transaction.merchant_reference !== invoice.reference || transaction.currency_code !== "AUD" ||
         (invoice.transactionId && invoice.transactionId !== transactionId)) {
@@ -280,7 +442,6 @@ async function reconcile(db: Database.Database, invoice: Invoice) {
     const exactCapture = typeof captured === "string" && /^\d+(\.\d{1,2})?$/.test(captured) &&
       audCents(captured, 0) === invoice.amountCents;
     const successful = ["APPROVED", "AUTHORISED", "COMPLETED", "SETTLED", "RECONCILED"].includes(String(transaction.transaction_status));
-    db.prepare("UPDATE merchant_invoices SET transactionId = ? WHERE reference = ?").run(transactionId, invoice.reference);
     if (transaction.transaction_type === "SALE" && exact && exactCapture && successful) {
       const end = Date.now(), window = 29 * 86_400_000;
       const start = (invoice.verifiedAt || invoice.createdAt || end - window) - 60_000;
@@ -290,6 +451,7 @@ async function reconcile(db: Database.Database, invoice: Invoice) {
         const query = new URLSearchParams({ merchant_reference: invoice.reference, _limit: "100",
           created_start: new Date(since).toISOString(), created_end: new Date(Math.min(end, since + window)).toISOString() });
         const related = await request(credentials, `/api/v2/transactions?${query}`);
+        if (!current()) return false;
         if (!Array.isArray(related) || related.length >= 100) throw new Error("Related transaction history could not be checked.");
         changed ||= related.some(value => {
           const item = record(value);
@@ -299,16 +461,17 @@ async function reconcile(db: Database.Database, invoice: Invoice) {
         });
       }
       if (changed) {
-        mark(db, invoice, "held", "OnlinePay reports another payment, refund or reversal for this invoice. Review it in OnlinePay.");
+        mark(db, invoice, "held", "OnlinePay reports another payment, refund or reversal for this invoice. Review it in OnlinePay.", transactionId);
         return;
       }
-      mark(db, invoice, "captured", "Exact AUD card payment verified. Bank settlement is separate.");
+      return mark(db, invoice, "captured", "Exact AUD card payment verified. Bank settlement is separate.", transactionId);
     } else {
       const reversed = ["REFUNDED", "PARTIALLY_REFUNDED", "REVERSED", "DISPUTED"].includes(String(transaction.transaction_status));
       mark(db, invoice, reversed ? "held" : "review", reversed ? "OnlinePay reports a refund, reversal or dispute."
-        : "OnlinePay has not verified an exact, captured sale. Review the transaction in the merchant dashboard.");
+        : "OnlinePay has not verified an exact, captured sale. Review the transaction in the merchant dashboard.", transactionId);
     }
   } catch {
+    if (!current()) return false;
     mark(db, invoice, "review", "Could not verify the current payment. Check OnlinePay and try again.");
   }
 }
@@ -409,20 +572,23 @@ async function settleBatch(db: Database.Database, fields: Record<string, unknown
     throw new Error("Use reference,transactionId,grossAud,feeAud with up to 100 transactions.");
   }
   const rows: CardAllocation[] = [];
+  const routeBindings: Array<{ reference:string; merchantReference:string; agent:string; amountCents:number }> = [];
   const orderIds: string[] = [];
   for (const line of lines) {
     const [reference, transactionId, grossAud, feeAud, extra] = line.split(",");
     if (extra !== undefined || !referencePattern.test(reference)) throw new Error("Invalid merchant settlement row.");
     const invoice = invoiceFor(db, reference);
     if (invoice.mode !== "live" || !invoice.orderReference || !invoice.orderId) throw new Error("Choose a live order-linked checkout.");
-    await reconcile(db, invoice);
+    const captured = await reconcile(db, invoice);
+    if (!hasFinanceSettlementEvidence(invoice)) throw new Error("Finance card route changed during settlement verification.");
     const checked = invoiceFor(db, reference);
     const grossCents = audCents(grossAud), feeCents = audCents(feeAud, 0);
-    if (checked.state !== "captured" || checked.transactionId !== identifier(transactionId) || checked.amountCents !== grossCents) {
+    if (captured !== true || checked.state !== "captured" || checked.transactionId !== identifier(transactionId) || checked.amountCents !== grossCents) {
       throw new Error("Settlement row does not match an exact captured card payment.");
     }
     rows.push({ reference: invoice.orderReference, merchantReference: reference, transactionId: identifier(transactionId), grossCents, feeCents,
       verifiedAt: checked.verifiedAt });
+    routeBindings.push({ reference: invoice.orderReference, merchantReference: reference, agent: "chief-of-staff", amountCents: invoice.amountCents });
     orderIds.push(invoice.orderId);
   }
   if (typeof fields.batchId !== "string" || typeof fields.statementId !== "string") throw new Error("Enter merchant batch and bank statement IDs.");
@@ -443,12 +609,15 @@ async function settleBatch(db: Database.Database, fields: Record<string, unknown
       if (invoice.mode !== "live" || !invoice.orderReference || rows.some(row => row.reference === invoice.orderReference)) {
         throw new Error("Adjustments must refer to a previously settled live order.");
       }
+      if (!hasFinanceSettlementEvidence(invoice)) throw new Error("Finance card route changed before settlement adjustment.");
       adjustments.push({ statementId: `MERCHANT:${identifier(adjustmentId)}`, reference: invoice.orderReference,
         refundCents: audCents(refundAud, 0), feeCents: audCents(feeAud, 0), evidence: fields.adjustmentEvidence });
+      routeBindings.push({ reference: invoice.orderReference, merchantReference: reference, agent: "chief-of-staff", amountCents: invoice.amountCents });
       adjustedInvoices.push(invoice);
     }
   }
-  withFinance(finance => finance.settleCardBatch({ batchId, ...payment, rows, adjustments }));
+  const settled = settleExistingFinanceCardBatch({ batchId, ...payment, rows, adjustments, routeBindings });
+  if (!settled) throw new Error("Finance settlement evidence is unavailable or incomplete.");
   for (const invoice of adjustedInvoices) mark(db, invoice, "held", "Actual adjustment included in a later bank settlement.");
   for (const id of orderIds) await orderOperations("chief-of-staff").retry(id);
 }
@@ -468,10 +637,14 @@ function recordAdjustment(db: Database.Database, fields: Record<string, unknown>
 }
 
 export async function onlinePay(payload?: unknown) {
-  const db = privateDatabase();
-  try {
-    if (payload === undefined) return overview(db);
-    const result = await withFleetLock(fleetDirectory(), "onlinepay", async () => {
+  if (payload === undefined) return readOverview();
+  const result = await withFleetLock(fleetDirectory(), "onlinepay", async () => {
+    const evidence = readOverview();
+    if (evidence.evidenceStatus === "incomplete") {
+      throw new Error("OnlinePay evidence is unavailable or incomplete.");
+    }
+    const db = privateDatabase();
+    try {
       const fields = record(payload);
       if (fields.action === "connect") await connect(db, fields, modeOf(fields.mode));
       else if (fields.action === "save-business-identity") withFinance(finance => finance.saveBusinessIdentity(fields));
@@ -481,28 +654,83 @@ export async function onlinePay(payload?: unknown) {
       else if (fields.action === "check" && typeof fields.reference === "string" && referencePattern.test(fields.reference)) {
         await reconcile(db, invoiceFor(db, fields.reference));
       } else throw new Error("Choose an OnlinePay action.");
-      return overview(db);
-    });
-    if (!result) throw new Error("OnlinePay is checking another invoice. Try again shortly.");
-    return result;
-  } finally {
+      return readOverview();
+    } finally { db.close(); }
+  });
+  if (!result) throw new Error("OnlinePay is checking another invoice. Try again shortly.");
+  return result;
+}
+
+function connectionMatchesInvoice(invoice: Invoice, connection: Credentials | undefined) {
+  return Boolean(connection && connection.mode === invoice.mode && connection.userId && connection.apiKey &&
+    connection.entityId === invoice.entityId && connection.contractId === invoice.contractId &&
+    connection.threeDsId === invoice.threeDsId);
+}
+
+function hasFinanceSettlementEvidence(invoice: Invoice) {
+  if (!invoice.orderReference) return true;
+  const evidence = readFinanceProjectionEvidence((_db, projection) => ({
+    paymentCount: projection.orderPayments("chief-of-staff").length,
+    route: projection.cardRoute(invoice.orderReference!),
+  }));
+  const route = evidence.available ? evidence.value.route : undefined;
+  return evidence.available && evidence.paymentEvidenceAvailable && route?.merchantReference === invoice.reference &&
+    route.agent === "chief-of-staff" && route.amountCents === invoice.amountCents;
+}
+
+function readDueReconciliationReferences() {
+  const invoiceFile = existingPrivateFile("onlinepay.db");
+  const credentials = readSavedConnectionSnapshot(existingPrivateFile("onlinepay-credentials.db"));
+  if (!invoiceFile || !credentials.present || !credentials.rows.length) return [];
+  const db = new Database(invoiceFile, { readonly: true, fileMustExist: true, timeout: 100 });
+  try {
+    db.pragma("query_only = ON");
+    db.exec("BEGIN");
+    requireCurrentTable(db, "merchant_invoices", invoiceColumns);
+    const due = db.prepare<[number], Invoice>(`SELECT ${invoiceColumns.join(", ")} FROM merchant_invoices
+      WHERE state NOT IN ('held','failed') AND checkedAt < ? ORDER BY checkedAt`).all(Date.now() - interval);
+    const references = due.filter(invoice => hasFinanceSettlementEvidence(invoice) &&
+      credentials.rows.some(connection => connectionMatchesInvoice(invoice, connection)))
+      .slice(0, 5).map(invoice => invoice.reference);
+    db.exec("COMMIT");
+    return references;
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch {}
+    throw error;
+  } finally { db.close(); }
+}
+
+function openExistingReconciliationDatabase() {
+  const invoiceFile = existingPrivateFile("onlinepay.db");
+  if (!invoiceFile) throw new Error("OnlinePay evidence is unavailable or incomplete.");
+  const db = new Database(invoiceFile, { fileMustExist: true, timeout: 100 });
+  try {
+    requireCurrentTable(db, "merchant_invoices", invoiceColumns);
+    return db;
+  } catch (error) {
     db.close();
+    throw error;
   }
 }
 
 export async function checkOnlinePayInvoices() {
-  if (!fs.existsSync(path.join(fleetDirectory(), "onlinepay.db"))) return;
-  const db = privateDatabase();
-  try {
-    const due = db.prepare<[number], Invoice>("SELECT * FROM merchant_invoices WHERE state NOT IN ('held', 'failed') AND checkedAt < ? ORDER BY checkedAt LIMIT 5")
-      .all(Date.now() - interval);
-    for (const invoice of due) {
-      await withFleetLock(fleetDirectory(), "onlinepay", async () => {
-        const current = invoiceFor(db, invoice.reference);
-        if (current.checkedAt < Date.now() - interval) await reconcile(db, current);
-      });
-    }
-  } finally {
-    db.close();
-  }
+  if (fleetPaused()) return;
+  await withFleetLock(fleetDirectory(), "onlinepay", async () => {
+    const references = readDueReconciliationReferences();
+    if (!references.length) return;
+    const stillEligible = readDueReconciliationReferences();
+    if (!stillEligible.length) return;
+    const db = openExistingReconciliationDatabase();
+    try {
+      for (const reference of stillEligible) {
+        const current = db.prepare<[string], Invoice>(`SELECT ${invoiceColumns.join(", ")} FROM merchant_invoices WHERE reference=?`).get(reference);
+        if (!current || ["held", "failed"].includes(current.state) || current.checkedAt >= Date.now() - interval) continue;
+        const credentials = readSavedConnectionSnapshot(existingPrivateFile("onlinepay-credentials.db"));
+        const saved = credentials.rows.find(candidate => candidate.mode === current.mode);
+        if (!connectionMatchesInvoice(current, saved)) continue;
+        if (!hasFinanceSettlementEvidence(current)) continue;
+        await reconcile(db, current, saved);
+      }
+    } finally { db.close(); }
+  });
 }

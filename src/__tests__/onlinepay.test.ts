@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
 import { checkOnlinePayInvoices } from "../dashboard/onlinepay.js";
+import * as financeOwner from "../manual-finance.js";
 import { withFinance } from "../manual-finance.js";
 import Database from "better-sqlite3";
 import { chromium } from "playwright";
@@ -66,7 +67,7 @@ describe("OnlinePay checkout", () => {
       if (url.pathname.endsWith("/v2/checkout")) {
         return Response.json(String(url.searchParams.get("search")).includes(String(checkout.merchant_reference)) ? [checkout] : []);
       }
-      if (url.pathname.endsWith(`/v2/checkout/${checkoutId}`)) return Response.json(checkout);
+      if (url.pathname.endsWith(`/v2/checkout/${checkoutId}`)) return Response.json(checkout.id ? checkout : []);
       if (url.pathname.endsWith(`/v2/transaction/${transactionId}`)) return Response.json(transaction);
       if (url.pathname.endsWith("/v2/transactions")) return Response.json([transaction, ...related]);
       throw new Error(`Unexpected fixture request: ${url.pathname}`);
@@ -93,8 +94,11 @@ describe("OnlinePay checkout", () => {
     expect((await post(connection, "https://example.test")).status).toBe(403);
     expect((await post({ ...connection, mode: "live" })).status).toBe(400);
     const connected = await (await post(connection)).json();
-    expect(connected.connections).toEqual([{ mode: "test", entityId }]);
-    expect(JSON.stringify(connected)).not.toContain(connection.apiKey);
+    expect(connected.evidenceStatus).toBe("available");
+    expect(connected.connections).toEqual([{ mode: "test" }]);
+    for (const secret of [connection.userId, connection.apiKey, connection.entityId, connection.contractId, connection.threeDsId]) {
+      expect(JSON.stringify(connected)).not.toContain(secret);
+    }
     const draft = { action: "create", mode: "test", id: randomUUID(), description: "Fixture invoice", amountAud: "12.50" };
     lostResponse = true;
     const first = await (await post(draft)).json();
@@ -192,6 +196,29 @@ describe("OnlinePay checkout", () => {
     expect(withFinance(finance => finance.receipts("chief-of-staff"))).toEqual([]);
     const batch = { action: "settle-batch", batchId: "batch-1", statementId: "bank-1", amountAud: "294.81", date: "2026-12-06",
       csv: `reference,transactionId,grossAud,feeAud\n${reference},${transactionId},299.00,4.19`, approved: true };
+    // A recent captured row is insufficient when this check cannot be persisted.
+    const marker = vi.spyOn(financeOwner, "markExistingFinanceCardPayment").mockReturnValue(false);
+    const settle = vi.spyOn(financeOwner, "settleExistingFinanceCardBatch");
+    const priorCheckout = checkout;
+    const ledger = path.join(home, "manual-finance.db");
+    const before = fs.readFileSync(ledger);
+    const saved = async () => (await (await fetch(`${origin}/api/onlinepay`)).json()).invoices[0];
+    const capture = await saved();
+    try {
+      checkout = {};
+      const rejected = await post(batch);
+      expect(marker).toHaveBeenCalledTimes(1);
+      expect(settle).not.toHaveBeenCalled();
+      expect(rejected.status).toBe(400);
+      expect(fs.readFileSync(ledger).equals(before)).toBe(true);
+      expect(await saved()).toMatchObject({ state: "review", settled: false, reference, transactionId,
+        verifiedAt: capture.verifiedAt, amountCents: capture.amountCents });
+      expect(await runOrders("chief-of-staff", ["show", order.id])).toMatchObject({ state: "awaiting_payment" });
+    } finally {
+      checkout = priorCheckout;
+      marker.mockRestore();
+      settle.mockRestore();
+    }
     expect((await post({ ...batch, amountAud: "299.00" })).status).toBe(400);
     expect(withFinance(finance => finance.receipts("chief-of-staff"))).toEqual([]);
     expect((await post(batch)).status).toBe(200);
@@ -218,7 +245,8 @@ describe("OnlinePay checkout", () => {
   });
 
   it("connects and reconciles a test invoice from the responsive Finance view", async () => {
-    const browser = await chromium.launch({ headless: true });
+    const browser = await chromium.launch({ headless: true,
+      executablePath: fs.existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : undefined });
     try {
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
       const pageErrors: string[] = [];
