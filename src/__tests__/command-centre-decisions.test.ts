@@ -114,6 +114,50 @@ it("shows five verified observations in three chats as one review after a restar
   expect((await api("jobs")).jobs).toEqual([]);
 });
 
+it("preserves corrected read-only evidence through withdrawal, restart and revoked access without a second allocation", async () => {
+  const conversationId = randomUUID();
+  await api("chief/conversations", { id: conversationId });
+  const requestId = randomUUID();
+  const command = await api("chief/commands", { requestId, conversationId, text: "What are my operating funds?",
+    scope: { kind: "portfolio" }, modelSelection: null });
+  const original = { ...obligation, operationId: command.operationId, sourceEventId: randomUUID(), observedAt: ++now,
+    termsRevision: "price-1", shortfallCents: 30000 };
+  const id = recordFundingObservation(original);
+  const path = "inbox/funding/" + id;
+  const first = await api(path);
+  expect(first).toMatchObject({ id, state: "open", revision: 1, evidence: [{ operationId: command.operationId,
+    conversationId, turnId: requestId, shortfallCents: 30000, termsRevision: "price-1" }] });
+
+  const correction = { ...original, sourceEventId: randomUUID(), observedAt: ++now,
+    termsRevision: "price-2", shortfallCents: 15000 };
+  expect(recordFundingObservation(correction)).toBe(id);
+  const corrected = await api(path);
+  expect(corrected).toMatchObject({ id, state: "open", revision: 2, shortfallCents: 15000, evidence: [
+    { operationId: command.operationId, conversationId, turnId: requestId, shortfallCents: 15000, termsRevision: "price-2" },
+    { operationId: command.operationId, conversationId, turnId: requestId, shortfallCents: 30000, termsRevision: "price-1" },
+  ] });
+  const walletBefore = await api("pay-wallet");
+
+  await stop();
+  await start();
+  expect(await api(path)).toEqual(corrected);
+  expect(await api("chief/commands/" + requestId)).toMatchObject({ requestId, operationId: command.operationId });
+  const decline = { expectedRevision: corrected.revision, cancellationId: randomUUID() };
+  await api(path + "/decline", decline);
+  const withdrawn = await api(path);
+  expect(withdrawn).toMatchObject({ id, state: "declined", revision: 3, held: true,
+    evidence: corrected.evidence });
+
+  await stop();
+  await start();
+  await api(path, undefined, 404, "fixture=revoked");
+  expect(await api(path)).toEqual(withdrawn);
+  expect(await api("chief/commands/" + requestId)).toMatchObject({ requestId, operationId: command.operationId });
+  expect(await api("pay-wallet")).toEqual(walletBefore);
+  expect((await api("pay-wallet")).entries.filter((entry: { kind: string }) => entry.kind === "allocate")).toEqual([]);
+  expect((await api("jobs")).jobs).toEqual([]);
+});
+
 it("separates beneficiaries, scopes and commitments, rejects stale decline and keeps declined work held", async () => {
   const first = await review();
   const id = recordFundingObservation(first);
