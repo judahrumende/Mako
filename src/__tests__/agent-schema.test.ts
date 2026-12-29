@@ -12,6 +12,7 @@ import { createConfiguredAgent, stateFile } from "../local-config.js";
 import { agentDirectory } from "../fleet-paths.js";
 import { workspaceAgentWork } from "../jobs/workspace-reads.js";
 import { registerFileWork } from "../state/conversation-files.js";
+import { readAgentSnapshot, upgradeExistingAgents } from "../state/agent-snapshot.js";
 
 it("installs every agent domain once and upgrades a version 11 subset without losing work", () => {
   const connection = createDatabase(":memory:");
@@ -52,6 +53,59 @@ it("does not publish a successful version after an unexpected migration error", 
     expect(db.prepare("SELECT sql FROM sqlite_master ORDER BY name").all()).toEqual(before);
   } finally {
     connection.close();
+  }
+});
+
+it("refuses a future schema before writes and leaves the v18 database intact", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-future-schema-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  const agentId = "future-schema-agent";
+  try {
+    const directory = await createConfiguredAgent({ id: agentId, name: agentId, instructions: "Fixture", openRouterKey: "fixture" });
+    const file = stateFile(directory);
+    createDatabase(file).close();
+
+    const fixture = new Database(file);
+    fixture.pragma("journal_mode = DELETE");
+    fixture.exec("CREATE TABLE future_schema_marker (value TEXT NOT NULL); INSERT INTO future_schema_marker VALUES ('keep-v18'); INSERT INTO schema_version (version) VALUES (18);");
+    const schemaBefore = fixture.prepare<[], { name: string; sql: string | null }>(
+      "SELECT name,sql FROM sqlite_master WHERE type IN ('table','index','trigger','view') ORDER BY type,name",
+    ).all();
+    const journalModeBefore = (fixture.pragma("journal_mode") as { journal_mode: string }[])[0].journal_mode;
+    fixture.close();
+
+    expect(() => createDatabase(file)).toThrow(/Unsupported agent schema version 18/);
+
+    const direct = new Database(file);
+    try {
+      const directSchemaBefore = direct.prepare<[], { name: string; sql: string | null }>(
+        "SELECT name,sql FROM sqlite_master WHERE type IN ('table','index','trigger','view') ORDER BY type,name",
+      ).all();
+      expect(() => ensureAgentSchema(direct)).toThrow(/Unsupported agent schema version 18/);
+      expect(direct.prepare("SELECT value FROM future_schema_marker").get()).toEqual({ value: "keep-v18" });
+      expect(direct.prepare("SELECT MAX(version) AS version FROM schema_version").get()).toEqual({ version: 18 });
+      expect(direct.prepare("SELECT name,sql FROM sqlite_master WHERE type IN ('table','index','trigger','view') ORDER BY type,name").all()).toEqual(directSchemaBefore);
+    } finally {
+      direct.close();
+    }
+
+    const snapshotRead = vi.fn(() => "should not run");
+    expect(() => readAgentSnapshot(agentId, snapshotRead)).toThrow(/Unsupported agent schema version 18/);
+    expect(snapshotRead).not.toHaveBeenCalled();
+    expect(upgradeExistingAgents([agentId])).toEqual([agentId]);
+
+    const verify = new Database(file, { readonly: true });
+    try {
+      expect(verify.prepare("SELECT value FROM future_schema_marker").get()).toEqual({ value: "keep-v18" });
+      expect(verify.prepare("SELECT MAX(version) AS version FROM schema_version").get()).toEqual({ version: 18 });
+      expect(verify.prepare("SELECT name,sql FROM sqlite_master WHERE type IN ('table','index','trigger','view') ORDER BY type,name").all()).toEqual(schemaBefore);
+      expect((verify.pragma("journal_mode") as { journal_mode: string }[])[0].journal_mode).toBe(journalModeBefore);
+    } finally {
+      verify.close();
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    vi.unstubAllEnvs();
   }
 });
 
