@@ -69,7 +69,7 @@ it("keeps Pay deposits and allocations separate from earnings before Commercial 
 
 function openForOrders() {
   operationStore(true, db => {
-    db.prepare("INSERT INTO operation VALUES(1,?,0,1,'fixture',NULL,NULL)").run(launch - 86_400_000);
+    db.prepare("INSERT INTO operation(id,launch,enabled,revision,binding,lastCheck,report) VALUES(1,?,0,1,'fixture',NULL,NULL)").run(launch - 86_400_000);
     db.exec("CREATE TABLE commercial_launch(id INTEGER PRIMARY KEY, at INTEGER, revision INTEGER)");
     db.prepare("INSERT INTO commercial_launch VALUES(1,?,1)").run(launch);
   });
@@ -194,7 +194,7 @@ it("keeps disabled, scoped and explicit-model requests out of the portfolio answ
 });
 
 it("leaves an absent ledger alone and does not use an earlier mandate as Commercial launch", () => {
-  operationStore(true, db => db.prepare("INSERT INTO operation VALUES(1,?,1,1,'fixture',NULL,NULL)").run(launch));
+  operationStore(true, db => db.prepare("INSERT INTO operation(id,launch,enabled,revision,binding,lastCheck,report) VALUES(1,?,1,1,'fixture',NULL,NULL)").run(launch));
   const answer = ask();
   expect(answer.output).toMatch(/pre-launch/i);
   expect(answer.output).not.toContain("A$0.00");

@@ -17,6 +17,7 @@ import {dispatchBusinessWork} from "../commerce/work-claims.js";
 import {work} from "../agent/worker.js";
 import * as loop from "../agent/local-loop.js";
 import * as mandate from "../commerce/commercial-mandate.js";
+import {activeCommercialTerm} from "./fixtures/commercial-term-fixture.js";
 import {InferenceStop} from "../inference/client.js";
 import {fulfilService} from "../commerce/service-catalog.js";
 
@@ -37,6 +38,7 @@ afterEach(()=>{
 });
 async function fleet(){
   vi.spyOn(mandate,"commercialEnabled").mockReturnValue(true);
+  vi.spyOn(mandate,"commercialMandate").mockReturnValue(activeCommercialTerm());
   vi.spyOn(funnel,"commercialAcceptedOrderReferences").mockImplementation(()=>[scope.reference]);
   vi.spyOn(growth,"growthWorkerActive").mockReturnValue(true);
   vi.spyOn(openai,"openAiStatus").mockReturnValue({connected:true} as ReturnType<typeof openai.openAiStatus>);
