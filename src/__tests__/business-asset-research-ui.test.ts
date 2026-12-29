@@ -121,7 +121,7 @@ test("populated Business asset research stays legible, local and keyboard reacha
             }));
             expect(layout.scrollWidth, `${engineName} ${colorScheme} at ${viewport.width}px`).toBeLessThanOrEqual(layout.width + 1);
             expect(layout.gridColumns, `${engineName} ${colorScheme} columns at ${viewport.width}px`).toBe(viewport.columns);
-            expect(layout.titleWidth).toBeGreaterThan(0);
+            expect(layout.titleWidth, `${engineName} ${colorScheme} title at ${viewport.width}px`).toBeGreaterThan(0);
           }
         }
         await page.setViewportSize({ width: 1440, height: 900 });
