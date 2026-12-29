@@ -15,7 +15,7 @@ import {releaseUnusedManagedAllocation} from "./managed-budget.js";
 
 export type CloneReview={reassignment:string;rescheduling:string;hiring:string;blocker:string;
   requirement?:{owner:"Owner"|"Manager";reason:string;code?:"funding-reconciliation"};improvement:string;roleFingerprint?:string};
-export type CloneTeam=WorkloadTeam & {generation:number};
+export type CloneTeam=WorkloadTeam & {generation:number;memberIds?:string[]};
 export type CloneState="requested"|"approved"|"declined"|"provisioning"|"blocked"|"active"|"cancelled"|"withdrawn"|"superseded"|"expired";
 export type CloneRequest={
   id:string;businessId:string;role:string;requesterId:string;originalManagerId:string;managerId:string;
@@ -82,7 +82,10 @@ export function cloneTeams():CloneTeam[]{
           roles[b.agent]=b.role;stores[b.agent]=b.agent;
         }
       }
-      return [{businessId:v.id,managerId:v.managerId,generation:v.generation,
+      const memberIds=[...new Set([...team.agentIds,...assignments
+        .filter(a=>a.linkedAgentId===null && a.agentId!==v.managerId && a.agentId!=="chief-of-staff")
+        .map(a=>a.agentId)])];
+      return [{businessId:v.id,managerId:v.managerId,generation:v.generation,memberIds,
         agentIds:Object.keys(roles),roles,stores}];
     });
   });
@@ -115,6 +118,17 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
     const key=material(e);
     return operationStore(true,db=>db.transaction(()=>{
       schema(db);
+      const current=teamFor(scope.businessId);
+      if(actor!==scope.requesterId || actor===current.managerId || !current.roles ||
+        !current.agentIds.includes(actor) || current.roles[actor]!==scope.role)
+        throw Error("Specialist required");
+      if(current.managerId!==team.managerId || current.generation!==team.generation)
+        throw Error("Business staffing authority changed");
+      if(!mayRequest(current))throw Error("Business staffing is paused or unfunded");
+      const currentEvidence=evidence.read(actor,scope,now,db);
+      if(currentEvidence.revision!==e.revision || material(currentEvidence)!==key ||
+        currentEvidence.recommendation!=="clone" && currentEvidence.recommendation!=="review-growth")
+        throw Error("Workload changed before request admission");
       const all=rows(db,scope.businessId,scope.role);
       const overlaps=(r:CloneRequest)=>r.evidence.independent.some(id=>e.independent.includes(id));
       let prior=all.find(r=>overlaps(r) && ["requested","approved","provisioning","blocked"].includes(r.state));
@@ -201,8 +215,23 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
         r.managerId!==actor||r.managerGeneration!==t.generation)throw Error("Stale Manager");
       if(r.state===outcome || outcome==="automatic" && ["approved","declined"].includes(r.state))return {request:r};
       if(r.state!=="requested")throw Error("Request already decided");
-      const e=evidence.read(actor,{businessId:business,requesterId:r.requesterId,role:r.role},now,db);
       const key=db.prepare("SELECT material FROM clone_requests WHERE id=?").pluck().get(id) as string;
+      const isMember=(current.memberIds??current.agentIds).includes(r.requesterId);
+      const hasRole=current.agentIds.includes(r.requesterId) && current.roles?.[r.requesterId]===r.role;
+      if(!isMember || !hasRole){
+        r.state="superseded";
+        r.reason=!isMember
+          ?"The requester is no longer a member of this Business."
+          :current.agentIds.includes(r.requesterId)
+            ?"The requester no longer holds the requested specialist role."
+            :"The requester is still a member, but the reviewed specialist role binding is missing.";
+        r.alternative="Review current Business membership and the approved role binding before creating a new request.";
+        r.reconsiderWhen="Reconsider after the requester is a current eligible specialist in this Business.";
+        r.updatedAt=now;
+        save(db,r,key);
+        return {error:"Requester authority changed; request superseded"};
+      }
+      const e=evidence.read(actor,{businessId:business,requesterId:r.requesterId,role:r.role},now,db);
       const role=businessStackCatalogue().roles.find(role=>role.role===r.role&&role.status==="approved"&&!role.retired);
       const fingerprint=role?role.revision+":"+role.digest:undefined;
       if(r.roleFingerprint!==fingerprint || r.mandateRevision!==commercialMandate()?.revision || r.revision!==prior.revision||e.revision!==r.revision||
