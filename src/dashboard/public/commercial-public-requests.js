@@ -62,7 +62,7 @@ export function publicRequestPanel(businessId,data){
       history.append(note(channels[block.channel]+(block.status==="prohibited"?" prohibited.":" held for verification.")));
     }
     const contact=r.restriction?r.restriction.label+". "+r.restriction.nextAction+".":"No contact permission from this source.";
-    history.append(note((r.recommendation?"Recommendation request · ":"")+contact),note(r.text),note(r.source+" · "+r.disposition+" · Observed "+new Date(r.observedAt).toISOString()+
+    history.append(note((r.recommendation?"Recommendation request · ":"")+contact),note(r.text),note((r.displaySource??"[source unavailable]")+" · "+r.disposition+" · Observed "+new Date(r.observedAt).toISOString()+
       " · Deadline "+new Date(r.deadline).toISOString()+" · Use "+r.permission),
       button("Update this window",()=>{
         for(const key of ["url","organizationUrl","window"])values[key].value="";
