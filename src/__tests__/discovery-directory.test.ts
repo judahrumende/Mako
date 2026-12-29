@@ -164,6 +164,51 @@ it("replaces a superseded free read without delivering its old page",async()=>{
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
 
+it("drops a late v1 page after v2 supersedes it while an unrelated source completes",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"directory-scope-late-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture();
+    const [target,healthy]=finders;
+    let revision=1;
+    let started!:()=>void,release!:()=>void;
+    const ready=new Promise<void>(r=>{started=r;});
+    const hold=new Promise<void>(r=>{release=r;});
+    let healthyDone!:()=>void;
+    const healthyReady=new Promise<void>(r=>{healthyDone=r;});
+    const calls:string[]=[];
+    const old:DiscoverySource={id:"scope-rotation",kind:"directory",candidates:()=>[target.businessId],
+      inventory:()=>({key:"v"+revision,permission:"Owner-approved local snapshot",dailyPages:10,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      async read({scope}){
+        calls.push(scope.key);
+        if(scope.key==="v1"){started();await hold;}
+        return {nextCursor:scope.key,costCents:0,prospects:[{identity:"domain:acme.example",source:"scope-"+scope.key,
+          observedAt:now-1000,fit:"Identity",need:"Identity only",contact:"unknown"}]};
+      }};
+    const independent:DiscoverySource={id:"healthy-source",kind:"directory",candidates:()=>[healthy.businessId],
+      inventory:()=>({key:"healthy-v1",permission:"Owner-approved local snapshot",dailyPages:10,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      async read(){healthyDone();return {nextCursor:"healthy-cursor",costCents:0,prospects:[{identity:"domain:healthy.example",source:"healthy-source",
+        observedAt:now-1000,fit:"Identity",need:"Identity only",contact:"unknown"}]};}};
+    const first=runDiscoverySchedules(now,[old,independent]);
+    await ready;
+    await healthyReady;
+    await new Promise(resolve=>setImmediate(resolve));
+    expect(managerProspects(healthy.businessId,healthy.managerId)).toHaveLength(1);
+    revision=2;
+    await runDiscoverySchedules(now+1000,[old,independent]);
+    release();
+    await first;
+    expect(calls).toEqual(["v1","v2"]);
+    expect(managerProspectHistory(target.businessId,target.managerId).map(p=>p.source)).toEqual(["scope-v2"]);
+    expect(discoveryScheduleStatus(target.businessId,target.managerId,now+1000,[old]).sources[0].cursor).toBe("v2");
+    const attempts=operationStore(false,db=>db.prepare("SELECT scopeKey,state FROM discovery_attempts WHERE businessId=? AND sourceId=?").all(target.businessId,old.id));
+    expect(attempts).toHaveLength(2);
+    expect(attempts).toEqual(expect.arrayContaining([{scopeKey:"v1",state:"superseded"},{scopeKey:"v2",state:"complete"}]));
+    expect(managerProspectHistory(healthy.businessId,healthy.managerId).map(p=>p.source)).toEqual(["healthy-source"]);
+    expect(buyerCounts().union).toBe(2);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
 it("never repeats an outstanding paid read after authority changes",async()=>{
   const home=mkdtempSync(join(tmpdir(),"directory-paid-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);
