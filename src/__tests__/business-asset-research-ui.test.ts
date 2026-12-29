@@ -124,12 +124,23 @@ test("populated Business asset research stays legible, local and keyboard reacha
                   const rect = element.getBoundingClientRect();
                   const style = getComputedStyle(element);
                   return { width: rect.width, height: rect.height, display: style.display, visibility: style.visibility,
-                    position: style.position, minWidth: style.minWidth, flex: style.flex };
+                    position: style.position, minWidth: style.minWidth, maxWidth: style.maxWidth, flex: style.flex,
+                    flexBasis: style.flexBasis, gridColumns: style.gridTemplateColumns, overflowX: style.overflowX };
                 };
                 const title = document.querySelector("#ba-title")!;
+                const ancestors = [];
+                let ancestor: Element | null = document.querySelector("#main-content");
+                for (let depth = 0; ancestor && depth < 8; depth++, ancestor = ancestor.parentElement) {
+                  const rect = ancestor.getBoundingClientRect();
+                  const style = getComputedStyle(ancestor);
+                  ancestors.push({ tag: ancestor.tagName.toLowerCase(), id: ancestor.id, className: typeof ancestor.className === "string" ? ancestor.className : "",
+                    width: rect.width, display: style.display, position: style.position, minWidth: style.minWidth,
+                    maxWidth: style.maxWidth, flex: style.flex, flexBasis: style.flexBasis, gridColumns: style.gridTemplateColumns,
+                    overflowX: style.overflowX });
+                }
                 return { title: describe(title), copy: describe(title.closest(".ba-heading-copy")),
                   heading: describe(title.closest(".ba-heading")), page: describe(title.closest(".ba-page")),
-                  main: describe(document.querySelector("#main-content")) };
+                  main: describe(document.querySelector("#main-content")), ancestors };
               })(),
             }));
             expect(layout.scrollWidth, `${engineName} ${colorScheme} at ${viewport.width}px`).toBeLessThanOrEqual(layout.width + 1);
