@@ -47,7 +47,50 @@ it("runs all fifty digital products from storefront enquiry to separate verified
   const server=createDashboardServer();
   try{
     startDeliveryServer(server);
-    const owner="http://127.0.0.1:"+await listen(server);
+    const diagnosticStartedAt=Date.now();
+    const diagnosticEvents:Array<Record<string,unknown>>=[];
+    const diagnosticSocketIds=new Map<import("node:net").Socket,number>();
+    let diagnosticSocketsOpened=0;
+    let diagnosticSocketsClosed=0;
+    let diagnosticSocketErrors=0;
+    let diagnosticGetRequests=0;
+    const diagnosticEvent=(name:string,details:Record<string,unknown>={})=>{
+      diagnosticEvents.push({name,elapsedMs:Date.now()-diagnosticStartedAt,...details});
+      if(diagnosticEvents.length>40)diagnosticEvents.shift();
+    };
+    server.on("connection",socket=>{
+      const socketId=++diagnosticSocketsOpened;
+      diagnosticSocketIds.set(socket,socketId);
+      diagnosticEvent("socket-connected",{socketId,localPort:socket.localPort??null});
+      socket.on("error",error=>{
+        diagnosticSocketErrors++;
+        const details=error as NodeJS.ErrnoException;
+        diagnosticEvent("socket-error",{
+          socketId,code:details.code??null,syscall:details.syscall??null,
+          errno:typeof details.errno==="number"?details.errno:null
+        });
+      });
+      socket.on("close",hadError=>{
+        diagnosticSocketsClosed++;
+        diagnosticEvent("socket-closed",{socketId,hadError,localPort:socket.localPort??null});
+        diagnosticSocketIds.delete(socket);
+      });
+    });
+    server.on("request",(request,response)=>{
+      if(request.method!=="GET")return;
+      const route=request.url==="/api/commercial-operation/services"?"services":
+        request.url==="/api/commercial-operation"?"operation":"other";
+      const getId=++diagnosticGetRequests;
+      const socketId=diagnosticSocketIds.get(request.socket)??null;
+      diagnosticEvent("server-get-start",{getId,route,socketId});
+      response.once("finish",()=>diagnosticEvent("server-get-finish",{getId,route,socketId,status:response.statusCode}));
+      response.once("close",()=>diagnosticEvent("server-get-close",{
+        getId,route,socketId,finished:response.writableFinished
+      }));
+    });
+    const ownerPort=await listen(server);
+    diagnosticEvent("server-listening",{localPort:ownerPort,serverListening:server.listening});
+    const owner="http://127.0.0.1:"+ownerPort;
     const url=owner+"/api/commercial-operation";
     const services=url+"/services";
     const isolated="http://127.0.0.1:"+port;
@@ -55,7 +98,38 @@ it("runs all fifty digital products from storefront enquiry to separate verified
     const post=(endpoint:string,body:object,origin=owner)=>fetch(endpoint,{
       method:"POST",headers:{"content-type":"application/json",origin},body:JSON.stringify(body)
     });
-    const read=async(endpoint=services)=>(await fetch(endpoint)).json();
+    let diagnosticReadId=0;
+    const read=async(endpoint=services,phase="unspecified")=>{
+      const readId=++diagnosticReadId;
+      const route=endpoint===services?"services":endpoint===url?"operation":"other";
+      diagnosticEvent("fetch-get-start",{readId,phase,route,localPort:ownerPort});
+      try{
+        const response=await fetch(endpoint);
+        diagnosticEvent("fetch-get-response",{readId,phase,route,status:response.status});
+        const body=await response.json();
+        diagnosticEvent("fetch-get-body-complete",{readId,phase,route});
+        return body;
+      }catch(error){
+        const outer=error as NodeJS.ErrnoException&{cause?:unknown};
+        const cause=outer.cause as NodeJS.ErrnoException|undefined;
+        const address=server.address();
+        console.error(JSON.stringify({
+          diagnostic:"business-products-http",
+          phase,readId,route,localPort:typeof address==="object"&&address?address.port:ownerPort,
+          serverListening:server.listening,
+          socketsOpened:diagnosticSocketsOpened,
+          socketsClosed:diagnosticSocketsClosed,
+          socketErrors:diagnosticSocketErrors,
+          socketsActive:diagnosticSocketIds.size,
+          serverGetRequests:diagnosticGetRequests,
+          error:{name:outer.name??"unknown",code:outer.code??null,syscall:outer.syscall??null,
+            causeName:cause?.name??null,causeCode:cause?.code??null,causeSyscall:cause?.syscall??null,
+            causeErrno:typeof cause?.errno==="number"?cause.errno:null},
+          events:diagnosticEvents
+        }));
+        throw error;
+      }
+    };
     const action=async(body:object)=>{
       const result=await post(services,body);
       if (result.status !== 200) {
@@ -76,7 +150,7 @@ it("runs all fifty digital products from storefront enquiry to separate verified
       f.saveBusinessIdentity({name:"Fixture",abn:"51824753556",contact:"seller@example.invalid",gst:"not-registered",approved:true});
       f.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200});
     });
-    const state=await read();
+    const state=await read(services,"fixture-start");
     expect(state.deliveryConfigured).toBe(true);
     expect(state.ids).toEqual([]);
     expect(productServices).toHaveLength(50);
@@ -93,7 +167,7 @@ it("runs all fifty digital products from storefront enquiry to separate verified
     const account="owner@example.invalid";
     vi.spyOn(mail,"mailStatus").mockReturnValue({connected:true,email:account});
     confirmFixtureReadiness();
-    const setup=await read(url);
+    const setup=await read(url,"after-catalogue-approval");
     expect((await post(url,{action:"start",revision:setup.revision,confirmation:setup.confirmation,confirmed:true})).status).toBe(200);
     vi.stubEnv("ARCHIPELAGO_PUBLIC_SALES_EMAIL",account);
     expect(readiness().blockers).toEqual([]);
@@ -158,7 +232,7 @@ it("runs all fifty digital products from storefront enquiry to separate verified
       sales.finishSalesMail(draft.id,{id:"sent-"+s.id,threadId:s.id});
       sales.recordSalesReply(lead.id,{id:"reply-"+s.id,from:email,text:line+"\n"+products.get(s.id)!.example,receivedAt:Date.now()});
     }
-    const requests=(await read()).requests;
+    const requests=(await read(services,"after-50-product-replies")).requests;
     expect(requests).toHaveLength(50);
     const tokens=new Set<string>();
     let first;
@@ -190,7 +264,7 @@ it("runs all fifty digital products from storefront enquiry to separate verified
     expect(tokens.size).toBe(50);
     await action({action:"reverse",reference:first!.reference,reason:"Fixture refund",approved:true});
     expect((await first!.download()).status).toBe(404);
-    const status=await read();
+    const status=await read(services,"after-reversal");
     expect(status.orders.filter((o:any)=>o.accepted)).toHaveLength(49);
     expect((await fetch(isolated+"/services/"+ids[0])).status).toBe(404);
     // Reversal invalidates the previous accounting reconciliation. Review the
