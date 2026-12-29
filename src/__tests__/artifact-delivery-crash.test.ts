@@ -6,6 +6,9 @@ import Database from "better-sqlite3";
 import { afterEach, expect, it, vi } from "vitest";
 import { createOrderStore, type OrderJobs } from "../orders.js";
 import { withFinance } from "../manual-finance.js";
+import { createConfiguredAgent } from "../local-config.js";
+import { createDashboardServer } from "../dashboard/server.js";
+import { chromium } from "playwright";
 
 const artifact = '[{"sku":"FIXTURE-1","beforeCents":100,"afterCents":125}]';
 const homes: string[] = [];
@@ -75,4 +78,50 @@ it("recovers accepted artifact delivery by the same idempotency key and blocks u
   expect(db.prepare("SELECT deliveryReceipt FROM bank_report_orders WHERE id=?").pluck().get(paid.id))
     .toBe("fixture-artifact-receipt-1");
   db.close();
+});
+
+it("shows a masked, blocked review for an accepted delivery missing its local receipt", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "mako-owner-delivery-review-")); homes.push(home);
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  withFinance(finance => finance.saveBank({ name: "Fixture", bsb: "032001", accountNumber: "123456" }));
+  const directory = await createConfiguredAgent({ id: "fixture-agent", name: "Fixture Owner", instructions: "Review fixture work.", openRouterKey: "fixture-key" });
+  const orderDb = path.join(directory, "bank-orders.db");
+  const jobs: OrderJobs = { enqueue: key => key, get: () => ({ state: "succeeded", output: artifact }) };
+  const db = new Database(orderDb);
+  const orders = createOrderStore(db, "fixture-agent", jobs);
+  const order = orders.create({ id: "fixture-delivery-review", optedIn: true, recipient: "review-recipient@example.test", amountAud: "12.50",
+    prompt: "Create the reviewed fixture report.", catalog: { before: '{"FIXTURE-1":100}', after: '{"FIXTURE-1":125}', maxDirectCostAud: "8" } });
+  orders.settle(order.id, { statementId: "fixture-review-payment", amountCents: order.amountCents, receivedAt: 1_700_000_000_000 });
+  db.close();
+  const killed = await run("send-and-crash", home, orderDb, order.id);
+  expect(killed.signal).toBe("SIGKILL");
+  expect(JSON.parse(fs.readFileSync(path.join(home, "artifact-provider-fixture.json"), "utf8"))).toMatchObject({
+    effects: [expect.objectContaining({ recipient: "review-recipient@example.test", receipt: "fixture-artifact-receipt-1" })],
+  });
+
+  const server = createDashboardServer();
+  const browser = await chromium.launch({ headless: true });
+  try {
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected local address.");
+    const apiOrders = await fetch(`http://127.0.0.1:${address.port}/api/payments/fixture-agent`).then(response => response.json()) as {
+      orders: Array<{ id: string; state: string; connectorId: string; deliveryReceipt?: string }>;
+    };
+    expect(apiOrders.orders).toContainEqual(expect.objectContaining({ id: order.id, state: "delivering", connectorId: "fixture-idempotent-mailbox" }));
+    expect(apiOrders.orders.find(row => row.id === order.id)).not.toHaveProperty("deliveryReceipt");
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5_000);
+    await page.goto(`http://127.0.0.1:${address.port}/finance?tab=invoices&agent=fixture-agent`, { waitUntil: "domcontentloaded" });
+    await page.getByText("Delivery outcome unconfirmed", { exact: false }).click();
+    const warning = page.getByText(`Order ${order.id} may have reached r***@***.test through fixture-idempotent-mailbox, but no receipt was recorded.`, { exact: false });
+    await warning.waitFor({ state: "visible" });
+    expect(await warning.textContent()).not.toContain("review-recipient@example.test");
+    expect(await page.getByRole("button", { name: "Prepare report for delivery" }).count()).toBe(0);
+    expect(await page.getByRole("button", { name: "Review delivery outcome" }).count()).toBe(0);
+    await page.close();
+  } finally {
+    await browser.close();
+    await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+  }
 });
