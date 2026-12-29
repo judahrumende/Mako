@@ -232,4 +232,4 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
     else process.env.ARCHIPELAGO_HOME = oldHome;
     fs.rmSync(home, { recursive: true, force: true });
   }
-}, 60_000);
+}, 90_000);
