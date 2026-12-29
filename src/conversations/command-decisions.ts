@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { CommandRejection, localCommandsEnabled } from "./command-records.js";
 import { readConversationAgent, withConversationAgent } from "./conversation-records.js";
-import { recoverWalletAllocation, walletAllocationFingerprint } from "../dashboard/pay-wallet.js";
+import { recoverWalletAllocation, walletAllocationFingerprint, walletAllocationSnapshot } from "../dashboard/pay-wallet.js";
 import { validReview, type WalletAllocationIntent, type WalletAllocationReview } from "../dashboard/pay-wallet-review.js";
 
 const chief = "chief-of-staff";
@@ -31,19 +31,67 @@ type Decision = {
 };
 
 type SavedReview = WalletAllocationReview & { reserveCents: number; reviewedTermsFingerprint: string };
+type AllocationSourceEvent = {
+  eventId: string; sequence: number; type: string; actorRef: string; at: number; eventRevision: number; payload: string;
+  operationId: string; operationType: string; sourceState: string; sourceRevision: number; proposalId: string | null;
+  sourceOwner: string | null; amountCents: number; receiptRef: string | null; turnKind: string; turnScope: string;
+};
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function allocationSourceEvent(db: Database.Database, operationId: string, eventId: string, sequence?: number) {
+  const sql = `
+    SELECT e.eventId,e.sequence,e.type,e.actorRef,e.at,e.revision AS eventRevision,e.payload,
+      o.id AS operationId,o.type AS operationType,o.state AS sourceState,o.revision AS sourceRevision,o.proposalId,
+      json_extract(o.canonicalArgs,'$.ownerRef') AS sourceOwner,json_extract(o.canonicalArgs,'$.amountCents') AS amountCents,o.receiptRef,
+      t.kind AS turnKind,json_extract(t.request,'$.scope') AS turnScope
+    FROM cc_events e JOIN cc_operations o ON o.id=e.operationId JOIN cc_turns t ON t.id=o.turnId
+    WHERE e.operationId=? AND e.eventId=?`;
+  if (sequence === undefined) return db.prepare<[string, string], AllocationSourceEvent>(sql).get(operationId, eventId);
+  return db.prepare<[string, string, number], AllocationSourceEvent>(sql + " AND e.sequence=?").get(operationId, eventId, sequence);
+}
+
+function validAllocationSourceEvent(source: AllocationSourceEvent | undefined, ownerRef: string, proposalId: string,
+  observedAt: number, requireCurrent: boolean) {
+  if (!source || !Number.isSafeInteger(source.sequence) || source.sequence < 1 || source.eventRevision !== source.sequence ||
+      source.operationType !== "wallet_allocation" || source.proposalId !== proposalId || source.sourceOwner !== ownerRef ||
+      !Number.isSafeInteger(source.amountCents) || source.amountCents <= 0 || source.at !== observedAt ||
+      !["proposal", "compound"].includes(source.turnKind) || source.turnScope !== JSON.stringify({ kind: "portfolio" }) ||
+      source.actorRef !== (source.type === "completed" ? chief : ownerRef)) return false;
+  return !requireCurrent || source.sourceState === source.type && source.sourceRevision === source.sequence;
+}
+
+function validAffordablePreviewSource(db: Database.Database, source: AllocationSourceEvent | undefined, ownerRef: string,
+  proposalId: string, observedAt: number, requireCurrent: boolean) {
+  if (!validAllocationSourceEvent(source, ownerRef, proposalId, observedAt, requireCurrent) || source?.type !== "review") return false;
+  let review: SavedReview;
+  try { review = JSON.parse(source.payload) as SavedReview; } catch { return false; }
+  if (!validAffordablePreview(review, source.operationId, proposalId, source.amountCents, observedAt)) return false;
+  if (!requireCurrent) return true;
+  try {
+    const wallet = walletAllocationSnapshot();
+    return Date.now() >= review.issuedAt && Date.now() < review.expiresAt &&
+      wallet.walletVersion === review.walletVersion && wallet.budgetRevision === review.budgetRevision &&
+      wallet.recipientName === review.recipientName && wallet.walletCents === review.before.walletCents &&
+      wallet.seedCents === review.seedCents;
+  } catch { return false; }
+}
 
 function validAffordablePreview(value: unknown, operationId: string, proposalId: string, amountCents: number, at: number) {
   try {
     const review = value as SavedReview;
-    return !!review && review.operationId === operationId && review.proposalId === proposalId && review.amountCents === amountCents &&
-      review.scope?.kind === "portfolio" && review.recipientId === chief && review.currency === "AUD" &&
+    return !!review && uuid.test(review.operationId) && uuid.test(review.proposalId) && uuid.test(review.previewId) &&
+      review.operationId === operationId && review.proposalId === proposalId && review.amountCents === amountCents &&
+      review.scope?.kind === "portfolio" && Object.keys(review.scope).length === 1 && review.recipientId === chief && review.currency === "AUD" &&
       Number.isSafeInteger(review.reserveCents) && review.reserveCents >= 0 &&
+      Number.isSafeInteger(review.seedCents) && review.seedCents >= 0 && Number.isSafeInteger(review.amountCents) && review.amountCents > 0 &&
       Number.isSafeInteger(review.before?.walletCents) && review.before.walletCents >= amountCents &&
-      review.before.budgetCents === review.seedCents && review.after?.walletCents === review.before.walletCents - amountCents &&
-      review.after.budgetCents === review.seedCents + amountCents && Number.isSafeInteger(review.issuedAt) &&
+      Number.isSafeInteger(review.before.budgetCents) && review.before.budgetCents === review.seedCents &&
+      Number.isSafeInteger(review.after?.walletCents) && review.after.walletCents === review.before.walletCents - amountCents &&
+      Number.isSafeInteger(review.after.budgetCents) && review.after.budgetCents === review.seedCents + amountCents &&
+      Number.isSafeInteger(review.issuedAt) &&
       Number.isSafeInteger(review.expiresAt) && review.issuedAt <= at && at < review.expiresAt &&
-      typeof review.walletVersion === "string" && typeof review.budgetRevision === "string" &&
-      typeof review.authorityRevision === "string" && typeof review.recipientName === "string" &&
+      [review.walletVersion, review.budgetRevision, review.authorityRevision, review.recipientName]
+        .every(value => typeof value === "string" && value.length > 0 && value.trim() === value) &&
       review.reviewedTermsFingerprint === walletAllocationFingerprint(review);
   } catch { return false; }
 }
@@ -115,21 +163,13 @@ export function observeFunding(db: Database.Database, input: Observation) {
   if (scope.kind !== "portfolio" && (scope.kind !== "business" || scope.businessId !== businessId)) throw Error("Funding scope changed.");
   if (input.sourceSequence !== undefined) {
     if (!Number.isSafeInteger(input.sourceSequence) || input.sourceSequence < 1) throw Error("Invalid funding source revision.");
-    const source = db.prepare<[string, string, number], { at: number; type: string; actorRef: string; eventRevision: number; operationType: string; proposalId: string | null; sourceOwner: string | null; sourceArgs: string; sourcePayload: string }>(`
-      SELECT e.at,e.type,e.actorRef,e.revision AS eventRevision,e.payload AS sourcePayload,o.type AS operationType,o.proposalId,o.canonicalArgs AS sourceArgs,
-        json_extract(o.canonicalArgs,'$.ownerRef') AS sourceOwner
-      FROM cc_events e JOIN cc_operations o ON o.id=e.operationId
-      WHERE e.operationId=? AND e.eventId=? AND e.sequence=?`)
-      .get(operationId, sourceEventId, input.sourceSequence);
-    const sourceArgs = source && JSON.parse(source.sourceArgs) as { amountCents?: number };
-    const sourcePayload = source && JSON.parse(source.sourcePayload) as { walletCents?: number; shortfallCents?: number };
-    if (!source || source.at !== observedAt || source.type !== "shortfall" || source.actorRef !== ownerRef ||
-        source.eventRevision !== input.sourceSequence || source.operationType !== "wallet_allocation" ||
-        source.proposalId !== commitmentId || source.sourceOwner !== ownerRef || businessId !== null || beneficiaryId !== chief ||
-        !sourceArgs || !sourcePayload || !Number.isSafeInteger(sourceArgs.amountCents) ||
+    const source = allocationSourceEvent(db, operationId, sourceEventId, input.sourceSequence);
+    const sourcePayload = source && JSON.parse(source.payload) as { walletCents?: number; shortfallCents?: number };
+    if (!validAllocationSourceEvent(source, ownerRef, commitmentId, observedAt, false) || source?.type !== "shortfall" ||
+        businessId !== null || beneficiaryId !== chief || !sourcePayload ||
         !Number.isSafeInteger(sourcePayload.walletCents) || sourcePayload.walletCents! < 0 ||
-        sourcePayload.shortfallCents !== shortfallCents || sourcePayload.walletCents! + shortfallCents !== sourceArgs.amountCents ||
-        termsRevision !== digest([operationId, sourceArgs.amountCents, sourcePayload.walletCents])) {
+        sourcePayload.shortfallCents !== shortfallCents || sourcePayload.walletCents! + shortfallCents !== source?.amountCents ||
+        termsRevision !== digest([operationId, source?.amountCents, sourcePayload.walletCents])) {
       throw Error("Missing funding source revision.");
     }
   }
@@ -305,9 +345,6 @@ type Recovery = FundingObligation & {
   sourceOperationId?: string; sourceSequence?: number;
   outcome: "funds_available";
 };
-type RecoverySource = { at: number; type: string; actorRef: string; eventRevision: number; operationType: string;
-  sourceState: string; sourceRevision: number; proposalId: string | null; sourceOwner: string | null;
-  payload: string; receiptRef: string | null; amountCents: number; turnKind: string; turnScope: string };
 const explanations = {
   funds_available: "The latest review found sufficient funds. Any allocation still requires separate confirmation.",
 };
@@ -320,41 +357,17 @@ export function resolveFunding(db: Database.Database, event: Recovery) {
       !event.sourceEventId || !Object.hasOwn(explanations, event.outcome) ||
       !Number.isSafeInteger(event.observedAt) || event.observedAt > Date.now()) return false;
   const currentArgs = JSON.parse(row.canonicalArgs) as Observation & { orderingConflict?: boolean };
-  const recoverySource = event.sourceSequence !== undefined && event.sourceOperationId
-    ? db.prepare<[string, string, number], RecoverySource>(`
-      SELECT e.at,e.type,e.actorRef,e.revision AS eventRevision,e.payload,o.type AS operationType,o.proposalId,
-        o.state AS sourceState,o.revision AS sourceRevision,json_extract(o.canonicalArgs,'$.ownerRef') AS sourceOwner,
-        o.receiptRef,json_extract(o.canonicalArgs,'$.amountCents') AS amountCents,t.kind AS turnKind,
-        json_extract(t.request,'$.scope') AS turnScope
-      FROM cc_events e JOIN cc_operations o ON o.id=e.operationId JOIN cc_turns t ON t.id=o.turnId
-      WHERE e.operationId=? AND e.eventId=? AND e.sequence=?`)
-      .get(event.sourceOperationId, event.sourceEventId, event.sourceSequence)
+  const recoverySource = event.sourceOperationId
+    ? allocationSourceEvent(db, event.sourceOperationId, event.sourceEventId, event.sourceSequence)
     : undefined;
-  const recoveryPartial = event.sourceOperationId
-    ? db.prepare<[string, string], RecoverySource>(`
-      SELECT e.at,e.type,e.actorRef,e.revision AS eventRevision,e.payload,o.type AS operationType,o.proposalId,
-        o.state AS sourceState,o.revision AS sourceRevision,json_extract(o.canonicalArgs,'$.ownerRef') AS sourceOwner,
-        o.receiptRef,json_extract(o.canonicalArgs,'$.amountCents') AS amountCents,t.kind AS turnKind,
-        json_extract(t.request,'$.scope') AS turnScope
-      FROM cc_events e JOIN cc_operations o ON o.id=e.operationId JOIN cc_turns t ON t.id=o.turnId
-      WHERE e.operationId=? AND e.eventId=?`)
-      .get(event.sourceOperationId, event.sourceEventId)
-    : undefined;
-  const sourceIdentityMatches = recoveryPartial && recoveryPartial.at === event.observedAt && ["review", "completed"].includes(recoveryPartial.type) &&
-    recoveryPartial.operationType === "wallet_allocation" && recoveryPartial.proposalId === event.commitmentId &&
-    recoveryPartial.sourceOwner === event.ownerRef && currentArgs.operationId === event.sourceOperationId &&
-    recoveryPartial.eventRevision === event.sourceSequence && ["proposal", "compound"].includes(recoveryPartial.turnKind) &&
-    recoveryPartial.turnScope === JSON.stringify({ kind: "portfolio" }) &&
-    recoveryPartial.actorRef === (recoveryPartial.type === "review" ? event.ownerRef : chief) &&
-    Number.isSafeInteger(recoveryPartial.amountCents) && recoveryPartial.amountCents! > 0 &&
-    event.businessId === null && event.beneficiaryId === chief;
-  const sourceMatches = Boolean(Number.isSafeInteger(event.sourceSequence) && event.sourceSequence! > 0 && sourceIdentityMatches && recoverySource && recoverySource.at === event.observedAt &&
-    recoverySource.type === recoveryPartial?.type && recoverySource.operationType === recoveryPartial.operationType &&
-    recoverySource.proposalId === recoveryPartial.proposalId && recoverySource.sourceOwner === recoveryPartial.sourceOwner &&
-    recoverySource.amountCents === recoveryPartial.amountCents && recoverySource.receiptRef === recoveryPartial.receiptRef &&
+  const sourceIdentityMatches = Boolean(recoverySource && ["review", "completed"].includes(recoverySource.type) &&
+    currentArgs.operationId === event.sourceOperationId && event.businessId === null && event.beneficiaryId === chief &&
+    validAllocationSourceEvent(recoverySource, event.ownerRef, event.commitmentId, event.observedAt, false));
+  const sourceMatches = Boolean(Number.isSafeInteger(event.sourceSequence) && event.sourceSequence! > 0 &&
+    recoverySource?.sequence === event.sourceSequence && sourceIdentityMatches && recoverySource &&
+    validAllocationSourceEvent(recoverySource, event.ownerRef, event.commitmentId, event.observedAt, row.state !== "resolved") &&
     (recoverySource.type === "review"
-      ? validAffordablePreview(JSON.parse(recoverySource.payload), event.sourceOperationId!, event.commitmentId,
-        recoverySource.amountCents, recoverySource.at)
+      ? validAffordablePreviewSource(db, recoverySource, event.ownerRef, event.commitmentId, event.observedAt, row.state !== "resolved")
       : validCompletedAllocation(db, event.sourceOperationId!, event.ownerRef, event.commitmentId,
         recoverySource.amountCents, JSON.parse(recoverySource.payload), recoverySource.receiptRef)));
   if (row.state === "resolved") {
@@ -375,7 +388,7 @@ export function resolveFunding(db: Database.Database, event: Recovery) {
     }
     return false;
   }
-  if (recoveryPartial!.sourceState !== recoveryPartial!.type || recoveryPartial!.sourceRevision !== event.sourceSequence) {
+  if (recoverySource!.sourceState !== recoverySource!.type || recoverySource!.sourceRevision !== event.sourceSequence) {
     if (event.observedAt >= currentArgs.observedAt) {
       markOrderingConflict(db, row, digest(["recovery", event.sourceEventId]), JSON.stringify({
         observedAt: event.observedAt, sourceSequence: event.sourceSequence, sourceOperationId: event.sourceOperationId,
@@ -413,6 +426,15 @@ export function syncAllocationDecision(db: Database.Database, operationId: strin
   if (!event) return;
   const { ownerRef, amountCents } = JSON.parse(event.canonicalArgs);
   const obligation = { ownerRef, businessId: null, beneficiaryId: chief, commitmentId: event.proposalId };
+  const source = allocationSourceEvent(db, operationId, event.eventId, event.sequence);
+  if (!source || source.type !== event.state || !validAllocationSourceEvent(source, ownerRef, event.proposalId, event.at, true)) {
+    const row = latestDecision(db, keyOf(obligation));
+    if (row?.state === "open" && event.at >= (JSON.parse(row.canonicalArgs) as Observation).observedAt) {
+      markOrderingConflict(db, row, digest(["source", event.eventId]), event.payload, Date.now(),
+        "The saved funding source event does not match the current authenticated allocation revision. The commitment remains held.");
+    }
+    return;
+  }
   if (event.state === "shortfall") {
     if (!decisionsEnabled() || !localCommandsEnabled()) return;
     const { shortfallCents, walletCents } = JSON.parse(event.payload);
@@ -425,12 +447,20 @@ export function syncAllocationDecision(db: Database.Database, operationId: strin
   }
   const row = latestDecision(db, keyOf(obligation));
   if (row?.state !== "open") return;
+  const prior = JSON.parse(row.canonicalArgs) as Observation;
+  if (prior.operationId !== operationId || event.at < prior.observedAt ||
+      (prior.sourceSequence !== undefined && event.sequence <= prior.sourceSequence) ||
+      (event.at === prior.observedAt && prior.sourceSequence === undefined)) {
+    markOrderingConflict(db, row, digest(["source", event.eventId]), event.payload, Date.now(),
+      "Equal-time funding evidence has no newer comparable source revision. The commitment remains held.");
+    return;
+  }
   // Even equal millisecond timestamps are ordered by the authenticated
   // proposal's event sequence. Cancellation remains available on rollback.
   if (event.state === "cancelled") {
     closeReview(db, row, "declined", "You cancelled the original allocation proposal.", ownerRef, event.eventId, event.at, operationId, event.sequence);
   } else {
-    if (!validAffordablePreview(JSON.parse(event.payload), operationId, event.proposalId, amountCents, event.at)) {
+    if (!validAffordablePreviewSource(db, source, ownerRef, event.proposalId, event.at, true) || source.amountCents !== amountCents) {
       markOrderingConflict(db, row, digest(["review", event.eventId]), event.payload, Date.now(),
         "The saved funding review does not prove an affordable current preview. The commitment remains held.");
       return;
