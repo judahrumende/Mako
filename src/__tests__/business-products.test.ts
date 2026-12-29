@@ -55,7 +55,7 @@ it("runs all fifty digital products from storefront enquiry to separate verified
     const post=(endpoint:string,body:object,origin=owner)=>fetch(endpoint,{
       method:"POST",headers:{"content-type":"application/json",origin},body:JSON.stringify(body)
     });
-    const read=async(endpoint=services)=>(await fetch(endpoint)).json();
+    const read=async(endpoint=services)=>(await fetch(endpoint,{headers:{connection:"close"}})).json();
     const action=async(body:object)=>{
       const result=await post(services,body);
       if (result.status !== 200) {
