@@ -19,7 +19,9 @@ export type ReliabilityIncident = {
   reproductionReason?: string | null;
   fixturePath?: string | null;
 };
-export type ReliabilityHistory = { availability: "available"; records: ReliabilityIncident[] } | { availability: "unavailable" };
+export type ReliabilityHistory =
+  | { availability: "available"; records: ReliabilityIncident[]; identityAvailability?: "unavailable" }
+  | { availability: "unavailable" };
 
 const storageDirectory = () => path.join(fleetDirectory(), "reliability");
 const historyFile = () => path.join(storageDirectory(), "history.db");
@@ -56,8 +58,8 @@ function openHistory() {
   ensurePrivateFile(file);
   const db = new Database(file);
   try {
+    db.pragma("busy_timeout = 50");
     db.pragma("journal_mode = DELETE");
-    db.pragma("busy_timeout = 5000");
     db.exec(`CREATE TABLE IF NOT EXISTS reliability_incidents (
       id TEXT PRIMARY KEY,
       scope TEXT NOT NULL CHECK(scope IN ('job-runtime','storage','dashboard','unknown')),
@@ -105,7 +107,7 @@ function rowToIncident(row: Record<string, unknown>): ReliabilityIncident {
 
 export function readReliabilityHistory(): ReliabilityHistory {
   const file = historyFile();
-  if (!fs.existsSync(storageDirectory())) return { availability: "available", records: [] };
+  if (!fs.existsSync(storageDirectory())) return { availability: "available", records: [], ...(identityUnavailable ? { identityAvailability: "unavailable" as const } : {}) };
   try {
     const directory = fs.lstatSync(storageDirectory());
     if (!directory.isDirectory() || directory.isSymbolicLink() || directory.uid !== process.getuid?.() || (directory.mode & 0o077))
@@ -119,7 +121,7 @@ export function readReliabilityHistory(): ReliabilityHistory {
         (SELECT reason FROM reliability_reproductions r WHERE r.incidentId=i.id ORDER BY createdAt DESC LIMIT 1) AS reproductionReason,
         (SELECT fixturePath FROM reliability_reproductions r WHERE r.incidentId=i.id ORDER BY createdAt DESC LIMIT 1) AS fixturePath
         FROM reliability_incidents i ORDER BY lastConfirmedAt DESC, id`).all() as Record<string, unknown>[];
-      return { availability: "available", records: rows.map(rowToIncident) };
+      return { availability: "available", records: rows.map(rowToIncident), ...(identityUnavailable ? { identityAvailability: "unavailable" as const } : {}) };
     } finally { db.close(); }
   } catch { return { availability: "unavailable" }; }
 }
@@ -145,9 +147,6 @@ export function observeIncident(input: {
   } finally { db.close(); }
 }
 
-const packageFile = fileURLToPath(new URL("../../package.json", import.meta.url));
-const packageRoot = path.dirname(packageFile);
-const buildManifest = JSON.parse(fs.readFileSync(packageFile, "utf8")) as { version: string };
 const sourceExtensions = new Set([".ts", ".js", ".mjs", ".cjs", ".json", ".css", ".html", ".svg", ".yaml", ".yml", ".sql", ".sh", ".py"]);
 
 function sourceFiles(directory: string): string[] {
@@ -160,30 +159,56 @@ function sourceFiles(directory: string): string[] {
   });
 }
 
-function installedSourceDigest(): string {
-  const hash = createHash("sha256");
-  const files = ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ...["src", "dist", "packages/cli/src", "packages/cli/dist"]
-    .flatMap(directory => sourceFiles(path.join(packageRoot, directory)).map(file => path.relative(packageRoot, file)))].sort();
-  for (const relative of files) {
-    const file = path.join(packageRoot, relative);
-    hash.update(relative).update("\0").update(fs.readFileSync(file)).update("\0");
-  }
-  return "sha256:" + hash.digest("hex");
+export function installedSourceIdentity(root?: string, runtime?: string): { sourceDigest: string; buildIdentity: string } | undefined {
+  try {
+    const runtimeFile = runtime ?? fileURLToPath(import.meta.url);
+    const packageRoot = root ?? path.resolve(path.dirname(runtimeFile), "../..");
+    const packageFile = path.join(packageRoot, "package.json");
+    if (!fs.existsSync(packageFile)) return undefined;
+    const manifest = JSON.parse(fs.readFileSync(packageFile, "utf8")) as { version?: unknown };
+    if (typeof manifest.version !== "string" || !/^[A-Za-z0-9.+-]{1,80}$/.test(manifest.version)) return undefined;
+    const candidates = ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ...["src", "dist", "packages/cli/src", "packages/cli/dist"]
+      .flatMap(directory => sourceFiles(path.join(packageRoot, directory)).map(file => path.relative(packageRoot, file)))];
+    const files = [...new Set(candidates.filter(relative => fs.existsSync(path.join(packageRoot, relative))))].sort();
+    if (!files.some(relative => path.resolve(packageRoot, relative) === path.resolve(runtimeFile)) || files.length < 2) return undefined;
+    const hash = createHash("sha256");
+    for (const relative of files) {
+      const file = path.join(packageRoot, relative);
+      hash.update(relative).update("\0").update(fs.readFileSync(file)).update("\0");
+    }
+    return { sourceDigest: "sha256:" + hash.digest("hex"), buildIdentity: `mako@${manifest.version}` };
+  } catch { return undefined; }
 }
 
-const sourceDigest = installedSourceDigest();
-const buildIdentity = `mako@${buildManifest.version}`;
+let identityUnavailable = false;
+let cachedIdentity: { sourceDigest: string; buildIdentity: string } | undefined;
+let identityResolved = false;
 
 /** Category-level fingerprint; it deliberately omits the Job ID and raw error text. */
 /** Record only a safe failure class from existing local Job evidence. Never include the Job error or ID. */
 export function observeJobFailure(
   kind: "auth" | "budget" | "usage" | "transport" | "limit" | "definitive-throttle" | "internal" | "recovery" | "permission" | "provider" | "timeout" | null,
   origin: "before-start" | "execution-fail" | "execution-retry" | "execution-pause" | "execution-recovery",
+  resolveIdentity: () => { sourceDigest: string; buildIdentity: string } | undefined = installedSourceIdentity,
 ): void {
   try {
     // Fingerprints use only stable failure classes and transition types, never raw Job error text.
+    if (resolveIdentity !== installedSourceIdentity) {
+      cachedIdentity = resolveIdentity();
+      identityResolved = true;
+    } else if (!identityResolved) {
+      cachedIdentity = installedSourceIdentity();
+      identityResolved = true;
+    }
+    const identity = cachedIdentity;
+    if (!identity) {
+      identityUnavailable = true;
+      identityResolved = false;
+      return;
+    }
+    identityUnavailable = false;
     const fingerprint = "sha256:" + createHash("sha256").update(`job-runtime:${origin}:${kind ?? "internal"}`).digest("hex");
-    observeIncident({ scope: "job-runtime", fingerprint, sourceDigest, buildIdentity });
+    observeIncident({ scope: "job-runtime", fingerprint, ...identity });
   } catch { /* Reliability observation cannot change the Job transition result. */ }
 }
 

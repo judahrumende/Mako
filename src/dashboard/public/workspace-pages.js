@@ -488,7 +488,9 @@ export function mountWorkspaceView(root, route, background = false) {
     const groups = [
       ["appearance", "Appearance", el("p", "", "Applies to this browser only."), themeOptions, themeError],
       ["availability", "Job availability", status, el("div", "ws-actions", link("How to enable jobs", "/help#runtime"), check)],
-      ["reliability", "Reliability", el("p", "ws-meta", "Repeated observations with the same failure class and installed source digest are grouped. Raw Job errors are not stored."), reliabilityPanel],
+      ["reliability", "Reliability", el("p", "ws-meta", "Repeated observations with the same failure class and installed source digest are grouped. Raw Job errors are not stored."),
+        reliability?.identityAvailability === "unavailable" ? el("p", "ws-meta", "Installed source identity was unavailable for a recent failure observation.") : null,
+        reliabilityPanel],
       ["connections", "Agent connections", connections, fleet?.agents.length === 0 ? agentSetupEmpty() : null],
       ["help", "Help", link("Open help", "/help")],
       ["commercial", "Commercial operations", (await import("./commercial-operation.js")).operationPanel()],

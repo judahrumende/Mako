@@ -4,12 +4,15 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   observeIncident,
+  observeJobFailure,
   pruneExpiredSyntheticArtifacts,
   prepareSyntheticReproduction,
   readReliabilityHistory,
 } from "../state/reliability-history.js";
 import { createDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
+import Database from "better-sqlite3";
+import { installedSourceIdentity } from "../state/reliability-history.js";
 
 const digest = (value: string) => `sha256:${value.repeat(64).slice(0, 64)}`;
 let home: string;
@@ -76,6 +79,39 @@ describe("Reliability history", () => {
     const databaseBytes = fs.readFileSync(path.join(home, "reliability", "history.db"));
     expect(databaseBytes.includes(Buffer.from("synthetic prompt text"))).toBe(false);
     expect(databaseBytes.includes(Buffer.from("synthetic private error detail"))).toBe(false);
+  });
+
+  it("computes identity from a standalone dist layout without source or lock files, and fails closed if absent", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "mako-standalone-"));
+    const stateDir = path.join(root, "dist", "state");
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: "0.2.1" }));
+    const moduleFile = path.join(stateDir, "reliability-history.js");
+    fs.writeFileSync(moduleFile, "export {};\n");
+    fs.writeFileSync(path.join(stateDir, "jobs.js"), "export {};\n");
+    expect(installedSourceIdentity(root, moduleFile)).toMatchObject({ buildIdentity: "mako@0.2.1" });
+    fs.rmSync(path.join(root, "package.json"));
+    expect(installedSourceIdentity(root, moduleFile)).toBeUndefined();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("commits Job failure before best-effort Reliability storage can block on a lock", () => {
+    const database = createDatabase(":memory:");
+    observeIncident({ scope: "job-runtime", fingerprint: digest("9"), sourceDigest: digest("b"), buildIdentity: "mako@0.2.1" });
+    const lock = new Database(path.join(home, "reliability", "history.db"));
+    try {
+      lock.exec("BEGIN EXCLUSIVE");
+      const jobs = new JobStore(database.raw);
+      const id = jobs.enqueue("synthetic prompt text");
+      const startedAt = Date.now();
+      jobs.failBeforeStart(id, "synthetic private error detail");
+      expect(Date.now() - startedAt).toBeLessThan(1000);
+      expect(jobs.get(id)?.state).toBe("failed");
+    } finally {
+      try { lock.exec("ROLLBACK"); } catch {}
+      lock.close();
+      database.close();
+    }
   });
 
   it("holds unknown fixture fields and creates no reproduction artifact", () => {
@@ -163,5 +199,13 @@ describe("Reliability history", () => {
     expect(readReliabilityHistory().availability).toBe("available");
     expect(fs.readFileSync(file).equals(before)).toBe(true);
     expect(fs.statSync(file).mtimeMs).toBe(modified);
+  });
+
+  it("surfaces missing identity without fabricating a build and recovers when identity becomes readable", () => {
+    observeJobFailure("internal", "before-start", () => undefined);
+    expect(readReliabilityHistory()).toMatchObject({ availability: "available", identityAvailability: "unavailable" });
+    observeJobFailure("internal", "before-start", () => ({ sourceDigest: digest("a"), buildIdentity: "mako@0.2.1" }));
+    expect(readReliabilityHistory()).toMatchObject({ availability: "available", records: [{ sourceDigest: digest("a") }] });
+    expect(readReliabilityHistory()).not.toHaveProperty("identityAvailability");
   });
 });
