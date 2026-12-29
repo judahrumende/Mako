@@ -14,6 +14,7 @@ import { createDashboardServer } from "../dashboard/server.js";
 import { commercialTick } from "../dashboard/commercial-operation.js";
 import { createDeliveryServer,runningDeliveryOrigin,startDeliveryServer } from "../dashboard/service-delivery.js";
 import * as sales from "../sales.js";
+import {demandStore} from "../sales-demand.js";
 import {withSales} from "../sales-store.js";
 import {decideCommunication} from "../commerce/communication-mandate.js";
 import {decideCommunicationChannel} from "../commerce/communication-channel.js";
@@ -39,7 +40,7 @@ async function stop(server:Server){
   await new Promise<void>(resolve=>server.close(()=>resolve()));
 }
 
-it("runs an authorised service through the dashboard and isolated buyer download listener",async()=>{
+it.each([false,true])("runs an authorised service through the dashboard and isolated buyer download listener (research stopped: %s)",async stopped=>{
   const home=mkdtempSync(join(tmpdir(),"service-journey-"));
   const buyer="https://buyer.example.invalid";
   vi.stubEnv("ARCHIPELAGO_HOME",home);
@@ -47,6 +48,8 @@ it("runs an authorised service through the dashboard and isolated buyer download
   vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN",undefined);
   vi.stubEnv("ARCHIPELAGO_DELIVERY_ORIGIN",buyer);
   const server=createDashboardServer();
+  // Synchronous commercial reviews can outlast the loopback idle timeout.
+  server.keepAliveTimeout=120_000;
   try{
     const gateway=startDeliveryServer(server,0);
     if(!gateway)throw Error("No delivery listener");
@@ -165,6 +168,13 @@ it("runs an authorised service through the dashboard and isolated buyer download
       date:new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(Date.now())};
     expect((await post(services,{...bank,amountAud:"48.99"})).status).toBe(409);
     expect((await action(bank)).orders[0]).toMatchObject({paid:true,ready:true,downloadedAt:null});
+    if(stopped)withSales(db=>{
+      const trial=demandStore(db,requests[0].experimentId);
+      const limit=trial.requireActive().timeLimitMinutes;
+      expect(trial.recordTime("research-end",limit,"Acquisition allocation exhausted"))
+        .toMatchObject({automaticStop:1,closedAt:expect.any(Number)});
+      expect(()=>trial.requireActive()).toThrow(/acquisition time limit/);
+    });
     const artifact=await preview();
     expect(artifact.status).toBe(200);
     expect((await download(owner)).status).toBe(404);
@@ -191,7 +201,7 @@ it("runs an authorised service through the dashboard and isolated buyer download
       return page.items.find((v:{name:string})=>v.name.endsWith("#"+requests[0].experimentId));
     };
     expect(await decision()).toMatchObject({state:"active",netCents:null,
-      reason:expect.stringContaining("Download attempts: 1. Orders transmitted: 0.")});
+      reason:expect.stringContaining((stopped?"Acquisition stopped. ":"")+"Existing delivery obligations: 1. Download attempts: 1. Orders transmitted: 0.")});
     const delivered=await download();
     expect(delivered.status).toBe(200);
     expect(delivered.headers.get("content-disposition")).toContain("attachment");
@@ -259,18 +269,24 @@ it("runs an authorised service through the dashboard and isolated buyer download
       id:"fixture-followup",threadId:spec.threadId!})),confirm:vi.fn(async()=>null)};
     await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
     await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
-    expect(scopedInboundReviews().find(r=>r.id===request.id)?.reason).toBe("Sent the scoped response.");
-    expect(adapter.send).toHaveBeenCalledTimes(1);
-    expect(communicationEffects().find(e=>e.spec.slot.startsWith("retention:"))).toMatchObject({
-      state:"sent",spec:{threadId:"fixture",recipient:email,messageClass:"follow-up"}});
-    expect(communicationEffects().find(e=>e.spec.slot.startsWith("retention:"))?.spec.body).toContain("another CSV cleanup");
-    recordScopedInbound(account,{...request,id:"repeat-request-again",receivedAt:Date.now()});
-    await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
-    expect(adapter.send).toHaveBeenCalledTimes(1);
-    recordScopedInbound(account,{...request,id:"withdrawal",text:"Please stop emailing",receivedAt:Date.now()});
-    expect((await read()).retention.candidates).toEqual([]);
-    await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
-    expect(adapter.send).toHaveBeenCalledTimes(1);
+    if(stopped){
+      expect(scopedInboundReviews().find(r=>r.id===request.id)?.reason).toBe("No assigned Business for this enquiry.");
+      expect(adapter.send).not.toHaveBeenCalled();
+      expect(communicationEffects().filter(e=>e.spec.slot.startsWith("retention:"))).toEqual([]);
+    }else{
+      expect(scopedInboundReviews().find(r=>r.id===request.id)?.reason).toBe("Sent the scoped response.");
+      expect(adapter.send).toHaveBeenCalledTimes(1);
+      expect(communicationEffects().find(e=>e.spec.slot.startsWith("retention:"))).toMatchObject({
+        state:"sent",spec:{threadId:"fixture",recipient:email,messageClass:"follow-up"}});
+      expect(communicationEffects().find(e=>e.spec.slot.startsWith("retention:"))?.spec.body).toContain("another CSV cleanup");
+      recordScopedInbound(account,{...request,id:"repeat-request-again",receivedAt:Date.now()});
+      await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
+      expect(adapter.send).toHaveBeenCalledTimes(1);
+      recordScopedInbound(account,{...request,id:"withdrawal",text:"Please stop emailing",receivedAt:Date.now()});
+      expect((await read()).retention.candidates).toEqual([]);
+      await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
+      expect(adapter.send).toHaveBeenCalledTimes(1);
+    }
     mailboxStatus.mockRestore();
     expect(recordOwnerReceipt(launch,{reference,statementId:"owner-1",cents:1000,confirmed:true}).paidCents).toBe(1000);
     expect(result.orders[0].costCents).toBe(1000);
@@ -292,4 +308,4 @@ it("runs an authorised service through the dashboard and isolated buyer download
     vi.unstubAllEnvs();
     rmSync(home,{recursive:true,force:true});
   }
-});
+},120_000);

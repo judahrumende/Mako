@@ -1,3 +1,4 @@
+import {assertDeliverySource,deliveryBlocked} from "./accepted-delivery.js";
 import {hasBusinessPartition} from "./business-partition-reservations.js";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -296,6 +297,7 @@ function acceptedTerms(db:Database.Database,row:RecordRow):Proposal|undefined{
   return p;
 }
 export function preflight(db:Database.Database,row:RecordRow,reviewRepair=false){
+  if(deliveryBlocked())throw Error("Service delivery paused.");
   if(!reviewRepair)assertServiceAvailable(db,row.serviceId);
   const p=acceptedTerms(db,row);
   if(!commercialEnabled() || !approvedServiceIds().includes(row.serviceId) ||
@@ -305,8 +307,9 @@ export function preflight(db:Database.Database,row:RecordRow,reviewRepair=false)
   validateServiceInput(row.serviceId,row.input);
   if(p)checkOrderCapacity(db,p,typeof row.transmittedAt==="number");
   const edition=quotedEdition(db,row.messageId);
+  const line=p?.acceptance??acceptanceLine(row.serviceId,row.priceCents,edition);
+  assertDeliverySource(db,row,line);
   if(edition){
-    const line=p?.acceptance??acceptanceLine(row.serviceId,row.priceCents,edition);
     if(edition.input!==row.input || !row.invoice.split("\n").includes(line))throw Error("Edition mismatch.");
     checkEditionOutput(row.serviceId,edition);
   }
@@ -379,13 +382,13 @@ export function acceptServiceDelivery(req:{reference:string;evidence:string;appr
   });
 }
 export function fulfilServiceOrders(limit=20){
-  if(!commercialEnabled() || !Number.isSafeInteger(limit) || limit<=0)return 0;
+  if(deliveryBlocked() || !commercialEnabled() || !Number.isSafeInteger(limit) || limit<=0)return 0;
   const due=serviceOrders().filter(o=>!o.milestones&&o.paid&&!o.ready&&!o.review).slice(0,Math.min(limit,20));
   let count=0;
   for(const order of due){
     if(!commercialEnabled())break;
     count+=paidResult(order.reference,(db,row)=>{
-      if(row.output!==null || row.review || hasBusinessPartition(row.reference))return 0;
+      if(deliveryBlocked() || row.output!==null || row.review || hasBusinessPartition(row.reference))return 0;
       try{
         const edition=preflight(db,row);
         const output=fulfilService(row.serviceId,row.input);
@@ -532,6 +535,9 @@ function paidMilestone<T>(token:string,ordinal:number,buyer:boolean,
       throw Error("Invalid delivery token.");
     const p=acceptedTerms(db,row);
     if(!p?.milestones || !p.milestones[ordinal])throw Error("Choose an agreed milestone.");
+    if(deliveryBlocked())throw Error("Service delivery paused.");
+    assertServiceAvailable(db,row.serviceId);
+    assertDeliverySource(db,row,p.acceptance);
     const stage=serviceMilestoneStatus(row.reference,p.currency)[ordinal];
     if(!stage?.eligible)throw Error("Active milestone payment and earlier releases required.");
     if(row.review || !commercialEnabled() || !approvedServiceIds().includes(row.serviceId))

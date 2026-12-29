@@ -13,7 +13,7 @@ type Quote = {
 };
 
 export type ServiceTrialFacts = {
-  serviceId:string; offers:number; orders:number; pending:boolean; completed:number;
+  serviceId:string; offers:number; orders:number; outstanding:number; unlinked:number; pending:boolean; completed:number;
   contribution:number|null; attempts:number; transmitted:number; accepted:number; reversed:number;
 };
 
@@ -53,7 +53,7 @@ export function serviceTrialFacts(now:number){
   const genericOrganizations=new Map<string,Set<string>>();
   function facts(id:number,serviceId:string){
     let f=byTrial.get(id);
-    if(!f){f={serviceId,offers:0,orders:0,pending:false,completed:0,contribution:0,attempts:0,transmitted:0,accepted:0,reversed:0};byTrial.set(id,f);}
+    if(!f){f={serviceId,offers:0,orders:0,outstanding:0,unlinked:0,pending:false,completed:0,contribution:0,attempts:0,transmitted:0,accepted:0,reversed:0};byTrial.set(id,f);}
     return f;
   }
   for(const q of source?.quotes??[]){
@@ -80,6 +80,7 @@ export function serviceTrialFacts(now:number){
     if(order.reversed)f.reversed++;
     const transmitted=order.transmittedAt!==null && order.transmittedAt>=order.issuedAt && order.transmittedAt<=now;
     if(transmitted)f.transmitted++;
+    else if(order.paid && !order.reversed)f.outstanding++;
     const accepted=transmitted && order.paid && !order.reversed && order.ready && !order.review && order.accepted;
     if(accepted)f.accepted++;
     const cost=costs.get(order.reference);
@@ -92,6 +93,7 @@ export function serviceTrialFacts(now:number){
   // An orphaned order must never contribute to a different trial.
   for(const o of orders.values())if(!linked.has(o.reference)){
     const f=facts(o.experimentId,o.serviceId);
+    f.unlinked++;
     f.pending=true;
   }
   for(const f of byTrial.values())if(f.pending)f.contribution=null;

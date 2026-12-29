@@ -75,7 +75,10 @@ export function ventureEvidence(now: number, growth = growthSnapshot()): Venture
     }else if(quotes || service.byTrial.has(t.id))t.pending++;
     const delivery=t.serviceId ? quotes : undefined;
     const b = t.serviceId ? (delivery && {net:delivery.contribution??0,count:delivery.orders,pending:delivery.pending}) : balances.get(t.id);
-    const summary=delivery ? `Download attempts: ${delivery.attempts}. Orders transmitted: ${delivery.transmitted}. ` +
+    const summary=delivery ?
+      (delivery.unlinked ? `Delivery source unavailable for ${delivery.unlinked} order(s). Review required. ` : "") +
+      (delivery.outstanding ? `Existing delivery obligations: ${delivery.outstanding}. ` : "") +
+      `Download attempts: ${delivery.attempts}. Orders transmitted: ${delivery.transmitted}. ` +
       `Customer acceptances on active payments: ${delivery.accepted}. Reversed payments: ${delivery.reversed}.` : "";
     const pending = !service.available || holds || unresolved.has(t.id) || !!t.pending || !!b?.pending || (b?.count ?? 0) !== t.orders;
     const net = (b?.net ?? 0) - (acquisition.get("test:" + t.id) ?? 0);
@@ -98,7 +101,7 @@ export function ventureEvidence(now: number, growth = growthSnapshot()): Venture
       startedAt: t.startedAt, endedAt:ended, exposure: t.offers, pending, orders:t.orders, minutes:t.minutes, automatic:!!t.automatic,
       netCents: verified && !pending && Number.isSafeInteger(net) ? net : null,
       completed: stopped && fair, stopped, priority: stopped ? 0 : 1,
-      deliverySummary: summary || undefined,
+      deliverySummary: summary ? (stopped ? "Acquisition stopped. " : "") + summary : undefined,
       evidence: t.offers + " distinct offers, " + t.orders + " linked orders, " + t.minutes + " minutes. " +
         (stopped ? "Acquisition stopped." : "Test open.") + (summary ? " "+summary : ""),
     });

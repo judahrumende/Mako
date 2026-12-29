@@ -1,5 +1,5 @@
 import { afterEach,beforeEach,it,expect,vi } from "vitest";
-import { mkdtempSync,rmSync } from "node:fs";
+import { mkdtempSync,rmSync,readFileSync,writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withFinance } from "../manual-finance.js";
@@ -8,7 +8,7 @@ import { demandStore } from "../sales-demand.js";
 import { serviceQuoteSchema, serviceQuote } from "../commerce/service-quotes.js";
 import { selectServices,catalogueRevision } from "../commerce/service-mandate.js";
 import { acceptServiceDelivery,issueServiceOrder,confirmServicePayment,reverseServicePayment,
-  downloadServiceOrder,fulfilServiceOrders } from "../commerce/service-orders.js";
+  downloadServiceOrder,fulfilServiceOrders,serviceOrders } from "../commerce/service-orders.js";
 
 import * as mandate from "../commerce/commercial-mandate.js";
 const state={enabled:true};
@@ -167,4 +167,106 @@ it("keeps named copies out of generic service ranking while retaining their Vent
   });
   expect(ventureEvidence(Date.now())[0]).toMatchObject({key:"demand:2",exposure:1});
   expect(serviceSignals([request.serviceId])[0]).toMatchObject({offers:0,completed:0,netCents:null});
+});
+
+import {pauseFleet} from "../state/fleet-state.js";
+
+function stoppedOrder(){
+  const ticket=issueServiceOrder(request);
+  confirmServicePayment(settle(ticket.reference));
+  withSales(db=>{
+    const trial=demandStore(db,request.experimentId);
+    trial.recordTime("research-cap",60,"Fixture acquisition review");
+    expect(trial.current()).toMatchObject({closedAt:expect.any(Number),automaticStop:1,
+      closeReason:"The approved acquisition time limit was reached."});
+    expect(()=>trial.requireActive()).toThrow(/acquisition time limit/);
+    expect(demandStore(db).requireActive().id).toBe(1);
+  });
+  return ticket;
+}
+
+it("keeps the accepted delivery on its original terms when research reaches its limit",()=>{
+  const ticket=stoppedOrder();
+  const original=()=>withSales(db=>db.prepare(`SELECT reference,messageId,replyId,experimentId,
+    scope,fingerprint,priceCents,consentAt,email FROM service_orders o JOIN sales_leads l ON l.id=o.leadId`).all());
+  const binding=original();
+  expect(binding).toHaveLength(1);
+  expect(ventureEvidence(Date.now())[0]).toMatchObject({stopped:true,orders:1,pending:true,
+    evidence:expect.stringContaining("Acquisition stopped. Existing delivery obligations: 1.")});
+  expect(issueServiceOrder(request)).toEqual(ticket);
+  expect(fulfilServiceOrders()).toBe(1);
+  expect(fulfilServiceOrders()).toBe(0);
+  const transfer=downloadServiceOrder(ticket.token);
+  transfer.complete();
+  transfer.complete();
+  expect(serviceOrders()).toMatchObject([{reference:ticket.reference,downloadAttempts:1,
+    transmittedAt:expect.any(Number),accepted:false}]);
+  expect(original()).toEqual(binding);
+  expect(withSales(db=>db.prepare("SELECT id,state FROM sales_messages").all())).toEqual([{id:"sent",state:"sent"}]);
+  reverseServicePayment({reference:ticket.reference,approved:true,reason:"Fixture reversal"});
+  expect(()=>downloadServiceOrder(ticket.token)).toThrow(/payment/);
+});
+
+it.each(["missing quote","changed price","changed reply"] as const)("holds a stopped trial's order on %s",change=>{
+  const {reference}=stoppedOrder();
+  withSales(db=>db.exec(change==="missing quote"?"DELETE FROM service_quotes":
+    change==="changed price"?"UPDATE service_quotes SET priceCents=1":"UPDATE sales_replies SET text='Declined'"));
+  expect(fulfilServiceOrders()).toBe(0);
+  expect(serviceOrders()).toMatchObject([{reference,review:true,ready:false,downloadAttempts:0,transmittedAt:null}]);
+  const held=ventureEvidence(Date.now())[0];
+  expect(held).toMatchObject({pending:true,netCents:null,stopped:true});
+  if(change!=="changed reply")expect(held.evidence).toContain("Delivery source unavailable");
+});
+
+it.each(["automation.paused","emergency-lock.json"] as const)("respects %s during an accepted delivery",marker=>{
+  const {token}=stoppedOrder();
+  if(marker==="automation.paused")pauseFleet(true);
+  else writeFileSync(join(home,marker),"{}");
+  expect(fulfilServiceOrders()).toBe(0);
+  expect(serviceOrders()[0].review).toBe(false);
+  rmSync(join(home,marker));
+  expect(fulfilServiceOrders()).toBe(1);
+  writeFileSync(join(home,marker),"{}");
+  expect(()=>downloadServiceOrder(token)).toThrow();
+  expect(serviceOrders()[0].downloadAttempts).toBe(0);
+});
+
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
+import {createConfiguredAgent,setUnattended} from "../local-config.js";
+import {privateWrite} from "../inference/chatgpt-session.js";
+
+it("reopens the stopped order in competing processes and produces one artifact",async()=>{
+  vi.restoreAllMocks();
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL",undefined);
+  vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN",undefined);
+  const dir=await createConfiguredAgent({id:"chief-of-staff",name:"Chief",instructions:"Draft",openRouterKey:"fixture"});
+  const file=join(dir,"agent.json");
+  writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file,"utf8")),providerChain:["chatgpt","openai"],unattended:false}));
+  setUnattended(dir,{monthlyLimitNanos:100000000,maxRequestNanos:2000000});
+  privateWrite("openai-connection.json",JSON.stringify({key:"fixture",checkedAt:Date.now()}));
+  mandate.decideOperation(true,0,true);
+  const {reference}=stoppedOrder();
+  const run=async()=>Number((await promisify(execFile)(process.execPath,["--import","tsx","--input-type=module","-e",
+    "import {fulfilServiceOrders} from './src/commerce/service-orders.ts'; console.log(fulfilServiceOrders())"],
+    {env:{...process.env,ARCHIPELAGO_HOME:home}})).stdout.trim());
+  expect((await Promise.all([run(),run()])).sort()).toEqual([0,1]);
+  expect(await run()).toBe(0);
+  expect(serviceOrders()).toMatchObject([{reference,paid:true,ready:true,downloadAttempts:0}]);
+},120_000);
+
+it("rechecks the original source after production and never substitutes another quote",()=>{
+  const {token,reference}=stoppedOrder();
+  expect(fulfilServiceOrders()).toBe(1);
+  withSales(db=>db.exec(`
+    INSERT INTO sales_messages(id,leadId,subject,body,state,createdAt,sentAt,kind)
+      SELECT 'replacement',leadId,subject,body,state,createdAt,sentAt,kind FROM sales_messages WHERE id='sent';
+    INSERT INTO service_quotes SELECT 'replacement',experimentId,serviceId,priceCents,expiresAt
+      FROM service_quotes WHERE messageId='sent';
+    DELETE FROM service_quotes WHERE messageId='sent';
+  `));
+  expect(()=>downloadServiceOrder(token)).toThrow(/evidence requires review/);
+  expect(serviceOrders()).toMatchObject([{reference,paid:true,downloadAttempts:0,transmittedAt:null}]);
+  expect(ventureEvidence(Date.now())[0]).toMatchObject({pending:true,netCents:null,
+    evidence:expect.stringContaining("Delivery source unavailable")});
 });
