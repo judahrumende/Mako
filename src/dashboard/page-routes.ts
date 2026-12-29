@@ -35,6 +35,8 @@ const assets = new Map([
   ["/commercial-proof.js", { file: "commercial-proof.js", type: "text/javascript; charset=utf-8" }],
   ["/offer-validation.js", { file: "offer-validation.js", type: "text/javascript; charset=utf-8" }],
   ["/commercial-operation.js", { file: "commercial-operation.js", type: "text/javascript; charset=utf-8" }],
+  ["/workspace-business-acquisitions.js", { file: "workspace-business-acquisitions.js", type: "text/javascript; charset=utf-8" }],
+  ["/workspace-business-acquisitions.css", { file: "workspace-business-acquisitions.css", type: "text/css; charset=utf-8" }],
   ["/portfolio-lab.js", { file: "portfolio-lab.js", type: "text/javascript; charset=utf-8" }],
   ["/portfolio-clock.js", { file: "portfolio-clock.js", type: "text/javascript; charset=utf-8" }],
   ["/portfolio-lab.css", { file: "portfolio-lab.css", type: "text/css; charset=utf-8" }],
@@ -178,6 +180,7 @@ function workspaceRoute(pathname: string, query: URLSearchParams): {
   if (pathname === "/portfolio") return { section: "Settings", file: "portfolio-lab.html", module: "portfolio-lab.js" };
   if (pathname === "/rehearsal") return { section: "Settings", file: "workspace-rehearsal.html", module: "workspace-rehearsal.js" };
   if (pathname === "/chief") return { section: "Chief of Staff", file: "workspace-chief.html", module: "workspace-chief.js" };
+  if (pathname === "/chief/acquisitions") return { section: "Chief of Staff", file: "workspace-business-acquisitions.html", module: "workspace-business-acquisitions.js" };
   if (pathname === "/agents/new" || pathname === "/agents/new/chief-of-staff")
     return { section: "Agents", file: "workspace-setup.html", module: "workspace-setup.js" };
   if (proposalPagePattern.test(pathname))

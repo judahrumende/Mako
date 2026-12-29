@@ -1,0 +1,83 @@
+<link rel="stylesheet" href="/workspace-business-acquisitions.css">
+<section class="ba-page" aria-labelledby="ba-title">
+  <header class="ba-heading">
+    <div class="ba-heading-copy">
+      <a class="ba-back" href="/chief">← Chief of Staff</a>
+      <p class="ba-eyebrow">Business · Research</p>
+      <h1 id="ba-title">Business asset research</h1>
+      <p class="ba-intro">Compare public standalone digital business listings using dated evidence and clear limitations.</p>
+    </div>
+    <div class="ba-header-actions">
+      <button id="ba-pause" class="ac-button ba-pause" type="button" disabled>Pause research</button>
+    </div>
+  </header>
+
+  <div class="ba-boundary" role="note" aria-label="Research authority">
+    <span class="ba-boundary-mark" aria-hidden="true">i</span>
+    <div>
+      <strong>No seller contact or purchase authority</strong>
+      <p>Research reads only the exact public pages you grant. It cannot contact a seller, request private records, bid, reserve, sign, pay, transfer or create an obligation.</p>
+    </div>
+  </div>
+
+  <div id="ba-status" class="ba-status" role="status" aria-live="polite">Loading saved research controls…</div>
+  <p id="ba-error" class="ba-error" role="alert" hidden></p>
+
+  <div class="ba-columns">
+    <section class="ba-panel ba-grant-panel" aria-labelledby="ba-grant-title">
+      <div class="ba-panel-heading">
+        <div><p class="ba-eyebrow">Owner controlled</p><h2 id="ba-grant-title">Grant one public source</h2></div>
+        <span class="ba-limit">Up to 3 domains</span>
+      </div>
+      <p class="ba-muted">Each exact source is separate from customer research permission. A listing page and independent evidence page need separate grants.</p>
+      <form id="ba-grant-form" novalidate>
+        <label class="ba-field" for="ba-url">Exact public HTTPS page
+          <input id="ba-url" name="url" type="url" inputmode="url" autocomplete="url" placeholder="https://example.com/public-listings" required>
+        </label>
+        <div class="ba-form-grid">
+          <label class="ba-field" for="ba-role">Source role
+            <select id="ba-role" name="role">
+              <option value="listing">Business asset listings</option>
+              <option value="independent-evidence">Independent evidence</option>
+            </select>
+          </label>
+          <label class="ba-field" for="ba-expiry">Grant expires
+            <input id="ba-expiry" name="expiresAt" type="datetime-local" required>
+          </label>
+        </div>
+        <label class="ba-field" for="ba-cap">Fixed AUD comparison cap <span class="ba-optional">Optional</span>
+          <span class="ba-money-input"><span aria-hidden="true">A$</span><input id="ba-cap" name="comparisonCap" type="number" min="0" step="0.01" inputmode="decimal" placeholder="No indicative ceiling"></span>
+          <small>This limits an internal screening calculation. It never authorizes a bid, payment or purchase.</small>
+        </label>
+        <fieldset class="ba-confirmations">
+          <legend>Confirm this read scope</legend>
+          <label><input id="ba-read-only" type="checkbox" required> Read public listing and evidence fields only</label>
+          <label><input id="ba-no-contact" type="checkbox" required> No seller contact, negotiation or private data-room request</label>
+          <label><input id="ba-no-purchase" type="checkbox" required> No offer, bid, reservation, signature, deposit, payment or transfer</label>
+          <label id="ba-independent-row" hidden><input id="ba-independent" type="checkbox"> This source is independent of the seller</label>
+        </fieldset>
+        <div class="ba-grant-footer">
+          <p>Default source spend and model spend: <strong>A$0</strong>. No paid source is connected.</p>
+          <button class="ac-button ac-button-primary" id="ba-grant" type="submit" disabled>Grant exact read-only source</button>
+        </div>
+        <p id="ba-form-error" class="ba-error" role="alert" hidden></p>
+      </form>
+    </section>
+
+    <section class="ba-panel ba-sources-panel" aria-labelledby="ba-sources-title">
+      <div class="ba-panel-heading">
+        <div><p class="ba-eyebrow">Saved scope</p><h2 id="ba-sources-title">Sources</h2></div>
+        <span id="ba-domain-count" class="ba-limit">0 of 3 domains</span>
+      </div>
+      <div id="ba-sources" class="ba-sources" aria-live="polite"></div>
+    </section>
+  </div>
+
+  <section class="ba-results" aria-labelledby="ba-results-title">
+    <div class="ba-results-heading">
+      <div><p class="ba-eyebrow">Private comparison</p><h2 id="ba-results-title">Listings and evidence</h2></div>
+      <p class="ba-freshness-note">Refresh limit: one listing every 24 hours · 25 listings per domain per UTC day · 100 retained records</p>
+    </div>
+    <div id="ba-records" class="ba-records" aria-live="polite"></div>
+  </section>
+</section>
