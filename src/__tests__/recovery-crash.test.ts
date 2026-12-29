@@ -1,0 +1,179 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { afterEach, expect, it, vi } from "vitest";
+import { createDatabase } from "../state/database.js";
+import { createOpenRouter } from "../inference/openrouter.js";
+import { privateWrite } from "../inference/chatgpt-session.js";
+import { createOpenAi } from "../inference/chatgpt.js";
+import { queueCommunicationEffect, communicationEffects } from "../commerce/communication-effects.js";
+import { decideCommunication } from "../commerce/communication-mandate.js";
+
+const homes: string[] = [];
+const child = path.join(process.cwd(), "src/__tests__/fixtures/recovery-process.ts");
+afterEach(() => { vi.unstubAllEnvs(); for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true }); });
+
+function home() {
+  const value = fs.mkdtempSync(path.join(os.tmpdir(), "mako-recovery-crash-"));
+  homes.push(value);
+  return value;
+}
+
+function run(mode: string, dbPath: string, ledgerPath: string, effectId = "-") {
+  return new Promise<{ code: number | null; signal: NodeJS.Signals | null; output: string }>((resolve, reject) => {
+    const processChild = spawn(process.execPath, ["--import", "tsx", child, mode, dbPath, ledgerPath, effectId], {
+      env: { ...process.env, ARCHIPELAGO_HOME: path.dirname(dbPath) }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    let output = "";
+    processChild.stdout.on("data", chunk => { output += String(chunk); });
+    processChild.stderr.on("data", chunk => { output += String(chunk); });
+    processChild.once("error", reject);
+    processChild.once("close", (code, signal) => resolve({ code, signal, output }));
+  });
+}
+
+it("keeps an accepted model request reserved after a hard worker crash and blocks replay", async () => {
+  const root = home(), dbPath = path.join(root, "agent.db"), fixtureLedger = path.join(root, "provider-fixture.json");
+  createDatabase(dbPath).close();
+  const crashed = await run("provider-accept-and-crash", dbPath, fixtureLedger);
+  expect(crashed.signal).toBe("SIGKILL");
+  expect(JSON.parse(fs.readFileSync(fixtureLedger, "utf8"))).toHaveLength(1);
+  const db = createDatabase(dbPath).raw;
+  try {
+    const attempt = db.prepare("SELECT attempt_id,status,reserved_cost_nanos,cost_nanos FROM provider_usage").get() as
+      { attempt_id: string; status: string; reserved_cost_nanos: number; cost_nanos: number | null };
+    expect(attempt).toMatchObject({ status: "pending", reserved_cost_nanos: expect.any(Number), cost_nanos: null });
+    const restarted = await run("provider-restart", dbPath, fixtureLedger);
+    expect(restarted).toMatchObject({ code: 0, signal: null });
+    expect(restarted.output).toContain("operator reconciliation");
+    expect(JSON.parse(fs.readFileSync(fixtureLedger, "utf8"))).toHaveLength(1);
+    expect(db.prepare("SELECT attempt_id,status,reserved_cost_nanos FROM provider_usage").get()).toEqual({
+      attempt_id: attempt.attempt_id, status: "pending", reserved_cost_nanos: attempt.reserved_cost_nanos,
+    });
+  } finally { db.close(); }
+});
+
+it("reserves token-count usage before paid dispatch and retains the reservation after a hard crash", async () => {
+  const root = home(), dbPath = path.join(root, "agent.db"), fixtureLedger = path.join(root, "openai-fixture.json");
+  createDatabase(dbPath).close();
+  const crashed = await run("openai-accept-and-crash", dbPath, fixtureLedger);
+  expect(crashed.signal).toBe("SIGKILL");
+  const fixture = JSON.parse(fs.readFileSync(fixtureLedger, "utf8")) as Array<{ kind: string }>;
+  expect(fixture.map(entry => entry.kind)).toEqual(["token_count", "accepted"]);
+  const db = createDatabase(dbPath).raw;
+  try {
+    const attempt = db.prepare("SELECT attempt_id,provider,status,reserved_tokens,reserved_cost_nanos,cost_nanos FROM provider_usage").get() as
+      { attempt_id: string; provider: string; status: string; reserved_tokens: number; reserved_cost_nanos: number; cost_nanos: number | null };
+    expect(attempt).toMatchObject({ provider: "openai", status: "pending", reserved_tokens: expect.any(Number),
+      reserved_cost_nanos: expect.any(Number), cost_nanos: null });
+    const restarted = await run("openai-restart", dbPath, fixtureLedger);
+    expect(restarted).toMatchObject({ code: 0, signal: null });
+    expect(restarted.output).toContain("operator reconciliation");
+    expect(JSON.parse(fs.readFileSync(fixtureLedger, "utf8"))).toHaveLength(2);
+    expect(db.prepare("SELECT attempt_id,provider,status,reserved_tokens,reserved_cost_nanos FROM provider_usage").get()).toEqual({
+      attempt_id: attempt.attempt_id, provider: "openai", status: "pending", reserved_tokens: attempt.reserved_tokens,
+      reserved_cost_nanos: attempt.reserved_cost_nanos,
+    });
+  } finally { db.close(); }
+});
+
+it("reconciles one accepted mail effect by its original identity after a hard worker crash", async () => {
+  const root = home(), dbPath = path.join(root, "sales.db"), fixtureLedger = path.join(root, "mail-fixture.json");
+  vi.stubEnv("ARCHIPELAGO_HOME", root);
+  decideCommunication({ businessId: "business", seller: "seller@example.com", offerId: "offer", recipients: ["buyer@example.net"],
+    channel: "email", classes: ["reply"], maxPerRecipient: 2, windowHours: 24, maxPerWindow: 2, expiresAt: Date.now() + 86_400_000 }, 0, true);
+  const spec = { businessId: "business", seller: "seller@example.com", offerId: "offer", recipient: "buyer@example.net",
+    messageClass: "reply" as const, mailbox: "seller@example.com", threadId: "fixture-thread", replyId: "incoming-1",
+    slot: "reply:incoming-1", subject: "Re: Fixture", body: "Fixture reply." };
+  const resolve = () => ({ ...spec, channel: "email" as const, permission: "confirmed" as const,
+    lawful: true, platformAllowed: true, disclosure: true, owned: true, optedOut: false,
+    termsUnchanged: true, fundsAvailable: true, lockdownClear: true });
+  const queued = queueCommunicationEffect(spec, resolve);
+  const crashed = await run("mail-accept-and-crash", dbPath, fixtureLedger, queued.id);
+  expect(crashed.signal).toBe("SIGKILL");
+  expect(JSON.parse(fs.readFileSync(fixtureLedger, "utf8"))).toEqual([expect.objectContaining({ effectId: queued.id })]);
+  expect(communicationEffects()).toMatchObject([expect.objectContaining({ id: queued.id, state: "sending" })]);
+  const absent = await run("mail-reconcile-missing", dbPath, fixtureLedger, queued.id);
+  expect(absent).toMatchObject({ code: 0, signal: null });
+  expect(absent.output).toContain("sending");
+  expect(communicationEffects()).toMatchObject([expect.objectContaining({ id: queued.id, state: "sending" })]);
+  const restarted = await run("mail-restart", dbPath, fixtureLedger, queued.id);
+  expect(restarted).toMatchObject({ code: 0, signal: null });
+  expect(restarted.output).toContain("cannot be dispatched");
+  expect(JSON.parse(fs.readFileSync(fixtureLedger, "utf8"))).toHaveLength(1);
+  const recoveries = await Promise.all([
+    run("mail-reconcile", dbPath, fixtureLedger, queued.id),
+    run("mail-reconcile", dbPath, fixtureLedger, queued.id),
+  ]);
+  expect(recoveries.every(result => result.code === 0 && result.signal === null)).toBe(true);
+  expect(recoveries.filter(result => result.output.includes("sent"))).toHaveLength(1);
+  expect(communicationEffects()).toMatchObject([expect.objectContaining({ id: queued.id, state: "sent",
+    receipt: { id: "fixture-mail-receipt-1", threadId: "fixture-thread" } })]);
+  expect(JSON.parse(fs.readFileSync(fixtureLedger, "utf8"))).toHaveLength(1);
+});
+
+it("distinguishes no intent, explicit rejection and unknown model outcome", async () => {
+  const db = createDatabase(":memory:").raw;
+  try {
+    const beforeDispatch = createOpenRouter({ db, apiKey: "fixture-only", dailyLimitNanos: 1_000_000,
+      lifetimeLimitNanos: 1_000_000, transport: vi.fn<typeof fetch>(), beforeReserve: () => { throw Error("pre-intent stop"); } });
+    await expect(beforeDispatch.chat([{ role: "user", content: "fixture" }])).rejects.toThrow("pre-intent stop");
+    expect(db.prepare("SELECT COUNT(*) FROM provider_usage").pluck().get()).toBe(0);
+
+    const rejectedTransport = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("rejected", { status: 400 }))
+      .mockResolvedValueOnce(Response.json({ id: "accepted-2", model: "z-ai/glm-5.3-flash-20260826",
+        usage: { prompt_tokens: 40, completion_tokens: 12, total_tokens: 52, cost: 0.000012 },
+        choices: [{ message: { content: "fixture" }, finish_reason: "stop" }] }));
+    const rejected = createOpenRouter({ db, apiKey: "fixture-only", dailyLimitNanos: 1_000_000,
+      lifetimeLimitNanos: 1_000_000, transport: rejectedTransport });
+    await expect(rejected.chat([{ role: "user", content: "fixture" }])).rejects.toMatchObject({ kind: "transport" });
+    await expect(rejected.chat([{ role: "user", content: "fixture" }])).resolves.toMatchObject({ id: "accepted-2" });
+    expect(db.prepare("SELECT status FROM provider_usage ORDER BY rowid").pluck().all()).toEqual(["rejected", "actual"]);
+
+    const unknownTransport = vi.fn<typeof fetch>().mockRejectedValue(new Error("response lost"));
+    const unknown = createOpenRouter({ db, apiKey: "fixture-only", dailyLimitNanos: 1_000_000,
+      lifetimeLimitNanos: 1_000_000, transport: unknownTransport });
+    await expect(unknown.chat([{ role: "user", content: "fixture" }])).rejects.toMatchObject({ kind: "usage" });
+    await expect(unknown.chat([{ role: "user", content: "fixture" }])).rejects.toMatchObject({ kind: "usage" });
+    expect(unknownTransport).toHaveBeenCalledTimes(1);
+    expect(db.prepare("SELECT status FROM provider_usage ORDER BY rowid").pluck().all()).toEqual(["rejected", "actual", "unresolved"]);
+  } finally { db.close(); }
+});
+
+it("treats explicit paid-model rejection as safe and blocks another call after unknown API outcome", async () => {
+  const root = home();
+  vi.stubEnv("ARCHIPELAGO_HOME", root);
+  privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-only-key", checkedAt: Date.now() }));
+  const db = createDatabase(":memory:").raw;
+  try {
+    const tokenCount = () => Response.json({ input_tokens: 40 });
+    const stream = () => {
+      const response = { id: "openai-accepted-2", model: "gpt-6-luna", status: "completed",
+        usage: { input_tokens: 40, output_tokens: 12 }, output: [{ type: "message", content: [{ type: "output_text", text: "fixture" }] }] };
+      return new Response(`data: ${JSON.stringify({ type: "response.completed", response })}\n\n`,
+        { headers: { "Content-Type": "text/event-stream" } });
+    };
+    const rejectedTransport = vi.fn<typeof fetch>()
+      .mockImplementationOnce(async () => tokenCount())
+      .mockResolvedValueOnce(new Response("explicit refusal", { status: 429 }))
+      .mockImplementationOnce(async () => tokenCount())
+      .mockImplementationOnce(async () => stream());
+    const budget = { monthlyLimitNanos: 10_000_000, maxRequestNanos: 2_000_000 };
+    const rejected = createOpenAi({ db, transport: rejectedTransport }, budget);
+    await expect(rejected.chat([{ role: "user", content: "fixture" }])).rejects.toMatchObject({ kind: "budget" });
+    await expect(rejected.chat([{ role: "user", content: "fixture" }])).resolves.toMatchObject({ id: "openai-accepted-2" });
+    expect(rejectedTransport).toHaveBeenCalledTimes(4);
+    expect(db.prepare("SELECT status FROM provider_usage ORDER BY rowid").pluck().all()).toEqual(["rejected", "actual"]);
+
+    const unknownTransport = vi.fn<typeof fetch>()
+      .mockImplementationOnce(async () => tokenCount())
+      .mockRejectedValueOnce(new Error("response lost after dispatch"));
+    const unknown = createOpenAi({ db, transport: unknownTransport }, budget);
+    await expect(unknown.chat([{ role: "user", content: "fixture" }])).rejects.toMatchObject({ kind: "usage" });
+    await expect(unknown.chat([{ role: "user", content: "fixture" }])).rejects.toMatchObject({ kind: "usage" });
+    expect(unknownTransport).toHaveBeenCalledTimes(2);
+    expect(db.prepare("SELECT status FROM provider_usage ORDER BY rowid").pluck().all()).toEqual(["rejected", "actual", "unresolved"]);
+  } finally { db.close(); }
+});
