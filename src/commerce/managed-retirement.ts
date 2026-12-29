@@ -231,7 +231,8 @@ function review(db:Database.Database,d:Drain,now:number){
   let last=d.startedAt;
   const continuous=checks.length>1 && checks.every(c=>{
     const observed=JSON.parse(c.body) as Drain;
-    if(c.at-last>2*86400000 || observed.snapshot.paused || observed.startedAt!==d.startedAt)return false;
+    if(c.at-last>2*86400000 || observed.snapshot.paused || observed.snapshot.commitments===null ||
+      observed.startedAt!==d.startedAt)return false;
     last=c.at;return true;
   }) && now-last<=2*86400000;
   if(!continuous || snapshot.paused || snapshot.commitments===null || now-d.startedAt<windowMs || demand(db,d.businessId,d.agentId,now) ||

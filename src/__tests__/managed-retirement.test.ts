@@ -1,8 +1,11 @@
 import {mkdtempSync,readFileSync,rmSync,writeFileSync} from "node:fs";
+import {execFileSync} from "node:child_process";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {expect,it,vi} from "vitest";
-import {createConfiguredAgent} from "../local-config.js";
+import Database from "better-sqlite3";
+import {createConfiguredAgent,stateFile} from "../local-config.js";
+import {agentDirectory} from "../fleet-paths.js";
 import {pauseFleet} from "../state/fleet-state.js";
 import {growthAccounting} from "../growth-accounting.js";
 import {growthCostFingerprint} from "../growth-cost-sources.js";
@@ -11,6 +14,7 @@ import {reconcileVentures,venturePage} from "../commerce/ventures.js";
 import {recordAuthorizedStaffingEvidence} from "../commerce/authorized-staffing-evidence.js";
 import {reconcileBaselineTeams,baselineRoster} from "../commerce/baseline-roster.js";
 import {provisionManagedAgent,managedAgentId,managedAgent} from "../commerce/managed-agent.js";
+import {operationStore} from "../commerce/commercial-mandate.js";
 import {cloneRequests,cloneWorkload} from "../commerce/clone-requests.js";
 import {cloneDecisions} from "../commerce/clone-decisions.js";
 import {provisionApprovedClone,reconcileCloneProvisioning} from "../commerce/clone-provisioning.js";
@@ -25,6 +29,10 @@ vi.mock("../inference/openai-session.js",async orig=>({...await orig<typeof impo
 vi.mock("../inference/chatgpt-session.js",async orig=>({...await orig<typeof import("../inference/chatgpt-session.js")>(),chatGptStatus:()=>({connected:true})}));
 
 const week=7*86400000;
+function afterProcessRestart(source:string){
+  return execFileSync(process.execPath,["--import","tsx","--input-type=module","-e",source],
+    {cwd:process.cwd(),encoding:"utf8"}).trim();
+}
 async function fleet(now:number){
   const home=mkdtempSync(join(tmpdir(),"managed-drain-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);
@@ -70,6 +78,9 @@ it("drains a funded hire without removing baseline coverage and requires a susta
     beginManagedDrain("retail",business,peer,now);
     expect(managedCapacityAllowsAdmission(business,peer)).toBe(false);
     expect(readManagedDrain("retail",business,peer)?.state).toBe("draining");
+    const restarted=JSON.parse(afterProcessRestart(`import {readManagedDrain} from "./src/commerce/managed-retirement.ts";
+      console.log(JSON.stringify(readManagedDrain("retail",${JSON.stringify(business)},${JSON.stringify(peer)})));`));
+    expect(restarted).toMatchObject({state:"draining",agentId:peer,businessId:business});
     offerBusinessWork("retail",{businessId:business,subject:{kind:"review",id:"one"},action:"review",
       revision:"r1",eligible:[peer],prompt:"Review stock",dueAt:now});
     expect(dispatchBusinessWork(business,peer,now)).toBeUndefined();
@@ -85,6 +96,17 @@ it("preserves a retained Agent and retires only after a sustained Chief review",
   const now=Date.now();
   const {business,peer,close}=await fleet(now);
   try{
+    withCommercialJobs(peer,jobs=>jobs.enqueueOnce("history-before-retirement","Completed historical Job"));
+    const historyAt=Date.now();
+    const historical=withCommercialJobs(peer,jobs=>jobs.claim(historyAt,historyAt+5000,false,"history-before-retirement"))!;
+    withCommercialJobs(peer,jobs=>jobs.complete(historical,"Verified before Retirement"));
+    withCommercialJobs(peer,(_jobs,db)=>db.prepare(`INSERT INTO provider_usage
+      (attempt_id,started_at,purpose,provider,model,status,cost_nanos)
+      VALUES('confirmed-before-retirement',?,'fixture','openai','fixture','actual',12345)`)
+      .run(new Date(now).toISOString()));
+    const initialAllocation=operationStore(false,db=>db.prepare(
+      "SELECT ceiling FROM managed_allocations WHERE agent=?").pluck().get(peer));
+    expect(initialAllocation).toBeGreaterThan(12345);
     const review=(start:number)=>{
       for(let day=1;day<=7;day++)reconcileManagedDrains(start+day*86400000);
       return start+week;
@@ -101,9 +123,42 @@ it("preserves a retained Agent and retires only after a sustained Chief review",
     decideManagedRetirement("chief-of-staff",business,peer,"retire",second);
     expect((await executeManagedRetirement("retail",business,peer,second)).state).toBe("retired");
     expect((await executeManagedRetirement("retail",business,peer,second+1)).state).toBe("retired");
+    expect(operationStore(false,db=>db.prepare("SELECT ceiling FROM managed_allocations WHERE agent=?")
+      .pluck().get(peer))).toBe(12345);
+    const retiredStore=new Database(stateFile(agentDirectory(peer)),{readonly:true,fileMustExist:true});
+    try{
+      expect(retiredStore.prepare("SELECT state FROM agent_jobs WHERE id=?").pluck()
+        .get("history-before-retirement")).toBe("succeeded");
+    }finally{retiredStore.close();}
+    const restarted=JSON.parse(afterProcessRestart(`import {reconcileManagedDrains,readManagedDrain} from
+      "./src/commerce/managed-retirement.ts";
+      reconcileManagedDrains(${second+2});
+      console.log(JSON.stringify(readManagedDrain("retail",${JSON.stringify(business)},${JSON.stringify(peer)})));`));
+    expect(restarted).toMatchObject({state:"retired",agentId:peer});
     expect(managedAgent(peer)?.state).toBe("retired");
     expect(businessWorkMember(business,peer)).toBe(false);
     expect(baselineRoster(business)).toHaveLength(6);
+  }finally{close();}
+},30000);
+
+it("restores the same Agent when demand returns after Chief authorization",async()=>{
+  const now=Date.now();
+  const {business,peer,close}=await fleet(now);
+  try{
+    beginManagedDrain("retail",business,peer,now);
+    for(let day=1;day<=7;day++)reconcileManagedDrains(now+day*86400000);
+    proposeManagedRetirement("retail",business,peer,now+week);
+    decideManagedRetirement("chief-of-staff",business,peer,"retire",now+week);
+    expect(readManagedDrain("retail",business,peer)?.state).toBe("authorized");
+
+    const returned=offerBusinessWork("retail",{businessId:business,subject:{kind:"review",id:"post-authorization"},
+      action:"review",revision:"r1",eligible:[peer],prompt:"Review returned stock",dueAt:now+week+1});
+    await expect(executeManagedRetirement("retail",business,peer,now+week+1)).rejects.toThrow();
+    reconcileManagedDrains(now+week+2);
+    expect(readManagedDrain("retail",business,peer)?.state).toBe("retained");
+    expect(managedAgent(peer)?.state).toBe("active");
+    expect(managedCapacityAllowsAdmission(business,peer)).toBe(true);
+    expect(dispatchBusinessWork(business,peer,now+week+2)?.key).toBe(returned.key);
   }finally{close();}
 },30000);
 
@@ -122,7 +177,11 @@ it("transfers a ready customer case only after successor acknowledgement",async(
     const transfer=proposeManagedHandover("retail",business,peer,successor.id,subject,now);
     expect(dispatchBusinessWork(business,peer,now)).toBeUndefined();
     expect(()=>acknowledgeManagedHandover(peer,business,transfer,now)).toThrow();
-    acknowledgeManagedHandover(successor.id,business,transfer,now);
+    const restarted=JSON.parse(afterProcessRestart(`import {operationStore} from "./src/commerce/commercial-mandate.ts";
+      console.log(JSON.stringify(operationStore(false,db=>db.prepare(
+        "SELECT state FROM managed_handover WHERE id=? AND businessId=?").get(
+          ${JSON.stringify(transfer)},${JSON.stringify(business)}))));`));
+    expect(restarted).toEqual({state:"proposed"});
     acknowledgeManagedHandover(successor.id,business,transfer,now);
     const claim=dispatchBusinessWork(business,successor.id,now)!;
     expect(claim).toMatchObject({key:work.key,effectId:work.effectId,claimant:successor.id});
@@ -185,6 +244,24 @@ it("restarts the review after a pause and restores the same peer when demand ret
     expect(managedCapacityAllowsAdmission(business,peer)).toBe(true);
     expect(dispatchBusinessWork(business,peer,now+2*86400000+1)?.claimant).toBe(peer);
   }finally{pauseFleet(false);close();}
+},30000);
+
+it("does not count a historical review with unknown commitments",async()=>{
+  const now=Date.now();
+  const {business,peer,close}=await fleet(now);
+  try{
+    operationStore(true,db=>db.prepare("DELETE FROM business_operating_evidence WHERE business=? AND manager=?")
+      .run(business,"retail"));
+    beginManagedDrain("retail",business,peer,now);
+    reconcileManagedDrains(now+86400000);
+    expect(readManagedDrain("retail",business,peer)?.snapshot.commitments).toBeNull();
+
+    recordAuthorizedStaffingEvidence(business,"retail",0,{offer:{revision:"offer-2",description:"Stocked goods",
+      fulfilment:"stock"},channels:[],commitments:[],access:[],needs:[]},now+86400000+1);
+    for(let day=2;day<=7;day++)reconcileManagedDrains(now+day*86400000);
+    expect(()=>proposeManagedRetirement("retail",business,peer,now+week)).toThrow();
+    expect(readManagedDrain("retail",business,peer)?.state).toBe("draining");
+  }finally{close();}
 },30000);
 
 it("keeps an ambiguous effect and its owner until reconciliation",async()=>{
