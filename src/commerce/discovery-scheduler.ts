@@ -37,6 +37,7 @@ export type DiscoverySource = {
   // Remaining source rows, where the adapter can measure them without a paid read.
   remaining?:(businessId:string,cursor:string|null,now:number)=>number|null;
   read:(request:SourceRequest)=>Promise<SourcePage>;
+  // `undefined` is conclusive evidence that the original request was not dispatched; inconclusive lookup must throw so its reservation stays held.
   reconcile?:(request:SourceRequest)=>Promise<SourcePage|undefined>;
 };
 type Job = {

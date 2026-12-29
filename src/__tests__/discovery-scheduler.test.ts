@@ -73,27 +73,82 @@ it("holds uncertain paid requests until reconciled and preserves the reservation
   vi.stubEnv("ARCHIPELAGO_HOME",home);
   try{
     const {now,finders}=await fixture();
-    let reads=0, reconciled=false;
+    const readIds:string[]=[], reconciledIds:string[]=[];
+    let reconciled=false;
     const source:DiscoverySource={
       id:"paid",kind:"signals",
       inventory:()=>({key:"approved",permission:"Approved search",dailyPages:1,dailyCostCents:2,pageCostCents:2,intervalMs:1000}),
-      async read(){reads++;throw Error("Timeout after dispatch");},
-      async reconcile({businessId}){
+      async read({requestId}){readIds.push(requestId);throw Error("Timeout after dispatch");},
+      async reconcile({businessId,requestId}){
+        reconciledIds.push(requestId);
         if(!reconciled)throw Error("Provider unavailable");
         return {nextCursor:null,costCents:2,prospects:[{identity:businessId,source:"search",observedAt:now-1,
           fit:"Matches",need:"Request",contact:"unknown"}]};
       }
     };
     await runDiscoverySchedules(now,[source]);
-    expect(reads).toBe(2);
+    expect(readIds).toHaveLength(2);
     await runDiscoverySchedules(now+86400000,[source]);
-    expect(reads).toBe(2);
+    expect(readIds).toHaveLength(2);
+    expect(reconciledIds).toEqual(expect.arrayContaining(readIds));
     expect(discoveryScheduleStatus(finders[0].businessId,finders[0].managerId,now,[source]).sources[0])
       .toMatchObject({state:"review",pagesToday:1,costTodayCents:2});
     reconciled=true;
     await runDiscoverySchedules(now+86430001,[source]);
     expect(managerProspects(finders[0].businessId,finders[0].managerId)).toHaveLength(1);
-    expect(reads).toBe(2);
+    expect(readIds).toHaveLength(2);
+    expect(reconciledIds).toHaveLength(4);
+    expect(reconciledIds).toEqual(expect.arrayContaining(readIds));
+    expect(operationStore(false,db=>finderContributions(db,finders[0].businessId))).toHaveLength(1);
+    await runDiscoverySchedules(now+86430002,[source]);
+    expect(readIds).toHaveLength(2);
+    expect(reconciledIds).toHaveLength(4);
+    expect(discoveryScheduleStatus(finders[0].businessId,finders[0].managerId,now+86430002,[source]).sources[0])
+      .toMatchObject({state:"ready",pagesToday:0,costTodayCents:0,completedPages:1});
+    expect(operationStore(false,db=>db.prepare("SELECT cost,state FROM discovery_attempts WHERE id=?")
+      .get(readIds[0]) as {cost:number;state:string})).toEqual({cost:2,state:"complete"});
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("retries a paid attempt only after reconciliation conclusively confirms no dispatch",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"discovery-pre-dispatch-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture();
+    const businessId=finders[0].businessId, managerId=finders[0].managerId;
+    const readIds:string[]=[],reconcileIds:string[]=[];
+    const source:DiscoverySource={
+      id:"paid-no-dispatch",kind:"signals",candidates:()=>[businessId],
+      inventory:()=>({key:"approved",permission:"Approved paid search",dailyPages:1,dailyCostCents:2,pageCostCents:2,intervalMs:1000}),
+      async read({requestId}){
+        readIds.push(requestId);
+        if(readIds.length===1)throw Error("fixture: response lost before provider dispatch");
+        return {nextCursor:null,costCents:2,prospects:[{identity:"buyer-after-rejection",source:"paid-search",observedAt:now-100,
+          fit:"Matches offer",need:"Recorded request",contact:"unknown"}]};
+      },
+      async reconcile({requestId}){reconcileIds.push(requestId);return undefined;}
+    };
+
+    await runDiscoverySchedules(now,[source]);
+    expect(readIds).toHaveLength(1);
+    expect(discoveryScheduleStatus(businessId,managerId,now,[source]).sources[0])
+      .toMatchObject({state:"review",pagesToday:1,costTodayCents:2});
+    await runDiscoverySchedules(now+30000,[source]);
+    expect(reconcileIds).toEqual([readIds[0]]);
+    expect(readIds).toHaveLength(1);
+    expect(discoveryScheduleStatus(businessId,managerId,now+30000,[source]).sources[0])
+      .toMatchObject({state:"ready",pagesToday:0,costTodayCents:0});
+    expect(operationStore(false,db=>db.prepare("SELECT state,cost FROM discovery_attempts WHERE id=?")
+      .get(readIds[0]) as {state:string;cost:number})).toEqual({state:"not-dispatched",cost:0});
+    await runDiscoverySchedules(now+30001,[source]);
+    expect(readIds).toHaveLength(2);
+    expect(readIds[1]).not.toBe(readIds[0]);
+    expect(discoveryScheduleStatus(businessId,managerId,now+30001,[source]).sources[0])
+      .toMatchObject({state:"ready",pagesToday:1,costTodayCents:2,completedPages:1});
+    expect(operationStore(false,db=>db.prepare("SELECT state,cost FROM discovery_attempts WHERE id=?")
+      .get(readIds[1]) as {state:string;cost:number})).toEqual({state:"complete",cost:2});
+    expect(managerProspects(businessId,managerId)).toHaveLength(1);
+    expect(operationStore(false,db=>finderContributions(db,businessId))).toHaveLength(1);
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
 
