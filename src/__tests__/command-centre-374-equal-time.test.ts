@@ -53,7 +53,7 @@ async function sourceOperation() {
     .run(JSON.stringify({ ownerRef, amountCents: 30000 }), obligation.commitmentId, operationId));
   return operationId;
 }
-function durableSource(operationId: string, sequence: number, type: "shortfall" | "review" = "shortfall", at = now, shortfallCents = 30000) {
+function durableSource(operationId: string, sequence: number, type: "shortfall" | "review" | "completed" = "shortfall", at = now, shortfallCents = 30000) {
   const eventId = randomUUID();
   withConversationAgent("chief-of-staff", db => db.transaction(() => {
     db.prepare(`INSERT INTO cc_events(eventId,operationId,sequence,type,actorRef,at,revision,payload)
@@ -80,6 +80,7 @@ it("orders equal-time corrections across source operations and ignores exact rep
   expect(observe(correctionOperation, 15000, correctionSource.sourceEventId, correctionSource.sourceSequence)).toBe(id);
   const corrected = await api("inbox/funding/" + id);
   expect(corrected.body).toMatchObject({ id, shortfallCents: 15000, revision: 2, evidenceStatus: "verified" });
+  durableSource(firstOperation, 3, "review");
   expect(observe(firstOperation, 30000, firstSource.sourceEventId, firstSource.sourceSequence)).toBe(id);
   await stop();
   await start();
@@ -105,6 +106,7 @@ it("resolves equal-time recovery only with newer durable source order and replay
   const resolve = () => withConversationAgent("chief-of-staff", db => db.transaction(() => resolveFunding(db, event)).immediate());
   expect(resolve()).toBe(true);
   expect(await api("inbox/funding/" + id)).toMatchObject({ body: { state: "resolved", held: false, evidenceStatus: "verified" } });
+  durableSource(operationId, 4, "completed");
   await stop();
   await start();
   expect(resolve()).toBe(true);
