@@ -79,18 +79,24 @@ function stripeFixture(){
       if(loseAck){loseAck=false;throw Error("lost acknowledgement");}
       return response(session);
     }
-    if(path.startsWith("/v1/checkout/sessions/"))return response({...session,status:state==="open"?"open":"complete",
+    if(path.startsWith("/v1/checkout/sessions/"))return response({...session,
+      ...(wrong==="session"?{id:"cs_live_other"}:{}),
+      ...(wrong==="order"?{client_reference_id:"OTHER"}:{}),status:state==="open"?"open":"complete",
       payment_status:state==="open"?"unpaid":"paid",payment_intent:state==="open"?null:"pi_fixture"});
     if(path==="/v1/payment_intents/pi_fixture")return response({object:"payment_intent",id:"pi_fixture",livemode:live,
       amount:session!.amount_total,amount_received:session!.amount_total,currency:session!.currency,
       metadata:session!.metadata,status:state==="authorised"?"requires_capture":"succeeded",latest_charge:"ch_fixture"});
-    if(path==="/v1/charges/ch_fixture")return response({object:"charge",id:"ch_fixture",payment_intent:"pi_fixture",
+    if(path==="/v1/charges/ch_fixture")return response({object:"charge",id:"ch_fixture",payment_intent:wrong==="intent"?"pi_other":"pi_fixture",
       livemode:live,amount:session!.amount_total,amount_captured:session!.amount_total,currency:wrong==="currency"?"eur":session!.currency,
-      created:Math.floor(Date.now()/1000),disputed:state==="disputed",refunded:refund===session!.amount_total,
+      created:Math.floor(Date.now()/1000),disputed:state==="disputed" || state==="lost",
+      dispute:state==="lost"?"dp_fixture":null,refunded:refund===session!.amount_total,
       amount_refunded:refund,
       captured:true,paid:true,status:"succeeded",balance_transaction:"txn_fixture"});
+    if(path==="/v1/disputes/dp_fixture")return response({object:"dispute",id:"dp_fixture",status:"lost",
+      charge:wrong==="dispute"?"ch_other":"ch_fixture",amount:session!.amount_total,currency:session!.currency});
     if(path==="/v1/balance_transactions/txn_fixture")return response({object:"balance_transaction",id:"txn_fixture",
-      source:"ch_fixture",amount:session!.amount_total,currency:session!.currency,status:balanceStatus,fee:100});
+      source:wrong==="balance"?"ch_other":"ch_fixture",amount:wrong==="amount"?4899:session!.amount_total,
+      currency:session!.currency,status:balanceStatus,fee:100});
     throw Error("Unexpected fixture request: "+path);
   }));
   return {keys,count:()=>creationCount,loseAck:()=>{loseAck=true;},state:(s:string)=>{state=s;},
@@ -176,6 +182,32 @@ it("rejects expired terms and invalidates previously fresh evidence on provider 
 });
 
 import {readCustomerPaymentLedger} from "../commerce/customer-payment-ledger.js";
+
+it("suspends stale receipt proof on broken Stripe links and distinguishes an exact lost dispute",async()=>{
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_KEY","sk_live_fixture");
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_LIVE","1");
+  const fixture=stripeFixture(),reference=order();
+  await startCustomerCheckout({reference,provider:"stripe",approved:true});
+  const ledger=()=>readCustomerPaymentLedger(Date.now(),reference);
+  for(const mismatch of ["seller","order","session","intent","currency","balance","amount","dispute"]){
+    fixture.wrong("");
+    fixture.state("captured");
+    await reconcileCustomerCheckout(reference);
+    expect(activeCustomerSettlement(reference)).toMatchObject({paymentId:"pi_fixture"});
+    expect(ledger().payments).toMatchObject([{state:"settled",netCents:4900,bankStatementId:null}]);
+    fixture.wrong(mismatch);
+    if(mismatch==="dispute")fixture.state("lost");
+    await expect(reconcileCustomerCheckout(reference)).rejects.toThrow();
+    expect(activeCustomerSettlement(reference)).toBeNull();
+    expect(ledger().payments).toMatchObject([{state:"unverified",netCents:0,bankStatementId:null}]);
+    expect(ledger().review).toContainEqual(expect.objectContaining({reference}));
+  }
+  fixture.wrong("");
+  fixture.state("lost");
+  await reconcileCustomerCheckout(reference);
+  expect(activeCustomerSettlement(reference)).toBeNull();
+  expect(ledger().payments).toMatchObject([{state:"reversed",netCents:0,reversedCents:4900,bankStatementId:null}]);
+});
 
 it("attributes a confirmed bank invoice once and corrects its reversal without losing the original",async()=>{
   const reference=order();
