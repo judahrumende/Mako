@@ -2,7 +2,9 @@ import {mkdtempSync,readFileSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {expect,it,vi} from "vitest";
+import {createHash} from "node:crypto";
 import {createConfiguredAgent} from "../local-config.js";
+import {operationStore} from "../commerce/commercial-mandate.js";
 
 import {withFinanceDatabase} from "../manual-finance.js";
 import {growthAccounting} from "../growth-accounting.js";
@@ -184,6 +186,10 @@ it("preserves another Business's canonical Buyer owner and opt-out across a dela
     handoffProspects(owner.businessId,owner.id,[buyer]);
     expect(claimBuyerContact(owner.businessId,buyer.identity)).toBe("allowed");
     expect(claimBuyerContact(target.businessId,buyer.identity)).toBe("denied");
+    const canonicalId=createHash("sha256").update(`id:${buyer.identity}`).digest("hex");
+    const ownerBefore=operationStore(false,db=>db.prepare<[string],{owner:string|null}>(
+      "SELECT owner FROM portfolio_buyers WHERE id=?").get(canonicalId)?.owner);
+    expect(ownerBefore).toBe(owner.businessId);
     suppressBuyerContact(buyer.identity,now);
     expect(claimBuyerContact(owner.businessId,buyer.identity)).toBe("suppressed");
 
@@ -208,6 +214,10 @@ it("preserves another Business's canonical Buyer owner and opt-out across a dela
     expect(discoveryScheduleStatus(target.businessId,target.managerId,now+1000,[source]).contributions)
       .toMatchObject([{finderId:replacement.id,sourceId:source.id,observations:1}]);
     expect(managerProspects(target.businessId,target.managerId).map(p=>p.identity)).toEqual([buyer.identity]);
+    const ownerAfter=operationStore(false,db=>db.prepare<[string],{owner:string|null}>(
+      "SELECT owner FROM portfolio_buyers WHERE id=?").get(canonicalId)?.owner);
+    expect(ownerAfter).toBe(ownerBefore);
+    expect(ownerAfter).toBe(owner.businessId);
     expect(claimBuyerContact(owner.businessId,buyer.identity)).toBe("suppressed");
     expect(claimBuyerContact(target.businessId,buyer.identity)).toBe("suppressed");
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
