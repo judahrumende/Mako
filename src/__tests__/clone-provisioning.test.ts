@@ -1,4 +1,5 @@
 import {mkdtempSync,readFileSync,rmSync,writeFileSync} from "node:fs";
+import {execFileSync} from "node:child_process";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {expect,it,vi} from "vitest";
@@ -98,9 +99,26 @@ it("recovers the original independently funded peer and offers one private rehea
     expect(await provisionApprovedClone("retail",business,request.id,now)).toMatchObject({state:"blocked"});
     expect(await provisionApprovedClone("retail",business,request.id,now)).toMatchObject({state:"blocked"});
     attempt.mockRestore();
-    const recovered=await reconcileCloneProvisioning(now);
     const peer=managed.managedAgentId(request.id);
-    expect(recovered).toMatchObject([{state:"active",peerId:peer}]);
+    expect(managed.managedAgent(peer)).toMatchObject({state:"active",origin:{kind:"clone",id:request.id}});
+    expect(peer).not.toBe(source);
+    expect(managed.managedIdentityConfirmed(managed.managedAgent(peer)!)).toBe(true);
+    expect(managed.managedReportingCurrent(managed.managedAgent(peer)!)).toBe(true);
+    const allocations=()=>operationStore(false,db=>db.prepare(
+      "SELECT agent,manager,ceiling FROM managed_allocations ORDER BY agent").all());
+    const reservation=allocations();
+    expect(reservation).toEqual(expect.arrayContaining([
+      expect.objectContaining({agent:peer,manager:"retail"})
+    ]));
+    const childEnv={...process.env,ARCHIPELAGO_HOME:home,CLONE_RECOVERY_PHASE:"reconcile",CLONE_RECOVERY_BUSINESS:business,
+      CLONE_RECOVERY_MANAGER:"retail",CLONE_RECOVERY_REQUEST:request.id,
+      CLONE_RECOVERY_PEER:peer,CLONE_RECOVERY_NOW:String(now)};
+    execFileSync(process.execPath,["node_modules/vitest/vitest.mjs","run",
+      "src/__tests__/fixtures/clone-provisioning-recovery-process.test.ts","--maxWorkers=1"],
+      {cwd:process.cwd(),encoding:"utf8",timeout:60000,env:childEnv});
+    const recovered=cloneRequests.read("retail",business,request.id);
+    expect(recovered).toMatchObject({state:"active",peerId:peer});
+    expect(allocations()).toEqual(reservation);
     expect(managed.managedAgents()).toHaveLength(2);
     expect(businessWorkMember(business,peer)).toBe(true);
     expect(businessWorkMember("other-business",peer)).toBe(false);
@@ -110,6 +128,7 @@ it("recovers the original independently funded peer and offers one private rehea
     expect(claims).toHaveLength(1);
     expect(claims[0].claimant).toBe(peer);
     expect(await reconcileCloneProvisioning(now)).toMatchObject([{state:"active",peerId:peer}]);
+    expect(allocations()).toEqual(reservation);
     expect(dispatchAvailableBusinessWork(now)).toEqual([]);
     vi.stubGlobal("fetch",vi.fn(async(input:RequestInfo|URL)=>{
       if(String(input).endsWith("/input_tokens"))return Response.json({input_tokens:40});
@@ -140,11 +159,35 @@ it("releases an expired allocation only when publication is confirmed absent",as
     const peer=managed.managedAgentId(request.id);
     expect(managed.managedAgent(peer)).toMatchObject({state:"blocked"});
     expect(await provisionApprovedClone("retail",business,request.id,now+3600001)).toMatchObject({state:"expired"});
+    expect(operationStore(false,db=>db.prepare("SELECT agent FROM managed_allocations ORDER BY agent").pluck().all()))
+      .not.toContain(peer);
     const replacement=await managed.provisionManagedAgent({id:managed.managedAgentId("replacement"),
       businessId:business,managerId:"retail",managerGeneration:1,role:"inventory-manager",
       revision:"business-stack-1",maximumCostNanos:10000000,reviewCondition:"Review source",
       origin:{kind:"hire",id:"replacement",revision:"r1"}},now+3600001,()=>true);
     expect(replacement.state).toBe("active");
+  }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},30000);
+
+it("blocks a newly stale workload before publishing an approved clone",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"clone-stale-publication-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  vi.stubEnv("ARCHIPELAGO_ALLOW_PAID","1");
+  const now=Date.now();
+  try{
+    const {business,source}=await fleet(now);
+    const scope=workload(business,source,"delivery-coordinator",now);
+    const request=cloneRequests.submit(source,scope,now)!;
+    expect(cloneDecisions.decide("retail",business,request.id,now).state).toBe("approved");
+    const changed={units:[],capacity:[]};
+    cloneWorkload.recordPlan("retail",scope,changed);
+    const provision=vi.spyOn(managed,"provisionManagedAgent");
+    const result=await provisionApprovedClone("retail",business,request.id,now+1);
+    expect(result).toMatchObject({state:"blocked",reason:expect.stringContaining("workload")});
+    expect(provision).not.toHaveBeenCalled();
+    expect(managed.managedAgent(managed.managedAgentId(request.id))).toBeUndefined();
+    expect(operationStore(false,db=>db.prepare("SELECT agent FROM managed_allocations ORDER BY agent").pluck().all()))
+      .not.toContain(managed.managedAgentId(request.id));
   }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 },30000);
 
