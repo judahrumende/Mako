@@ -454,6 +454,25 @@ try {
           assert.equal(unsupportedRestoredState.prepare("SELECT value FROM future_restore_marker").get().value, "keep-v18");
           assert.equal(unsupportedRestoredState.prepare("SELECT MAX(version) AS version FROM schema_version").get().version, 18);
         } finally { unsupportedRestoredState.close(); }
+        const singleBackup = join(scratch, "single-state-backup.db");
+        const singleRestore = join(scratch, "single-state-restored.db");
+        await runBackup("backup", join(backup, `agents/${id}/state.db`), singleBackup);
+        await runBackup("restore", singleBackup, singleRestore);
+        const singleState = new Database(singleRestore, { readonly: true, fileMustExist: true });
+        try { assert.equal(singleState.pragma("journal_mode")[0].journal_mode, "wal"); }
+        finally { singleState.close(); }
+
+        const futureSingleBackup = join(scratch, "single-future-backup.db");
+        const futureSingleRestore = join(scratch, "single-future-restored.db");
+        await runBackup("backup", join(backup, futureEntry.path), futureSingleBackup);
+        await runBackup("restore", futureSingleBackup, futureSingleRestore);
+        const futureSingle = new Database(futureSingleRestore, { readonly: true, fileMustExist: true });
+        try {
+          assert.equal(futureSingle.pragma("journal_mode")[0].journal_mode, "delete");
+          assert.equal(futureSingle.prepare("SELECT value FROM future_restore_marker").get().value, "keep-v18");
+          assert.equal(futureSingle.prepare("SELECT MAX(version) AS version FROM schema_version").get().version, 18);
+        } finally { futureSingle.close(); }
+        assert.throws(() => createDatabase(futureSingleRestore), /Unsupported agent schema version 18/);
         const restoredCli = async (...args) => JSON.parse(await runCli({ ARCHIPELAGO_HOME: restored }, ...args));
         assert.deepEqual(await restoredCli("jobs", id), await jobs(id));
         assert.deepEqual(await restoredCli("orders", id, "show", orderId), shown);

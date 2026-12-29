@@ -13,8 +13,9 @@ function openVerified(file) {
   return db;
 }
 
-async function snapshotDatabase(source, target, { agentState = false } = {}) {
+async function snapshotDatabase(source, target) {
   const db = openVerified(source);
+  const agentState = isSupportedAgentStateDatabase(db);
   try {
     await db.backup(target);
   } finally {
@@ -85,6 +86,11 @@ function schemaVersion(db) {
   return db.prepare("SELECT MAX(version) AS version FROM schema_version").get()?.version ?? 0;
 }
 
+function isSupportedAgentStateDatabase(db) {
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('identity','agent_jobs')").all();
+  return tables.length === 2 && schemaVersion(db) <= supportedAgentSchemaVersion;
+}
+
 function normalizeRestoredAgentState(file) {
   // The temporary restore tree is private to this restore process and has no
   // app owner yet, so WAL normalization cannot race a runtime schema upgrade.
@@ -144,7 +150,7 @@ async function copyFleet(command, source, target) {
       if (entry.kind === "directory") {
         fs.mkdirSync(output, { mode: 0o700 });
       } else if (entry.kind === "sqlite" && !restoring) {
-        await snapshotDatabase(input, output, { agentState: /^agents\/[^/]+\/state\.db$/.test(entry.path) });
+        await snapshotDatabase(input, output);
         if (entry.path === "commercial-operation.db") {
           // Carry the original timeline across restores, never active permission.
           const operation = new Database(output, { fileMustExist: true });
