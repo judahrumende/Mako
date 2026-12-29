@@ -209,11 +209,11 @@ export async function searchBraveForResearch(scope: FileWorkScope, query: string
   try {
     sources = (await requestSearch(settings.key, query, 5)).flatMap(discoveredSource);
   } catch (error) {
-    const reason = error instanceof SearchRejected
+    // Brave documents failed requests as non-billable; a rate-limited request may be retried after its window.
+    // Transport/parse ambiguity has no confirmed response and stays locked for this exact work/query.
+    const detail = error instanceof SearchRejected
       ? evidenceView(evidence("connection check", error)).detail
-      : error instanceof SearchOutcomeUnknown ? "The request or response could not be confirmed."
-      : "The request did not return a confirmed result.";
-    const detail = `${unknownResearchOutcome} ${reason} Review this search before repeating it.`;
+      : `${unknownResearchOutcome} The request or response could not be confirmed. Review this search before repeating it.`;
     finishResearch(reservation.id, { status: "failed", detail });
     return JSON.stringify({ status: "failed", searchId, detail });
   }

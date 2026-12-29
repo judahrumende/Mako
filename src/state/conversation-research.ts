@@ -32,7 +32,7 @@ export function identifySource(scope: WorkScope, source: DiscoveredSource): Iden
 }
 
 const defaultLimit = 5;
-export const unknownResearchOutcome = "Brave Search did not return a confirmed result or billing receipt.";
+export const unknownResearchOutcome = "The search outcome is unknown.";
 const day = () => new Date().toISOString().slice(0, 10);
 const file = () => path.join(fleetDirectory(), "research.db");
 

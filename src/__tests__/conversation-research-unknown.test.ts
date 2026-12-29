@@ -33,10 +33,10 @@ it("holds the original Brave search reservation after transport ambiguity and bl
   });
 
   const first = JSON.parse(await searchBraveForResearch(scope, query, () => { beforeRequest++; }));
-  expect(first).toMatchObject({ status: "failed", searchId: expect.any(Number), detail: expect.stringContaining("billing receipt") });
+  expect(first).toMatchObject({ status: "failed", searchId: expect.any(Number), detail: expect.stringContaining("unknown") });
   expect(researchEvidence("alpha", ["job-1"])).toMatchObject([{
     id: first.searchId, agentId: "alpha", conversationId: "conversation-1", jobId: "job-1",
-    query, status: "failed", detail: expect.stringContaining("billing receipt"),
+    query, status: "failed", detail: expect.stringContaining("unknown"),
   }]);
   expect(researchAllowance()).toMatchObject({ reservedToday: 1, available: 2 });
 
@@ -77,21 +77,24 @@ it("does not replay an exact search that remained reserved across a process inte
   expect(researchAllowance()).toMatchObject({ reservedToday: 1, available: 2 });
 });
 
-it("does not treat an HTTP rejection as proof that a paid search may be repeated", async () => {
+it("allows an exact retry after a confirmed failed HTTP request", async () => {
   const scope = { agentId: "alpha", conversationId: "conversation-3", jobId: "job-3" };
   const query = "Australia wholesale office supplies";
   const dispatched: string[] = [];
+  let calls = 0;
   vi.stubGlobal("fetch", async (input: string | URL | Request) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     dispatched.push(url.searchParams.get("q") ?? "");
-    return new Response("rate limited", { status: 429 });
+    if (calls++ === 0) return new Response("rate limited", { status: 429 });
+    return Response.json({ web: { results: [] } });
   });
 
   const first = JSON.parse(await searchBraveForResearch(scope, query, () => {}));
   expect(first).toMatchObject({ status: "failed", detail: expect.stringContaining("rate or usage limit") });
-  expect(first.detail).toContain("billing receipt");
+  expect(first.detail).not.toContain("unknown");
   const retry = JSON.parse(await searchBraveForResearch(scope, query, () => {}));
-  expect(retry).toMatchObject({ status: "blocked", detail: expect.stringContaining("previous search") });
-  expect(dispatched).toEqual([query]);
-  expect(researchAllowance()).toMatchObject({ reservedToday: 1, available: 2 });
+  expect(retry).toMatchObject({ status: "succeeded", searchId: expect.any(Number) });
+  expect(retry.searchId).not.toBe(first.searchId);
+  expect(dispatched).toEqual([query, query]);
+  expect(researchAllowance()).toMatchObject({ reservedToday: 2, available: 1 });
 });
