@@ -1,10 +1,29 @@
 import { cataloguePreview, storefrontBuyerPage } from "../commerce/private-storefront.js";
 import { localHost, sameLocalOrigin, send, type RouteHandler } from "./dashboard-http.js";
 
+function localBuyerSocket(request:Parameters<RouteHandler>[0]["request"]) {
+  const remote=request.socket.remoteAddress;
+  if (!remote || !["127.0.0.1","::1","::ffff:127.0.0.1"].includes(remote) || !localHost(request)) return false;
+  const port=request.socket.localPort;
+  if (!port) return false;
+  try {
+    const host=new URL("http://"+request.headers.host);
+    return host.port===String(port) && (host.hostname==="127.0.0.1" || host.hostname==="localhost");
+  } catch { return false; }
+}
+function proxiedBuyerRequest(request:Parameters<RouteHandler>[0]["request"]) {
+  return Object.keys(request.headers).some(header=>
+    /^(forwarded$|via$|x-forwarded-|x-real-ip$|x-original-|x-mako-|x-archipelago-|cf-connecting-ip$|true-client-ip$)/i.test(header));
+}
+function localBuyerPost(request:Parameters<RouteHandler>[0]["request"]) {
+  return localBuyerSocket(request) && !proxiedBuyerRequest(request) && sameLocalOrigin(request);
+}
+
 export const storefrontDesignRoutes:RouteHandler = async ({request,response,pathname,searchParams})=>{
   const buyer=/^\/buyer\/([a-zA-Z0-9_-]{1,150})\/(enquiry|checkout)$/.exec(pathname);
   if (buyer) {
-    if (!localHost(request) || (request.method!=="GET" && !(request.method==="POST" && buyer[2]==="checkout" && sameLocalOrigin(request))))
+    if (!localBuyerSocket(request) || proxiedBuyerRequest(request) ||
+        (request.method!=="GET" && !(request.method==="POST" && buyer[2]==="checkout" && localBuyerPost(request))))
       return send(response,403,"Local workspace only.");
     try {
       let credentials:{token:string}|undefined;
@@ -17,7 +36,7 @@ export const storefrontDesignRoutes:RouteHandler = async ({request,response,path
       }
       const html=storefrontBuyerPage(buyer[1],buyer[2] as "enquiry"|"checkout",credentials);
       response.writeHead(200,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store",
-        "Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff",
+        "Referrer-Policy":request.method==="GET" && buyer[2]==="checkout" ? "same-origin" : "no-referrer","X-Content-Type-Options":"nosniff",
         "Content-Security-Policy":"default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});
       response.end(html);
     } catch { send(response,404,"Checkout unavailable."); }
