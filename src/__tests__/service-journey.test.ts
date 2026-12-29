@@ -159,10 +159,6 @@ it("runs an authorised service through the dashboard and isolated buyer download
     expect(requests).toHaveLength(1);
     const issue={action:"issue",...requests[0],input:"city,count\nPerth,2\nPerth,2\nSydney,3",approved:true,inputApproved:true};
     expect((await post(services,{...issue,inputApproved:false})).status).toBe(409);
-    const order=await action(issue);
-    const {token,reference}=order;
-    expect(order.url).toBe(buyer+"/download#"+token);
-    expect((await action(issue)).token).toBe(token);
     browser=await chromium.launch({headless:true});
     const buyerContext=await browser.newContext({acceptDownloads:true});
     buyerUpstream=isolated;
@@ -175,6 +171,19 @@ it("runs an authorised service through the dashboard and isolated buyer download
     });
     buyerPage=await buyerContext.newPage();
     ownerPage=await buyerContext.newPage();
+    await ownerPage.goto(owner+"/settings#commercial");
+    await ownerPage.getByText("Services and orders",{exact:true}).click();
+    await expect.poll(()=>ownerPage!.locator("details").allTextContents().then(rows=>rows.join(" | "))).toContain("Buyer requests · 1");
+    await ownerPage.getByText("Buyer requests · 1",{exact:true}).click();
+    await ownerPage.locator("summary").filter({hasText:/Fixture.*CSV cleanup/}).click();
+    await ownerPage.getByLabel("Approved source text").fill(issue.input);
+    await ownerPage.getByLabel("I verified acceptance and the buyer’s permission to use this input.").check();
+    await ownerPage.getByRole("button",{name:"Issue invoice"}).click();
+    await expect.poll(async()=>(await read()).orders.length).toBe(1);
+    const order=await action(issue);
+    const {token,reference}=order;
+    expect(order.url).toBe(buyer+"/download#"+token);
+    expect((await action(issue)).token).toBe(token);
     await buyerPage.goto(buyer+"/order#"+token);
     await expect.poll(()=>buyerPage!.getByRole("button",{name:"Download file"}).isDisabled()).toBe(true);
     await expect.poll(()=>buyerPage!.getByRole("button",{name:"Accept delivery"}).isDisabled()).toBe(true);
@@ -185,9 +194,6 @@ it("runs an authorised service through the dashboard and isolated buyer download
     const bank={action:"confirm",approved:true,reference,statementId:"stmt-1",amountAud:"49.00",
       date:new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(Date.now())};
     expect((await post(services,{...bank,amountAud:"48.99"})).status).toBe(409);
-    await ownerPage.goto(owner+"/settings#commercial");
-    await ownerPage.getByText("Services and orders",{exact:true}).click();
-    await expect.poll(()=>ownerPage!.locator("details").allTextContents().then(rows=>rows.join(" | "))).toContain("Orders · 1");
     await ownerPage.getByText("Orders · 1",{exact:true}).click();
     await ownerPage.locator("summary").filter({hasText:/CSV cleanup.*Awaiting payment/}).click();
     await ownerPage.getByText("Confirm settlement",{exact:true}).click();
