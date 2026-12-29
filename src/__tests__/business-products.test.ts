@@ -6,6 +6,8 @@ import {growthService} from "../commerce/growth-service.js";
 import {fulfilService,verifyService} from "../commerce/service-catalog.js";
 import {withSales} from "../sales-store.js";
 import { it,expect,vi } from "vitest";
+import { channel } from "node:diagnostics_channel";
+import { performance } from "node:perf_hooks";
 import { createServer, type Server } from "node:http";
 import { mkdtempSync,rmSync,readFileSync,writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -45,9 +47,10 @@ it("runs all fifty digital products from storefront enquiry to separate verified
   vi.stubEnv("ARCHIPELAGO_DELIVERY_PORT",String(port));
   vi.stubEnv("ARCHIPELAGO_DELIVERY_ORIGIN",buyer);
   const server=createDashboardServer();
+  const diagnosticUnsubscribe:Array<()=>void>=[];
   try{
     startDeliveryServer(server);
-    const diagnosticStartedAt=Date.now();
+    const diagnosticStartedAt=performance.now();
     const diagnosticEvents:Array<Record<string,unknown>>=[];
     const diagnosticSocketIds=new Map<import("node:net").Socket,number>();
     let diagnosticSocketsOpened=0;
@@ -55,7 +58,7 @@ it("runs all fifty digital products from storefront enquiry to separate verified
     let diagnosticSocketErrors=0;
     let diagnosticGetRequests=0;
     const diagnosticEvent=(name:string,details:Record<string,unknown>={})=>{
-      diagnosticEvents.push({name,elapsedMs:Date.now()-diagnosticStartedAt,...details});
+      diagnosticEvents.push({name,elapsedMs:Math.round(performance.now()-diagnosticStartedAt),...details});
       if(diagnosticEvents.length>40)diagnosticEvents.shift();
     };
     server.on("connection",socket=>{
@@ -82,7 +85,11 @@ it("runs all fifty digital products from storefront enquiry to separate verified
         request.url==="/api/commercial-operation"?"operation":"other";
       const getId=++diagnosticGetRequests;
       const socketId=diagnosticSocketIds.get(request.socket)??null;
-      diagnosticEvent("server-get-start",{getId,route,socketId});
+      diagnosticEvent("server-get-start",{
+        getId,route,socketId,
+        clientSocketId:typeof request.socket.remotePort==="number"?
+          diagnosticClientSocketsByPort.get(request.socket.remotePort)??null:null
+      });
       response.once("finish",()=>diagnosticEvent("server-get-finish",{getId,route,socketId,status:response.statusCode}));
       response.once("close",()=>diagnosticEvent("server-get-close",{
         getId,route,socketId,finished:response.writableFinished
@@ -94,6 +101,119 @@ it("runs all fifty digital products from storefront enquiry to separate verified
     const url=owner+"/api/commercial-operation";
     const services=url+"/services";
     const isolated="http://127.0.0.1:"+port;
+    const diagnosticOwnerAddress=new URL(owner);
+    const diagnosticClientRequestIds=new WeakMap<object,number>();
+    const diagnosticClientSocketIds=new WeakMap<object,number>();
+    const diagnosticConnectionIdsByEndpoint=new Map<string,number[]>();
+    const diagnosticClientSocketsByPort=new Map<number,number>();
+    let diagnosticClientRequestSequence=0;
+    let diagnosticClientSocketSequence=0;
+    let diagnosticConnectionSequence=0;
+    // The fixture awaits each selected GET before starting the next one.
+    let diagnosticActiveReadId:number|null=null;
+    const diagnosticSubscribe=(topic:string,handler:(message:any)=>void)=>{
+      const subscriber=channel(topic);
+      diagnosticUnsubscribe.push(()=>subscriber.unsubscribe(handler));
+      subscriber.subscribe(handler);
+    };
+    const diagnosticClientSocketId=(socket:any)=>{
+      if(!socket||typeof socket!=="object")return null;
+      let socketId=diagnosticClientSocketIds.get(socket);
+      if(socketId===undefined){
+        socketId=++diagnosticClientSocketSequence;
+        diagnosticClientSocketIds.set(socket,socketId);
+        const localPort=socket.localPort;
+        if(typeof localPort==="number"){
+          diagnosticClientSocketsByPort.set(localPort,socketId);
+          socket.once("close",()=>{
+            if(diagnosticClientSocketsByPort.get(localPort)===socketId)diagnosticClientSocketsByPort.delete(localPort);
+            diagnosticEvent("client-socket-close",{socketId,localPort});
+          });
+        }
+      }
+      return socketId;
+    };
+    const diagnosticConnectionKey=(connectParams:any)=>{
+      if(!connectParams||typeof connectParams!=="object")return null;
+      const hostname=connectParams.hostname;
+      const port=connectParams.port;
+      const protocol=connectParams.protocol;
+      if(typeof hostname!=="string"||typeof port!=="string"||typeof protocol!=="string")return null;
+      return JSON.stringify([protocol,hostname,port,connectParams.localAddress??null,connectParams.servername??null]);
+    };
+    const diagnosticIsOwnerConnection=(connectParams:any)=>
+      connectParams?.protocol===diagnosticOwnerAddress.protocol&&
+      connectParams?.hostname===diagnosticOwnerAddress.hostname&&
+      String(connectParams?.port)===diagnosticOwnerAddress.port;
+    const diagnosticTakeConnectionId=(key:string)=>{
+      const connectionIds=diagnosticConnectionIdsByEndpoint.get(key);
+      const connectionId=connectionIds?.shift();
+      if(connectionIds?.length===0)diagnosticConnectionIdsByEndpoint.delete(key);
+      return connectionId;
+    };
+    diagnosticSubscribe("undici:request:create",message=>{
+      const request=message?.request;
+      if(diagnosticActiveReadId===null||!request||request.method!=="GET"||request.origin!==owner||
+        (request.path!=="/api/commercial-operation/services"&&request.path!=="/api/commercial-operation"))return;
+      const requestId=++diagnosticClientRequestSequence;
+      diagnosticClientRequestIds.set(request,requestId);
+      diagnosticEvent("client-request-create",{readId:diagnosticActiveReadId,requestId,method:"GET"});
+    });
+    diagnosticSubscribe("undici:client:beforeConnect",message=>{
+      const key=diagnosticConnectionKey(message?.connectParams);
+      if(diagnosticActiveReadId===null||key===null||!diagnosticIsOwnerConnection(message.connectParams))return;
+      const connectionId=++diagnosticConnectionSequence;
+      // Node 22.23.5 emits distinct connectParams objects for the two phases.
+      const connectionIds=diagnosticConnectionIdsByEndpoint.get(key)??[];
+      if(connectionIds.length>=16)connectionIds.shift();
+      connectionIds.push(connectionId);
+      diagnosticConnectionIdsByEndpoint.set(key,connectionIds);
+      diagnosticEvent("client-before-connect",{readId:diagnosticActiveReadId,connectionId});
+    });
+    diagnosticSubscribe("undici:client:connected",message=>{
+      const key=diagnosticConnectionKey(message?.connectParams);
+      if(key===null)return;
+      const connectionId=diagnosticTakeConnectionId(key);
+      if(connectionId===undefined)return;
+      const socketId=diagnosticClientSocketId(message.socket);
+      diagnosticEvent("client-connected",{connectionId,socketId});
+    });
+    diagnosticSubscribe("undici:client:connectError",message=>{
+      const key=diagnosticConnectionKey(message?.connectParams);
+      if(key===null)return;
+      const connectionId=diagnosticTakeConnectionId(key);
+      if(connectionId===undefined)return;
+      const error=message.error;
+      diagnosticEvent("client-connect-error",{
+        connectionId,
+        errorName:typeof error?.name==="string"?error.name.slice(0,64):null,
+        errorCode:typeof error?.code==="string"?error.code.slice(0,64):null
+      });
+    });
+    diagnosticSubscribe("undici:client:sendHeaders",message=>{
+      const requestId=message?.request&&diagnosticClientRequestIds.get(message.request);
+      if(requestId===undefined)return;
+      const socketId=diagnosticClientSocketId(message.socket);
+      diagnosticEvent("client-send-headers",{requestId,socketId});
+    });
+    diagnosticSubscribe("undici:request:headers",message=>{
+      const requestId=message?.request&&diagnosticClientRequestIds.get(message.request);
+      if(requestId===undefined)return;
+      const status=message.response?.statusCode;
+      diagnosticEvent("client-response-headers",{requestId,status:typeof status==="number"?status:null});
+    });
+    diagnosticSubscribe("undici:request:error",message=>{
+      const requestId=message?.request&&diagnosticClientRequestIds.get(message.request);
+      if(requestId===undefined)return;
+      const error=message.error;
+      diagnosticEvent("client-request-error",{
+        requestId,
+        errorName:typeof error?.name==="string"?error.name.slice(0,64):null,
+        errorCode:typeof error?.code==="string"?error.code.slice(0,64):null,
+        syscall:typeof error?.syscall==="string"?error.syscall.slice(0,64):null,
+        errno:typeof error?.errno==="number"?error.errno:null
+      });
+    });
     await expect.poll(()=>runningDeliveryOrigin()).toBe(buyer);
     const post=(endpoint:string,body:object,origin=owner)=>fetch(endpoint,{
       method:"POST",headers:{"content-type":"application/json",origin},body:JSON.stringify(body)
@@ -104,6 +224,7 @@ it("runs all fifty digital products from storefront enquiry to separate verified
       const route=endpoint===services?"services":endpoint===url?"operation":"other";
       diagnosticEvent("fetch-get-start",{readId,phase,route,localPort:ownerPort});
       try{
+        diagnosticActiveReadId=readId;
         const response=await fetch(endpoint);
         diagnosticEvent("fetch-get-response",{readId,phase,route,status:response.status});
         const body=await response.json();
@@ -128,6 +249,9 @@ it("runs all fifty digital products from storefront enquiry to separate verified
           events:diagnosticEvents
         }));
         throw error;
+      }finally{
+        diagnosticActiveReadId=null;
+        diagnosticConnectionIdsByEndpoint.clear();
       }
     };
     const action=async(body:object)=>{
@@ -275,6 +399,9 @@ it("runs all fifty digital products from storefront enquiry to separate verified
     await action({action:"select",version:approved.version,catalogue:approved.catalogue,ids:[],confirmed:true});
     expect((await fetch(isolated+"/services/"+ids[1])).status).toBe(404);
   }finally{
+    for(const unsubscribe of diagnosticUnsubscribe.splice(0)){
+      try{unsubscribe();}catch{}
+    }
     await stop(server);
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
