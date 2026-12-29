@@ -36,7 +36,7 @@ it("holds the original Brave search reservation after transport ambiguity and bl
   expect(first).toMatchObject({ status: "failed", searchId: expect.any(Number), detail: expect.stringContaining("unknown") });
   expect(researchEvidence("alpha", ["job-1"])).toMatchObject([{
     id: first.searchId, agentId: "alpha", conversationId: "conversation-1", jobId: "job-1",
-    query, status: "failed", detail: expect.stringContaining("unknown"),
+    query, status: "failed", outcome: "unknown", detail: expect.stringContaining("unknown"),
   }]);
   expect(researchAllowance()).toMatchObject({ reservedToday: 1, available: 2 });
 
@@ -47,7 +47,7 @@ it("holds the original Brave search reservation after transport ambiguity and bl
   expect(beforeRequest).toBe(1);
   expect(researchEvidence("alpha", ["job-1"])).toMatchObject([
     { id: retry.searchId, status: "blocked", query },
-    { id: first.searchId, status: "failed", query },
+    { id: first.searchId, status: "failed", outcome: "unknown", query },
   ]);
   expect(researchAllowance()).toMatchObject({ reservedToday: 1, available: 2 });
   expect(braveSearchStatus().configured).toBe(true);
@@ -72,7 +72,7 @@ it("does not replay an exact search that remained reserved across a process inte
   expect(beforeRequest).toBe(0);
   expect(researchEvidence("alpha", ["job-2"])).toMatchObject([
     { id: retry.searchId, status: "blocked", query },
-    { id: original.id, status: "reserved", query },
+    { id: original.id, status: "reserved", outcome: "pending", query },
   ]);
   expect(researchAllowance()).toMatchObject({ reservedToday: 1, available: 2 });
 });
@@ -97,4 +97,30 @@ it("allows an exact retry after a confirmed failed HTTP request", async () => {
   expect(retry.searchId).not.toBe(first.searchId);
   expect(dispatched).toEqual([query, query]);
   expect(researchAllowance()).toMatchObject({ reservedToday: 2, available: 1 });
+  expect(researchEvidence("alpha", ["job-3"])).toMatchObject([
+    { id: retry.searchId, status: "succeeded", outcome: "confirmed" },
+    { id: first.searchId, status: "failed", outcome: "rejected" },
+  ]);
+});
+
+it("holds a server error response as unknown because Brave does not guarantee endpoint-specific 5xx billing semantics", async () => {
+  const scope = { agentId: "alpha", conversationId: "conversation-4", jobId: "job-4" };
+  const query = "Australia wholesale office supplies";
+  const dispatched: string[] = [];
+  vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    dispatched.push(url.searchParams.get("q") ?? "");
+    return new Response("server error", { status: 503 });
+  });
+
+  const first = JSON.parse(await searchBraveForResearch(scope, query, () => {}));
+  const retry = JSON.parse(await searchBraveForResearch(scope, query, () => {}));
+  expect(first).toMatchObject({ status: "failed", detail: expect.stringContaining("unknown") });
+  expect(retry).toMatchObject({ status: "blocked" });
+  expect(dispatched).toEqual([query]);
+  expect(researchEvidence("alpha", ["job-4"])).toMatchObject([
+    { id: retry.searchId, status: "blocked", outcome: "not-dispatched" },
+    { id: first.searchId, status: "failed", outcome: "unknown" },
+  ]);
+  expect(researchAllowance()).toMatchObject({ reservedToday: 1, available: 2 });
 });

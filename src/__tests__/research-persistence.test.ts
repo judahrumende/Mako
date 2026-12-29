@@ -4,7 +4,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import {
   citeSource, finishResearch, finishSourceRead, identifySource,
-  researchAllowance, researchAndSourceEvidence, researchEvidence,
+  researchAllowance, researchAndSourceEvidence, researchEvidence, unknownResearchOutcome,
   reserveResearch, reserveSourceRead, saveResearchAllowance, sourceEvidence,
 } from "../state/conversation-research.js";
 
@@ -58,6 +58,22 @@ it("keeps uninitialized or old stores readable without creating or migrating the
   expect(citeSource(scope, id, read.id, "Catalogue detail.", "cite-helper")).toMatchObject({ status: "cited" });
   expect(sourceEvidence(scope.agentId).sources[0].attempts).toMatchObject([
     { id: read.id, subagentId: null }, { status: "cited", subagentId: "cite-helper" },
+  ]);
+});
+
+it("migrates legacy text-only unknown searches into the durable typed outcome field", () => {
+  saveResearchAllowance(true, 5);
+  const original = reserveResearch(scope, "Legacy uncertain query");
+  finishResearch(original.id, { status: "failed", detail: `${unknownResearchOutcome} Old row.` });
+  const legacy = new Database(filename);
+  legacy.exec("ALTER TABLE research_searches DROP COLUMN outcome");
+  legacy.close();
+
+  const blocked = reserveResearch(scope, "Legacy uncertain query");
+  expect(blocked.status).toBe("blocked");
+  expect(researchEvidence(scope.agentId, [scope.jobId])).toMatchObject([
+    { id: blocked.id, status: "blocked", outcome: "not-dispatched" },
+    { id: original.id, status: "failed", outcome: "unknown", detail: expect.stringContaining("Old row") },
   ]);
 });
 

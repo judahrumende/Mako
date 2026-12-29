@@ -111,7 +111,8 @@ async function requestSearch(key: string, query: string, count: number): Promise
   } catch { throw new SearchOutcomeUnknown(); }
   if (!response.ok) {
     try { await response.body?.cancel(); } catch {}
-    throw new SearchRejected(response.status);
+    if ([401, 402, 403, 422, 429].includes(response.status)) throw new SearchRejected(response.status);
+    throw new SearchOutcomeUnknown();
   }
   let data: unknown;
   try { data = await response.json(); }
@@ -202,7 +203,7 @@ export async function searchBraveForResearch(scope: FileWorkScope, query: string
   try {
     beforeRequest();
   } catch (error) {
-    finishResearch(reservation.id, { status: "failed", detail: "Work stopped before the search could be dispatched." });
+    finishResearch(reservation.id, { status: "failed", detail: "Work stopped before the search could be dispatched.", outcome: "not-dispatched" });
     throw error;
   }
   let sources: DiscoveredSource[];
@@ -214,7 +215,10 @@ export async function searchBraveForResearch(scope: FileWorkScope, query: string
     const detail = error instanceof SearchRejected
       ? evidenceView(evidence("connection check", error)).detail
       : `${unknownResearchOutcome} The request or response could not be confirmed. Review this search before repeating it.`;
-    finishResearch(reservation.id, { status: "failed", detail });
+    finishResearch(reservation.id, {
+      status: "failed", detail,
+      ...(error instanceof SearchOutcomeUnknown ? { outcome: "unknown" as const } : {}),
+    });
     return JSON.stringify({ status: "failed", searchId, detail });
   }
   finishResearch(reservation.id, { status: "succeeded", sources });
