@@ -124,3 +124,23 @@ it("holds a server error response as unknown because Brave does not guarantee en
   ]);
   expect(researchAllowance()).toMatchObject({ reservedToday: 1, available: 2 });
 });
+
+it("records a stopped pre-dispatch reservation separately and allows the exact search later", async () => {
+  const scope = { agentId: "alpha", conversationId: "conversation-5", jobId: "job-5" };
+  const query = "Australia wholesale office supplies";
+  let dispatched = 0;
+  vi.stubGlobal("fetch", async () => {
+    dispatched++;
+    return Response.json({ web: { results: [] } });
+  });
+
+  await expect(searchBraveForResearch(scope, query, () => { throw new Error("fixture: stopped before fetch"); }))
+    .rejects.toThrow("stopped before fetch");
+  expect(researchEvidence("alpha", ["job-5"])).toMatchObject([
+    { status: "failed", outcome: "not-dispatched" },
+  ]);
+  const retry = JSON.parse(await searchBraveForResearch(scope, query, () => {}));
+  expect(retry).toMatchObject({ status: "succeeded" });
+  expect(dispatched).toBe(1);
+  expect(researchAllowance()).toMatchObject({ reservedToday: 2, available: 1 });
+});
