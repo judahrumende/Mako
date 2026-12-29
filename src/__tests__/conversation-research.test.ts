@@ -7,7 +7,7 @@ import { expect, it, vi } from "vitest";
 import { createConfiguredAgent, setUnattended } from "../local-config.js";
 import { createDashboardServer } from "../dashboard/server.js";
 
-it("shares an owner-approved research allowance and shows scoped, live search evidence", async () => {
+it("[AQ-04] shares an owner-approved research allowance and shows scoped, live search evidence", async () => {
   const home = mkdtempSync(path.join(process.cwd(), ".scratch", "conversation-research-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");

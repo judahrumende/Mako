@@ -28,7 +28,7 @@ function outdatedOffer() {
   return { id: lead.id, draftId: draft.id };
 }
 
-it("requires replacement and fresh approval when the audit terms change", async () => {
+it("[AQ-05] requires replacement and fresh approval when the audit terms change", async () => {
   const original = outdatedOffer();
   const claim = (id: string, approved: boolean) => claimSalesMail(id, "sales@example.org", approved);
   expect(() => claim(original.draftId, true)).toThrow(/replace/i);

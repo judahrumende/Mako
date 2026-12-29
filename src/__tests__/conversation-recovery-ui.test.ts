@@ -665,7 +665,7 @@ it("keeps authorized work selected on the accepted conversation but defaults unr
   });
 }, 90000);
 
-it("lets a late matching receipt win over a rejected retry and keeps a mismatched receipt unresolved", async () => {
+it("[AQ-09] lets a late matching receipt win over a rejected retry and keeps a mismatched receipt unresolved", async () => {
   await withRecoveryDashboard(async (page, origin, providers) => {
     const { post, read } = api(origin);
     for (const agentId of ["chief-of-staff", "alpha"]) {

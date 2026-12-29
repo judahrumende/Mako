@@ -17,7 +17,7 @@ import { OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { roleLearningList, roleLearningReview } from "../skills/role-learning.js";
 import { sharedLearningCommand } from "../skills/shared-learning.js";
 
-it("shares only validated guidance, retains Job pins and restores the previous version after a regression", async () => {
+it("[AQ-07] shares only validated guidance, retains Job pins and restores the previous version after a regression", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "mako-shared-learning-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "1");

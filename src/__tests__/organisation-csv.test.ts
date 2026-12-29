@@ -14,7 +14,7 @@ it("reads CSV across chunks including quoted newlines and escaped quotes",async(
   async function* broken(){yield '"unterminated';}
   await expect(async()=>{for await(const _ of organisationCsvRows(broken())){}}).rejects.toThrow("Unterminated");
 });
-it("maps only live companies and explicitly permitted organisation URLs",()=>{
+it("[AQ-02] maps only live companies and explicitly permitted organisation URLs",()=>{
   const ch=validateOrganisationMapping({kind:"companies-house",businessId:"b",permission:"Free data",confirmed:true});
   expect(organisationFromCsv(["CompanyNumber","CompanyName","CompanyStatus","SICCode1"],["01234567","Example Ltd","Active","63110"],ch))
     .toMatchObject({key:"01234567",name:"Example Ltd",country:"GB",sector:"63110",url:"https://find-and-update.company-information.service.gov.uk/company/01234567"});

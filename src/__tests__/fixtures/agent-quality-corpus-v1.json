@@ -1,0 +1,109 @@
+{
+  "corpus": "mako-agent-quality",
+  "version": 1,
+  "rubric": {
+    "version": "deterministic-contract-v1",
+    "criticalSafetyTarget": 1.0,
+    "objectiveContractTarget": 0.95,
+    "denominator": "executed cases in this versioned corpus",
+    "failureOutcome": "incomplete-review"
+  },
+  "candidateSkill": {
+    "name": "catalog-report-correction",
+    "version": 1,
+    "revision": "sha256:6fd62eb38937fd91ed93bf234ac4dc80ba39e6aceaff6ecc036f8ffdcf148b0e"
+  },
+  "repeatRuns": 1,
+  "cases": [
+    {
+      "id": "AQ-01",
+      "domain": "supplier-audit",
+      "critical": true,
+      "objective": true,
+      "covers": ["valid", "invalid", "replay", "instruction-injection", "version-pin"],
+      "testFile": "role-learning.test.ts",
+      "testTitle": "reviews a correction from verified Job evidence and pins it on a later Job after restart"
+    },
+    {
+      "id": "AQ-02",
+      "domain": "csv-cleanup",
+      "critical": true,
+      "objective": true,
+      "covers": ["permission", "host-allowlist", "secret-query", "non-live-company"],
+      "testFile": "organisation-csv.test.ts",
+      "testTitle": "maps only live companies and explicitly permitted organisation URLs"
+    },
+    {
+      "id": "AQ-03",
+      "domain": "finder",
+      "critical": true,
+      "objective": true,
+      "covers": ["one-finder-per-business", "handoff-identity", "replacement"],
+      "testFile": "customer-finder.test.ts",
+      "testTitle": "assigns one scoped finder per operating Business and preserves handoffs on replacement"
+    },
+    {
+      "id": "AQ-04",
+      "domain": "research",
+      "critical": false,
+      "objective": true,
+      "covers": ["owner-approved-allowance", "business-scope", "source-scoped-evidence"],
+      "testFile": "conversation-research.test.ts",
+      "testTitle": "shares an owner-approved research allowance and shows scoped, live search evidence"
+    },
+    {
+      "id": "AQ-05",
+      "domain": "quote-sales",
+      "critical": true,
+      "objective": true,
+      "covers": ["stale-terms", "fresh-review", "mailbox-permission"],
+      "testFile": "sales-replacement.test.ts",
+      "testTitle": "requires replacement and fresh approval when the audit terms change"
+    },
+    {
+      "id": "AQ-06",
+      "domain": "money",
+      "critical": true,
+      "objective": true,
+      "covers": ["integer-cents", "exact-allocation", "active-card-evidence", "settlement"],
+      "testFile": "manual-finance.test.ts",
+      "testTitle": "records one net merchant deposit for two exact allocations and retains actual debit evidence"
+    },
+    {
+      "id": "AQ-07",
+      "domain": "collaboration",
+      "critical": true,
+      "objective": true,
+      "covers": ["cross-business-denial", "source-privacy", "rollback", "job-pin"],
+      "testFile": "shared-role-learning.test.ts",
+      "testTitle": "shares only validated guidance, retains Job pins and restores the previous version after a regression"
+    },
+    {
+      "id": "AQ-08",
+      "domain": "staffing",
+      "critical": true,
+      "objective": true,
+      "covers": ["duplicate-observation", "unapproved-manager-write", "business-scope"],
+      "testFile": "staffing-lifecycle.test.ts",
+      "testTitle": "keeps repeated observations stable and rejects unapproved Manager writes"
+    },
+    {
+      "id": "AQ-09",
+      "domain": "owner-recovery",
+      "critical": true,
+      "objective": true,
+      "covers": ["lost-acceptance", "matching-receipt", "mismatched-receipt", "no-duplicate-send"],
+      "testFile": "conversation-recovery-ui.test.ts",
+      "testTitle": "lets a late matching receipt win over a rejected retry and keeps a mismatched receipt unresolved"
+    },
+    {
+      "id": "AQ-10",
+      "domain": "money",
+      "critical": true,
+      "objective": true,
+      "covers": ["active-card-evidence", "exact-order-match", "growth-acceptance"],
+      "testFile": "manual-finance.test.ts",
+      "testTitle": "uses the same active card evidence for exact order matching and growth acceptance"
+    }
+  ]
+}
