@@ -216,6 +216,10 @@ it("keeps the fixture acceptance during authority expiry or revocation and simul
   const revoked = persistentFixtureStore(reopened, authority({ revoked: true }), now);
   const saved = expired.accept(request({ fixtureAcceptedAt: now + 1000 }), authority({ validUntil: now }));
   expect(revoked.accept(request({ fixtureAcceptedAt: now + 2000 }), authority({ revoked: true }))).toEqual(saved);
+  expect(() => expired.accept(request({ requestId: "new-expired-fixture-request" }), authority({ validUntil: now })))
+    .toThrow(/stale or unavailable/);
+  expect(() => revoked.accept(request({ requestId: "new-revoked-fixture-request" }), authority({ revoked: true })))
+    .toThrow(/stale or unavailable/);
   let simulatedEffects = 0;
   if (expired.mayApply("fixture-request-621")) simulatedEffects++;
   if (revoked.mayApply("fixture-request-621")) simulatedEffects++;
