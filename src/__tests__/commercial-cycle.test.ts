@@ -232,6 +232,17 @@ it("keeps public request adapter remaining count aligned with fresh approved rea
 
   selectServices(["csv-cleanup"],2,catalogueRevision,true);
   scope=requestsSource.inventory(businessId,now)!;
+  const withdrawnAt=now+1_000;
+  vi.setSystemTime(new Date(withdrawnAt));
+  importPublicRequest({businessId,serviceId:"csv-cleanup",url:"https://buyer.example/requests/fresh-1",
+    organizationUrl:"https://buyer.example",window:"FRESH-1",observedAt:withdrawnAt-1,
+    deadline:new Date(withdrawnAt+40*86_400_000).toISOString(),text:"Looking for help to clean our CSV file.",
+    permission:"Public source permits research only",status:"withdrawn",confirmed:true},withdrawnAt);
+  scope=requestsSource.inventory(businessId,withdrawnAt)!;
+  expect((await read()).prospects).toHaveLength(0);
+  expect(requestsSource.remaining?.(businessId,null,withdrawnAt)).toBe(0);
+
+  vi.setSystemTime(new Date(now));
   make("STALE-2",now-500,"request-inventory-stale");
   const staleAt=now-500+30*86_400_000+1;
   vi.setSystemTime(new Date(staleAt));
