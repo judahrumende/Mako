@@ -118,10 +118,23 @@ test("populated Business asset research stays legible, local and keyboard reacha
               scrollWidth: document.documentElement.scrollWidth,
               gridColumns: getComputedStyle(document.querySelector(".ba-columns")!).gridTemplateColumns.trim().split(/\s+/).length,
               titleWidth: document.querySelector("#ba-title")!.getBoundingClientRect().width,
+              geometry: (() => {
+                const describe = (element: Element | null) => {
+                  if (!element) return null;
+                  const rect = element.getBoundingClientRect();
+                  const style = getComputedStyle(element);
+                  return { width: rect.width, height: rect.height, display: style.display, visibility: style.visibility,
+                    position: style.position, minWidth: style.minWidth, flex: style.flex };
+                };
+                const title = document.querySelector("#ba-title")!;
+                return { title: describe(title), copy: describe(title.closest(".ba-heading-copy")),
+                  heading: describe(title.closest(".ba-heading")), page: describe(title.closest(".ba-page")),
+                  main: describe(document.querySelector("#main-content")) };
+              })(),
             }));
             expect(layout.scrollWidth, `${engineName} ${colorScheme} at ${viewport.width}px`).toBeLessThanOrEqual(layout.width + 1);
             expect(layout.gridColumns, `${engineName} ${colorScheme} columns at ${viewport.width}px`).toBe(viewport.columns);
-            expect(layout.titleWidth, `${engineName} ${colorScheme} title at ${viewport.width}px`).toBeGreaterThan(0);
+            expect(layout.titleWidth, `${engineName} ${colorScheme} title at ${viewport.width}px ${JSON.stringify(layout)}`).toBeGreaterThan(0);
           }
         }
         await page.setViewportSize({ width: 1440, height: 900 });
