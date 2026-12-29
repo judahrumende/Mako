@@ -370,6 +370,7 @@ export function mountWorkspaceView(root, route, background = false) {
   async function settings() {
     titleFor("Settings");
     const fleet = await get("/api/agents").catch(() => null);
+    const reliability = await get("/api/reliability").catch(() => null);
     const status = el("p", "", "Checking job availability…");
     status.setAttribute("role", "status");
     const check = action("Check again", refresh);
@@ -467,9 +468,27 @@ export function mountWorkspaceView(root, route, background = false) {
       if (!saved) notify({ id: "settings-theme", kind: "error", message: "Couldn’t save theme." });
       return saved;
     });
+    const reliabilityPanel = reliability?.availability !== "available"
+      ? el("p", "ws-meta", "Reliability evidence unavailable. The saved history could not be read.")
+      : reliability.records.length === 0
+        ? el("p", "ws-meta", "No maintenance incident has been recorded yet.")
+        : el("div", "ws-stack-small", ...reliability.records.map(incident => {
+          const reproduction = incident.reproductionStatus === "created"
+            ? el("p", "ws-meta", "Fixture reproduction created. The private artifact expires within seven days.")
+            : incident.reproductionStatus === "held"
+              ? el("p", "ws-meta", `Fixture reproduction held: ${incident.reproductionReason || "redaction unavailable"}.`)
+              : incident.reproductionStatus === "not-created"
+                ? el("p", "ws-meta", "No reproduction artifact has been created.") : null;
+          return card(el("h3", "", `Incident · ${incident.scope}`),
+            el("p", "ws-meta", `Installed build: ${incident.buildIdentity}`),
+            el("p", "ws-meta", `Source digest: ${incident.sourceDigest}`),
+            el("p", "ws-meta", `Last confirmed: ${new Date(incident.lastConfirmedAt).toLocaleString()}`),
+            el("p", "ws-meta", `Observations: ${incident.observationCount}`), reproduction);
+        }));
     const groups = [
       ["appearance", "Appearance", el("p", "", "Applies to this browser only."), themeOptions, themeError],
       ["availability", "Job availability", status, el("div", "ws-actions", link("How to enable jobs", "/help#runtime"), check)],
+      ["reliability", "Reliability", el("p", "ws-meta", "Repeated observations with the same failure class and installed source digest are grouped. Raw Job errors are not stored."), reliabilityPanel],
       ["connections", "Agent connections", connections, fleet?.agents.length === 0 ? agentSetupEmpty() : null],
       ["help", "Help", link("Open help", "/help")],
       ["commercial", "Commercial operations", (await import("./commercial-operation.js")).operationPanel()],

@@ -12,6 +12,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
 import { withFinance } from "../manual-finance.js";
 import { fleetPaused, pauseFleet } from "../state/fleet-state.js";
+import { observeIncident } from "../state/reliability-history.js";
 
 describe("local agent dashboard server", () => {
   const servers: ReturnType<typeof createDashboardServer>[] = [];
@@ -26,6 +27,7 @@ describe("local agent dashboard server", () => {
     })));
     fs.rmSync(path.join(testHome, "agents"), { recursive: true, force: true });
     fs.rmSync(path.join(testHome, "manual-finance.db"), { force: true });
+    fs.rmSync(path.join(testHome, "reliability"), { recursive: true, force: true });
   });
 
   async function startServer() {
@@ -101,6 +103,37 @@ describe("local agent dashboard server", () => {
       totals: { count: 0, running: 0, queued: 0, monthTokens: 0, todayTokens: 0, callsThisMonth: 0 },
       finances: { grossCents: 0, netCents: 0, spentCents: 0, paidCount: 0 },
     });
+  });
+
+  it("shows first-use, recorded, and unavailable Reliability states through a local read-only route", async () => {
+    const origin = await startServer();
+    const first = await fetch(`${origin}/api/reliability`);
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({ availability: "available", records: [] });
+    const rejected = await new Promise<number | undefined>((resolve, reject) => {
+      const request = httpGet(`${origin}/api/reliability`, { headers: { host: "example.com" } }, response => {
+        response.resume(); resolve(response.statusCode);
+      });
+      request.once("error", reject);
+    });
+    expect(rejected).toBe(403);
+
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      await page.goto(`${origin}/settings`);
+      await page.getByText("No maintenance incident has been recorded yet.").waitFor();
+
+      observeIncident({ scope: "job-runtime", fingerprint: `sha256:${"a".repeat(64)}`,
+        sourceDigest: `sha256:${"b".repeat(64)}`, buildIdentity: "mako@0.2.1" });
+      await page.reload();
+      await page.getByText("Incident · job-runtime").waitFor();
+      await page.getByText(/Installed build: mako@0\.2\.1/).waitFor();
+
+      fs.writeFileSync(path.join(testHome, "reliability", "history.db"), "damaged fixture database", { mode: 0o600 });
+      await page.reload();
+      await page.getByText("Reliability evidence unavailable. The saved history could not be read.").waitFor();
+    } finally { await browser.close(); }
   });
 
   it("pauses and resumes fleet dispatch durably from the owner dashboard", async () => {

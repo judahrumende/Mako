@@ -1,0 +1,167 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  observeIncident,
+  pruneExpiredSyntheticArtifacts,
+  prepareSyntheticReproduction,
+  readReliabilityHistory,
+} from "../state/reliability-history.js";
+import { createDatabase } from "../state/database.js";
+import { JobStore } from "../state/jobs.js";
+
+const digest = (value: string) => `sha256:${value.repeat(64).slice(0, 64)}`;
+let home: string;
+
+beforeEach(() => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "mako-reliability-"));
+  process.env.ARCHIPELAGO_HOME = home;
+});
+
+afterEach(() => {
+  fs.rmSync(home, { recursive: true, force: true });
+  delete process.env.ARCHIPELAGO_HOME;
+});
+
+describe("Reliability history", () => {
+  it("shows an empty first-use state without creating or mutating storage", () => {
+    expect(readReliabilityHistory()).toEqual({ availability: "available", records: [] });
+    expect(fs.existsSync(home)).toBe(true);
+    expect(fs.readdirSync(home)).toEqual([]);
+    expect(fs.existsSync(path.join(home, "reliability"))).toBe(false);
+  });
+
+  it("persists scoped observations and coalesces matching fingerprint and source digest", () => {
+    const first = observeIncident({
+      scope: "job-runtime",
+      fingerprint: digest("a"),
+      sourceDigest: digest("b"),
+      buildIdentity: "mako@0.2.1",
+      observedAt: 100,
+    });
+    const repeated = observeIncident({
+      scope: "job-runtime",
+      fingerprint: digest("a"),
+      sourceDigest: digest("b"),
+      buildIdentity: "mako@0.2.1",
+      observedAt: 200,
+    });
+    expect(first.id).toBe(repeated.id);
+    expect(repeated.observationCount).toBe(2);
+    expect(repeated.lastConfirmedAt).toBe(200);
+    expect(readReliabilityHistory()).toMatchObject({ availability: "available", records: [repeated] });
+    expect(fs.readFileSync(path.join(home, "reliability", "history.db")).includes(Buffer.from("raw customer"))).toBe(false);
+  });
+
+  it("labels damaged history unavailable instead of returning an empty healthy result", () => {
+    const directory = path.join(home, "reliability");
+    fs.mkdirSync(directory, { mode: 0o700 });
+    fs.writeFileSync(path.join(directory, "history.db"), "not a sqlite database", { mode: 0o600 });
+    expect(readReliabilityHistory()).toEqual({ availability: "unavailable" });
+  });
+
+  it("records only a safe class from an existing failed Job transition", () => {
+    const database = createDatabase(":memory:");
+    try {
+      const jobs = new JobStore(database.raw);
+      const id = jobs.enqueue("synthetic prompt text");
+      jobs.failBeforeStart(id, "synthetic private error detail");
+    } finally { database.close(); }
+    const result = readReliabilityHistory();
+    expect(result.availability).toBe("available");
+    if (result.availability !== "available") throw new Error("Expected saved incident evidence.");
+    expect(result.records).toHaveLength(1);
+    expect(result.records[0]).toMatchObject({ scope: "job-runtime", buildIdentity: "mako@0.2.1", observationCount: 1 });
+    const databaseBytes = fs.readFileSync(path.join(home, "reliability", "history.db"));
+    expect(databaseBytes.includes(Buffer.from("synthetic prompt text"))).toBe(false);
+    expect(databaseBytes.includes(Buffer.from("synthetic private error detail"))).toBe(false);
+  });
+
+  it("holds unknown fixture fields and creates no reproduction artifact", () => {
+    const incident = observeIncident({ scope: "job-runtime", fingerprint: digest("c"), sourceDigest: digest("b"), buildIdentity: "mako@0.2.1" });
+    const result = prepareSyntheticReproduction({
+      incidentId: incident.id,
+      sourceDigest: digest("b"),
+      evidence: { scope: "job-runtime", mystery: "synthetic unknown" },
+      synthetic: true,
+      now: 1000,
+    });
+    expect(result).toMatchObject({ status: "held", reason: "unclassified-field" });
+    expect(result.artifact).toBeUndefined();
+    expect(fs.readdirSync(path.join(home, "reliability"))).toEqual(["history.db"]);
+    expect(readReliabilityHistory()).toMatchObject({ records: [{ reproductionStatus: "held", reproductionReason: "unclassified-field" }] });
+  });
+
+  it("removes classified sensitive fixture values before private artifact creation", () => {
+    const incident = observeIncident({ scope: "job-runtime", fingerprint: digest("d"), sourceDigest: digest("b"), buildIdentity: "mako@0.2.1" });
+    const result = prepareSyntheticReproduction({
+      incidentId: incident.id,
+      sourceDigest: digest("b"),
+      evidence: {
+        scope: "job-runtime",
+        failureKind: "internal",
+        customerContent: "synthetic customer text",
+        prompt: "synthetic prompt",
+        credential: "synthetic credential",
+        account: "synthetic account",
+        payment: "synthetic payment",
+        secretPath: "/synthetic/private/path",
+      },
+      synthetic: true,
+      now: Date.now(),
+    });
+    expect(result.status).toBe("created");
+    if (result.status !== "created") throw new Error("Expected a sanitized fixture artifact.");
+    expect(result.artifact).toMatchObject({ incidentId: incident.id, sourceDigest: digest("b"), label: "fixture" });
+    expect(result.artifact.expiresAt).toBeLessThanOrEqual(result.artifact.createdAt + 7 * 24 * 60 * 60 * 1000);
+    const file = path.join(home, result.artifact.path);
+    expect(fs.statSync(file).mode & 0o077).toBe(0);
+    const stored = fs.readFileSync(file, "utf8");
+    for (const value of ["synthetic customer text", "synthetic prompt", "synthetic credential", "synthetic account", "synthetic payment", "/synthetic/private/path"])
+      expect(stored).not.toContain(value);
+    expect(stored).toContain('"scope":"job-runtime"');
+    expect(readReliabilityHistory()).toMatchObject({ records: [{ reproductionStatus: "created", fixturePath: result.artifact.path }] });
+  });
+
+  it("holds artifact creation when the owner-private artifact directory is a symlink", () => {
+    const incident = observeIncident({ scope: "job-runtime", fingerprint: digest("f"), sourceDigest: digest("b"), buildIdentity: "mako@0.2.1" });
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "mako-artifact-target-"));
+    const directory = path.join(home, "reliability", "artifacts");
+    fs.symlinkSync(outside, directory, "dir");
+    const result = prepareSyntheticReproduction({
+      incidentId: incident.id,
+      sourceDigest: digest("b"),
+      evidence: { scope: "job-runtime", failureKind: "internal" },
+      synthetic: true,
+    });
+    expect(result).toEqual({ status: "held", reason: "artifact-storage-unavailable" });
+    expect(fs.readdirSync(outside)).toEqual([]);
+    expect(readReliabilityHistory()).toMatchObject({ records: [{ reproductionStatus: "held", reproductionReason: "artifact-storage-unavailable" }] });
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  it("prunes expired artifacts on startup without erasing the incident history", () => {
+    const incident = observeIncident({ scope: "job-runtime", fingerprint: digest("8"), sourceDigest: digest("b"), buildIdentity: "mako@0.2.1" });
+    const result = prepareSyntheticReproduction({ incidentId: incident.id, sourceDigest: digest("b"),
+      evidence: { scope: "job-runtime", failureKind: "internal" }, synthetic: true });
+    expect(result.status).toBe("created");
+    if (result.status !== "created") throw new Error("Expected a sanitized fixture artifact.");
+    const artifact = path.join(home, result.artifact.path);
+    expect(fs.existsSync(artifact)).toBe(true);
+    expect(pruneExpiredSyntheticArtifacts(result.artifact.expiresAt)).toBe(1);
+    expect(fs.existsSync(artifact)).toBe(false);
+    expect(readReliabilityHistory()).toMatchObject({ records: [{ reproductionStatus: "created" }] });
+  });
+
+  it("does not mutate saved evidence when Reliability history is read", () => {
+    observeIncident({ scope: "job-runtime", fingerprint: digest("e"), sourceDigest: digest("b"), buildIdentity: "mako@0.2.1" });
+    const file = path.join(home, "reliability", "history.db");
+    const before = fs.readFileSync(file);
+    const modified = fs.statSync(file).mtimeMs;
+    expect(readReliabilityHistory().availability).toBe("available");
+    expect(readReliabilityHistory().availability).toBe("available");
+    expect(fs.readFileSync(file).equals(before)).toBe(true);
+    expect(fs.statSync(file).mtimeMs).toBe(modified);
+  });
+});

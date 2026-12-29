@@ -9,6 +9,7 @@ import { interruptSubagents } from "./subagents.js";
 import { businessStackAssignment } from "../skills/business-stack.js";
 import { resolveJobSkillRole } from "../skills/role-skills.js";
 import { fleetDirectory } from "../fleet-paths.js";
+import { observeJobFailure } from "./reliability-history.js";
 
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "needs_review";
 type Trigger = "operator" | "message" | "followup";
@@ -208,12 +209,14 @@ export class JobStore {
   }
 
   failBeforeStart(id: string, error: string): void {
-    this.db.transaction(() => {
+    const failed = this.db.transaction(() => {
       const now = Date.now();
       const changed = this.db.prepare(`UPDATE agent_jobs SET state='failed', error=?, failure_kind='internal', finished_at=?, transition_at=?
         WHERE id=? AND state='queued' AND attempts=0`).run(error, now, now, id).changes;
       if (changed) this.recordTransition(id, null, "fail", "failed", now);
+      return changed === 1;
     }).immediate();
+    if (failed) observeJobFailure("internal", "before-start");
   }
 
   get(id: string): Job | undefined {
@@ -508,5 +511,15 @@ export class JobStore {
     `).run(state, output, error, failureKind, dueAt, now, state === "succeeded" || state === "failed" ? now : null, now, job.id, job.claim);
     if (result.changes !== 1) throw new Error("Job claim lost.");
     this.recordTransition(job.id, job.claim, kind, state, now);
+    if (state === "failed") {
+      const observed = ["auth", "budget", "usage", "transport", "limit", "definitive-throttle", "internal", "recovery"]
+        .includes(failureKind ?? "internal") ? failureKind as "auth" | "budget" | "usage" | "transport" | "limit" | "definitive-throttle" | "internal" | "recovery"
+        : "internal";
+      let origin: "execution-fail" | "execution-retry" | "execution-pause" | "execution-recovery" = "execution-fail";
+      if (kind === "retry") origin = "execution-retry";
+      else if (kind === "pause") origin = "execution-pause";
+      else if (kind === "recovery") origin = "execution-recovery";
+      observeJobFailure(observed, origin);
+    }
   }
 }
