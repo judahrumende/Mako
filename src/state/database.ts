@@ -54,13 +54,18 @@ export function createDatabase(dbPath: string): AutomatonDatabase {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
+  const databaseExisted = dbPath !== ":memory:" && fs.existsSync(dbPath);
   const db = new Database(dbPath);
 
   try {
     // Refuse databases written by a newer runtime before changing any SQLite
     // settings or allowing older code to operate on unknown schema state.
     assertSupportedAgentSchemaVersion(db);
-    db.pragma("journal_mode = WAL");
+    // Keep the persisted journal mode for an existing database. Changing it
+    // here races a newer runtime that may commit a future schema after the
+    // version check above but before this pragma. New databases can still
+    // start in WAL mode; existing databases retain their current mode.
+    if (!databaseExisted) db.pragma("journal_mode = WAL");
     db.pragma("wal_autocheckpoint = 1000");
     db.pragma("foreign_keys = ON");
     const integrity = db.pragma("integrity_check") as { integrity_check: string }[];
@@ -68,6 +73,9 @@ export function createDatabase(dbPath: string): AutomatonDatabase {
       throw new Error(`Database integrity check failed: ${JSON.stringify(integrity)}`);
     }
     ensureAgentSchema(db);
+    // A newer runtime can finish an upgrade while this runtime is opening the
+    // connection. Recheck before handing a possibly stale-schema handle out.
+    assertSupportedAgentSchemaVersion(db);
   } catch (error) {
     db.close();
     throw error;

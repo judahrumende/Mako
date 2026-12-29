@@ -56,6 +56,26 @@ it("does not publish a successful version after an unexpected migration error", 
   }
 });
 
+it("preserves an existing database journal mode during startup schema checks", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-journal-mode-"));
+  const file = path.join(home, "state.sqlite");
+  try {
+    createDatabase(file).close();
+    const configured = new Database(file);
+    configured.pragma("journal_mode = DELETE");
+    configured.close();
+
+    const reopened = createDatabase(file);
+    try {
+      expect((reopened.raw.pragma("journal_mode") as { journal_mode: string }[])[0].journal_mode).toBe("delete");
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 it("refuses a future schema before writes and leaves the v18 database intact", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-future-schema-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
