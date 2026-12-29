@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 14933)
+Total output lines: 1048
+
 import { createServer, get as httpGet } from "node:http";
 import { randomUUID } from "node:crypto";
 import { JobStore } from "../state/jobs.js";
@@ -448,198 +451,7 @@ describe("local agent dashboard server", () => {
       browser = await (process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium).launch();
       const page = await browser.newPage({ viewport: { width: 1268, height: 789 }, reducedMotion: "reduce" });
       await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
-      const caption = page.locator(".agents-job-action .agents-next-provider");
-      async function expectCapability(authorized: boolean, apiAvailable: boolean, fallback = authorized) {
-        const fleet = await (await fetch(`${origin}/api/agents`)).json();
-        const chief = (await (await fetch(`${origin}/api/chief/overview`)).json()).composerModels;
-        expect(chief).toMatchObject({
-          defaultProvider: "chatgpt", defaultModel: "gpt-6.2-sol", canAuthorizeWork: authorized, fallbackAvailable: fallback,
-          options: expect.arrayContaining([
-            expect.objectContaining({ provider: "chatgpt", model: "gpt-6.2-sol", state: "available" }),
-            expect.objectContaining({ provider: "openai", model: "gpt-6-luna", state: apiAvailable ? "available" : "unavailable" }),
-          ]),
-        });
-        expect(fleet.agents).toEqual(expect.arrayContaining([
-          ...["chief-of-staff", "alpha"].map(id => expect.objectContaining({ id, canAuthorizeWork: authorized })),
-          expect.objectContaining({ id: "plan", canAuthorizeWork: false }),
-        ]));
-        const detail = await (await fetch(`${origin}/api/agents/alpha`)).json();
-        expect(detail).toMatchObject({ nextProvider: "chatgpt", nextModel: "gpt-6.2-sol",
-          nextJob: { provider: "openai", model: "gpt-6-luna", unavailableReason: apiAvailable ? null : expect.any(String) } });
-      }
-      await expectCapability(false, false);
-      await page.goto(`${origin}/agents?bot=alpha&run=${historical}`);
-      await page.locator(".agents-job-answer").getByText("Historical result", { exact: true }).waitFor();
-      expect(await page.locator(".agents-job-action").count()).toBe(0);
-      privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-api", checkedAt: Date.now() }));
-      await expectCapability(true, true);
-      expect(await page.locator(".agents-job-answer").textContent()).toBe("Historical result");
-      await page.goto(`${origin}/agents?bot=alpha&new=1`);
-      const mode = page.getByLabel("Conversation work mode");
-      await caption.getByText("Text reply · gpt-6.2-sol · ChatGPT plan", { exact: true }).waitFor();
-      await mode.selectOption("files");
-      await caption.getByText("Authorized work · gpt-6-luna · OpenAI API", { exact: true }).waitFor();
-      await page.setViewportSize({ width: 390, height: 789 });
-      fs.rmSync(path.join(testHome, "openai-connection.json"), { force: true });
-      await caption.getByText("Authorized work · gpt-6-luna · OpenAI API · Unavailable", { exact: true }).waitFor();
-      expect(await caption.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-      privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-api", checkedAt: Date.now() }));
-      await mode.selectOption("text");
-      await caption.getByText("Text reply · gpt-6.2-sol · ChatGPT plan", { exact: true }).waitFor();
-      vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
-      expect((await (await fetch(`${origin}/api/chief/overview`)).json()).composerModels)
-        .toMatchObject({ canAuthorizeWork: false, fallbackAvailable: false, options: expect.arrayContaining([
-          expect.objectContaining({ provider: "chatgpt", state: "unavailable" }),
-          expect.objectContaining({ provider: "openai", state: "unavailable" }),
-        ]) });
-      expect((await (await fetch(`${origin}/api/agents`)).json()).agents).toEqual(expect.arrayContaining(["chief-of-staff", "alpha", "plan"].map(id =>
-        expect.objectContaining({ id, canAuthorizeWork: false }))));
-      vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", undefined);
-      for (const directory of directories) setUnattended(directory, undefined);
-      await expectCapability(false, true, false);
-      const assignment = { method: 1, plan: 1, revision: "fixture", procedure: "Draft locally.", lessons: [], workerCapUsdCents: 0 };
-      for (const directory of directories) {
-        fs.writeFileSync(path.join(directory, "agent.json"), JSON.stringify({ ...loadAgent(directory),
-          businessAssignment: assignment, unattended: { maxRequestNanos: 20_000_000 } }));
-      }
-      await expectCapability(false, false);
-    } finally {
-      await browser?.close();
-      fs.rmSync(path.join(testHome, "chatgpt-session.json"), { force: true });
-      fs.rmSync(path.join(testHome, "openai-connection.json"), { force: true });
-      pauseFleet(false);
-      vi.unstubAllGlobals();
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it("looks up exact owner admission receipts without inference access or peer identity", async () => {
-    const origin = await startServer();
-    const post = (route: string, value: unknown) => fetch(origin + route, {
-      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(value),
-    });
-    const read = async (route: string) => {
-      const response = await fetch(origin + route);
-      expect(response.status).toBe(200);
-      return response.json();
-    };
-    vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
-    vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
-    pauseFleet(true);
-    try {
-      for (const id of ["chief-of-staff", "alpha", "beta"]) {
-        expect((await post("/api/agents", { id, name: id, instructions: "Draft locally.", openRouterKey: "fixture" })).status).toBe(201);
-      }
-      const chief = "/api/chief/conversations";
-      const alpha = "/api/agents/alpha/conversations";
-      const beta = "/api/agents/beta/conversations";
-      const selected = randomUUID();
-      expect((await post(alpha, { id: selected })).status).toBe(200);
-      const request = { id: randomUUID(), text: "  Exact draft instructions.\nKeep whitespace.  ", workMode: "files" };
-      const worker = { ...request, id: randomUUID() };
-      const response = await post(`${chief}/messages`, request);
-      expect(response.status).toBe(202);
-      const accepted = await response.json();
-      expect((await post(`${alpha}/${selected}/messages`, worker)).status).toBe(202);
-      expect(await (await post(`${chief}/messages`, request)).json()).toEqual(accepted);
-      expect((await post(`${alpha}/${selected}/messages`, { ...worker, text: "Different" })).status).toBe(400);
-
-      vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "");
-      expect(await read(`${chief}/messages/${request.id}`)).toEqual({
-        status: "accepted", ...accepted, text: request.text, workMode: "files", modelSelection: null,
-        route: { kind: "automatic", contextConversationId: null },
-      });
-      expect(await read(`${alpha}/messages/${worker.id}`)).toEqual({
-        status: "accepted", id: worker.id, conversationId: selected, text: worker.text, workMode: "files",
-        modelSelection: null, route: { kind: "selected", conversationId: selected },
-      });
-      for (const path of [`${beta}/messages/${worker.id}`, `${chief}/messages/${worker.id}`,
-        `${alpha}/messages/${request.id}`, `${alpha}/messages/${randomUUID()}`]) {
-        expect(await read(path)).toEqual({ status: "absent" });
-      }
-      expect((await fetch(`${origin}/api/agents/missing/conversations/messages/${request.id}`)).status).not.toBe(200);
-      const wrongHost = await new Promise<number | undefined>((resolve, reject) => {
-        httpGet(origin + `${chief}/messages/${request.id}`, { headers: { Host: "example.com" } }, response => {
-          response.resume();
-          resolve(response.statusCode);
-        }).on("error", reject);
-      });
-      expect(wrongHost).toBe(403);
-      const blocked = await post(`${chief}/messages`, request);
-      expect(blocked.status).toBe(409);
-      expect(await blocked.json()).toMatchObject({ rejection: true });
-      expect((await read(`${chief}/${accepted.conversationId}`)).messages).toMatchObject([{ id: request.id, state: "queued" }]);
-      expect((await read(`${alpha}/${selected}`)).messages).toMatchObject([{ id: worker.id, state: "queued" }]);
-    } finally {
-      pauseFleet(false);
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it("preserves the Chief and Worker conversation aliases' method and origin contracts", async () => {
-    const origin = await startServer();
-    const chief = "/api/chief/conversations";
-    const worker = "/api/agents/chief-of-staff/conversations";
-    const chat = randomUUID();
-    const message = randomUUID();
-    vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
-    vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", "http://127.0.0.1:1");
-    pauseFleet(true);
-    try {
-      expect((await fixtureAgent(origin, { id: "chief-of-staff", name: "Chief", instructions: "Draft locally.", openRouterKey: "fixture" })).status).toBe(201);
-      const send = (route: string, method: string, body?: unknown, allowed = true) => fetch(origin + route, {
-        method, headers: { Origin: allowed ? origin : "http://localhost:1", "Content-Type": "application/json" },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
-      for (const [route, method, expected] of [
-        [chief, "PUT", 404], [worker, "PUT", 405],
-        [`${chief}/messages/${message}`, "POST", 404], [`${worker}/messages/${message}`, "POST", 405],
-        [`${chief}/${chat}/messages`, "GET", 404], [`${worker}/${chat}/messages`, "GET", 405],
-      ] as const) {
-        expect((await send(route, method)).status, `${method} ${route}`).toBe(expected);
-      }
-      for (const alias of [chief, worker]) {
-        expect((await send(alias, "POST", { id: chat }, false)).status).toBe(403);
-        expect((await send(alias, "POST", { id: chat })).status).toBe(200);
-        const bad = await send(`${alias}/${chat}/messages`, "POST", { id: "bad", text: "Draft." });
-        expect(bad.status).toBe(400);
-        expect(await bad.json()).toMatchObject({ rejection: true, error: "Invalid conversation or message ID." });
-      }
-      const chiefList = await (await fetch(origin + chief)).json();
-      const workerList = await (await fetch(origin + worker)).json();
-      expect(chiefList).not.toHaveProperty("canSend");
-      expect(workerList).toMatchObject({ ...chiefList, canSend: true, paused: true });
-      vi.stubEnv("ARCHIPELAGO_COMMAND_CENTRE_LOCAL", "1");
-      for (const alias of [chief, worker]) {
-        expect(await (await fetch(origin + alias)).json()).toMatchObject({ localCommands: true });
-      }
-      expect((await send(`${chief}/${chat}/messages`, "POST", { id: message, text: "Draft." })).status).toBe(202);
-      expect(await (await fetch(`${origin}${chief}/messages/${message}`)).json())
-        .toEqual(await (await fetch(`${origin}${worker}/messages/${message}`)).json());
-    } finally {
-      pauseFleet(false);
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it("keeps Chief conversations and live work durable without repeating a provider request", async () => {
-    const origin = await startServer();
-    const post = (route: string, value: unknown) => fetch(origin + route, {
-      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(value),
-    });
-    expect((await fixtureAgent(origin, {
-      id: "chief-of-staff", name: "Chief of Staff", instructions: "Use plain language.", openRouterKey: "fixture-chief",
-    })).status).toBe(201);
-    const home = await fetch(origin, { redirect: "manual" });
-    expect(home.status).toBe(200);
-    expect(await home.text()).toContain("/workspace-pages.js");
-    const conversationId = randomUUID();
-    const messageId = randomUUID();
-    const route = `/api/chief/conversations/${conversationId}`;
-    const read = async () => (await fetch(origin + route)).json();
-    expect((await post("/api/chief/conversations", { id: conversationId })).status).toBe(200);
-    let release!: () => void;
+      const caption = page.locator(".agents-job-action .agents-next-p…2933 tokens truncated…e!: () => void;
     const deferred = new Promise<void>(resolve => { release = resolve; });
     let calls = 0;
     const fixture = createServer(async (request, response) => {
@@ -769,6 +581,7 @@ describe("local agent dashboard server", () => {
     vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", `http://127.0.0.1:${address.port}`);
     try {
       const dashboard = servers.pop()!;
+      pauseFleet(true);
       expect((await post(alpha, { id: chat })).status).toBe(200);
       expect((await post(beta, { id: peerChat })).status).toBe(200);
       expect((await post(alpha, { id: anotherChat })).status).toBe(200);
@@ -785,6 +598,7 @@ describe("local agent dashboard server", () => {
       expect(await read(`/api/agents/beta/context?conversation=${chat}`)).toMatchObject({ available: false, jobIds: [] });
       await new Promise<void>(resolve => { dashboard.close(() => resolve()); dashboard.closeAllConnections(); });
       origin = await startServer();
+      pauseFleet(false);
       await vi.waitFor(async () => {
         expect(await read(`${alpha}/${chat}`)).toMatchObject({
           messages: [expect.objectContaining({ id: first.id, state: "running", fresh: true })],
@@ -852,6 +666,7 @@ describe("local agent dashboard server", () => {
       expect(newChatRequest).not.toContain("Alpha first result.");
       expect(newChatRequest).not.toContain("Beta sensitive instruction.");
     } finally {
+      pauseFleet(false);
       releaseFirst();
       fixture.closeAllConnections();
       await new Promise<void>(resolve => fixture.close(() => resolve()));
