@@ -2,7 +2,7 @@ import { readBusinessPlan } from "./business-plan-store.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { compareOrderCatalog } from "../skills/catalog-report.js";
-import { fulfilService, services, verifyService } from "./service-catalog.js";
+import { csvCleanupMaxDataRows, fulfilService, services, verifyService } from "./service-catalog.js";
 import { catalogueRevision } from "./service-mandate.js";
 import { serviceInput } from "./service-samples.js";
 import { normalizeExport } from "../skills/supplier-export.js";
@@ -12,7 +12,7 @@ const offerKinds = ["csv-cleanup", "csv-comparison", "supplier-lookup", "workboo
 export type OfferKind = typeof offerKinds[number];
 const limits = { maxRows: 1000, maxInputBytes: 256 * 1024, maxOutputBytes: 1024 * 1024 };
 const units = { currency: "AUD", unit: "cents/each" };
-const cleanupLimits = { maxRows: 1000, maxInputBytes: 65536, maxOutputBytes: 262144 };
+const cleanupLimits = { maxRows: csvCleanupMaxDataRows, maxInputBytes: 65536, maxOutputBytes: 262144 };
 const cleanupUnits = { currency: null, unit: "text" };
 function policy(kind: OfferKind) {
   const cleanup = kind === "csv-cleanup";
@@ -55,7 +55,7 @@ function manifest(kind: OfferKind) {
     const service = services.find(s => s.id === kind)!;
     return {
       templateId: service.id, promise: service.scope,
-      terms: "One CSV within one business day. Maximum 64 KiB and 1,000 data rows.",
+      terms: `One CSV within one business day. Maximum 64 KiB and ${csvCleanupMaxDataRows.toLocaleString("en-AU")} data rows.`,
       exclusions: ["Excel workbooks", "Price comparisons"],
       steps: [{ ...step("cleanup", kind, [], "text/csv", "text/csv", service.scope, ["csv-fields"]),
         catalogueRevision }],

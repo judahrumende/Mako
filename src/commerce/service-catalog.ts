@@ -10,6 +10,7 @@ export type Service = {
   minutes: number;
   keywords: readonly string[];
 };
+export const csvCleanupMaxDataRows = 1000;
 
 // Proposed fixed quotes and effort estimates, never observations of market demand.
 export const services: readonly Service[] = [
@@ -58,7 +59,7 @@ type Delivery = { filename: string; content: string; mime: string };
 function requireValid(value: unknown, message = "Input does not match the service specification."): asserts value {
   if (!value) throw Error(message);
 }
-function csv(source: string, headers?: string[]) {
+function csv(source: string, headers?: string[], maxDataRows?: number) {
   const rows: string[][] = [];
   let row: string[] = [], field = "", quoted = false, ended = false;
   for (const c of source + "\n") {
@@ -84,6 +85,8 @@ function csv(source: string, headers?: string[]) {
     }
   }
   requireValid(!quoted && rows.length > 1, "Provide a complete CSV with header and data rows.");
+  requireValid(maxDataRows === undefined || rows.length - 1 <= maxDataRows,
+    `CSV exceeds ${maxDataRows?.toLocaleString("en-AU")} data rows.`);
   const names = rows[0].map(s => s.toLowerCase());
   requireValid(names.every(Boolean) && new Set(names).size === names.length &&
     rows.every(r => r.length === names.length), "Use unique headers and consistent column counts.");
@@ -92,7 +95,7 @@ function csv(source: string, headers?: string[]) {
 }
 
 function cleanCsv(source: string): Delivery {
-  const [header, ...rows] = csv(source);
+  const [header, ...rows] = csv(source, undefined, csvCleanupMaxDataRows);
   const quote = (cell: string) => {
     const safe = /^['=+@\-＝＋＠－]/u.test(cell) ? "'" + cell : cell;
     return '"' + safe.replaceAll('"','""') + '"';

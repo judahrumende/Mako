@@ -43,3 +43,10 @@ it("retains quoted newlines and rejects malformed CSV without echoing private fi
   expect(()=>fulfilService("csv-cleanup","x,y\nsecret")).toThrow("consistent column counts");
   expect(()=>fulfilService("sitemap","https://private:secret@host.example")).toThrow();
 });
+
+it("enforces the CSV cleanup offer's 1,000 data-row limit at the normal service boundary",()=>{
+  const input=(count:number)=>"sku,price\n"+Array.from({length:count},(_,i)=>`SKU-${i},10`).join("\n");
+  const accepted=input(1000);
+  expect(verifyService("csv-cleanup",accepted,fulfilService("csv-cleanup",accepted))).toBe(true);
+  expect(()=>fulfilService("csv-cleanup",input(1001))).toThrow("1,000 data rows");
+});
