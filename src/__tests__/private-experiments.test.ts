@@ -72,7 +72,9 @@ it("pins a synthetic rehearsal to exact scoped refs and durably holds it without
 
 it("serves the actual local dashboard endpoint with scope-safe read and idempotent save", async () => {
   const home = mkdtempSync(join(tmpdir(),"mako-experiment-route-")); homes.push(home); vi.stubEnv("ARCHIPELAGO_HOME",home);
-  server = createDashboardServer(); await new Promise<void>(resolve => server!.listen(0,"127.0.0.1",resolve));
+  const verifiedScope = {ownerId:"owner-fixture",workspaceId:"main",businessId:"business-a",authorizationRevision:"auth-v1",businessReference:"business-record-v1"};
+  server = createDashboardServer({privateExperimentScopeResolver:async () => verifiedScope});
+  await new Promise<void>(resolve => server!.listen(0,"127.0.0.1",resolve));
   const address = server.address(); if (!address || typeof address === "string") throw Error("Missing local server.");
   const origin = `http://127.0.0.1:${address.port}`;
   const post = (body:object, requestOrigin=origin) => fetch(origin+"/api/private-experiments",{method:"POST",headers:{origin:requestOrigin,"content-type":"application/json"},body:JSON.stringify(body)});
@@ -92,6 +94,32 @@ it("serves the actual local dashboard endpoint with scope-safe read and idempote
   const originalRevision = await fetch(origin+`/api/private-experiments?workspaceId=main&businessId=business-a&experimentId=${plan.experimentId}&revision=1`);
   expect(originalRevision.status).toBe(200);
   expect(await originalRevision.json()).toMatchObject({availability:"available",experiment:{revision:1,hypothesis:input.hypothesis}});
-  expect((await fetch(origin+`/api/private-experiments?workspaceId=other&businessId=business-a&experimentId=${plan.experimentId}`)).status).toBe(404);
+  expect((await fetch(origin+`/api/private-experiments?workspaceId=other&businessId=business-a&experimentId=${plan.experimentId}`)).status).toBe(403);
+  expect((await fetch(origin+`/api/private-experiments?workspaceId=main&businessId=business-a`,{headers:{"x-mako-forwarded":"1"}})).status).toBe(403);
+  expect((await post({...input,workspaceId:"other",requestId:"cross-scope"})).status).toBe(403);
   expect((await post({...input,requestId:"cross-origin"},"https://evil.example.invalid")).status).toBe(403);
+});
+
+it("denies every read and write when no verified Owner/Business resolver is wired", async () => {
+  const home = mkdtempSync(join(tmpdir(),"mako-experiment-denied-")); homes.push(home); vi.stubEnv("ARCHIPELAGO_HOME",home);
+  server = createDashboardServer(); await new Promise<void>(resolve => server!.listen(0,"127.0.0.1",resolve));
+  const address = server.address(); if (!address || typeof address === "string") throw Error("Missing local server.");
+  const origin = `http://127.0.0.1:${address.port}`;
+  const post = (path:string,body:object) => fetch(origin+path,{method:"POST",headers:{origin,"content-type":"application/json"},body:JSON.stringify(body)});
+  expect((await fetch(origin+"/api/private-experiments?workspaceId=main&businessId=business-a")).status).toBe(403);
+  expect((await post("/api/private-experiments",input)).status).toBe(403);
+  expect((await post("/api/private-experiments/revision",{workspaceId:"main",businessId:"business-a",experimentId:"missing",expectedRevision:1,revision:input})).status).toBe(403);
+  expect((await post("/api/private-experiments/rehearsal",{workspaceId:"main",businessId:"business-a",experimentId:"missing",revision:1,requestId:"denied"})).status).toBe(403);
+  expect(readdirSync(home)).toEqual([]);
+});
+
+it("rejects noncanonical scope returned by the injected authority before store access", async () => {
+  const home = mkdtempSync(join(tmpdir(),"mako-experiment-invalid-scope-")); homes.push(home); vi.stubEnv("ARCHIPELAGO_HOME",home);
+  server = createDashboardServer({privateExperimentScopeResolver:async () => ({ownerId:"owner-fixture",workspaceId:"main",businessId:" business-a",
+    authorizationRevision:"auth-v1",businessReference:"business-record-v1"})});
+  await new Promise<void>(resolve => server!.listen(0,"127.0.0.1",resolve));
+  const address = server.address(); if (!address || typeof address === "string") throw Error("Missing local server.");
+  const response = await fetch(`http://127.0.0.1:${address.port}/api/private-experiments?workspaceId=main&businessId=business-a`);
+  expect(response.status).toBe(403);
+  expect(readdirSync(home)).toEqual([]);
 });

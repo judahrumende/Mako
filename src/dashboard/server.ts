@@ -1,7 +1,7 @@
 import { commandSourceRoute } from "./command-source-route.js";
 import { restrictForwardedChief } from "./command-clients.js";
 import {commercialProofRoute} from "./commercial-proof-route.js";
-import {privateExperimentRoute} from "./private-experiment-route.js";
+import {privateExperimentRoute, type PrivateExperimentScopeResolver} from "./private-experiment-route.js";
 import {subscriptionRoute} from "./subscription-routes.js";
 import {dealExceptionRoutes} from "./deal-exception-routes.js";
 import { scoreboardRoute } from "./portfolio-scoreboard-route.js";
@@ -34,7 +34,8 @@ import { sendJson, type RouteContext, type RouteHandler } from "./dashboard-http
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { upgradeFinanceHistory } from "../manual-finance.js";
 
-export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthority; allocationAuthority?: AllocationAuthority; onStartupReviewComplete?:(errors:unknown[])=>void}) {
+export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthority; allocationAuthority?: AllocationAuthority;
+  privateExperimentScopeResolver?:PrivateExperimentScopeResolver; onStartupReviewComplete?:(errors:unknown[])=>void}) {
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
@@ -51,7 +52,8 @@ export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthorit
     void handleRequest({ request, response, pathname, searchParams, reviewAuthority: options?.reviewAuthority,
       decisionOwner: () => fundingDecisionOwner({ request, authority: options?.allocationAuthority }) });
   });
-  routes.unshift(commandSourceRoute, commercialProofRoute, privateExperimentRoute, subscriptionRoute, dealExceptionRoutes, scoreboardRoute, makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
+  routes.unshift(commandSourceRoute, commercialProofRoute, privateExperimentRoute(options?.privateExperimentScopeResolver), subscriptionRoute,
+    dealExceptionRoutes, scoreboardRoute, makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
   server.once("close", sandbox.close);
   startDashboardRuntime(server, pendingUpgrades,options?.onStartupReviewComplete, options?.reviewAuthority);
   return server;
