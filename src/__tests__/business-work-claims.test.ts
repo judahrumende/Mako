@@ -81,10 +81,29 @@ it("serializes independent dispatchers and records one effect across restart",as
       let output="";
       child.stdout.on("data",data=>output+=data);
       child.stderr.on("data",data=>output+=data);
+      let deadlineHit=false;
+      let forceKill:ReturnType<typeof setTimeout>|undefined;
+      let deadline:ReturnType<typeof setTimeout>|undefined;
       const done=new Promise<void>((resolve,reject)=>{
-        child.once("error",reject);
-        child.once("close",(code,signal)=>code===0?resolve():reject(Error(`Child ${agent} exited ${code??signal}: ${output}`)));
+        deadline=setTimeout(()=>{
+          deadlineHit=true;
+          child.kill("SIGTERM");
+          forceKill=setTimeout(()=>{if(child.exitCode===null)child.kill("SIGKILL");},1000);
+        },20000);
+        child.once("error",error=>{
+          if(deadline)clearTimeout(deadline);
+          if(forceKill)clearTimeout(forceKill);
+          reject(error);
+        });
+        child.once("close",(code,signal)=>{
+          if(deadline)clearTimeout(deadline);
+          if(forceKill)clearTimeout(forceKill);
+          if(deadlineHit)reject(Error(`Child ${agent} exceeded its 20000ms deadline: ${output}`));
+          else if(code===0)resolve();
+          else reject(Error(`Child ${agent} exited ${code??signal}: ${output}`));
+        });
       });
+      void done.catch(()=>{});
       return {child,done};
     });
     try {
@@ -95,7 +114,10 @@ it("serializes independent dispatchers and records one effect across restart",as
       }
       writeFileSync(join(home,"go"),"go");
       await Promise.all(children.map(c=>c.done));
-    } finally { for (const {child} of children) if (child.exitCode===null) child.kill(); }
+    } finally {
+      for (const {child} of children) if (child.exitCode===null) child.kill("SIGKILL");
+      await Promise.all(children.map(({done})=>done.catch(()=>undefined)));
+    }
     const results=["mira","lee"].map(agent=>JSON.parse(readFileSync(join(home,"result-"+agent),"utf8")));
     expect(results.filter(Boolean)).toHaveLength(1);
     expect(readFileSync(join(home,"provider-receipts"),"utf8").trim().split("\n")).toHaveLength(1);
