@@ -5,6 +5,8 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createOrderStore, type OrderJobs, type ReportDelivery } from "../orders.js";
 import { withFinance } from "../manual-finance.js";
+import { compareOrderExports } from "../skills/supplier-export.js";
+import { catalogCurrency } from "../skills/catalog-report.js";
 
 const terms = {
   id: "report-001", optedIn: true, recipient: "fixture-customer", amountAud: "12.50",
@@ -67,6 +69,75 @@ it("pins invoice terms and payment instructions and requires payment before queu
   expect(jobRows.size).toBe(0);
 });
 
+it("binds the exact accepted supplier inputs to a stable order identity", () => {
+  const acceptedFiles = {
+    before: "sku,unit_price\nSKU-1,1.00\n",
+    after: "sku,unit_price\nSKU-1,1.25\n",
+  };
+  const contract = { version: 2 as const, supplier: "Fixture supplier", unit: "each", currency: "USD" as const,
+    before: { sku: "sku", price: "unit_price" }, after: { sku: "sku", price: "unit_price" }, rowLimit: 5 };
+  const normalized = compareOrderExports(acceptedFiles, "USD", contract);
+  const catalogInput = { ...terms, catalog: {
+    before: normalized.before, after: normalized.after, maxDirectCostAud: "8", currency: "USD" as const,
+    contract, acceptedInputs: acceptedFiles,
+  } };
+  const accepted = orders.create(catalogInput);
+  expect(orders.create(catalogInput)).toEqual(accepted);
+  expect(accepted).toMatchObject({ catalog: { inputFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) } });
+  expect(accepted.catalog?.inputFingerprint).toBe(normalized.fingerprint);
+  expect(accepted.catalog?.acceptedInputHash).toBe(normalized.acceptedInputHash);
+  expect(accepted.catalog?.contract).toEqual(contract);
+  expect(() => orders.create({ ...catalogInput, catalog: { ...catalogInput.catalog,
+    contract: { ...contract, unit: "case" } } })).toThrow("different terms");
+  reopen();
+  expect(orders.create(catalogInput)).toEqual(accepted);
+
+  // Whitespace does not change the normalized catalog or report, but it is a
+  // different accepted file and cannot silently replace the original intent.
+  const editedFiles = { ...acceptedFiles, before: "sku,unit_price\nSKU-1,1.00\n\n" };
+  const edited = compareOrderExports(editedFiles, "USD", contract);
+  expect(edited.before).toEqual(normalized.before);
+  expect(edited.fingerprint).toBe(normalized.fingerprint);
+  expect(edited.acceptedInputHash).not.toBe(normalized.acceptedInputHash);
+  expect(() => orders.create({ ...catalogInput, catalog: {
+    ...catalogInput.catalog, acceptedInputs: editedFiles,
+  } })).toThrow("different terms");
+});
+
+it("replays a legacy semantic match without claiming an unavailable raw-input hash", () => {
+  const acceptedFiles = { before: "sku,unit_price\nSKU-1,1.00\n", after: "sku,unit_price\nSKU-1,1.25\n" };
+  const normalized = compareOrderExports(acceptedFiles, "USD");
+  const accepted = orders.create({ ...terms, catalog: { before: normalized.before, after: normalized.after,
+    maxDirectCostAud: "8", currency: "USD", acceptedInputs: acceptedFiles } });
+  db.exec("ALTER TABLE bank_report_orders DROP COLUMN catalogInputHash");
+  reopen();
+
+  const equivalentFiles = { ...acceptedFiles, before: "sku,unit_price\nSKU-1,1.00\n\n" };
+  const equivalent = compareOrderExports(equivalentFiles, "USD");
+  const replay = orders.create({ ...terms, catalog: { before: equivalent.before, after: equivalent.after,
+    maxDirectCostAud: "8", currency: "USD", acceptedInputs: equivalentFiles } });
+  expect(replay.id).toBe(accepted.id);
+  expect(replay.catalog?.inputFingerprint).toBe(accepted.catalog?.inputFingerprint);
+  expect(replay.catalog?.acceptedInputHash).toBeNull();
+});
+
+it("rejects empty, oversized, formula-like, mixed-unit and duplicate supplier input", () => {
+  const after = "sku,unit_price\nSKU-1,1.25\n";
+  expect(() => compareOrderExports({ before: "", after }, "USD")).toThrow("item rows");
+  expect(() => compareOrderExports({ before: "sku,unit_price\n", after }, "USD")).toThrow("item rows");
+  expect(() => compareOrderExports({ before: `sku,unit_price\n${"X".repeat(256 * 1024)}\n`, after }, "USD"))
+    .toThrow("256 KB");
+  expect(() => compareOrderExports({ before: 'sku,unit_price\n=HYPERLINK("https://bad.example",1),1.00\n', after }, "USD"))
+    .toThrow("invalid SKU");
+  expect(() => compareOrderExports({ before: "sku,unit_price\nSKU-1,=1+1\n", after }, "USD"))
+    .toThrow("unit price");
+  expect(() => compareOrderExports({ before: "sku,unit_price\nSKU-1,1.00 kg\n", after }, "USD"))
+    .toThrow("unit price");
+  expect(() => compareOrderExports({ before: "sku,unit_price\nSKU-1,1.00\nSKU-1,1.25\n", after }, "USD"))
+    .toThrow("duplicate SKU");
+  expect(() => catalogCurrency("EUR")).toThrow("Choose USD or AUD");
+});
+
 it("survives a lost enqueue reply and rejects a duplicate bank receipt across agents", () => {
   orders.create(terms);
   lostEnqueueReply = true;
@@ -113,6 +184,8 @@ it("blocks delivery without a successful valid artifact and recovers a lost rece
   expect(job.state).toEqual({ state: "succeeded", output: catalogArtifact });
   job.state = { state: "failed", output: "some partial text" };
   await expect(orders.deliver(terms.id, connector)).rejects.toThrow("successful");
+  job.state = { state: "succeeded", output: null };
+  await expect(orders.deliver(terms.id, connector)).rejects.toThrow("verified catalog report");
   job.state = { state: "succeeded", output: " \n " };
   await expect(orders.deliver(terms.id, connector)).rejects.toThrow("verified catalog report");
   job.state = { state: "succeeded", output: "Plausible but incorrect" };
