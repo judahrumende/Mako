@@ -59,7 +59,7 @@ async function stop(server:Server){
   server.closeAllConnections();
   await new Promise<void>(resolve=>server.close(()=>resolve()));
 }
-it("keeps supplier checkout unavailable on the Buyer listener until its order and remedy authority exist",async()=>{
+it("keeps supplier checkout unavailable on the Buyer listener",async()=>{
   const server=createDeliveryServer("https://buyer.example.invalid");
   const base=await listen(server);
   const payments=withFinance(finance=>finance.orderPayments("chief-of-staff"));
