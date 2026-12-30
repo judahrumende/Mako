@@ -157,3 +157,35 @@ it("checks all five inclusive cutoffs and flags a date-only boundary",async()=>{
     vi.useRealTimers();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
   }
 });
+
+it("shows late-known exact-time evidence in corrected totals and reviews date-only deadline evidence",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"scoreboard-known-at-cutoff-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN",undefined);
+  const launch=Date.UTC(2024,0,1,12),deadline=launch+365*day;
+  vi.setSystemTime(deadline+1);
+  operationStore(true,db=>{
+    db.prepare("INSERT INTO operation VALUES(1,?,0,1,'fixture',NULL,NULL)").run(launch);
+    db.exec("CREATE TABLE commercial_launch(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,revision INTEGER NOT NULL)");
+    db.prepare("INSERT INTO commercial_launch VALUES(1,?,1)").run(launch);
+  });
+  const server=createDashboardServer();
+  await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));
+  const address=server.address();
+  if(!address||typeof address==="string")throw Error("Missing address");
+  try{
+    for(const [reference,timePrecision] of [["exact-known-after-cutoff","instant"],["date-known-after-cutoff","date"]] as const){
+      const terms={reference,business:"b",cohort:"1",sellerAbn:"51824753556",currency:"USD" as const,amountCents:100};
+      await recordVerifiedCustomerPayment({provider:"fixture",verify:async()=>({
+        terms,source:terms,paymentId:reference,eventId:reference,revision:1,paidAt:deadline-1,timePrecision,
+        mode:"live",independent:true,state:"settled",capturedCents:100,refundedCents:0,reversedCents:0,feeCents:0,
+      })},"fixture");
+    }
+    const data=await (await fetch("http://127.0.0.1:"+address.port+"/api/portfolio-scoreboard")).json();
+    expect(data.milestones[4]).toMatchObject({originalCents:0,correctedCents:100,status:"review"});
+    expect(data.reviewCount).toBeGreaterThan(0);
+  }finally{
+    await new Promise<void>(r=>server.close(()=>r()));
+    vi.useRealTimers();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
+  }
+});
