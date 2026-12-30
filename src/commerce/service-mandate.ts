@@ -79,6 +79,60 @@ export function serviceCosts():Map<string,number>{
   });
 }
 
+export type ServiceCostComponent={reference:string;category:"acquisition"|"fee";cents:number;sourceId:string;evidence:string;at:number};
+export function recordServiceCostComponent(input:{reference:string;category:"acquisition"|"fee";cents:number;sourceId:string;evidence:string;approved:boolean}){
+  const {reference,category,cents,sourceId}=input;
+  const evidence=typeof input.evidence==="string"?input.evidence.trim():"";
+  if(input.approved!==true || !reference || !["acquisition","fee"].includes(category) ||
+     !Number.isSafeInteger(cents) || cents<0 || cents>100_000_000 ||
+     typeof sourceId!=="string" || !/^[A-Z0-9][A-Z0-9._:-]{2,127}$/i.test(sourceId) || !evidence || evidence.length>500)
+    throw Error("Confirm the acquisition or payment-fee amount and its Owner evidence.");
+  return withFinanceDatabase(financeDb=>financeDb.transaction(()=>{
+    const order=readSales(db=>db.prepare("SELECT 1 FROM sqlite_schema WHERE name='service_orders'").get() &&
+      db.prepare("SELECT 1 FROM service_orders WHERE reference=?").get(reference));
+    if(!order)throw Error("Choose the originating service order.");
+    return operationStore(true,db=>db.transaction(()=>{
+      db.exec(`CREATE TABLE IF NOT EXISTS service_cost_components(
+        sourceId TEXT PRIMARY KEY,reference TEXT NOT NULL,category TEXT NOT NULL,cents INTEGER NOT NULL,evidence TEXT NOT NULL,at INTEGER NOT NULL)`);
+      const prior=db.prepare<[string],ServiceCostComponent>("SELECT * FROM service_cost_components WHERE sourceId=?").get(sourceId);
+      if(prior){
+        if(prior.reference!==reference || prior.category!==category || prior.cents!==cents || prior.evidence!==evidence)
+          throw Error("Cost evidence source ID already records different evidence.");
+        return prior;
+      }
+      const acceptedByFinance=["growth_acceptances","growth_card_acceptances"].some(table=>
+        !!financeDb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table) &&
+        !!financeDb.prepare(`SELECT 1 FROM ${table} WHERE reference=?`).get(reference));
+      const acceptedBySales=readSales(salesDb=>[
+        !!salesDb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_delivery_acceptances'").get() &&
+          !!salesDb.prepare("SELECT 1 FROM service_delivery_acceptances WHERE reference=?").get(reference),
+        !!salesDb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_milestone_acceptances'").get() &&
+          !!salesDb.prepare("SELECT 1 FROM service_milestone_acceptances WHERE orderRef=?").get(reference)
+      ].some(Boolean));
+      if(acceptedByFinance || acceptedBySales)throw Error("Acquisition and fee evidence are pinned to the accepted sale.");
+      const row={reference,category,cents,sourceId,evidence,at:Date.now()};
+      db.prepare("INSERT INTO service_cost_components(sourceId,reference,category,cents,evidence,at) VALUES(?,?,?,?,?,?)")
+        .run(sourceId,reference,category,cents,evidence,row.at);
+      return row;
+    }).immediate());
+  }).immediate());
+}
+export function serviceCostComponents():Map<string,{acquisitionCents:number;feeCents:number;acquisitionRecorded:boolean;feeRecorded:boolean;entries:ServiceCostComponent[]}> {
+  if(!present())return new Map();
+  return operationStore(false,db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='service_cost_components'").get())return new Map();
+    const result=new Map<string,{acquisitionCents:number;feeCents:number;acquisitionRecorded:boolean;feeRecorded:boolean;entries:ServiceCostComponent[]}>();
+    for(const row of db.prepare<[],ServiceCostComponent>("SELECT * FROM service_cost_components ORDER BY at,sourceId").all()){
+      if(row.category!=="acquisition" && row.category!=="fee")continue;
+      const summary=result.get(row.reference)??{acquisitionCents:0,feeCents:0,acquisitionRecorded:false,feeRecorded:false,entries:[]};
+      if(row.category==="acquisition"){summary.acquisitionCents+=row.cents;summary.acquisitionRecorded=true;}
+      else {summary.feeCents+=row.cents;summary.feeRecorded=true;}
+      summary.entries.push(row);result.set(row.reference,summary);
+    }
+    return result;
+  });
+}
+
 export type ServiceLabor={reference:string;minutes:number;hourlyCents:number;costCents:number;sourceId:string;evidence:string;at:number};
 export function recordServiceLabor(input:{reference:string;minutes:number;hourlyCents:number;sourceId:string;evidence:string;approved:boolean}){
   const {reference,minutes,hourlyCents,sourceId}=input;

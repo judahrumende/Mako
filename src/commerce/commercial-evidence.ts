@@ -3,7 +3,7 @@ import type {growthSnapshot} from "./growth-snapshot.js";
 import {auditVersions,demandChannels,demandStore} from "../sales-demand.js";
 import {readSales} from "../sales-store.js";
 import {serviceOrders} from "./service-orders.js";
-import {serviceCosts,serviceLabor} from "./service-mandate.js";
+import {serviceCosts,serviceCostComponents,serviceLabor} from "./service-mandate.js";
 
 type Quote = {
   messageId:string; trial:number; serviceId:string; price:number; expires:number;
@@ -48,6 +48,7 @@ export function serviceTrialFacts(now:number){
   const byTrial=new Map<number,ServiceTrialFacts>();
   const orders=new Map(serviceOrders().map(o=>[o.reference,o]));
   const costs=serviceCosts();
+  const components=serviceCostComponents();
   const labor=serviceLabor();
   const organizations=new Map<number,Set<string>>();
   const linked=new Set<string>();
@@ -84,13 +85,16 @@ export function serviceTrialFacts(now:number){
     const accepted=transmitted && order.paid && !order.reversed && order.ready && !order.review && order.accepted;
     if(accepted)f.accepted++;
     const cost=costs.get(order.reference);
+    const component=components.get(order.reference);
     const ownerLabor=labor.get(order.reference);
     if(!accepted || order.currency!=="AUD" || !Number.isSafeInteger(order.gstCents) ||
-       order.gstCents<0 || order.gstCents>order.priceCents ||
+       order.gstCents<0 || order.gstCents>order.priceCents || !component || !component.acquisitionRecorded || !component.feeRecorded ||
+       !Number.isSafeInteger(component.acquisitionCents) || component.acquisitionCents<0 ||
+       !Number.isSafeInteger(component.feeCents) || component.feeCents<0 ||
        cost===undefined || !Number.isSafeInteger(cost) || cost<0 || !ownerLabor ||
        !Number.isSafeInteger(ownerLabor.costCents) || ownerLabor.costCents<0){f.pending=true;continue;}
     f.completed++;
-    f.contribution!+=order.priceCents-order.gstCents-cost-ownerLabor.costCents;
+    f.contribution!+=order.priceCents-order.gstCents-cost-component.acquisitionCents-component.feeCents-ownerLabor.costCents;
   }
   // An orphaned order must never contribute to a different trial.
   for(const o of orders.values())if(!linked.has(o.reference)){

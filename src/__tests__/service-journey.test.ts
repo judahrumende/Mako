@@ -13,7 +13,7 @@ import { growthCostFingerprint } from "../growth-cost-sources.js";
 import { ownerProgress,recordOwnerReceipt } from "../commerce/owner-progress.js";
 import { serviceOrders } from "../commerce/service-orders.js";
 import { serviceTrialFacts } from "../commerce/commercial-evidence.js";
-import { recordServiceLabor } from "../commerce/service-mandate.js";
+import { recordServiceLabor, serviceCostComponents } from "../commerce/service-mandate.js";
 import { withFinance,withFinanceDatabase } from "../manual-finance.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { commercialTick } from "../dashboard/commercial-operation.js";
@@ -120,6 +120,7 @@ it("runs an authorised service through the dashboard and isolated buyer download
       f.saveBudget({seedCents:10_000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200});
     });
     const state=await read();
+    expect(state.error).toBeUndefined();
     expect(state.deliveryConfigured).toBe(true);
     expect(state.ids).toEqual([]);
     const serviceId="csv-cleanup";
@@ -280,11 +281,60 @@ it("runs an authorised service through the dashboard and isolated buyer download
     expect((await post(services,accept)).status).toBe(409);
     expect(await decision()).toMatchObject({state:"active",netCents:null,
       reason:expect.stringContaining("Orders transmitted: 1. Customer acceptances on active payments: 0.")});
-    const result=await action(cost);
-    expect(result.orders[0].accepted).toBe(false);
-    expect(result.ranks.find((rank:{serviceId:string})=>rank.serviceId===serviceId).score).toBeLessThan(0);
     const labor={action:"owner-labor",reference,minutes:30,hourlyCents:6000,
       sourceId:"owner-time-1",evidence:"Owner completed 30 minutes of CSV cleanup delivery work",approved:true};
+    const acquisition={action:"cost-component",reference,category:"acquisition",cents:0,
+      sourceId:"acquisition-website-1",evidence:"Owner reviewed synthetic website inbound website; no paid acquisition spend was incurred",approved:true};
+    const fee={action:"cost-component",reference,category:"fee",cents:0,
+      sourceId:"fee-bank-statement-1",evidence:"Owner matched synthetic bank statement stmt-1 for the exact AUD 49.00 transfer; no processor fee applied",approved:true};
+    const openOwnerOrder=async()=>{
+      await ownerPage!.getByRole("button",{name:"Refresh services"}).click();
+      await ownerPage!.getByText("Orders · 1",{exact:true}).click();
+      await ownerPage!.locator("summary").filter({hasText:/CSV cleanup · AUD\s49\.00 · Transmitted/}).click();
+    };
+    await openOwnerOrder();
+    await ownerPage.getByText("Record delivery cash cost",{exact:true}).click();
+    await ownerPage.getByLabel("Delivery cash cost (AUD)").fill("10.00");
+    await ownerPage.getByLabel("Delivery cost evidence reference").fill(cost.evidence);
+    await ownerPage.getByLabel("I verified the direct delivery cash cost only. Acquisition, payment fees and Owner labor are recorded separately.").check();
+    await ownerPage.getByRole("button",{name:"Save delivery cost"}).click();
+    await expect.poll(async()=>((await read()).orders[0] as {costCents:number|null}).costCents).toBe(1000);
+    await openOwnerOrder();
+    await ownerPage.getByText("Record acquisition cost",{exact:true}).click();
+    await ownerPage.getByLabel("Acquisition cost (AUD)").fill("0.00");
+    await ownerPage.getByLabel("acquisition evidence source ID",{exact:true}).fill("acquisition-website-1");
+    await ownerPage.getByLabel("acquisition evidence",{exact:true}).fill(acquisition.evidence);
+    await ownerPage.getByLabel("I checked the source and exact acquisition amount. Enter 0 only when the source confirms no cost.").check();
+    await ownerPage.getByRole("button",{name:"Save acquisition evidence"}).click();
+    await expect.poll(async()=>((await read()).orders[0] as {costComponents:{acquisitionRecorded:boolean}|null}).costComponents?.acquisitionRecorded).toBe(true);
+    await openOwnerOrder();
+    await ownerPage.getByText("Record payment fee",{exact:true}).click();
+    await ownerPage.getByLabel("Payment fee (AUD)").fill("0.00");
+    await ownerPage.getByLabel("fee evidence source ID",{exact:true}).fill("fee-bank-statement-1");
+    await ownerPage.getByLabel("fee evidence",{exact:true}).fill(fee.evidence);
+    await ownerPage.getByLabel("I checked the source and exact fee amount. Enter 0 only when the source confirms no cost.").check();
+    await ownerPage.getByRole("button",{name:"Save fee evidence"}).click();
+    await expect.poll(async()=>((await read()).orders[0] as {costComponents:{feeRecorded:boolean}|null}).costComponents?.feeRecorded).toBe(true);
+    await openOwnerOrder();
+    await ownerPage.getByText("Record Owner labor",{exact:true}).click();
+    await ownerPage.getByLabel("Owner labor minutes").fill("30");
+    await ownerPage.getByLabel("Owner labor rate (AUD per hour)").fill("60.00");
+    await ownerPage.getByLabel("Owner labor evidence source ID",{exact:true}).fill("owner-time-1");
+    await ownerPage.getByLabel("Owner labor evidence",{exact:true}).fill(labor.evidence);
+    await ownerPage.getByLabel("I recorded actual Owner time and its agreed rate. Enter 0 for both only when no Owner time was used.").check();
+    await ownerPage.getByRole("button",{name:"Save Owner labor"}).click();
+    await expect.poll(async()=>((await read()).orders[0] as {ownerMinutes:number}).ownerMinutes).toBe(30);
+    await openOwnerOrder();
+    await expect.poll(()=>ownerPage!.getByText(/acquisition · .*acquisition-website-1/).count()).toBe(1);
+    await expect.poll(()=>ownerPage!.getByText(/fee · .*fee-bank-statement-1/).count()).toBe(1);
+    await expect.poll(()=>ownerPage!.getByText(/30 min · .*owner-time-1/).count()).toBe(1);
+    const result=await read();
+    expect(result.orders[0].accepted).toBe(false);
+    expect(result.ranks.find((rank:{serviceId:string})=>rank.serviceId===serviceId).score).toBeLessThan(0);
+    expect((await post(services,acquisition)).status).toBe(200);
+    expect((await post(services,fee)).status).toBe(200);
+    expect((await post(services,acquisition)).status).toBe(200);
+    expect((await post(services,{...acquisition,cents:1})).status).toBe(409);
     const laborResult=await action(labor);
     expect(laborResult.orders[0]).toMatchObject({ownerMinutes:30,laborCostCents:3000});
     expect((await action(labor)).orders[0]).toMatchObject({ownerMinutes:30,laborCostCents:3000});
@@ -303,6 +353,7 @@ it("runs an authorised service through the dashboard and isolated buyer download
     expect((await action(labor)).orders[0]).toMatchObject({ownerMinutes:30,laborCostCents:3000});
     expect((await post(services,{...labor,sourceId:"owner-time-after-sale",minutes:1,
       evidence:"New Owner work after acceptance"})).status).toBe(409);
+    expect((await post(services,{...fee,sourceId:"fee-after-sale",evidence:"Late fee"})).status).toBe(409);
     expect((await post(services,{...cost,cents:0})).status).toBe(409);
     // Shared accounting must be reconciled before the generic trial can be ranked.
     const launch=Date.now()-86400000;
@@ -320,6 +371,9 @@ it("runs an authorised service through the dashboard and isolated buyer download
       .toMatchObject({reason:expect.stringContaining("9.00")});
     expect(serviceTrialFacts(Date.now()).byTrial.get(requests[0].experimentId))
       .toMatchObject({completed:1,contribution:900});
+    expect(serviceCostComponents().get(reference)).toMatchObject({acquisitionCents:0,feeCents:0,entries:[
+      expect.objectContaining({category:"acquisition",sourceId:"acquisition-website-1",cents:0}),
+      expect.objectContaining({category:"fee",sourceId:"fee-bank-statement-1",cents:0})]});
     // Bind this fixture's manually created experiment to its Business copy.
     withSales(db=>{
       copySchema(db);

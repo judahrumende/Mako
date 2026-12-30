@@ -6,7 +6,7 @@ import { withFinance } from "../manual-finance.js";
 import { withSales } from "../sales-store.js";
 import { demandStore } from "../sales-demand.js";
 import { serviceQuoteSchema, serviceQuote } from "../commerce/service-quotes.js";
-import { selectServices,catalogueRevision,recordServiceCost,recordServiceLabor } from "../commerce/service-mandate.js";
+import { selectServices,catalogueRevision,recordServiceCost,recordServiceCostComponent,recordServiceLabor } from "../commerce/service-mandate.js";
 import { issueServiceOrder,serviceInvoice,serviceOrders,confirmServicePayment,reverseServicePayment,
   downloadServiceOrder,previewServiceOrder,fulfilServiceOrders,acceptServiceDelivery } from "../commerce/service-orders.js";
 
@@ -106,6 +106,8 @@ it("distinguishes separately recorded acceptance from a buyer portal response",(
   confirmServicePayment(settle(reference)); fulfilServiceOrders();
   downloadServiceOrder(token).complete();
   recordServiceCost(reference,0,"Fixture delivery cost evidence");
+  recordServiceCostComponent({reference,category:"acquisition",cents:0,sourceId:"ACQ-BUYER-1",evidence:"Owner confirmed direct fixture referral; no paid acquisition",approved:true});
+  recordServiceCostComponent({reference,category:"fee",cents:0,sourceId:"FEE-BUYER-1",evidence:"Owner matched synthetic bank transfer; no processor fee",approved:true});
   recordServiceLabor({reference,minutes:0,hourlyCents:0,sourceId:"NO-LABOR-BUYER",evidence:"Owner confirmed no direct labor was required",approved:true});
   acceptServiceDelivery({reference,evidence:"Buyer confirmed the delivered file separately",approved:true});
   expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:null,recordedAcceptance:true,accepted:true});

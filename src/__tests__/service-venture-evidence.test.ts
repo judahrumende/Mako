@@ -49,7 +49,7 @@ afterEach(()=>{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:tr
 import { growthService } from "../commerce/growth-service.js";
 import { reconcileVentures, venturePage } from "../commerce/ventures.js";
 import { ventureEvidence } from "../commerce/venture-evidence.js";
-import { recordServiceCost,recordServiceLabor } from "../commerce/service-mandate.js";
+import { recordServiceCost,recordServiceCostComponent,recordServiceLabor } from "../commerce/service-mandate.js";
 
 it("counts exact service quotes and holds attribution until verified download, cost and reconciliation",()=>{
   const evidence=()=>ventureEvidence(Date.now());
@@ -63,12 +63,17 @@ it("counts exact service quotes and holds attribution until verified download, c
   downloadServiceOrder(token).complete();
   expect(evidence()[0]).toMatchObject({pending:true,netCents:null});
   recordServiceCost(reference,400,"Confirmed fixture cost");
+  expect(()=>acceptServiceDelivery({reference,approved:true,evidence:"Customer accepted file in follow-up email"})).toThrow(/acquisition and fees/i);
+  recordServiceCostComponent({reference,category:"acquisition",cents:0,sourceId:"ACQ-SVC-1",evidence:"Owner reviewed fixture source; no paid acquisition was used",approved:true});
+  expect(()=>acceptServiceDelivery({reference,approved:true,evidence:"Customer accepted file in follow-up email"})).toThrow(/acquisition and fees/i);
+  recordServiceCostComponent({reference,category:"fee",cents:0,sourceId:"FEE-SVC-1",evidence:"Owner reviewed fixture bank receipt; no processor fee applied",approved:true});
   expect(()=>acceptServiceDelivery({reference,approved:true,evidence:"Customer accepted file in follow-up email"})).toThrow(/Owner time/);
   recordServiceLabor({reference,minutes:0,hourlyCents:0,sourceId:"NO-LABOR-1",evidence:"Owner confirmed no direct labor was required",approved:true});
   expect(evidence()[0]).toMatchObject({pending:true,netCents:null});
   acceptServiceDelivery({reference,approved:true,evidence:"Customer accepted file in follow-up email"});
   recordServiceCost(reference,400,"Confirmed fixture cost");
   expect(()=>recordServiceCost(reference,0,"Changed after acceptance")).toThrow(/pinned/);
+  expect(()=>recordServiceCostComponent({reference,category:"acquisition",cents:0,sourceId:"ACQ-LATE-1",evidence:"Late source",approved:true})).toThrow(/pinned/);
   expect(()=>recordServiceCost("SV00000000000000",400,"Unrelated cost")).toThrow(/originating/);
   growthService({action:"reconcile",approved:true,evidence:"Confirmed fixture costs",cashExpensesCents:0,
     laborCents:0,holdsCents:0,otherCommitmentsCents:0});
@@ -106,6 +111,8 @@ it("keeps interrupted requests distinct from transmitted and customer-accepted o
   expect(trial()).toMatchObject({pending:true,netCents:null,
     evidence:expect.stringContaining("Download attempts: 2. Orders transmitted: 1. Customer acceptances on active payments: 0.")});
   recordServiceCost(reference,400,"Confirmed fixture cost");
+  recordServiceCostComponent({reference,category:"acquisition",cents:0,sourceId:"ACQ-SVC-3",evidence:"Owner reviewed fixture source; no paid acquisition was used",approved:true});
+  recordServiceCostComponent({reference,category:"fee",cents:0,sourceId:"FEE-SVC-3",evidence:"Owner reviewed fixture bank receipt; no processor fee applied",approved:true});
   recordServiceLabor({reference,minutes:0,hourlyCents:0,sourceId:"NO-LABOR-2",evidence:"Owner confirmed no direct labor was required",approved:true});
   acceptServiceDelivery({reference,approved:true,evidence:"Customer accepted file in follow-up email"});
   expect(trial().evidence).toContain("Download attempts: 2. Orders transmitted: 1. Customer acceptances on active payments: 1.");
@@ -117,6 +124,8 @@ it("holds legacy acceptance evidence after an interrupted retry",()=>{
   fulfilServiceOrders();
   downloadServiceOrder(token).complete();
   recordServiceCost(reference,400,"Confirmed fixture cost");
+  recordServiceCostComponent({reference,category:"acquisition",cents:0,sourceId:"ACQ-SVC-4",evidence:"Owner reviewed fixture source; no paid acquisition was used",approved:true});
+  recordServiceCostComponent({reference,category:"fee",cents:0,sourceId:"FEE-SVC-4",evidence:"Owner reviewed fixture bank receipt; no processor fee applied",approved:true});
   recordServiceLabor({reference,minutes:0,hourlyCents:0,sourceId:"NO-LABOR-3",evidence:"Owner confirmed no direct labor was required",approved:true});
   acceptServiceDelivery({reference,approved:true,evidence:"Customer accepted file in follow-up email"});
   withSales(db=>db.exec("ALTER TABLE service_orders DROP COLUMN transmittedAt"));
@@ -136,6 +145,8 @@ it("holds the same mismatched quote in both service and Venture projections",()=
   fulfilServiceOrders();
   downloadServiceOrder(token).complete();
   recordServiceCost(reference,400,"Verified fixture cost");
+  recordServiceCostComponent({reference,category:"acquisition",cents:0,sourceId:"ACQ-SVC-4",evidence:"Owner reviewed fixture source; no paid acquisition was used",approved:true});
+  recordServiceCostComponent({reference,category:"fee",cents:0,sourceId:"FEE-SVC-4",evidence:"Owner reviewed fixture bank receipt; no processor fee applied",approved:true});
   recordServiceLabor({reference,minutes:0,hourlyCents:0,sourceId:"NO-LABOR-4",evidence:"Owner confirmed no direct labor was required",approved:true});
   acceptServiceDelivery({reference,approved:true,evidence:"Customer accepted file"});
   growthService({action:"reconcile",approved:true,evidence:"Fixture costs",cashExpensesCents:0,

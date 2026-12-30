@@ -12,7 +12,7 @@ import { readSales, requireLead, withSales } from "../sales-store.js";
 import { demandStore } from "../sales-demand.js";
 import { commercialEnabled } from "./commercial-mandate.js";
 import { allServices as services, fulfilService, validateServiceInput, verifyService } from "./service-catalog.js";
-import { approvedServiceIds, serviceCosts, serviceLabor } from "./service-mandate.js";
+import { approvedServiceIds, serviceCosts, serviceCostComponents, serviceLabor } from "./service-mandate.js";
 import { brandForTrial } from "./business-copies.js";
 import { acceptanceLine, checkEditionOutput, quotedEdition, serviceQuoteSchema } from "./service-quotes.js";
 import { acceptedProposal, acceptedProposals, checkOrderCapacity, checkProposal, latestProposal, type Proposal } from "./service-proposals.js";
@@ -361,9 +361,11 @@ export function acceptServiceDelivery(req:{reference:string;evidence:string;appr
     if(evidence===row.replyId || evidence===quote?.text.trim() || evidence==="I accept "+row.serviceId+" "+price(row.priceCents))
       throw Error("Record separate evidence for delivery acceptance.");
     const cashCost=serviceCosts().get(row.reference);
+    const components=serviceCostComponents().get(row.reference);
     const ownerLabor=serviceLabor().get(row.reference);
-    if(cashCost===undefined || !Number.isSafeInteger(cashCost) || cashCost<0 || !ownerLabor)
-      throw Error("Record verified delivery costs and actual Owner time, or attest no Owner time, before acceptance.");
+    if(cashCost===undefined || !Number.isSafeInteger(cashCost) || cashCost<0 || !components ||
+       !components.acquisitionRecorded || !components.feeRecorded || !ownerLabor)
+      throw Error("Record delivery costs, acquisition and fees, and actual Owner time or explicit zero attestations before acceptance.");
     if(["stripe","paypal","onlinepay"].includes(customerCheckout(row.reference)?.provider??"")){
       // Stripe settlement is not a bank receipt. Keep delivery acceptance
       // separately until the attribution layer reconciles the payment.
@@ -375,7 +377,7 @@ export function acceptServiceDelivery(req:{reference:string;evidence:string;appr
     }else {
       growthAccounting(financeDb).accept({
       reference:row.reference,customerId:demandStore(db).organization(row.leadId),
-      kind:"product",period:null,evidence,deliveryCostCents:cashCost+ownerLabor.costCents,acceptedAt:now,gstCents:row.gstCents
+      kind:"product",period:null,evidence,deliveryCostCents:cashCost+components.acquisitionCents+components.feeCents+ownerLabor.costCents,acceptedAt:now,gstCents:row.gstCents
       },now);
     }
   });
