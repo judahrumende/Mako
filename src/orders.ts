@@ -241,22 +241,6 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
   if (!orderColumns.some(column => column.name === "catalogContractSha256")) {
     db.exec("ALTER TABLE bank_report_orders ADD COLUMN catalogContractSha256 TEXT");
   }
-  const missingChecksums = db.prepare<[], Pick<OrderRow, "id" | "catalogArtifact" | "catalogContract">>(`
-    SELECT id, catalogArtifact, catalogContract FROM bank_report_orders
-    WHERE (catalogArtifact IS NOT NULL AND catalogArtifactSha256 IS NULL)
-       OR (catalogContract IS NOT NULL AND catalogContractSha256 IS NULL)
-  `).all();
-  const saveChecksums = db.prepare<[string | null, string | null, string]>(`
-    UPDATE bank_report_orders SET catalogArtifactSha256=COALESCE(catalogArtifactSha256, ?),
-      catalogContractSha256=COALESCE(catalogContractSha256, ?) WHERE id=?
-  `);
-  for (const row of missingChecksums) {
-    saveChecksums.run(
-      row.catalogArtifact === null ? null : createHash("sha256").update(row.catalogArtifact).digest("hex"),
-      row.catalogContract === null ? null : createHash("sha256").update(row.catalogContract).digest("hex"),
-      row.id,
-    );
-  }
   const find = db.prepare<[string], OrderRow>("SELECT * FROM bank_report_orders WHERE id = ?");
   const insert = db.prepare<[Terms & Pick<OrderRow, "bankName" | "bankBsb" | "bankAccount" | "deliveryKey" | "catalogFingerprint" | "catalogInputHash" | "catalogArtifact" | "catalogArtifactSha256" | "catalogContractSha256" | "maxDirectCostCents" | "catalogCurrency" | "catalogContract">]>(`
     INSERT INTO bank_report_orders (id, recipient, amountCents, prompt, invoiceId, bankName, bankBsb, bankAccount, deliveryKey,

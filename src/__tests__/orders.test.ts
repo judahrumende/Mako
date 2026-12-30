@@ -282,6 +282,39 @@ it("does not enqueue a supplier artifact whose accepted checksum changed across 
   });
 });
 
+it("does not re-pin changed supplier bytes when an accepted checksum is cleared before restart", () => {
+  orders.create({ ...terms, id: "report-cleared-checksum", catalog });
+  db.prepare("UPDATE bank_report_orders SET catalogArtifact=?, catalogArtifactSha256=NULL WHERE id=?")
+    .run("[]", "report-cleared-checksum");
+  reopen();
+
+  expect(() => orders.settle("report-cleared-checksum", payment)).toThrow(/artifact.*checksum/i);
+  expect(jobRows.size).toBe(0);
+  expect(orders.get("report-cleared-checksum")?.catalogEvidence).toMatchObject({
+    expectedArtifactSha256: null, artifactStatus: "unavailable", expectedChangeCount: 0,
+  });
+});
+
+it("holds tampered legacy supplier records on their first checksum schema upgrade", () => {
+  const acceptedFiles = { before: "sku,unit_price\nSKU-1,1.00\n", after: "sku,unit_price\nSKU-1,1.25\n" };
+  const contract = { version: 2 as const, supplier: "Fixture supplier", unit: "each", currency: "USD" as const,
+    before: { sku: "sku", price: "unit_price" }, after: { sku: "sku", price: "unit_price" }, rowLimit: 5 };
+  const normalized = compareOrderExports(acceptedFiles, "USD", contract);
+  const accepted = orders.create({ ...terms, id: "report-legacy-unpinned", catalog: {
+    before: normalized.before, after: normalized.after, maxDirectCostAud: "8", currency: "USD", contract, acceptedInputs: acceptedFiles,
+  } });
+  db.exec("ALTER TABLE bank_report_orders DROP COLUMN catalogArtifactSha256");
+  db.exec("ALTER TABLE bank_report_orders DROP COLUMN catalogContractSha256");
+  db.prepare("UPDATE bank_report_orders SET catalogArtifact=? WHERE id=?").run("[]", accepted.id);
+  reopen();
+
+  expect(() => orders.settle(accepted.id, payment)).toThrow(/artifact.*checksum/i);
+  expect(jobRows.size).toBe(0);
+  expect(orders.get(accepted.id)?.catalogEvidence).toMatchObject({
+    expectedArtifactSha256: null, contractStatus: "mismatch", artifactStatus: "unavailable", expectedChangeCount: 0,
+  });
+});
+
 it("preserves the report reserved for manual delivery and excludes it from automatic delivery", async () => {
   orders.create(terms);
   const queued = orders.settle(terms.id, payment);
