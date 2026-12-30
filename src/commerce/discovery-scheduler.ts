@@ -263,7 +263,7 @@ async function runOne(b:string,source:DiscoverySource,scope:SourceScope,now:numb
     if(!acquired)return;
     try{
       const page=await withDeadline(signal=>source.reconcile!({businessId:b,scope,cursor:job.cursor,requestId:id,signal}));
-      if(page){if(storePage(b,s,id,scope,page))deliver(b,source,scope,now);}
+      if(page!==undefined){if(storePage(b,s,id,scope,page))deliver(b,source,scope,now);}
       else operationStore(true,db=>{
         schema(db);
         db.transaction(()=>{
