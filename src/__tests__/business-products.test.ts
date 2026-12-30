@@ -360,6 +360,7 @@ it("runs all fifty digital products from storefront enquiry to separate verified
     expect(requests).toHaveLength(50);
     const tokens=new Set<string>();
     let first;
+    let missingCostEvidenceRejected=false;
     for(const s of productServices){
       const input=products.get(s.id)!.example;
       const request=requests.find((r:any)=>r.serviceId===s.id);
@@ -383,6 +384,22 @@ it("runs all fifty digital products from storefront enquiry to separate verified
       expect(response.headers.get("content-disposition")).toContain(expected.filename);
       expect(await response.text()).toBe(expected.content);
       await action({action:"cost",reference,cents:0,evidence:"Local fixture execution",approved:true});
+      if(!missingCostEvidenceRejected){
+        expect((await post(services,{action:"accept",reference,evidence:"Fixture buyer acknowledged receipt",approved:true})).status).toBe(409);
+        missingCostEvidenceRejected=true;
+      }
+      await action({action:"cost-component",reference,category:"acquisition",cents:0,
+        sourceId:"fixture-acquisition-"+s.id,
+        evidence:"Owner reviewed synthetic direct inbound web-"+s.id+"; no paid acquisition spend was incurred",approved:true});
+      await action({action:"cost-component",reference,category:"fee",cents:0,
+        sourceId:"fixture-bank-fee-"+s.id,
+        evidence:"Owner matched synthetic manual bank deposit deposit-"+s.id+"; no hosted processor or transaction fee applied",approved:true});
+      await action({action:"owner-labor",reference,minutes:0,hourlyCents:0,
+        sourceId:"fixture-owner-labor-"+s.id,
+        evidence:"Owner confirmed no separately incurred Owner labor for this synthetic product fixture order",approved:true});
+      const evidence=(await read(services,"after-cost-evidence-"+s.id)).orders.find((o:any)=>o.reference===reference);
+      expect(evidence.costComponents).toMatchObject({acquisitionRecorded:true,feeRecorded:true,acquisitionCents:0,feeCents:0});
+      expect(evidence.ownerLabor).toMatchObject([expect.objectContaining({sourceId:"fixture-owner-labor-"+s.id,minutes:0,costCents:0})]);
       await action({action:"accept",reference,evidence:"Fixture buyer acknowledged receipt",approved:true});
     }
     expect(tokens.size).toBe(50);
