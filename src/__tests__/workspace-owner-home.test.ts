@@ -128,7 +128,7 @@ it("shows one scoped purchase decision when its source refresh becomes unavailab
 
       failPurchaseReads = true;
       overviewPurchaseId = "purchase-1";
-      overviewPartial = false;
+      overviewPartial = true;
       await waitForRefresh();
       expect(await decisions.getByText("Purchase from First supplier", { exact: true }).count()).toBe(1);
 
