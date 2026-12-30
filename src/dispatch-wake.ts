@@ -1,11 +1,40 @@
 import { watch, existsSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { FSWatcher } from "node:fs";
+import Database from "better-sqlite3";
 
 export const dispatchWakeFilename = ".dispatch-wake";
+const pendingWakeKey = "dispatch-wake-pending";
 
-export function signalDispatchWake(databasePath: string): void {
-  if (!databasePath || databasePath === ":memory:") return;
+// Inside an open transaction the wake is recorded as a row, so a rollback removes it.
+// The marker is written after the outermost transaction returns, and only if the row
+// was committed. Synchronous better-sqlite3 transactions finish before the microtask runs.
+export function signalDispatchWake(db: Database.Database): void {
+  if (!db.name || db.name === ":memory:") return;
+  if (db.inTransaction) {
+    db.prepare("INSERT OR REPLACE INTO kv (key, value) VALUES (?, '1')").run(pendingWakeKey);
+    queueMicrotask(() => flushDispatchWake(db.name));
+    return;
+  }
+  writeDispatchWakeMarker(db.name);
+}
+
+function flushDispatchWake(databasePath: string): void {
+  // A fresh connection reads only committed state, and works after the caller closes its handle.
+  let connection: Database.Database | undefined;
+  try {
+    connection = new Database(databasePath, { fileMustExist: true, timeout: 100 });
+    const pending = connection.prepare("DELETE FROM kv WHERE key = ? RETURNING key").get(pendingWakeKey);
+    if (pending) writeDispatchWakeMarker(databasePath);
+  } catch {
+    // Admission is durable independently of this best-effort hint. The supervisor's
+    // periodic scan recovers filesystem errors and coalesced signals.
+  } finally {
+    connection?.close();
+  }
+}
+
+function writeDispatchWakeMarker(databasePath: string): void {
   const marker = path.join(path.dirname(databasePath), dispatchWakeFilename);
   try {
     writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
@@ -75,6 +104,17 @@ export class DispatchWake {
       this.watchers.delete(directory);
     }
     for (const directory of current) this.watchAgentDirectory(directory);
+  }
+
+  // Each periodic scan consumes markers whose filesystem event was lost, so a stranded
+  // marker cannot block later signals.
+  recheckMarkers(directories: string[]): void {
+    for (const directory of directories) {
+      const marker = path.join(directory, dispatchWakeFilename);
+      if (!existsSync(marker)) continue;
+      try { unlinkSync(marker); } catch {}
+      this.wake();
+    }
   }
 
   watchAgentDirectory(directory: string): void {

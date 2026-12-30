@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -97,7 +97,7 @@ it("wakes a separate supervisor process for repeated durable admissions", async 
       failed: 0,
       queued: jobs.recent().filter(job => job.state === "queued").length,
     });
-    expect({ n: sorted.length, p50: sorted[9], p95: sorted[18], max: sorted[19] }).toMatchObject({ n: 20 });
+    expect(sorted).toHaveLength(20);
     expect(sorted[18]).toBeLessThan(2_000);
   } finally {
     controller.abort();
@@ -217,5 +217,120 @@ it("starts an eligible agent published after the empty supervisor snapshot and l
     await waitForExit(supervisor, 5_000).catch(() => {});
     fixture.closeAllConnections();
     await new Promise<void>(resolve => fixture.close(() => resolve()));
+  }
+});
+
+it("defers an admission wake inside an outer transaction until it commits", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "mako-dispatch-wake-outer-"));
+  directories.push(directory);
+  const db = createDatabase(path.join(directory, "state.db"));
+  const jobs = new JobStore(db.raw);
+  const marker = path.join(directory, ".dispatch-wake");
+  try {
+    db.raw.transaction(() => {
+      jobs.enqueue("Admitted inside an outer transaction");
+      expect(existsSync(marker)).toBe(false);
+    }).immediate();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(existsSync(marker)).toBe(true);
+  } finally {
+    db.close();
+  }
+});
+
+it("drops an admission wake when the outer transaction rolls back", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "mako-dispatch-wake-rollback-"));
+  directories.push(directory);
+  const db = createDatabase(path.join(directory, "state.db"));
+  const jobs = new JobStore(db.raw);
+  const marker = path.join(directory, ".dispatch-wake");
+  try {
+    expect(() => db.raw.transaction(() => {
+      jobs.enqueue("Rolled back admission");
+      throw new Error("rollback requested");
+    }).immediate()).toThrow("rollback requested");
+    await new Promise(resolve => setImmediate(resolve));
+    expect(existsSync(marker)).toBe(false);
+    expect(jobs.recent()).toHaveLength(0);
+  } finally {
+    db.close();
+  }
+});
+
+it("recovers a stale wake marker left by a lost filesystem event", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "mako-dispatch-wake-stale-"));
+  directories.push(directory);
+  const db = createDatabase(path.join(directory, "state.db"));
+  const jobs = new JobStore(db.raw);
+  const marker = path.join(directory, ".dispatch-wake");
+  const wake = new DispatchWake();
+  const controller = new AbortController();
+  try {
+    writeFileSync(marker, "", { mode: 0o600 });
+    wake.recheckMarkers([directory]);
+    const started = performance.now();
+    await wake.wait(2_000, controller.signal);
+    expect(performance.now() - started).toBeLessThan(100);
+    expect(existsSync(marker)).toBe(false);
+    jobs.enqueue("Admitted after stale marker recovery");
+    expect(existsSync(marker)).toBe(true);
+  } finally {
+    controller.abort();
+    wake.close();
+    db.close();
+  }
+});
+
+it("coalesces duplicate admission signals into one wake", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "mako-dispatch-wake-duplicate-"));
+  directories.push(directory);
+  const db = createDatabase(path.join(directory, "state.db"));
+  const jobs = new JobStore(db.raw);
+  const wake = new DispatchWake();
+  const controller = new AbortController();
+  try {
+    jobs.enqueue("First duplicate admission");
+    jobs.enqueue("Second duplicate admission");
+    wake.recheckMarkers([directory]);
+    await wake.wait(2_000, controller.signal);
+    const started = performance.now();
+    await wake.wait(100, controller.signal);
+    expect(performance.now() - started).toBeGreaterThanOrEqual(90);
+  } finally {
+    controller.abort();
+    wake.close();
+    db.close();
+  }
+});
+
+it("releases a waiting supervisor promptly when shutdown closes the wake", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "mako-dispatch-wake-shutdown-"));
+  directories.push(directory);
+  const wake = new DispatchWake();
+  const controller = new AbortController();
+  const waiting = wake.wait(60_000, controller.signal);
+  const started = performance.now();
+  wake.close();
+  await waiting;
+  expect(performance.now() - started).toBeLessThan(100);
+});
+
+it("wakes for a burst of admissions without waiting between them", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "mako-dispatch-wake-burst-"));
+  directories.push(directory);
+  const db = createDatabase(path.join(directory, "state.db"));
+  const jobs = new JobStore(db.raw);
+  const wake = new DispatchWake();
+  const controller = new AbortController();
+  try {
+    for (let index = 0; index < 20; index++) jobs.enqueue(`Burst admission ${index}`);
+    wake.recheckMarkers([directory]);
+    await wake.wait(2_000, controller.signal);
+    expect(jobs.recent()).toHaveLength(20);
+    expect(jobs.recent().every(job => job.state === "queued")).toBe(true);
+  } finally {
+    controller.abort();
+    wake.close();
+    db.close();
   }
 });

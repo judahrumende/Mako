@@ -185,7 +185,7 @@ export class JobStore {
 
   enqueue(prompt: string, dueAt = Date.now()): string {
     const id = this.insert("operator", prompt, dueAt);
-    signalDispatchWake(this.db.name);
+    signalDispatchWake(this.db);
     return id;
   }
 
@@ -208,7 +208,7 @@ export class JobStore {
       }
       return id;
     }).immediate();
-    signalDispatchWake(this.db.name);
+    signalDispatchWake(this.db);
     return result;
   }
 
@@ -297,7 +297,7 @@ export class JobStore {
       `).run(id, to, content, new Date(now).toISOString());
       return this.insert("message", content, now, id);
     }).immediate();
-    signalDispatchWake(this.db.name);
+    signalDispatchWake(this.db);
     return id;
   }
 
@@ -342,7 +342,7 @@ export class JobStore {
 
   resume(): void {
     this.db.prepare("DELETE FROM kv WHERE key = ?").run(pauseKey);
-    signalDispatchWake(this.db.name);
+    signalDispatchWake(this.db);
   }
 
   pauseReason(): string | undefined {
@@ -474,7 +474,7 @@ export class JobStore {
       if (changed) this.recordTransition(id, null, "retry", "queued", now);
       return changed;
     }).immediate();
-    if (changed) signalDispatchWake(this.db.name);
+    if (changed) signalDispatchWake(this.db);
     return changed;
   }
 

@@ -118,6 +118,7 @@ export async function supervise(once: boolean): Promise<void> {
         wake.watchFleetAgentsRoot(directory, () => agentIds().map(id => agentDirectory(id)));
         const ids = agentIds();
         wake.watchAgentDirectories(ids.map(id => agentDirectory(id)));
+        wake.recheckMarkers(ids.map(id => agentDirectory(id)));
         const split = last === undefined ? 0 : ids.indexOf(last) + 1;
         const alerts = process.env.ARCHIPELAGO_ALERT_URL;
         const alertToken = process.env.ARCHIPELAGO_ALERT_TOKEN;
