@@ -55,7 +55,7 @@ function businesses(summary){
           return disclosure(o.reference+" · "+o.serviceId+" · "+amount(o.priceCents),
             ...(p?[note("Accepted proposal "+p.revision+" · "+p.currency+" · "+p.seller.name),
               note(p.scope),note("Inputs · "+p.inputs),note("Exclusions · "+p.exclusions),
-              note("Delivery within "+p.turnaroundHours+" hours after confirmed payment and approved input."),
+              note(p.deliveryBy?"Delivery by "+p.deliveryBy+" (UTC).":"Delivery within "+p.turnaroundHours+" hours after confirmed payment and approved input."),
               note("Acceptance · "+p.acceptance)]:[note("Legacy order. Review the original invoice.")]));
         })));
         parts.push(disclosure("Support outcomes",...(data.notes||[]).map(n=>note(n.kind+" · "+n.reference+" · "+new Date(n.at).toLocaleString()))));
@@ -321,11 +321,13 @@ function servicePanel(fleetLaunch){
       const currency=field("Currency",{options:["AUD","USD"],value:p?.currency??"AUD"});
       const price=number("Price in selected currency",(p?.priceCents??s.priceCents)/100);
       const hours=number("Delivery hours",p?.turnaroundHours??48);
+      const deliveryBy=field("Exact delivery date (UTC, optional)",{type:"date",value:p?.deliveryBy??""});
       proposals.lastElementChild.append(disclosure("Draft · "+s.name+" · "+(p?"revision "+p.revision:"Needs review"),
         ...(p?[note("Viable floor "+(p.currency==="USD"?"USD $"+(p.floorCents/100).toFixed(2):amount(p.floorCents))),note(p.body)]:[note("Record capacity, then prepare the proposal.")]),
-        currency,price,hours,stages,approval("I checked these exact terms.","Save revision",()=>({
+        currency,price,hours,deliveryBy,stages,approval("I checked these exact terms.","Save revision",()=>({
           action:"revise",messageId:d.messageId,currency:value(currency),priceCents:Math.round(Number(value(price))*100),
-          turnaroundHours:Number(value(hours)),approved:true,...(value(stages).trim()?{milestones:JSON.parse(value(stages))}:{}),
+          turnaroundHours:Number(value(hours)),approved:true,...(value(deliveryBy)?{deliveryBy:value(deliveryBy)}:{}),
+          ...(value(stages).trim()?{milestones:JSON.parse(value(stages))}:{}),
         }))));
     }
     for(const e of data.proposals.exceptions)
@@ -362,7 +364,7 @@ function servicePanel(fleetLaunch){
         const p=o.acceptedProposal;
         details.append(disclosure("Accepted proposal "+p.revision,note(p.seller.name+" · "+p.currency),
           note(p.scope),note("Inputs · "+p.inputs),note("Exclusions · "+p.exclusions),
-          note("Delivery within "+p.turnaroundHours+" hours after confirmed payment and approved input."),
+          note(p.deliveryBy?"Delivery by "+p.deliveryBy+" (UTC).":"Delivery within "+p.turnaroundHours+" hours after confirmed payment and approved input."),
           note(p.acceptance)));
       }
       const journey=disclosure("Buyer journey evidence",

@@ -158,7 +158,8 @@ export function issueServiceOrder(req:ServiceRequest){
       (taxable?"Tax invoice ":"Invoice ")+reference,...(brand?[brand]:[]),identity.name,"ABN "+identity.abn,identity.contact,
       "Issued "+new Date(issuedAt).toISOString().slice(0,10),"To "+lead.email,"",service.name,service.scope,
       ...(edition?[edition.title,edition.summary,line]:[]),
-      ...(proposal?["Proposal "+proposal.revision,proposal.exclusions,"Delivery within "+proposal.turnaroundHours+" hours after confirmed payment and approved input.",line]:[]),
+      ...(proposal?["Proposal "+proposal.revision,proposal.exclusions,
+        proposal.deliveryBy?"Delivery by "+proposal.deliveryBy+" (UTC).":"Delivery within "+proposal.turnaroundHours+" hours after confirmed payment and approved input.",line]:[]),
       "Total "+currency+" $"+(amount/100).toFixed(2),
       ...(currency==="USD"?["Tax included USD $"+(gstCents/100).toFixed(2),"Payment by approved hosted checkout."]:
         [taxable?"GST included "+price(gstCents):"No GST charged.","","Bank: Westpac","Account name: "+bank.name,
