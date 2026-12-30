@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createDatabase } from "../../state/database.js";
+import { JobStore } from "../../state/jobs.js";
 import { createOpenRouter } from "../../inference/openrouter.js";
 import { createOpenAi } from "../../inference/chatgpt.js";
 import { privateWrite } from "../../inference/chatgpt-session.js";
@@ -63,6 +64,32 @@ if (mode === "openai-accept-and-crash" || mode === "openai-restart") {
   } finally {
     db.close();
   }
+  process.exit(0);
+}
+
+if (mode === "worker-crash-before-complete" || mode === "worker-restart") {
+  privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-only-key", checkedAt: Date.now() }));
+  globalThis.fetch = (async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.pathname.endsWith("/responses/input_tokens")) {
+      record({ kind: "token_count", payload: String(init?.body) });
+      return Response.json({ input_tokens: 40 });
+    }
+    record({ kind: "accepted", payload: String(init?.body), providerId: "fixture-openai-receipt-1" });
+    const response = { id: "fixture-openai-receipt-1", model: "gpt-6-luna", status: "completed",
+      usage: { input_tokens: 40, output_tokens: 12 },
+      output: [{ type: "message", content: [{ type: "output_text", text: "Fixture response." }] }] };
+    return new Response(`data: ${JSON.stringify({ type: "response.completed", response })}\n\n`,
+      { headers: { "Content-Type": "text/event-stream" } });
+  }) as typeof fetch;
+  if (mode === "worker-crash-before-complete") {
+    JobStore.prototype.complete = function (..._args: Parameters<JobStore["complete"]>) {
+      process.kill(process.pid, "SIGKILL");
+    };
+  }
+  const { work } = await import("../../agent/worker.js");
+  const result = await work(effectId);
+  process.stdout.write(`worker:${result.state}\n`);
   process.exit(0);
 }
 
