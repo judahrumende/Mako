@@ -2,33 +2,42 @@ import { watch, existsSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { FSWatcher } from "node:fs";
 import Database from "better-sqlite3";
+import { randomUUID } from "node:crypto";
 
 export const dispatchWakeFilename = ".dispatch-wake";
 const pendingWakeKey = "dispatch-wake-pending";
 
-// Inside an open transaction the wake is recorded as a row, so a rollback removes it.
-// The marker is written after the outermost transaction returns, and only if the row
-// was committed. Synchronous better-sqlite3 transactions finish before the microtask runs.
+// Inside an open transaction the wake is recorded as a row holding a fresh token, so a
+// rollback removes it. The marker is written only if that token was committed, so a row
+// left behind by an earlier process can never announce a later rolled-back admission.
+// Synchronous better-sqlite3 transactions finish before the microtask runs.
 export function signalDispatchWake(db: Database.Database): void {
   if (!db.name || db.name === ":memory:") return;
-  if (db.inTransaction) {
-    db.prepare("INSERT OR REPLACE INTO kv (key, value) VALUES (?, '1')").run(pendingWakeKey);
-    queueMicrotask(() => flushDispatchWake(db.name));
+  if (!db.inTransaction) {
+    writeDispatchWakeMarker(db.name);
     return;
   }
-  writeDispatchWakeMarker(db.name);
+  const token = randomUUID();
+  try {
+    db.prepare("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)").run(pendingWakeKey, token);
+  } catch {
+    return; // The hint must never fail the admission.
+  }
+  queueMicrotask(() => flushDispatchWake(db.name, token));
 }
 
-function flushDispatchWake(databasePath: string): void {
+function flushDispatchWake(databasePath: string, token: string): void {
   // A fresh connection reads only committed state, and works after the caller closes its handle.
   let connection: Database.Database | undefined;
   try {
     connection = new Database(databasePath, { fileMustExist: true, timeout: 100 });
-    const pending = connection.prepare("DELETE FROM kv WHERE key = ? RETURNING key").get(pendingWakeKey);
-    if (pending) writeDispatchWakeMarker(databasePath);
+    if (!connection.prepare("SELECT 1 FROM kv WHERE key = ? AND value = ?").get(pendingWakeKey, token)) return;
+    writeDispatchWakeMarker(databasePath);
+    // Cleanup needs the write lock, so it follows the marker: contention cannot lose the wake.
+    connection.prepare("DELETE FROM kv WHERE key = ? AND value = ?").run(pendingWakeKey, token);
   } catch {
     // Admission is durable independently of this best-effort hint. The supervisor's
-    // periodic scan recovers filesystem errors and coalesced signals.
+    // periodic scan recovers lost signals.
   } finally {
     connection?.close();
   }
@@ -111,8 +120,8 @@ export class DispatchWake {
   recheckMarkers(directories: string[]): void {
     for (const directory of directories) {
       const marker = path.join(directory, dispatchWakeFilename);
-      if (!existsSync(marker)) continue;
-      try { unlinkSync(marker); } catch {}
+      // Wake only for a marker actually consumed; an unremovable one must not spin the scan.
+      try { unlinkSync(marker); } catch { continue; }
       this.wake();
     }
   }

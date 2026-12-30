@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -7,6 +7,7 @@ import path from "node:path";
 import { createDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
 import { DispatchWake } from "../dispatch-wake.js";
+import { withWorkerLock } from "../dispatch-lock.js";
 import { agentDirectory, createConfiguredAgent, setUnattended, stateFile } from "../local-config.js";
 
 const directories: string[] = [];
@@ -330,6 +331,66 @@ it("wakes for a burst of admissions without waiting between them", async () => {
     expect(jobs.recent().every(job => job.state === "queued")).toBe(true);
   } finally {
     controller.abort();
+    wake.close();
+    db.close();
+  }
+});
+
+it("does not let a leftover pending row announce a rolled-back admission", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "mako-dispatch-wake-leftover-"));
+  directories.push(directory);
+  const db = createDatabase(path.join(directory, "state.db"));
+  const jobs = new JobStore(db.raw);
+  try {
+    db.raw.prepare("INSERT INTO kv (key, value) VALUES ('dispatch-wake-pending', 'from-an-exited-process')").run();
+    expect(() => db.raw.transaction(() => {
+      jobs.enqueue("Rolled back admission");
+      throw new Error("rollback requested");
+    }).immediate()).toThrow("rollback requested");
+    await new Promise(resolve => setImmediate(resolve));
+    expect(existsSync(path.join(directory, ".dispatch-wake"))).toBe(false);
+  } finally {
+    db.close();
+  }
+});
+
+it("does not spin on a marker it cannot consume", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "mako-dispatch-wake-unremovable-"));
+  directories.push(directory);
+  mkdirSync(path.join(directory, ".dispatch-wake"));
+  const wake = new DispatchWake();
+  try {
+    wake.recheckMarkers([directory]);
+    const started = performance.now();
+    await wake.wait(100, new AbortController().signal);
+    expect(performance.now() - started).toBeGreaterThanOrEqual(90);
+  } finally {
+    wake.close();
+  }
+});
+
+it("treats a wake during a stale claim as a hint that cannot duplicate the claim", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "mako-dispatch-wake-claim-"));
+  directories.push(directory);
+  const db = createDatabase(path.join(directory, "state.db"));
+  const jobs = new JobStore(db.raw);
+  const wake = new DispatchWake();
+  try {
+    const now = Date.now();
+    const id = jobs.enqueue("Claimed by a worker that stops", now);
+    const stale = jobs.claim(now, now + 1_000)!;
+    jobs.enqueue("Admitted while the stale claim is held", now + 1);
+    wake.recheckMarkers([directory]);
+    await wake.wait(2_000, new AbortController().signal);
+    // Even past lease expiry, only locked recovery may release the claim.
+    expect(jobs.claim(now + 5_000, now + 10_000)).toBeUndefined();
+    await withWorkerLock(directory, async lease => jobs.recover(lease));
+    const current = jobs.claim(Date.now() + 10_000, Date.now() + 20_000)!;
+    expect(() => jobs.complete(stale, "stale output")).toThrow("Job claim lost.");
+    jobs.complete(current, "done");
+    expect(jobs.recent().filter(job => job.state === "succeeded")).toHaveLength(1);
+    expect(jobs.get(id)!.attempts + jobs.recent().find(job => job.id !== id)!.attempts).toBe(2);
+  } finally {
     wake.close();
     db.close();
   }
