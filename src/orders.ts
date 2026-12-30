@@ -41,6 +41,7 @@ export interface ReportDelivery {
 }
 
 type Terms = Omit<ReportOrderInput, "optedIn" | "catalog" | "amountAud"> & { invoiceId: string; amountCents: number };
+const NO_SUPPLIER_CONTRACT_PIN = createHash("sha256").update("archipelago:supplier-contract:none:v1").digest("hex");
 type CatalogTerms = { inputFingerprint: string; acceptedInputHash: string | null; maxDirectCostCents: number;
   projectedContributionCents: number; currency: CatalogCurrency; contract?: SupplierContract };
 type Progress =
@@ -108,7 +109,7 @@ function orderView(row: SavedOrderRow, payment: PaymentStatus): ReportOrderWithE
   const expectedArtifactMatches = !!row.catalogArtifact && !!expectedArtifactSha256 &&
     createHash("sha256").update(row.catalogArtifact).digest("hex") === expectedArtifactSha256;
   const contractMatches = row.catalogContract == null
-    ? row.catalogContractSha256 == null
+    ? row.catalogContractSha256 === NO_SUPPLIER_CONTRACT_PIN
     : !!row.catalogContractSha256 && createHash("sha256").update(row.catalogContract).digest("hex") === row.catalogContractSha256;
   const validContract = (() => {
     try { return row.catalogContract ? supplierContract(JSON.parse(row.catalogContract)) : undefined; }
@@ -266,7 +267,9 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
       throw new Error("The saved supplier artifact failed its accepted checksum.");
     }
     if (order.catalogContract === null) {
-      if (order.catalogContractSha256 !== null) throw new Error("The saved supplier contract failed its accepted checksum.");
+      if (order.catalogContractSha256 !== NO_SUPPLIER_CONTRACT_PIN) {
+        throw new Error("The saved supplier contract failed its accepted checksum.");
+      }
       return;
     }
     if (!order.catalogContractSha256 || createHash("sha256").update(order.catalogContract).digest("hex") !== order.catalogContractSha256) {
@@ -347,7 +350,8 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
       let catalogInputHash: string | null = null;
       let catalogArtifact: string | null = null;
       let catalogArtifactSha256: string | null = null;
-      const catalogContractSha256 = catalogContract === null ? null : createHash("sha256").update(catalogContract).digest("hex");
+      const catalogContractSha256 = catalogContract === null
+        ? NO_SUPPLIER_CONTRACT_PIN : createHash("sha256").update(catalogContract).digest("hex");
       if (catalog) {
         const cost = audCents(catalog.maxDirectCostAud, 0);
         if (cost >= terms.amountCents) {

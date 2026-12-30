@@ -269,6 +269,32 @@ it("holds supplier delivery when the accepted comparison contract changes across
   expect(orders.get(accepted.id)?.catalogEvidence).toMatchObject({ contractStatus: "mismatch", artifactStatus: "unavailable" });
 });
 
+it("holds a contracted supplier order when its stored contract and checksum are both removed", async () => {
+  const acceptedFiles = { before: "sku,unit_price\nSKU-1,1.00\n", after: "sku,unit_price\nSKU-1,1.25\n" };
+  const contract = { version: 2 as const, supplier: "Fixture supplier", unit: "each", currency: "USD" as const,
+    before: { sku: "sku", price: "unit_price" }, after: { sku: "sku", price: "unit_price" }, rowLimit: 5 };
+  const normalized = compareOrderExports(acceptedFiles, "USD", contract);
+  const accepted = orders.create({ ...terms, id: "report-contract-cleared", catalog: {
+    before: normalized.before, after: normalized.after, maxDirectCostAud: "8", currency: "USD", contract, acceptedInputs: acceptedFiles,
+  } });
+  db.prepare("UPDATE bank_report_orders SET catalogContract=NULL, catalogContractSha256=NULL WHERE id=?").run(accepted.id);
+  reopen();
+
+  expect(() => orders.settle(accepted.id, payment)).toThrow(/contract/i);
+  expect(jobRows.size).toBe(0);
+  const attempts: string[] = [];
+  await expect(orders.deliver(accepted.id, {
+    id: "contract-cleared-check", mode: "idempotent", async deliver({ artifact }) {
+      attempts.push(artifact);
+      return { receipt: "fixture-contract-cleared-receipt" };
+    },
+  })).rejects.toThrow(/contract/i);
+  expect(attempts).toEqual([]);
+  expect(orders.get(accepted.id)?.catalogEvidence).toMatchObject({
+    contractStatus: "mismatch", objective: null, artifactStatus: "unavailable",
+  });
+});
+
 it("does not enqueue a supplier artifact whose accepted checksum changed across restart", () => {
   orders.create({ ...terms, id: "report-artifact-integrity", catalog });
   db.prepare("UPDATE bank_report_orders SET catalogArtifact=? WHERE id=?").run("[]", "report-artifact-integrity");
@@ -312,6 +338,19 @@ it("holds tampered legacy supplier records on their first checksum schema upgrad
   expect(jobRows.size).toBe(0);
   expect(orders.get(accepted.id)?.catalogEvidence).toMatchObject({
     expectedArtifactSha256: null, contractStatus: "mismatch", artifactStatus: "unavailable", expectedChangeCount: 0,
+  });
+});
+
+it("keeps legacy contractless supplier evidence unavailable after the checksum schema upgrade", () => {
+  orders.create({ ...terms, id: "report-legacy-no-contract", catalog });
+  db.exec("ALTER TABLE bank_report_orders DROP COLUMN catalogArtifactSha256");
+  db.exec("ALTER TABLE bank_report_orders DROP COLUMN catalogContractSha256");
+  reopen();
+
+  expect(() => orders.settle("report-legacy-no-contract", payment)).toThrow(/artifact.*checksum/i);
+  expect(jobRows.size).toBe(0);
+  expect(orders.get("report-legacy-no-contract")?.catalogEvidence).toMatchObject({
+    expectedArtifactSha256: null, contractStatus: "mismatch", artifactStatus: "unavailable",
   });
 });
 
