@@ -44,7 +44,7 @@ type Job = {
   state:string; reason:string|null; requestId:string|null; leaseUntil:number|null;
   page:string|null; failures:number; finderId:string|null;
 };
-type Attempt = {id:string; day:string; reserved:number; cost:number|null; state:string};
+type Attempt = {id:string; day:string; reserved:number; cost:number|null; state:string; scope:string};
 type Store = Database.Database;
 const dayMs=86400000;
 const maxConcurrent=4;
@@ -73,6 +73,19 @@ function validPage(page:SourcePage,scope:SourceScope){
     page.prospects.length<=500 && page.prospects.every(p=>p && text(p.identity,160) &&
       text(p.source,500) && text(p.fit,1000) && text(p.need,1000) &&
       integer(p.observedAt,1,Date.now()) && ["unknown","allowed","denied"].includes(p.contact));
+}
+function sameScope(current:SourceScope|undefined,expected:SourceScope){
+  return !!current && current.key===expected.key && current.permission===expected.permission &&
+    current.dailyPages===expected.dailyPages && current.dailyCostCents===expected.dailyCostCents &&
+    current.pageCostCents===expected.pageCostCents && current.intervalMs===expected.intervalMs &&
+    current.fleetDailyPages===expected.fleetDailyPages && current.fleetDailyCostCents===expected.fleetDailyCostCents;
+}
+function scopeFromReceipt(raw:string|undefined):SourceScope|undefined{
+  if(!raw)return;
+  try{
+    const value=JSON.parse(raw) as SourceScope;
+    return value && typeof value==="object"?value:undefined;
+  }catch{return;}
 }
 function usage(db:Store,businessId:string,sourceId:string,now:number){
   return db.prepare<[string,string,string],{pages:number;cost:number}>(`
@@ -134,11 +147,16 @@ function storePage(b:string,s:string,id:string,scope:SourceScope,page:SourcePage
 // the same evidence identities and observation times.
 function deliver(b:string,source:DiscoverySource,scope:SourceScope,now:number,expectedGrant?:string){
   const s=source.id;
-  if(inventory(source,b,Date.now())?.key!==scope.key)return;
+  if(!sameScope(inventory(source,b,Date.now()),scope))return;
   const finder=finderAssignment(b);
   if(!finder || finder.status!=="active" || !commercialEnabled())return;
-  const job=operationStore(false,db=>getJob(db,b,s));
-  if(!job || job.state!=="received" || !job.page || job.scopeKey!==scope.key)return;
+  const {job,storedScope}=operationStore(false,db=>{
+    const current=getJob(db,b,s);
+    const stored=current?.requestId?db.prepare<[string],{scope:string}>(
+      "SELECT scope FROM discovery_attempts WHERE id=?").get(current.requestId)?.scope:undefined;
+    return {job:current,storedScope:scopeFromReceipt(stored)};
+  });
+  if(!job || job.state!=="received" || !job.page || job.scopeKey!==scope.key || !sameScope(storedScope,scope))return;
   const page=JSON.parse(job.page) as SourcePage;
   // A page returned under an obsolete grant is retained for reconciliation.
   // Only a later scheduling pass may authorize its admission under current scope.
@@ -172,6 +190,9 @@ function deliver(b:string,source:DiscoverySource,scope:SourceScope,now:number,ex
   });
 }
 async function runOne(b:string,source:DiscoverySource,scope:SourceScope,now:number){
+  // Inventory is only a scheduling snapshot. Another source in an earlier
+  // wave may have withdrawn this Business/source before this turn starts.
+  if(!sameScope(inventory(source,b,Date.now()),scope))return;
   const finder=finderAssignment(b);
   if(!finder || finder.status!=="active" || !commercialEnabled())return;
   const s=source.id;
@@ -181,10 +202,15 @@ async function runOne(b:string,source:DiscoverySource,scope:SourceScope,now:numb
       db.prepare(`INSERT OR IGNORE INTO discovery_jobs
         (businessId,sourceId,scopeKey,nextRun,state) VALUES(?,?,?,?,'ready')`).run(b,s,scope.key,now);
       let j=getJob(db,b,s)!;
+      let scopeChanged=j.scopeKey!==scope.key;
+      if(j.requestId){
+        const currentAttempt=db.prepare<[string],Attempt>("SELECT * FROM discovery_attempts WHERE id=?").get(j.requestId);
+        if(currentAttempt && !sameScope(scopeFromReceipt(currentAttempt.scope),scope))scopeChanged=true;
+      }
       // A superseded local/free read can be abandoned safely. Its request ID
       // is invalidated before the new scope is claimed, so a late result cannot
       // be stored. Paid or uncertain effects retain their original checkpoint.
-      if(j.scopeKey!==scope.key && j.requestId && ["running","received"].includes(j.state)){
+      if(scopeChanged && j.requestId && ["running","received"].includes(j.state)){
         const attempt=db.prepare<[string],Attempt>("SELECT * FROM discovery_attempts WHERE id=?").get(j.requestId);
         if(attempt && attempt.reserved===0){
           db.prepare("UPDATE discovery_attempts SET state='superseded' WHERE id=?").run(j.requestId);
@@ -195,7 +221,7 @@ async function runOne(b:string,source:DiscoverySource,scope:SourceScope,now:numb
         }
       }
       // A changed authorization cannot discard an outstanding effect.
-      if(j.scopeKey!==scope.key && j.state==="ready" && !j.requestId){
+      if(scopeChanged && j.state==="ready" && !j.requestId){
         db.prepare(`UPDATE discovery_jobs SET scopeKey=?,cursor=?,nextRun=?,reason=NULL,failures=0
           WHERE businessId=? AND sourceId=?`).run(scope.key,source.retainCursor?.(j.scopeKey,scope.key)?j.cursor:null,now,b,s);
         j=getJob(db,b,s)!;
@@ -213,6 +239,14 @@ async function runOne(b:string,source:DiscoverySource,scope:SourceScope,now:numb
     }).immediate();
   });
   if(job.scopeKey!==scope.key)return;
+  // A paid or uncertain request remains bound to the complete scope that was
+  // persisted at dispatch. Do not reconcile or admit it under a same-key
+  // scope whose permission or limits have changed.
+  if(job.requestId){
+    const savedScope=operationStore(false,db=>scopeFromReceipt(
+      db.prepare<[string],{scope:string}>("SELECT scope FROM discovery_attempts WHERE id=?").get(job.requestId!)?.scope));
+    if(!sameScope(savedScope,scope))return;
+  }
   if(job.state==="received"){deliver(b,source,scope,now);return;}
   if(job.state==="review"){
     if(!source.reconcile || !job.requestId || job.nextRun>now)return;
@@ -282,6 +316,34 @@ async function runOne(b:string,source:DiscoverySource,scope:SourceScope,now:numb
     }).immediate();
   });
   if(!claim)return;
+  // Recheck after reserving the local claim and before making the source call.
+  // If scope changed during that interval, release the reservation as an
+  // undispatched attempt so it consumes no source allowance.
+  const currentScope=sameScope(inventory(source,b,Date.now()),scope);
+  const currentFinder=finderAssignment(b);
+  const activeClaim=operationStore(false,db=>{
+    const row=db.prepare<[string],{id:string;paused:number}>(
+      "SELECT id,paused FROM customer_finders WHERE businessId=?").get(b);
+    const grant=currentFinderGrant(db,claim.grantId,b,finder.id,"running");
+    return !!row && row.id===finder.id && !row.paused && !!grant && grant.sourceId===s && grant.scopeKey===scope.key;
+  });
+  if(!currentScope || !commercialEnabled() ||
+    currentFinder?.status!=="active" || currentFinder.id!==finder.id || !activeClaim){
+    operationStore(true,db=>{
+      schema(db);
+      db.transaction(()=>{
+        const current=getJob(db,b,s);
+        if(!current || current.requestId!==claim.id || current.state!=="running")return;
+        db.prepare("UPDATE discovery_attempts SET state='not-dispatched',cost=0 WHERE id=?").run(claim.id);
+        db.prepare(`UPDATE discovery_jobs SET state='ready',reason='Source permission changed.',
+          requestId=NULL,leaseUntil=NULL WHERE businessId=? AND sourceId=? AND requestId=? AND state='running'`)
+          .run(b,s,claim.id);
+        if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='finder_peer_grants'").get())
+          db.prepare("UPDATE finder_peer_grants SET active=0 WHERE requestId=?").run(claim.id);
+      }).immediate();
+    });
+    return;
+  }
   try{
     const page=await withDeadline(signal=>source.read({businessId:b,scope,cursor:claim.cursor,requestId:claim.id,signal,
       finder:{finderId:finder.id,agentId:claim.agentId,grantId:claim.grantId}}));
