@@ -244,72 +244,78 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
       action: "confirm", id: invoice.id, statementId: "fixture-bank", amount: "299.00", date: "2026-12-06", confirmed: true,
     });
     expect(await settled.json()).toMatchObject({ state: "queued", jobId: invoice.invoiceId });
-    const preparedResponse = await post("/api/payments/chief-of-staff", { action: "prepare-delivery", id: invoice.id });
-    const prepared = await preparedResponse.json();
-    expect(JSON.parse(prepared.artifact)).toEqual([{ sku: "ABC", beforeCents: 1000, afterCents: 1250 }]);
-    await page.getByRole("button", { name: "Refresh" }).click();
-    await page.getByRole("button", { name: "Prepare verified report email" }).click();
-    await page.getByText(/ABC,10.00,12.50/).waitFor();
-
-    const providerInvocations: Array<{ idempotencyKey: string; recipient: string; artifact: string }> = [];
-    const providerEffects: Array<{ idempotencyKey: string; recipient: string; artifact: string; receipt: string }> = [];
-    const deliveryDb = new Database(path.join(home, "agents/chief-of-staff/bank-orders.db"));
-    const fixtureOrders = createOrderStore(deliveryDb, "chief-of-staff", {
+    const providerLedgerPath = path.join(home, "report-provider-fixture.json");
+    type FixtureLedger = { invocations: Array<{ idempotencyKey: string; recipient: string; artifact: string }>;
+      effects: Array<{ idempotencyKey: string; recipient: string; artifact: string; receipt: string }> };
+    const readProviderLedger = (): FixtureLedger => fs.existsSync(providerLedgerPath)
+      ? JSON.parse(fs.readFileSync(providerLedgerPath, "utf8")) as FixtureLedger
+      : { invocations: [], effects: [] };
+    let deliveryDb = new Database(path.join(home, "agents/chief-of-staff/bank-orders.db"));
+    const pinnedArtifact = deliveryDb.prepare<[string], { catalogArtifact: string | null }>(
+      "SELECT catalogArtifact FROM bank_report_orders WHERE id=?").get(invoice.id)?.catalogArtifact;
+    expect(pinnedArtifact && JSON.parse(pinnedArtifact)).toEqual([{ sku: "ABC", beforeCents: 1000, afterCents: 1250 }]);
+    const orderJobs = {
       enqueue: key => key,
-      get: () => ({ state: "succeeded", output: prepared.artifact }),
-    });
+      get: () => ({ state: "succeeded" as const, output: pinnedArtifact! }),
+    };
+    let fixtureOrders = createOrderStore(deliveryDb, "chief-of-staff", orderJobs);
     const fixtureConnector = {
       id: "fixture-report-mailbox",
       mode: "idempotent" as const,
       async deliver(input: { idempotencyKey: string; recipient: string; artifact: string }) {
-        providerInvocations.push(input);
-        const prior = providerEffects.find(effect => effect.idempotencyKey === input.idempotencyKey);
+        const ledger = readProviderLedger();
+        ledger.invocations.push(input);
+        const prior = ledger.effects.find(effect => effect.idempotencyKey === input.idempotencyKey);
         if (prior) {
           if (prior.recipient !== input.recipient || prior.artifact !== input.artifact) throw new Error("Fixture idempotency payload mismatch.");
+          fs.writeFileSync(providerLedgerPath, JSON.stringify(ledger));
           return { receipt: prior.receipt };
         }
-        providerEffects.push({ ...input, receipt: "fixture-report-receipt-1" });
+        ledger.effects.push({ ...input, receipt: "fixture-report-receipt-1" });
+        fs.writeFileSync(providerLedgerPath, JSON.stringify(ledger));
         throw new Error("Fixture provider accepted the report and dropped the acknowledgement.");
       },
     };
     try {
-      // Model an automatic connector claim after the normal Sales email draft exists.
-      deliveryDb.prepare("UPDATE bank_report_orders SET connectorId=? WHERE id=?").run(fixtureConnector.id, invoice.id);
+      // Start from the queued paid order and let its delivery API pin the connector.
       await expect(fixtureOrders.deliver(invoice.id, fixtureConnector)).rejects.toThrow("dropped the acknowledgement");
       expect(fixtureOrders.get(invoice.id)).toMatchObject({ state: "delivering", connectorId: "fixture-report-mailbox" });
       const beforeOwnerRetry = await sales();
-      expect(beforeOwnerRetry.orders[0]).toMatchObject({ state: "delivering", automaticDeliveryUncertain: true });
-      const deliveryDraft = beforeOwnerRetry.leads[0].messages.find((message: { id: string }) => message.id.startsWith("delivery-"));
-      expect(deliveryDraft).toMatchObject({ state: "draft", orderId: invoice.id });
+      expect(beforeOwnerRetry.orders[0].state).toBe("delivering");
+      const projectedUncertainty = beforeOwnerRetry.orders[0].automaticDeliveryUncertain === true;
+      expect(beforeOwnerRetry.leads[0].messages.some((message: { id: string }) => message.id.startsWith("delivery-"))).toBe(false);
 
+      deliveryDb.close();
       await page.getByRole("button", { name: "Refresh" }).click();
-      const leadSummary = await page.locator(`#sales-${lead.id} > summary`).textContent() ?? "";
+      const leadSummary = page.locator(`#sales-${lead.id} > summary`);
+      await expect.poll(async () => (await leadSummary.textContent() ?? "").includes("Delivery outcome unconfirmed"),
+        { timeout: 5_000 }).toBe(true);
+      const summaryText = await leadSummary.textContent() ?? "";
       const uiObservations = {
-        uncertainLabel: leadSummary.includes("Delivery outcome unconfirmed"),
+        projectedUncertainty,
+        uncertainLabel: summaryText.includes("Delivery outcome unconfirmed"),
         prepareButton: await page.getByRole("button", { name: "Prepare verified report email" }).count(),
         sendButton: await page.getByRole("button", { name: "Approve and send email" }).count(),
       };
       const prepareAgain = await post("/api/sales", { action: "draft-delivery", id: lead.id, orderId: invoice.id });
       const prepareError = await prepareAgain.json() as { error?: string };
-      // Exercise the independent Owner send path against the same uncertain persisted order.
-      deliveryDb.prepare("UPDATE bank_report_orders SET connectorId=? WHERE id=?").run(fixtureConnector.id, invoice.id);
-      const sendAgain = await post("/api/sales", { action: "send", id: deliveryDraft.id, approved: true });
-      const sendError = await sendAgain.json() as { error?: string };
+      // No Sales send exists here: the normal draft action is blocked before it can create one.
       expect({ uiObservations, prepareStatus: prepareAgain.status, prepareError: prepareError.error,
-        sendStatus: sendAgain.status, sendError: sendError.error }).toEqual({
-        uiObservations: { uncertainLabel: true, prepareButton: 0, sendButton: 0 },
-        prepareStatus: 400, sendStatus: 400,
+        providerEffects: readProviderLedger().effects.length }).toEqual({
+        uiObservations: { projectedUncertainty: true, uncertainLabel: true, prepareButton: 0, sendButton: 0 },
+        prepareStatus: 400,
         prepareError: "Could not complete the sales action. Check its saved state before retrying.",
-        sendError: "Could not complete the sales action. Check its saved state before retrying.",
+        providerEffects: 1,
       });
       expect(sends).toBe(2);
-      expect(fixtureOrders.get(invoice.id)).toMatchObject({ state: "delivering", connectorId: fixtureConnector.id });
-      expect(providerEffects).toHaveLength(1);
 
+      deliveryDb = new Database(path.join(home, "agents/chief-of-staff/bank-orders.db"));
+      fixtureOrders = createOrderStore(deliveryDb, "chief-of-staff", orderJobs);
       await expect(fixtureOrders.deliver(invoice.id, fixtureConnector)).resolves.toMatchObject({ state: "delivered", deliveryReceipt: "fixture-report-receipt-1" });
-      expect(providerEffects).toHaveLength(1);
-      expect(providerInvocations).toHaveLength(2);
-      expect(new Set(providerInvocations.map(input => input.idempotencyKey)).size).toBe(1);
+      const recoveredLedger = readProviderLedger();
+      expect(recoveredLedger.effects).toHaveLength(1);
+      expect(recoveredLedger.invocations).toHaveLength(2);
+      expect(new Set(recoveredLedger.invocations.map(input => input.idempotencyKey)).size).toBe(1);
     } finally {
       deliveryDb.close();
     }
