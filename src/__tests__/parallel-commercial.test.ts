@@ -159,7 +159,7 @@ it("screens 3000 cross-industry opportunities and quotes only six qualified matc
 
 import {planCommand,saveBusinessCopy} from "../commerce/business-copies.js";
 import {businessTemplates,renderBusinessPlan} from "../commerce/business-templates.js";
-import {catalogueRevision,selectServices,recordServiceCost} from "../commerce/service-mandate.js";
+import {catalogueRevision,selectServices,recordServiceCost,recordServiceLabor} from "../commerce/service-mandate.js";
 import {salesLead,salesLeads,salesMailAccount,recordBusinessInbound,claimSalesMail,finishSalesMail,recordSalesReply} from "../sales.js";
 import {recordProposalCapacity} from "../commerce/service-proposals.js";
 import {issueServiceOrder,confirmServicePayment,downloadServiceOrder,fulfilServiceOrders,acceptServiceDelivery,reverseServicePayment} from "../commerce/service-orders.js";
@@ -240,6 +240,7 @@ it("isolates two brands from qualification through settlement, delivery and reve
     expect(output).toContain(brands[i]);
     expect(output).not.toContain(brands[1-i]);
     recordServiceCost(reference,400+i*100,"Confirmed fixture cost");
+    recordServiceLabor({reference,minutes:0,hourlyCents:0,sourceId:"NO-LABOR-PARALLEL-"+i,evidence:"Owner confirmed no direct labor was required",approved:true});
     acceptServiceDelivery({reference,approved:true,evidence:"Buyer accepted by follow-up"});
   });
   growthService({action:"reconcile",approved:true,evidence:"Confirmed fixture costs",cashExpensesCents:0,laborCents:0,holdsCents:0,otherCommitmentsCents:0});

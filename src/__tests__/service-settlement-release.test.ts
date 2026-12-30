@@ -5,7 +5,7 @@ import {join} from "node:path";
 import {withFinance} from "../manual-finance.js";
 import {withSales} from "../sales-store.js";
 import {demandStore} from "../sales-demand.js";
-import {selectServices,catalogueRevision} from "../commerce/service-mandate.js";
+import {selectServices,catalogueRevision,recordServiceCost,recordServiceLabor} from "../commerce/service-mandate.js";
 import {recordProposalCapacity,initializeProposal,latestProposal,reviseServiceProposal} from "../commerce/service-proposals.js";
 import {serviceQuoteSchema,serviceQuote} from "../commerce/service-quotes.js";
 import {issueServiceOrder,serviceInvoice,fulfilServiceOrders,downloadServiceOrder,serviceOrders,confirmServicePayment,acceptServiceDelivery,resumeServiceOrder} from "../commerce/service-orders.js";
@@ -118,6 +118,8 @@ it("produces and releases only after matching live settlement, then suspends acc
   const stamp=serviceOrders()[0].transmittedAt;
   interrupted.complete();
   expect(serviceOrders()[0].transmittedAt).toBe(stamp);
+  recordServiceCost(reference,0,"Synthetic zero delivery cost");
+  recordServiceLabor({reference,minutes:0,hourlyCents:0,sourceId:"NO-LABOR-STRIPE",evidence:"Owner confirmed no direct labor was required",approved:true});
   acceptServiceDelivery({reference,approved:true,evidence:"Buyer confirmed the delivered file"});
   expect(serviceOrders()[0]).toMatchObject({paymentState:"settled",productionState:"verified",deliveryState:"transmitted",
     deliveryAcceptanceState:"accepted",saleState:"accepted"});

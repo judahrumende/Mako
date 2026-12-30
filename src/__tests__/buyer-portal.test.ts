@@ -6,7 +6,7 @@ import { withFinance } from "../manual-finance.js";
 import { withSales } from "../sales-store.js";
 import { demandStore } from "../sales-demand.js";
 import { serviceQuoteSchema, serviceQuote } from "../commerce/service-quotes.js";
-import { selectServices,catalogueRevision,recordServiceCost } from "../commerce/service-mandate.js";
+import { selectServices,catalogueRevision,recordServiceCost,recordServiceLabor } from "../commerce/service-mandate.js";
 import { issueServiceOrder,serviceInvoice,serviceOrders,confirmServicePayment,reverseServicePayment,
   downloadServiceOrder,previewServiceOrder,fulfilServiceOrders,acceptServiceDelivery } from "../commerce/service-orders.js";
 
@@ -106,6 +106,7 @@ it("distinguishes separately recorded acceptance from a buyer portal response",(
   confirmServicePayment(settle(reference)); fulfilServiceOrders();
   downloadServiceOrder(token).complete();
   recordServiceCost(reference,0,"Fixture delivery cost evidence");
+  recordServiceLabor({reference,minutes:0,hourlyCents:0,sourceId:"NO-LABOR-BUYER",evidence:"Owner confirmed no direct labor was required",approved:true});
   acceptServiceDelivery({reference,evidence:"Buyer confirmed the delivered file separately",approved:true});
   expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:null,recordedAcceptance:true,accepted:true});
   reverseServicePayment({reference,approved:true,reason:"Fixture reversal"});

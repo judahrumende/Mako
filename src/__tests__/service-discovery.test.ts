@@ -6,7 +6,7 @@ import { services } from "../commerce/service-catalog.js";
 import { discoveryQuery, matchService, rankServices, serviceSignals } from "../commerce/service-discovery.js";
 import {withFinance} from "../manual-finance.js";
 import {growthService} from "../commerce/growth-service.js";
-import { recordServiceCost } from "../commerce/service-mandate.js";
+import { recordServiceCost,recordServiceLabor } from "../commerce/service-mandate.js";
 import { serviceOrders } from "../commerce/service-orders.js";
 import { withSales } from "../sales-store.js";
 import { demandStore } from "../sales-demand.js";
@@ -85,6 +85,7 @@ it("deduplicates observed customers and holds unknown costs, reversals and undel
   set({});
   expect(serviceSignals(["csv-cleanup"],now)[0]).toMatchObject({qualified:1,requests:1,netCents:null,pending:true});
   recordServiceCost(order.reference,500,"Verified fixture expense");
+  recordServiceLabor({reference:order.reference,minutes:0,hourlyCents:0,sourceId:"NO-LABOR-SIGNAL",evidence:"Owner confirmed no direct labor was required",approved:true});
   const evidence=serviceSignals(ids,now);
   expect(evidence.find(e=>e.serviceId==="csv-cleanup")).toMatchObject({completed:1,netCents:4000});
   expect(evidence.find(e=>e.serviceId==="sitemap")?.requests).toBe(0);

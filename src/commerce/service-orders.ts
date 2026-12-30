@@ -12,7 +12,7 @@ import { readSales, requireLead, withSales } from "../sales-store.js";
 import { demandStore } from "../sales-demand.js";
 import { commercialEnabled } from "./commercial-mandate.js";
 import { allServices as services, fulfilService, validateServiceInput, verifyService } from "./service-catalog.js";
-import { approvedServiceIds, serviceCosts } from "./service-mandate.js";
+import { approvedServiceIds, serviceCosts, serviceLabor } from "./service-mandate.js";
 import { brandForTrial } from "./business-copies.js";
 import { acceptanceLine, checkEditionOutput, quotedEdition, serviceQuoteSchema } from "./service-quotes.js";
 import { acceptedProposal, acceptedProposals, checkOrderCapacity, checkProposal, latestProposal, type Proposal } from "./service-proposals.js";
@@ -360,6 +360,10 @@ export function acceptServiceDelivery(req:{reference:string;evidence:string;appr
     const quote=db.prepare<[string],{text:string}>("SELECT text FROM sales_replies WHERE id=?").get(row.replyId);
     if(evidence===row.replyId || evidence===quote?.text.trim() || evidence==="I accept "+row.serviceId+" "+price(row.priceCents))
       throw Error("Record separate evidence for delivery acceptance.");
+    const cashCost=serviceCosts().get(row.reference);
+    const ownerLabor=serviceLabor().get(row.reference);
+    if(cashCost===undefined || !Number.isSafeInteger(cashCost) || cashCost<0 || !ownerLabor)
+      throw Error("Record verified delivery costs and actual Owner time, or attest no Owner time, before acceptance.");
     if(["stripe","paypal","onlinepay"].includes(customerCheckout(row.reference)?.provider??"")){
       // Stripe settlement is not a bank receipt. Keep delivery acceptance
       // separately until the attribution layer reconciles the payment.
@@ -369,12 +373,9 @@ export function acceptServiceDelivery(req:{reference:string;evidence:string;appr
       if(prior && prior.evidence!==evidence)throw Error("Different delivery acceptance already recorded.");
       db.prepare("INSERT OR IGNORE INTO service_delivery_acceptances VALUES(?,?,?)").run(row.reference,evidence,now);
     }else {
-      const deliveryCostCents=serviceCosts().get(row.reference);
-      if(deliveryCostCents===undefined || !Number.isSafeInteger(deliveryCostCents) || deliveryCostCents<0)
-        throw Error("Confirm actual delivery costs first.");
       growthAccounting(financeDb).accept({
       reference:row.reference,customerId:demandStore(db).organization(row.leadId),
-      kind:"product",period:null,evidence,deliveryCostCents,acceptedAt:now,gstCents:row.gstCents
+      kind:"product",period:null,evidence,deliveryCostCents:cashCost+ownerLabor.costCents,acceptedAt:now,gstCents:row.gstCents
       },now);
     }
   });

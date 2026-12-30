@@ -49,7 +49,7 @@ afterEach(()=>{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:tr
 import { growthService } from "../commerce/growth-service.js";
 import { reconcileVentures, venturePage } from "../commerce/ventures.js";
 import { ventureEvidence } from "../commerce/venture-evidence.js";
-import { recordServiceCost } from "../commerce/service-mandate.js";
+import { recordServiceCost,recordServiceLabor } from "../commerce/service-mandate.js";
 
 it("counts exact service quotes and holds attribution until verified download, cost and reconciliation",()=>{
   const evidence=()=>ventureEvidence(Date.now());
@@ -63,6 +63,8 @@ it("counts exact service quotes and holds attribution until verified download, c
   downloadServiceOrder(token).complete();
   expect(evidence()[0]).toMatchObject({pending:true,netCents:null});
   recordServiceCost(reference,400,"Confirmed fixture cost");
+  expect(()=>acceptServiceDelivery({reference,approved:true,evidence:"Customer accepted file in follow-up email"})).toThrow(/Owner time/);
+  recordServiceLabor({reference,minutes:0,hourlyCents:0,sourceId:"NO-LABOR-1",evidence:"Owner confirmed no direct labor was required",approved:true});
   expect(evidence()[0]).toMatchObject({pending:true,netCents:null});
   acceptServiceDelivery({reference,approved:true,evidence:"Customer accepted file in follow-up email"});
   recordServiceCost(reference,400,"Confirmed fixture cost");
@@ -104,6 +106,7 @@ it("keeps interrupted requests distinct from transmitted and customer-accepted o
   expect(trial()).toMatchObject({pending:true,netCents:null,
     evidence:expect.stringContaining("Download attempts: 2. Orders transmitted: 1. Customer acceptances on active payments: 0.")});
   recordServiceCost(reference,400,"Confirmed fixture cost");
+  recordServiceLabor({reference,minutes:0,hourlyCents:0,sourceId:"NO-LABOR-2",evidence:"Owner confirmed no direct labor was required",approved:true});
   acceptServiceDelivery({reference,approved:true,evidence:"Customer accepted file in follow-up email"});
   expect(trial().evidence).toContain("Download attempts: 2. Orders transmitted: 1. Customer acceptances on active payments: 1.");
 });
@@ -114,6 +117,7 @@ it("holds legacy acceptance evidence after an interrupted retry",()=>{
   fulfilServiceOrders();
   downloadServiceOrder(token).complete();
   recordServiceCost(reference,400,"Confirmed fixture cost");
+  recordServiceLabor({reference,minutes:0,hourlyCents:0,sourceId:"NO-LABOR-3",evidence:"Owner confirmed no direct labor was required",approved:true});
   acceptServiceDelivery({reference,approved:true,evidence:"Customer accepted file in follow-up email"});
   withSales(db=>db.exec("ALTER TABLE service_orders DROP COLUMN transmittedAt"));
   downloadServiceOrder(token);
@@ -132,6 +136,7 @@ it("holds the same mismatched quote in both service and Venture projections",()=
   fulfilServiceOrders();
   downloadServiceOrder(token).complete();
   recordServiceCost(reference,400,"Verified fixture cost");
+  recordServiceLabor({reference,minutes:0,hourlyCents:0,sourceId:"NO-LABOR-4",evidence:"Owner confirmed no direct labor was required",approved:true});
   acceptServiceDelivery({reference,approved:true,evidence:"Customer accepted file"});
   growthService({action:"reconcile",approved:true,evidence:"Fixture costs",cashExpensesCents:0,
     laborCents:0,holdsCents:0,otherCommitmentsCents:0});

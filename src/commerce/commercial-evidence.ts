@@ -3,7 +3,7 @@ import type {growthSnapshot} from "./growth-snapshot.js";
 import {auditVersions,demandChannels,demandStore} from "../sales-demand.js";
 import {readSales} from "../sales-store.js";
 import {serviceOrders} from "./service-orders.js";
-import {serviceCosts} from "./service-mandate.js";
+import {serviceCosts,serviceLabor} from "./service-mandate.js";
 
 type Quote = {
   messageId:string; trial:number; serviceId:string; price:number; expires:number;
@@ -48,6 +48,7 @@ export function serviceTrialFacts(now:number){
   const byTrial=new Map<number,ServiceTrialFacts>();
   const orders=new Map(serviceOrders().map(o=>[o.reference,o]));
   const costs=serviceCosts();
+  const labor=serviceLabor();
   const organizations=new Map<number,Set<string>>();
   const linked=new Set<string>();
   const genericOrganizations=new Map<string,Set<string>>();
@@ -83,11 +84,13 @@ export function serviceTrialFacts(now:number){
     const accepted=transmitted && order.paid && !order.reversed && order.ready && !order.review && order.accepted;
     if(accepted)f.accepted++;
     const cost=costs.get(order.reference);
+    const ownerLabor=labor.get(order.reference);
     if(!accepted || order.currency!=="AUD" || !Number.isSafeInteger(order.gstCents) ||
        order.gstCents<0 || order.gstCents>order.priceCents ||
-       cost===undefined || !Number.isSafeInteger(cost) || cost<0){f.pending=true;continue;}
+       cost===undefined || !Number.isSafeInteger(cost) || cost<0 || !ownerLabor ||
+       !Number.isSafeInteger(ownerLabor.costCents) || ownerLabor.costCents<0){f.pending=true;continue;}
     f.completed++;
-    f.contribution!+=order.priceCents-order.gstCents-cost;
+    f.contribution!+=order.priceCents-order.gstCents-cost-ownerLabor.costCents;
   }
   // An orphaned order must never contribute to a different trial.
   for(const o of orders.values())if(!linked.has(o.reference)){

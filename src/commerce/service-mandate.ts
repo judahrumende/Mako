@@ -78,3 +78,59 @@ export function serviceCosts():Map<string,number>{
     return new Map(db.prepare<[],{reference:string;cents:number}>("SELECT reference,cents FROM service_costs ORDER BY id").all().map(r=>[r.reference,r.cents]));
   });
 }
+
+export type ServiceLabor={reference:string;minutes:number;hourlyCents:number;costCents:number;sourceId:string;evidence:string;at:number};
+export function recordServiceLabor(input:{reference:string;minutes:number;hourlyCents:number;sourceId:string;evidence:string;approved:boolean}){
+  const {reference,minutes,hourlyCents,sourceId}=input;
+  const evidence=typeof input.evidence==="string"?input.evidence.trim():"";
+  const noLabor=minutes===0 && hourlyCents===0;
+  if(input.approved!==true || !reference || !Number.isSafeInteger(minutes) || minutes<0 || minutes>24*60 ||
+     (minutes===0)!==(hourlyCents===0) ||
+     !Number.isSafeInteger(hourlyCents) || (noLabor?false:hourlyCents<1) || hourlyCents>100_000_000 ||
+     typeof sourceId!=="string" || !/^[A-Z0-9][A-Z0-9._:-]{2,127}$/i.test(sourceId) || !evidence || evidence.length>500)
+    throw Error("Confirm actual Owner time, rate and supporting evidence.");
+  const costCents=noLabor?0:Math.ceil(minutes*hourlyCents/60);
+  return withFinanceDatabase(financeDb=>financeDb.transaction(()=>{
+    const order=readSales(db=>db.prepare("SELECT 1 FROM sqlite_schema WHERE name='service_orders'").get() &&
+      db.prepare("SELECT 1 FROM service_orders WHERE reference=?").get(reference));
+    if(!order)throw Error("Choose the originating service order.");
+    return operationStore(true,db=>db.transaction(()=>{
+      db.exec(`CREATE TABLE IF NOT EXISTS service_owner_labor(
+        sourceId TEXT PRIMARY KEY,reference TEXT NOT NULL,minutes INTEGER NOT NULL,hourlyCents INTEGER NOT NULL,
+        costCents INTEGER NOT NULL,evidence TEXT NOT NULL,at INTEGER NOT NULL)`);
+      const prior=db.prepare<[string],ServiceLabor>("SELECT * FROM service_owner_labor WHERE sourceId=?").get(sourceId);
+      if(prior){
+        if(prior.reference!==reference || prior.minutes!==minutes || prior.hourlyCents!==hourlyCents || prior.evidence!==evidence)
+          throw Error("Owner time source ID already records different work.");
+        return prior;
+      }
+      const acceptedByFinance=["growth_acceptances","growth_card_acceptances"].some(table=>
+        !!financeDb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table) &&
+        !!financeDb.prepare(`SELECT 1 FROM ${table} WHERE reference=?`).get(reference));
+      const acceptedBySales=readSales(salesDb=>[
+        !!salesDb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_delivery_acceptances'").get() &&
+          !!salesDb.prepare("SELECT 1 FROM service_delivery_acceptances WHERE reference=?").get(reference),
+        !!salesDb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_milestone_acceptances'").get() &&
+          !!salesDb.prepare("SELECT 1 FROM service_milestone_acceptances WHERE orderRef=?").get(reference)
+      ].some(Boolean));
+      if(acceptedByFinance || acceptedBySales)throw Error("Owner time is pinned to the accepted sale.");
+      const row={reference,minutes,hourlyCents,costCents,sourceId,evidence,at:Date.now()};
+      db.prepare("INSERT INTO service_owner_labor(sourceId,reference,minutes,hourlyCents,costCents,evidence,at) VALUES(?,?,?,?,?,?,?)")
+        .run(sourceId,reference,minutes,hourlyCents,costCents,evidence,row.at);
+      return row;
+    }).immediate());
+  }).immediate());
+}
+export function serviceLabor():Map<string,{minutes:number;costCents:number;entries:ServiceLabor[]}>{
+  if(!present())return new Map();
+  return operationStore(false,db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='service_owner_labor'").get())return new Map();
+    const result=new Map<string,{minutes:number;costCents:number;entries:ServiceLabor[]}>();
+    for(const row of db.prepare<[],ServiceLabor>("SELECT * FROM service_owner_labor ORDER BY at,sourceId").all()){
+      const summary=result.get(row.reference)??{minutes:0,costCents:0,entries:[]};
+      summary.minutes+=row.minutes;summary.costCents+=row.costCents;summary.entries.push(row);
+      result.set(row.reference,summary);
+    }
+    return result;
+  });
+}

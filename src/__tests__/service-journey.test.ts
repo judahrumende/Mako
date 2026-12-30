@@ -1,6 +1,8 @@
 import {confirmFixtureReadiness} from "./fixtures/commercial-readiness-fixture.js";
 import { it,expect,vi } from "vitest";
 import { type Server } from "node:http";
+import { fork,type ChildProcess } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { mkdtempSync,rmSync,readFileSync,writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +12,8 @@ import { growthAccounting } from "../growth-accounting.js";
 import { growthCostFingerprint } from "../growth-cost-sources.js";
 import { ownerProgress,recordOwnerReceipt } from "../commerce/owner-progress.js";
 import { serviceOrders } from "../commerce/service-orders.js";
+import { serviceTrialFacts } from "../commerce/commercial-evidence.js";
+import { recordServiceLabor } from "../commerce/service-mandate.js";
 import { withFinance,withFinanceDatabase } from "../manual-finance.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { commercialTick } from "../dashboard/commercial-operation.js";
@@ -40,6 +44,33 @@ async function stop(server:Server){
   server.closeAllConnections();
   await new Promise<void>(resolve=>server.close(()=>resolve()));
 }
+async function startDetachedDashboard(home:string,buyer:string){
+  const probe=(await import("node:http")).createServer();
+  const deliveryPort=await listen(probe);
+  await stop(probe);
+  const child=fork(fileURLToPath(new URL("../dashboard/server.ts",import.meta.url)),[],{
+    execArgv:["--import","tsx"],silent:true,
+    env:{...process.env,ARCHIPELAGO_HOME:home,ARCHIPELAGO_DELIVERY_ORIGIN:buyer,
+      ARCHIPELAGO_DELIVERY_PORT:String(deliveryPort),ARCHIPELAGO_PORTFOLIO_ORIGIN:"",ARCHIPELAGO_OPEN_BROWSER:"0",
+      ARCHIPELAGO_ALLOW_PAID:"0",PORT:"0"}
+  });
+  const owner=await new Promise<string>((resolve,reject)=>{
+    let output="";
+    const timeout=setTimeout(()=>reject(new Error("Second dashboard did not become ready.")),15000);
+    child.stdout?.on("data",chunk=>{
+      output+=chunk.toString();
+      const match=/Mako dashboard ready at (http:\/\/127\.0\.0\.1:\d+)/.exec(output);
+      if(match){clearTimeout(timeout);resolve(match[1]);}
+    });
+    child.once("error",error=>{clearTimeout(timeout);reject(error);});
+    child.once("exit",code=>{clearTimeout(timeout);reject(new Error("Second dashboard exited before ready: "+code));});
+  });
+  return {child,owner,deliveryOrigin:"http://127.0.0.1:"+deliveryPort};
+}
+async function stopChild(child:ChildProcess){
+  if(child.exitCode!==null)return;
+  await new Promise<void>(resolve=>{child.once("exit",()=>resolve());child.kill("SIGTERM");});
+}
 
 it("runs an authorised service through the dashboard and isolated buyer download listener",async()=>{
   const home=mkdtempSync(join(tmpdir(),"service-journey-"));
@@ -53,6 +84,9 @@ it("runs an authorised service through the dashboard and isolated buyer download
   let buyerPage:Page|undefined;
   let ownerPage:Page|undefined;
   let buyerUpstream="";
+  let secondProcess:ChildProcess|undefined;
+  let secondHome="";
+  let restarted:Server|undefined;
   try{
     const gateway=startDeliveryServer(server,0);
     if(!gateway)throw Error("No delivery listener");
@@ -83,7 +117,7 @@ it("runs an authorised service through the dashboard and isolated buyer download
     withFinance(f=>{
       f.saveBank({name:"Fixture",bsb:"032001",accountNumber:"123456"});
       f.saveBusinessIdentity({name:"Fixture",abn:"51824753556",contact:"seller@example.invalid",gst:"not-registered",approved:true});
-      f.saveBudget({seedCents:4000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200});
+      f.saveBudget({seedCents:10_000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200});
     });
     const state=await read();
     expect(state.deliveryConfigured).toBe(true);
@@ -249,6 +283,12 @@ it("runs an authorised service through the dashboard and isolated buyer download
     const result=await action(cost);
     expect(result.orders[0].accepted).toBe(false);
     expect(result.ranks.find((rank:{serviceId:string})=>rank.serviceId===serviceId).score).toBeLessThan(0);
+    const labor={action:"owner-labor",reference,minutes:30,hourlyCents:6000,
+      sourceId:"owner-time-1",evidence:"Owner completed 30 minutes of CSV cleanup delivery work",approved:true};
+    const laborResult=await action(labor);
+    expect(laborResult.orders[0]).toMatchObject({ownerMinutes:30,laborCostCents:3000});
+    expect((await action(labor)).orders[0]).toMatchObject({ownerMinutes:30,laborCostCents:3000});
+    expect((await post(services,{...labor,minutes:31})).status).toBe(409);
     for(const invalid of [{approved:false},{evidence:" "},{evidence:line},{evidence:"accepted"}]){
       expect((await post(services,{...accept,...invalid})).status).toBe(409);
     }
@@ -260,21 +300,26 @@ it("runs an authorised service through the dashboard and isolated buyer download
       .toMatchObject({score:-2,reason:"Check delivery, buyer acceptance, costs and reversals."});
     expect((await action(accept)).orders[0].accepted).toBe(true);
     expect((await post(services,{...accept,evidence:"Changed evidence"})).status).toBe(409);
+    expect((await action(labor)).orders[0]).toMatchObject({ownerMinutes:30,laborCostCents:3000});
+    expect((await post(services,{...labor,sourceId:"owner-time-after-sale",minutes:1,
+      evidence:"New Owner work after acceptance"})).status).toBe(409);
     expect((await post(services,{...cost,cents:0})).status).toBe(409);
     // Shared accounting must be reconciled before the generic trial can be ranked.
     const launch=Date.now()-86400000;
     expect(ownerProgress(launch)).toMatchObject({revenueCents:4900,profitCents:null,paidCents:0});
     withFinanceDatabase(db=>{
       const ledger=growthAccounting(db);
-      expect(ledger.accepted()).toMatchObject([{reference,deliveryCostCents:1000,gstCents:0,amountCents:4900}]);
+      expect(ledger.accepted()).toMatchObject([{reference,deliveryCostCents:4000,gstCents:0,amountCents:4900}]);
       ledger.reconcile({evidence:"Fixture direct cost, included once",cashExpensesCents:1000,laborCents:0,
         holdsCents:0,otherCommitmentsCents:0,reconciledAt:Date.now(),sourceFingerprint:growthCostFingerprint()!,usdRateCents:160});
       ledger.allocateCost({sourceId:"fixture-delivery",target:reference,category:"cash",purpose:"delivery",
         amountCents:1000,evidence:"Fixture direct cost, included once"});
     });
-    expect(ownerProgress(launch)).toMatchObject({revenueCents:4900,profitCents:3900,paidCents:0});
+    expect(ownerProgress(launch)).toMatchObject({revenueCents:4900,profitCents:900,paidCents:0});
     expect((await read()).ranks.find((rank:{serviceId:string})=>rank.serviceId===serviceId))
-      .toMatchObject({reason:expect.stringContaining("39.00")});
+      .toMatchObject({reason:expect.stringContaining("9.00")});
+    expect(serviceTrialFacts(Date.now()).byTrial.get(requests[0].experimentId))
+      .toMatchObject({completed:1,contribution:900});
     // Bind this fixture's manually created experiment to its Business copy.
     withSales(db=>{
       copySchema(db);
@@ -317,7 +362,7 @@ it("runs an authorised service through the dashboard and isolated buyer download
     await withSalesLock(home,lease=>runScopedInbound(lease,adapter));
     expect(adapter.send).toHaveBeenCalledTimes(1);
     mailboxStatus.mockRestore();
-    expect(recordOwnerReceipt(launch,{reference,statementId:"owner-1",cents:1000,confirmed:true}).paidCents).toBe(1000);
+    expect(recordOwnerReceipt(launch,{reference,statementId:"owner-1",cents:500,confirmed:true}).paidCents).toBe(500);
     expect(result.orders[0].costCents).toBe(1000);
     await commercialTick();
     expect((await read(url)).report.error).toBeUndefined();
@@ -326,7 +371,7 @@ it("runs an authorised service through the dashboard and isolated buyer download
     expect((await storefront()).status).toBe(200);
     expect(reversed.orders[0]).toMatchObject({reversed:true,paid:false,ready:false,accepted:false});
     expect((await post(services,accept)).status).toBe(409);
-    expect(ownerProgress(launch)).toMatchObject({revenueCents:0,profitCents:-1000,paidCents:0});
+    expect(ownerProgress(launch)).toMatchObject({revenueCents:0,profitCents:-4000,paidCents:0});
     expect((await download()).status).toBe(404);
     expect((await read()).orders[0].downloadAttempts).toBe(2);
     expect((await preview()).status).toBe(409);
@@ -336,7 +381,7 @@ it("runs an authorised service through the dashboard and isolated buyer download
     // buyer URL. Reversal remains effective and the earlier acceptance stays
     // in the retained order record.
     await stop(server);
-    const restarted=createDashboardServer();
+    restarted=createDashboardServer();
     const restartedGateway=startDeliveryServer(restarted,0);
     if(!restartedGateway)throw Error("No restarted delivery listener");
     const restartedOwner="http://127.0.0.1:"+await listen(restarted);
@@ -351,12 +396,129 @@ it("runs an authorised service through the dashboard and isolated buyer download
       body:JSON.stringify({token})})).status).toBe(404);
     const retained=serviceOrders()[0];
     expect(retained).toMatchObject({reference,reversed:true,accepted:false,buyerAcceptance:{version:expect.any(Number)}});
-    await stop(restarted);
+    const secondResponse=await post(restartedOwner+"/api/businesses",{name:"Second seller fixture"},restartedOwner);
+    expect(secondResponse.status).toBe(201);
+    const second=await secondResponse.json() as {name:string;origin:string};
+    const secondDirectory=await (await fetch(second.origin+"/api/businesses")).json() as {current:string;parent:string};
+    expect(secondDirectory).toMatchObject({current:"Second seller fixture",parent:restartedOwner});
+    const secondService=await (await fetch(second.origin+"/api/commercial-operation/services")).json() as {ids:string[];version:number;catalogue:string;orders:unknown[];deliveryConfigured:boolean};
+    expect(secondService.orders).toEqual([]);
+    expect(secondService.deliveryConfigured).toBe(false);
+    const secondSelection={action:"select",version:secondService.version,catalogue:secondService.catalogue,ids:["sitemap"],confirmed:true};
+    expect((await post(second.origin+"/api/commercial-operation/services",secondSelection,second.origin)).status).toBe(200);
+    expect((await (await fetch(second.origin+"/api/commercial-operation/services")).json()).ids).toEqual(["sitemap"]);
+    expect((await read(restartedOwner+"/api/commercial-operation/services")).ids).toEqual([serviceId]);
+    // The second seller runs in a separate disposable fleet, not a portfolio
+    // child, so it can have its own isolated Buyer delivery listener.
+    secondHome=mkdtempSync(join(tmpdir(),"service-second-seller-"));
+    vi.stubEnv("ARCHIPELAGO_HOME",secondHome);
+    vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN",undefined);
+    vi.stubEnv("ARCHIPELAGO_DELIVERY_ORIGIN",buyer);
+    vi.stubEnv("ARCHIPELAGO_FIXTURE_URL",undefined);
+    const detached=await startDetachedDashboard(secondHome,buyer);
+    secondProcess=detached.child;
+    const secondOwner=detached.owner;
+    const secondIsolated=detached.deliveryOrigin;
+    const secondServices=secondOwner+"/api/commercial-operation/services";
+    const secondUrl=secondOwner+"/api/commercial-operation";
+    const secondPost=(endpoint:string,body:object)=>post(endpoint,body,secondOwner);
+    const secondRead=async()=>await (await fetch(secondServices)).json() as any;
+    const secondAction=async(body:object)=>{
+      const response=await secondPost(secondServices,body);
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const secondDir=await createConfiguredAgent({id:"chief-of-staff",name:"Second Chief",instructions:"Review sales.",openRouterKey:"fixture"});
+    const secondAgentFile=join(secondDir,"agent.json");
+    writeFileSync(secondAgentFile,JSON.stringify({...JSON.parse(readFileSync(secondAgentFile,"utf8")),providerChain:["chatgpt","openai"],unattended:false}));
+    setUnattended(secondDir,{monthlyLimitNanos:100000000,maxRequestNanos:2000000});
+    privateWrite("openai-connection.json",JSON.stringify({key:"fixture",checkedAt:Date.now()}));
+    withFinance(f=>{
+      f.saveBank({name:"Second Fixture",bsb:"032001",accountNumber:"654321"});
+      f.saveBusinessIdentity({name:"Second Fixture Services",abn:"12345678012",contact:"seller-two@example.invalid",gst:"not-registered",approved:true});
+      f.saveBudget({seedCents:4000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200});
+    });
+    const secondState=await secondRead();
+    expect(secondState.deliveryConfigured).toBe(true);
+    const secondServiceId="csv-cleanup";
+    await secondAction({action:"select",version:secondState.version,catalogue:secondState.catalogue,ids:[secondServiceId],confirmed:true});
+    recordProposalCapacity({serviceId:secondServiceId,minutes:30,hourlyCents:6000,otherCents:100,
+      availableMinutes:600,turnaroundHours:48,validUntil:Date.now()+30*86400000,
+      evidence:"Second seller measured fixture capacity",approved:true});
+    const secondAccount="owner-two@example.invalid";
+    privateWrite("sales-mail-session.json",JSON.stringify({clientId:"fixture",clientSecret:"fixture",accessToken:"fixture",
+      refreshToken:"fixture",expiresAt:Date.now()+86400000,email:secondAccount,check:{state:"connected",at:Date.now()}}));
+    vi.spyOn(mail,"mailStatus").mockReturnValue({connected:true,email:secondAccount});
+    confirmFixtureReadiness();
+    const secondSetup=await (await fetch(secondUrl)).json() as {blockers:unknown[];channels:unknown[];revision:number;confirmation:string;readiness:{ready:boolean};progress:{available:boolean}};
+    expect(secondSetup.blockers).toEqual([]);
+    expect(secondSetup.channels).toEqual([]);
+    expect(secondSetup.readiness.ready).toBe(true);
+    expect(secondSetup.progress.available).toBe(true);
+    const secondStart=await secondPost(secondUrl,{action:"start",revision:secondSetup.revision,confirmation:secondSetup.confirmation,confirmed:true});
+    expect(secondStart.status,await secondStart.clone().text()).toBe(200);
+    const secondBuyerEmail="buyer-two@example.invalid";
+    const secondFrom="editor-two@example.invalid";
+    sales.recordBusinessInbound(secondAccount,{id:"second-website",threadId:"second-web",from:secondFrom,
+      subject:"CSV cleanup",text:"Please quote CSV cleanup. You may reply about this enquiry only.",receivedAt:Date.now()});
+    const secondInbound=sales.salesLeads()[0];
+    await commercialTick();
+    sales.qualifySalesLead(secondInbound.id,secondFrom,"Second buyer requested this offer");
+    const {lead:secondLead}=sales.addSalesLead({organization:"Second Buyer Co",sourceUrl:"https://second.example.invalid",evidence:"Requested CSV cleanup"});
+    sales.qualifySalesLead(secondLead.id,secondBuyerEmail,"Second buyer requested this offer");
+    sales.recordDemandEvidence({leadId:secondLead.id,approved:true,kind:"conversation",evidence:"Clean our CSV and remove duplicates."});
+    await commercialTick();
+    const secondOriginal=sales.salesLead(secondLead.id).messages[0];
+    expect(secondOriginal).toBeTruthy();
+    sales.recordSalesReply(secondLead.id,{id:"second-question",from:secondBuyerEmail,text:"Please confirm the scope",receivedAt:Date.now()});
+    const secondDraftResponse=await secondPost(secondOwner+"/api/sales",{action:"replace-draft",id:secondLead.id,draftId:secondOriginal.id});
+    expect(secondDraftResponse.status).toBe(200);
+    const secondDraft=await secondDraftResponse.json();
+    const secondLine=secondDraft.body.split("\n").find((line:string)=>line.startsWith("I accept csv-cleanup AUD $49.00 proposal "));
+    expect(secondLine).toBeTruthy();
+    sales.claimSalesMail(secondDraft.id,secondAccount,true,true);
+    sales.finishSalesMail(secondDraft.id,{id:"second-sent",threadId:"second-thread"});
+    sales.recordSalesReply(secondLead.id,{id:"second-accepted",from:secondBuyerEmail,text:secondLine,receivedAt:Date.now()});
+    const secondRequest=(await secondRead()).requests[0];
+    const secondOrder=await secondAction({action:"issue",...secondRequest,input:"city,count\nAdelaide,2\nAdelaide,2\nHobart,1",approved:true,inputApproved:true});
+    expect(secondOrder.invoice).toContain("Second Fixture Services");
+    expect((await secondRead()).orders).toHaveLength(1);
+    const secondToken=secondOrder.token as string;
+    buyerUpstream=secondIsolated;
+    await buyerPage.goto(buyer+"/order#"+secondToken);
+    await buyerPage.reload();
+    await expect.poll(()=>buyerPage!.getByRole("button",{name:"Download file"}).isDisabled()).toBe(true);
+    const secondDate=new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(Date.now());
+    const settled=await secondAction({action:"confirm",reference:secondOrder.reference,approved:true,
+      statementId:"second-fixture-bank-1",amountAud:"49.00",date:secondDate});
+    expect(settled.orders[0]).toMatchObject({paid:true,ready:true,reversed:false});
+    await buyerPage.reload();
+    await expect.poll(()=>buyerPage!.getByRole("button",{name:"Download file"}).isEnabled()).toBe(true);
+    vi.stubEnv("ARCHIPELAGO_HOME",home);
+    expect((await post(restartedIsolated+"/download",{token:secondToken},buyer)).status).toBe(404);
+    expect((await fetch(restartedOwner+"/api/commercial-operation/services")).status).toBe(200);
+    expect((await secondRead()).orders).toMatchObject([{reference:secondOrder.reference,paid:true,reversed:false}]);
+    expect((await post(secondIsolated+"/download",{token},buyer)).status).toBe(404);
+    // Reverse the synthetic cleared settlement before Buyer release. The Buyer
+    // route must hide its download action and refuse this order's token.
+    const preRelease=await secondAction({action:"reverse",reference:secondOrder.reference,approved:true,reason:"Synthetic pre-release reversal"});
+    expect(preRelease.orders[0]).toMatchObject({reversed:true,paid:false,ready:false});
+    await buyerPage.reload();
+    await expect.poll(()=>buyerPage!.getByRole("button",{name:"Download file"}).isDisabled()).toBe(true);
+    expect((await post(secondIsolated+"/download",{token:secondToken},buyer)).status).toBe(404);
+    // The first seller's order remains unchanged after the denied cross-home
+    // requests and the second seller's reversal.
+    expect(serviceOrders()).toMatchObject([{reference,reversed:true,accepted:false}]);
+    expect((await fetch(restartedOwner+"/api/commercial-operation/services")).status).toBe(200);
+    expect((await secondRead()).orders).toMatchObject([{reference:secondOrder.reference,reversed:true}]);
   }finally{
     await browser?.close();
+    if(secondProcess)await stopChild(secondProcess);
+    if(restarted)await stop(restarted);
     await stop(server);
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     rmSync(home,{recursive:true,force:true});
+    if(secondHome)rmSync(secondHome,{recursive:true,force:true});
   }
 },120_000);
