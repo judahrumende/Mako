@@ -29,6 +29,7 @@ describe("OnlinePay checkout", () => {
   let related: Record<string, unknown>[];
   let creates: number;
   let lostResponse: boolean;
+  let rejectCheckout: boolean;
   let expectedAmount: number;
 
   beforeEach(async () => {
@@ -37,6 +38,7 @@ describe("OnlinePay checkout", () => {
     vi.stubEnv("ARCHIPELAGO_ONLINEPAY_LIVE", "");
     creates = 0;
     lostResponse = false;
+    rejectCheckout = false;
     expectedAmount = 1250;
     checkout = {};
     transaction = {};
@@ -50,6 +52,7 @@ describe("OnlinePay checkout", () => {
       expect(new Headers(init?.headers).get("Authorization")).toBe(
         `Basic ${Buffer.from(`${connection.userId}:${connection.apiKey}`).toString("base64")}`);
       if (url.pathname.endsWith("/v2/checkout") && init?.method === "POST") {
+        if (rejectCheckout) return Response.json({}, { status: 400 });
         creates++;
         const body = JSON.parse(String(init.body));
         expect(body).toMatchObject({ entity_id: entityId, currency_code: "AUD", amount: expectedAmount, interaction_type: "PAYMENT_LINK",
@@ -159,7 +162,7 @@ describe("OnlinePay checkout", () => {
     expect(withFinance(finance => finance.budget()).revenueCents).toBe(0);
   });
 
-  it("links a live checkout to an accepted report and queues only after an exact net bank settlement", async () => {
+  async function linkedOrder() {
     vi.stubEnv("ARCHIPELAGO_ONLINEPAY_LIVE", "1");
     vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "0");
     expectedAmount = 29900;
@@ -179,6 +182,35 @@ describe("OnlinePay checkout", () => {
     const draft = sales.leads[0].messages.find((message: { orderId: string }) => message.orderId === order.id);
     expect((await post({ ...connection, mode: "live" })).status).toBe(200);
     expect((await api("/api/sales", { action: "card-checkout", id: draft.id, approved: false })).status).toBe(400);
+    return { order, draft, api };
+  }
+
+  it("keeps a replacement checkout usable after a definitive rejection", async () => {
+    const { draft, api } = await linkedOrder();
+    const create = () => api("/api/sales", { action: "card-checkout", id: draft.id, approved: true });
+    rejectCheckout = true;
+    expect((await create()).status).toBe(400);
+    const read = async () => (await fetch(`${origin}/api/onlinepay`)).json();
+    const failed = (await read()).invoices[0];
+    expect(failed).toMatchObject({ state: "failed", checkoutId: null });
+    rejectCheckout = false;
+    expect((await create()).status).toBe(200);
+    const reference = checkout.merchant_reference;
+    expect(reference).not.toBe(failed.reference);
+    expect(await read()).toMatchObject({ evidenceStatus: "available", invoices: [{ reference, state: "awaiting" }] });
+    expect((await post({ action: "check", reference })).status).toBe(200);
+
+    // An unrelated or altered failed row must still block writes.
+    const db = new Database(path.join(home, "onlinepay.db"));
+    try {
+      db.prepare("UPDATE merchant_invoices SET amountCents=1 WHERE reference=?").run(failed.reference);
+    } finally { db.close(); }
+    expect((await read()).evidenceStatus).toBe("incomplete");
+    expect((await post({ action: "check", reference })).status).toBe(400);
+  });
+
+  it("links a live checkout to an accepted report and queues only after an exact net bank settlement", async () => {
+    const { order, draft, api } = await linkedOrder();
     lostResponse = true;
     expect((await api("/api/sales", { action: "card-checkout", id: draft.id, approved: true })).status).toBe(400);
     const recovered = await (await api("/api/sales", { action: "card-checkout", id: draft.id, approved: true })).json();
@@ -225,6 +257,25 @@ describe("OnlinePay checkout", () => {
     expect((await post(batch)).status).toBe(200);
     expect(withFinance(finance => finance.receipts("chief-of-staff"))).toMatchObject([{ amountCents: 29481, statementId: "BANK-1" }]);
     expect(await runOrders("chief-of-staff", ["show", order.id])).toMatchObject({ state: "queued", jobState: "succeeded" });
+    // Lose the transaction link, then fail to persist its subsequent recovery.
+    checkout.transaction_id = null;
+    const checkLinked = async () => (await (await post({ action: "check", reference })).json()).invoices[0];
+    expect(await checkLinked()).toMatchObject({ state: "review", settled: false });
+    checkout.transaction_id = transactionId;
+    const invoices = new Database(path.join(home, "onlinepay.db"));
+    const finance = new Database(ledger, { readonly: true });
+    try {
+      const allocation = finance.prepare("SELECT active, verifiedAt FROM bank_card_allocations WHERE transactionId=?");
+      const inactive = allocation.get(transactionId);
+      expect(inactive).toMatchObject({ active: 0 });
+      invoices.exec(`CREATE TRIGGER skip_capture BEFORE UPDATE ON merchant_invoices
+        WHEN NEW.state='captured' BEGIN SELECT RAISE(IGNORE); END`);
+      expect(await checkLinked()).toMatchObject({ state: "review", settled: false });
+      expect(allocation.get(transactionId)).toEqual(inactive);
+      invoices.exec("DROP TRIGGER skip_capture");
+      expect(await checkLinked()).toMatchObject({ state: "captured", settled: true });
+      expect(allocation.get(transactionId)).toMatchObject({ active: 1 });
+    } finally { invoices.close(); finance.close(); }
     const prepared = await runOrders("chief-of-staff", ["prepare-delivery", order.id]);
     expect(prepared).toMatchObject({ recipient: "buyer@example.net" });
     await runOrders("chief-of-staff", ["record-delivery", order.id, "fixture-delivery"]);

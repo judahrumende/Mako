@@ -266,7 +266,17 @@ function overview(db: Database.Database, connections: Array<Pick<Credentials, "m
     : { available: true as const, value: readFinanceProjection(projectFinance), paymentEvidenceAvailable: true };
   const finance = financeEvidence.available && financeEvidence.paymentEvidenceAvailable ? financeEvidence.value : undefined;
   const visible = invoices.filter(invoice => !invoice.orderReference || finance?.linkedRoutes.has(invoice.reference));
-  const incomplete = visible.length !== invoices.length;
+  // A rejected checkout can be retried with a new merchant reference. Keep the
+  // failed attempt in storage, but only retire it behind a verified replacement.
+  const current = new Map(visible.filter(row => row.orderReference).map(row => [row.orderReference, row]));
+  const incomplete = invoices.some(invoice => {
+    if (!invoice.orderReference || finance?.linkedRoutes.has(invoice.reference)) return false;
+    const replacement = current.get(invoice.orderReference);
+    return !(replacement && invoice.state === "failed" && invoice.checkoutId === null &&
+      invoice.url === null && invoice.transactionId === null && invoice.verifiedAt === 0 &&
+      invoice.mode === "live" && replacement.mode === invoice.mode && invoice.orderId &&
+      replacement.orderId === invoice.orderId && replacement.amountCents === invoice.amountCents);
+  });
   return {
     liveEnabled: liveEnabled(),
     businessIdentity: finance?.businessIdentity ?? null,
@@ -355,22 +365,28 @@ function matchesCheckout(checkout: Record<string, unknown>, invoice: Invoice) {
 
 function mark(db: Database.Database, invoice: Invoice, state: Invoice["state"], message: string, transactionId?: string) {
   const now = Date.now();
-  if (invoice.orderReference && !markExistingFinanceCardPayment(
-    invoice.orderReference, invoice.reference, "chief-of-staff", invoice.amountCents, state === "captured", transactionId, now)) {
+  function markFinance() {
+    if (!invoice.orderReference || markExistingFinanceCardPayment(
+      invoice.orderReference, invoice.reference, "chief-of-staff", invoice.amountCents, state === "captured", transactionId, now)) return true;
     if (financeEvidenceCurrent(invoice)) {
       db.prepare("UPDATE merchant_invoices SET state='review',message=?,checkedAt=? WHERE reference=?")
         .run("Finance could not confirm the payment update. Check again before settlement.", Date.now(), invoice.reference);
     }
     return false;
   }
+  // Payment eligibility is read from Finance. Withdraw it before a downgrade,
+  // and restore it only after the merchant capture is durably confirmed.
+  if (state !== "captured" && !markFinance()) return false;
   const update = db.prepare(`UPDATE merchant_invoices SET state = ?, message = ?, checkedAt = ?,
       verifiedAt=CASE WHEN ?='captured' THEN ? ELSE verifiedAt END, transactionId=COALESCE(?,transactionId)
     WHERE reference = ?`)
     .run(state, message, now, state, now, transactionId ?? null, invoice.reference);
   const persisted = invoiceFor(db, invoice.reference);
   return update.changes === 1 && persisted.state === state && persisted.checkedAt === now &&
-    (state !== "captured" || persisted.verifiedAt === now) &&
-    (!transactionId || persisted.transactionId === transactionId);
+    (state !== "captured" || (persisted.verifiedAt === now && persisted.orderReference === invoice.orderReference &&
+      persisted.orderId === invoice.orderId && persisted.amountCents === invoice.amountCents)) &&
+    (!transactionId || persisted.transactionId === transactionId) &&
+    (state !== "captured" || markFinance());
 }
 
 function financeEvidenceCurrent(invoice: Invoice) {
