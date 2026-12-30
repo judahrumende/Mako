@@ -54,6 +54,9 @@ async function startDetachedDashboard(home:string,buyer:string){
       ARCHIPELAGO_DELIVERY_PORT:String(deliveryPort),ARCHIPELAGO_PORTFOLIO_ORIGIN:"",ARCHIPELAGO_OPEN_BROWSER:"0",
       ARCHIPELAGO_ALLOW_PAID:"0",PORT:"0"}
   });
+  // A silent fork exposes stdout and stderr as pipes. Drain stderr as well as
+  // stdout so a noisy runtime cannot block the real dashboard process.
+  child.stderr?.resume();
   const owner=await new Promise<string>((resolve,reject)=>{
     let output="";
     const timeout=setTimeout(()=>reject(new Error("Second dashboard did not become ready.")),15000);
