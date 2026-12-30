@@ -150,16 +150,18 @@ function invoiceRow(invoice) {
   const at = recipient.lastIndexOf("@");
   const suffix = recipient.includes(".") ? recipient.slice(recipient.lastIndexOf(".")) : "";
   const maskedRecipient = at > 0 ? `${recipient[0]}***@***${suffix}` : `${recipient.slice(0, 1)}***`;
+  const uncertainAutomaticDelivery = invoice.state === "delivering" && invoice.connectorId !== "manual";
+  const recipientDisplay = uncertainAutomaticDelivery ? maskedRecipient : recipient;
   const labels = { awaiting_payment: "Awaiting payment", reversed: "Payment reversed", paid: "Paid · Work not queued", queued: "Paid · Work queued",
     delivering: invoice.connectorId === "manual" ? "Delivery prepared · receipt missing" : "Delivery outcome unconfirmed", delivered: "Delivered" };
   const { bank, invoiceId } = invoice;
-  const copy = invoice.invoiceText ?? [
-    `Invoice ${invoiceId}`, `To: ${invoice.recipient}`, "Work: Agreed report services", `Amount due: ${money(invoice.amountCents)}`,
+  const copy = invoice.invoiceText?.replaceAll(recipient, recipientDisplay) ?? [
+    `Invoice ${invoiceId}`, `To: ${recipientDisplay}`, "Work: Agreed report services", `Amount due: ${money(invoice.amountCents)}`,
     ...(invoice.cardReference ? [`Payment: Order-linked card checkout ${invoice.cardReference}. Open Billing.`] :
       [`Bank: Westpac`, `Account name: ${bank.name}`, `BSB: ${bank.bsb}`, `Account number: ${bank.accountNumber}`, `Payment reference: ${invoiceId}`]),
   ].join("\n");
   const preview = element("pre", copy);
-  const details = disclosure(`${invoice.recipient} · ${money(invoice.amountCents)} · ${labels[invoice.state]}`,
+  const details = disclosure(`${recipientDisplay} · ${money(invoice.amountCents)} · ${labels[invoice.state]}`,
     preview, control("Copy invoice", async () => {
     try {
       await navigator.clipboard.writeText(copy);
@@ -183,12 +185,12 @@ function invoiceRow(invoice) {
   if (invoice.state === "queued" || invoice.state === "delivering") {
     const delivery = element("div");
     if (invoice.state === "delivering" && invoice.connectorId !== "manual") {
-      delivery.append(element("p", `Order ${invoice.id} may have reached ${maskedRecipient} through ${invoice.connectorId}, but no receipt was recorded. Check that original delivery in the connector before any further send. This screen will not resend it.`));
+      delivery.append(element("p", `Order ${invoice.id} may have reached ${recipientDisplay} through ${invoice.connectorId}, but no receipt was recorded. Check that original delivery in the connector before any further send. This screen will not resend it.`));
       details.append(delivery);
       return details;
     }
     if (invoice.state === "delivering") {
-      delivery.append(element("p", `The report is prepared for ${maskedRecipient}; no delivery receipt is recorded. Review this report, send it once, then record the sent message receipt.`));
+      delivery.append(element("p", `The report is prepared for ${recipientDisplay}; no delivery receipt is recorded. Review this report, send it once, then record the sent message receipt.`));
     }
     details.append(control(invoice.state === "delivering" ? "Review prepared report" : "Prepare report for delivery", async event => {
       const trigger = event.currentTarget;

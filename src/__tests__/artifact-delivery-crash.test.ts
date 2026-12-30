@@ -117,6 +117,7 @@ it("shows a masked, blocked review for an accepted delivery missing its local re
     const warning = page.getByText(`Order ${order.id} may have reached r***@***.test through fixture-idempotent-mailbox, but no receipt was recorded.`, { exact: false });
     await warning.waitFor({ state: "visible" });
     expect(await warning.textContent()).not.toContain("review-recipient@example.test");
+    expect(await page.locator("#invoice-rows").getByText("review-recipient@example.test", { exact: false }).count()).toBe(0);
     expect(await page.getByRole("button", { name: "Prepare report for delivery" }).count()).toBe(0);
     expect(await page.getByRole("button", { name: "Review delivery outcome" }).count()).toBe(0);
     await page.close();
