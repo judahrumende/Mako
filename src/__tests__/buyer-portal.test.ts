@@ -13,6 +13,7 @@ import { issueServiceOrder,serviceInvoice,serviceOrders,confirmServicePayment,re
 import { acceptBuyerDelivery } from "../commerce/buyer-portal.js";
 import { createDeliveryServer } from "../dashboard/service-delivery.js";
 import { createDashboardServer } from "../dashboard/server.js";
+import { salesOrderHistory } from "../sales.js";
 import type { Server } from "node:http";
 vi.mock("../dashboard/dashboard-runtime.js",()=>({startDashboardRuntime:()=>{}}));
 import * as mandate from "../commerce/commercial-mandate.js";
@@ -58,6 +59,21 @@ async function stop(server:Server){
   server.closeAllConnections();
   await new Promise<void>(resolve=>server.close(()=>resolve()));
 }
+it("keeps supplier checkout unavailable on the Buyer listener until its order and remedy authority exist",async()=>{
+  const server=createDeliveryServer("https://buyer.example.invalid");
+  const base=await listen(server);
+  try{
+    expect((await fetch(base+"/supplier-report")).status).toBe(404);
+    const attempt=await fetch(base+"/supplier-report/checkout",{
+      method:"POST",headers:{"content-type":"application/json",origin:"https://buyer.example.invalid"},
+      body:JSON.stringify({requestId:"buyer-order-621",accepted:true,before:"sku,unit_price\\nSKU-1,1.00",after:"sku,unit_price\\nSKU-1,1.25"})
+    });
+    expect(attempt.status).toBe(404);
+    expect(serviceOrders()).toEqual([]);
+    expect(salesOrderHistory()).toEqual([]);
+  }finally{await stop(server);}
+});
+
 it("keeps buyer status private and permits safe retrieval after settlement",async()=>{
   const {reference,token}=issueServiceOrder(request);
   const server=createDeliveryServer("https://buyer.example.invalid");
