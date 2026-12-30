@@ -298,6 +298,15 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByRole("button", { name: "Refresh" }).click();
     await page.getByText("Artifact check · Mismatch (not verified)", { exact: true }).waitFor();
     await page.getByText("Expected comparison changes · 1", { exact: true }).waitFor();
+    const changedContract = JSON.stringify({ ...JSON.parse(accepted.contractJson), unit: "case" });
+    const contractDb = new Database(path.join(home, "agents/chief-of-staff/bank-orders.db"));
+    try {
+      contractDb.prepare("UPDATE bank_report_orders SET catalogContract=? WHERE id=?").run(changedContract, invoice.id);
+    } finally { contractDb.close(); }
+    expect((await sales()).orders[0].catalogEvidence).toMatchObject({ contractStatus: "mismatch", artifactStatus: "unavailable" });
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await page.getByText("Objective · Accepted comparison contract mismatch (not verified)", { exact: true }).waitFor();
+    await page.getByText("Artifact check · Accepted contract mismatch (not verified)", { exact: true }).waitFor();
     expect(sends).toBe(3);
     expect(sentBodies[2]).toContain("ABC,10.00,12.50");
     expect(withFinance(finance => finance.budget()).revenueCents).toBe(29_900);

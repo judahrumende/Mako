@@ -126,7 +126,7 @@ it("keeps missing or malformed comparison contracts explicitly unavailable in du
   db.prepare("UPDATE bank_report_orders SET catalogContract=? WHERE id=?").run("{malformed", "report-malformed-contract");
   expect(() => orders.get("report-malformed-contract")).not.toThrow();
   expect(orders.get("report-malformed-contract")?.catalogEvidence).toMatchObject({
-    contractStatus: "unavailable", objective: null, artifactStatus: "pending",
+    contractStatus: "mismatch", objective: null, artifactStatus: "unavailable",
   });
 });
 
@@ -240,6 +240,46 @@ it("blocks delivery without a successful valid artifact and recovers a lost rece
   const attemptsBeforeReplay = attempts.length;
   expect(await orders.deliver(terms.id, connector)).toEqual(duplicates[0]);
   expect(attempts).toHaveLength(attemptsBeforeReplay);
+});
+
+it("holds supplier delivery when the accepted comparison contract changes across restart", async () => {
+  const acceptedFiles = { before: "sku,unit_price\nSKU-1,1.00\n", after: "sku,unit_price\nSKU-1,1.25\n" };
+  const contract = { version: 2 as const, supplier: "Fixture supplier", unit: "each", currency: "USD" as const,
+    before: { sku: "sku", price: "unit_price" }, after: { sku: "sku", price: "unit_price" }, rowLimit: 5 };
+  const normalized = compareOrderExports(acceptedFiles, "USD", contract);
+  const input = { ...terms, catalog: { before: normalized.before, after: normalized.after, maxDirectCostAud: "8",
+    currency: "USD" as const, contract, acceptedInputs: acceptedFiles } };
+  const accepted = orders.create(input);
+  const queued = orders.settle(accepted.id, payment);
+  if (queued.state !== "queued") throw new Error("Expected the paid supplier report to queue.");
+
+  db.prepare("UPDATE bank_report_orders SET catalogContract=? WHERE id=?")
+    .run(JSON.stringify({ ...contract, unit: "case" }), accepted.id);
+  reopen();
+
+  const attempts: string[] = [];
+  await expect(orders.deliver(accepted.id, {
+    id: "contract-integrity-check", mode: "idempotent", async deliver({ artifact }) {
+      attempts.push(artifact);
+      return { receipt: "fixture-receipt-contract-integrity" };
+    },
+  })).rejects.toThrow(/contract/i);
+  expect(attempts).toEqual([]);
+  expect(orders.get(accepted.id)?.state).toBe("queued");
+  expect(orders.get(accepted.id)?.catalogEvidence).toMatchObject({ contractStatus: "mismatch", artifactStatus: "unavailable" });
+});
+
+it("does not enqueue a supplier artifact whose accepted checksum changed across restart", () => {
+  orders.create({ ...terms, id: "report-artifact-integrity", catalog });
+  db.prepare("UPDATE bank_report_orders SET catalogArtifact=? WHERE id=?").run("[]", "report-artifact-integrity");
+  reopen();
+
+  expect(() => orders.settle("report-artifact-integrity", payment)).toThrow(/artifact.*checksum/i);
+  expect(jobRows.size).toBe(0);
+  expect(orders.get("report-artifact-integrity")?.state).toBe("paid");
+  expect(orders.get("report-artifact-integrity")?.catalogEvidence).toMatchObject({
+    artifactStatus: "unavailable", expectedChangeCount: 0,
+  });
 });
 
 it("preserves the report reserved for manual delivery and excludes it from automatic delivery", async () => {

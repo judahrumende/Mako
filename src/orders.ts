@@ -53,7 +53,7 @@ type Progress =
 
 export type ReportOrder = Terms & Progress & { bank: BankDetails; catalog?: CatalogTerms; cardReference?: string };
 export type CatalogEvidence = {
-  contractStatus: "available" | "unavailable";
+  contractStatus: "available" | "unavailable" | "mismatch";
   objective: {
     id: "supplier-price-differences-v1";
     supplier: string;
@@ -64,7 +64,7 @@ export type CatalogEvidence = {
   } | null;
   inputFingerprint: string;
   acceptedInputHash: string | null;
-  expectedArtifactSha256: string;
+  expectedArtifactSha256: string | null;
   artifactSha256: string | null;
   artifactStatus: "pending" | "verified" | "mismatch" | "unavailable";
   expectedChangeCount: number | null;
@@ -85,38 +85,49 @@ type OrderRow = Terms & {
   catalogFingerprint: string | null;
   catalogInputHash: string | null;
   catalogArtifact: string | null;
+  catalogArtifactSha256: string | null;
+  catalogContractSha256: string | null;
   maxDirectCostCents: number | null;
   catalogCurrency: CatalogCurrency;
   catalogContract: string | null;
 };
 
-type SavedOrderRow = Omit<OrderRow, "catalogCurrency" | "catalogContract"> & Partial<Pick<OrderRow, "catalogCurrency" | "catalogContract">>;
+type SavedOrderRow = Omit<OrderRow, "catalogCurrency" | "catalogContract" | "catalogArtifactSha256" | "catalogContractSha256"> &
+  Partial<Pick<OrderRow, "catalogCurrency" | "catalogContract" | "catalogArtifactSha256" | "catalogContractSha256">>;
 
 function orderView(row: SavedOrderRow, payment: PaymentStatus): ReportOrderWithEvidence {
   const { id, recipient, amountCents, prompt, invoiceId,
     jobId, connectorId, deliveryReceipt } = row;
   const { catalogFingerprint, maxDirectCostCents } = row;
-  let contract: SupplierContract | undefined;
-  try { contract = row.catalogContract ? supplierContract(JSON.parse(row.catalogContract)) : undefined; }
-  catch { contract = undefined; }
   let expectedArtifact: unknown;
   try { expectedArtifact = row.catalogArtifact === null ? undefined : JSON.parse(row.catalogArtifact); }
   catch { expectedArtifact = undefined; }
   const expectedChangeCount = Array.isArray(expectedArtifact) ? expectedArtifact.length : null;
   const expectedArtifactValid = expectedChangeCount !== null;
-  const catalogEvidence: CatalogEvidence | undefined = catalogFingerprint !== null && row.catalogArtifact !== null
+  const expectedArtifactSha256 = row.catalogArtifactSha256 ?? null;
+  const expectedArtifactMatches = !!row.catalogArtifact && !!expectedArtifactSha256 &&
+    createHash("sha256").update(row.catalogArtifact).digest("hex") === expectedArtifactSha256;
+  const contractMatches = row.catalogContract == null
+    ? row.catalogContractSha256 == null
+    : !!row.catalogContractSha256 && createHash("sha256").update(row.catalogContract).digest("hex") === row.catalogContractSha256;
+  const validContract = (() => {
+    try { return row.catalogContract ? supplierContract(JSON.parse(row.catalogContract)) : undefined; }
+    catch { return undefined; }
+  })();
+  const catalogEvidence: CatalogEvidence | undefined = catalogFingerprint !== null
     ? {
-        contractStatus: contract ? "available" : "unavailable",
-        objective: contract ? {
-          id: "supplier-price-differences-v1", supplier: contract.supplier, unit: contract.unit,
-          currency: contract.currency, rowLimit: contract.rowLimit,
+        contractStatus: !contractMatches ? "mismatch" : validContract ? "available" : "unavailable",
+        objective: validContract && contractMatches ? {
+          id: "supplier-price-differences-v1", supplier: validContract.supplier, unit: validContract.unit,
+          currency: validContract.currency, rowLimit: validContract.rowLimit,
           schema: ["sku", "beforeCents", "afterCents"],
         } : null,
         inputFingerprint: catalogFingerprint,
         acceptedInputHash: row.catalogInputHash ?? null,
-        expectedArtifactSha256: createHash("sha256").update(row.catalogArtifact).digest("hex"),
+        expectedArtifactSha256,
         artifactSha256: row.artifact === null ? null : createHash("sha256").update(row.artifact).digest("hex"),
-        artifactStatus: !expectedArtifactValid ? "unavailable"
+        artifactStatus: !expectedArtifactMatches || !contractMatches ? "unavailable"
+          : !expectedArtifactValid ? "unavailable"
           : row.artifact === null ? "pending" : row.artifact === row.catalogArtifact ? "verified" : "mismatch",
         expectedChangeCount,
       }
@@ -128,7 +139,7 @@ function orderView(row: SavedOrderRow, payment: PaymentStatus): ReportOrderWithE
     ...(catalogFingerprint !== null && maxDirectCostCents !== null && { catalog: {
       inputFingerprint: catalogFingerprint, acceptedInputHash: row.catalogInputHash ?? null,
       maxDirectCostCents, currency: row.catalogCurrency ?? "USD",
-      ...(contract && { contract }),
+      ...(validContract && contractMatches && { contract: validContract }),
       projectedContributionCents: amountCents - maxDirectCostCents,
     } }),
     ...(catalogEvidence && { catalogEvidence }),
@@ -203,6 +214,8 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
       catalogFingerprint TEXT,
       catalogInputHash TEXT,
       catalogArtifact TEXT,
+      catalogArtifactSha256 TEXT,
+      catalogContractSha256 TEXT,
       maxDirectCostCents INTEGER,
       catalogCurrency TEXT NOT NULL DEFAULT 'USD' CHECK(catalogCurrency IN ('USD','AUD')),
       catalogContract TEXT,
@@ -221,12 +234,37 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
   if (!db.prepare<[], { name: string }>("PRAGMA table_info(bank_report_orders)").all().some(column => column.name === "catalogInputHash")) {
     db.exec("ALTER TABLE bank_report_orders ADD COLUMN catalogInputHash TEXT");
   }
+  const orderColumns = db.prepare<[], { name: string }>("PRAGMA table_info(bank_report_orders)").all();
+  if (!orderColumns.some(column => column.name === "catalogArtifactSha256")) {
+    db.exec("ALTER TABLE bank_report_orders ADD COLUMN catalogArtifactSha256 TEXT");
+  }
+  if (!orderColumns.some(column => column.name === "catalogContractSha256")) {
+    db.exec("ALTER TABLE bank_report_orders ADD COLUMN catalogContractSha256 TEXT");
+  }
+  const missingChecksums = db.prepare<[], Pick<OrderRow, "id" | "catalogArtifact" | "catalogContract">>(`
+    SELECT id, catalogArtifact, catalogContract FROM bank_report_orders
+    WHERE (catalogArtifact IS NOT NULL AND catalogArtifactSha256 IS NULL)
+       OR (catalogContract IS NOT NULL AND catalogContractSha256 IS NULL)
+  `).all();
+  const saveChecksums = db.prepare<[string | null, string | null, string]>(`
+    UPDATE bank_report_orders SET catalogArtifactSha256=COALESCE(catalogArtifactSha256, ?),
+      catalogContractSha256=COALESCE(catalogContractSha256, ?) WHERE id=?
+  `);
+  for (const row of missingChecksums) {
+    saveChecksums.run(
+      row.catalogArtifact === null ? null : createHash("sha256").update(row.catalogArtifact).digest("hex"),
+      row.catalogContract === null ? null : createHash("sha256").update(row.catalogContract).digest("hex"),
+      row.id,
+    );
+  }
   const find = db.prepare<[string], OrderRow>("SELECT * FROM bank_report_orders WHERE id = ?");
-  const insert = db.prepare<[Terms & Pick<OrderRow, "bankName" | "bankBsb" | "bankAccount" | "deliveryKey" | "catalogFingerprint" | "catalogInputHash" | "catalogArtifact" | "maxDirectCostCents" | "catalogCurrency" | "catalogContract">]>(`
+  const insert = db.prepare<[Terms & Pick<OrderRow, "bankName" | "bankBsb" | "bankAccount" | "deliveryKey" | "catalogFingerprint" | "catalogInputHash" | "catalogArtifact" | "catalogArtifactSha256" | "catalogContractSha256" | "maxDirectCostCents" | "catalogCurrency" | "catalogContract">]>(`
     INSERT INTO bank_report_orders (id, recipient, amountCents, prompt, invoiceId, bankName, bankBsb, bankAccount, deliveryKey,
-      catalogFingerprint, catalogInputHash, catalogArtifact, maxDirectCostCents, catalogCurrency, catalogContract)
+      catalogFingerprint, catalogInputHash, catalogArtifact, catalogArtifactSha256, catalogContractSha256,
+      maxDirectCostCents, catalogCurrency, catalogContract)
     VALUES (@id, @recipient, @amountCents, @prompt, @invoiceId, @bankName, @bankBsb, @bankAccount, @deliveryKey,
-      @catalogFingerprint, @catalogInputHash, @catalogArtifact, @maxDirectCostCents, @catalogCurrency, @catalogContract)
+      @catalogFingerprint, @catalogInputHash, @catalogArtifact, @catalogArtifactSha256, @catalogContractSha256,
+      @maxDirectCostCents, @catalogCurrency, @catalogContract)
     ON CONFLICT(id) DO NOTHING
   `);
 
@@ -234,6 +272,24 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
     const row = find.get(id);
     if (!row) throw new Error(`Unknown report order: ${id}`);
     return row;
+  }
+
+  function verifyCatalogIntegrity(order: OrderRow): void {
+    if (order.catalogFingerprint === null) return;
+    if (order.catalogArtifact === null) throw new Error("The accepted supplier artifact is unavailable.");
+    const artifactHash = createHash("sha256").update(order.catalogArtifact).digest("hex");
+    if (!order.catalogArtifactSha256 || artifactHash !== order.catalogArtifactSha256) {
+      throw new Error("The saved supplier artifact failed its accepted checksum.");
+    }
+    if (order.catalogContract === null) {
+      if (order.catalogContractSha256 !== null) throw new Error("The saved supplier contract failed its accepted checksum.");
+      return;
+    }
+    if (!order.catalogContractSha256 || createHash("sha256").update(order.catalogContract).digest("hex") !== order.catalogContractSha256) {
+      throw new Error("The saved supplier contract failed its accepted checksum.");
+    }
+    try { supplierContract(JSON.parse(order.catalogContract)); }
+    catch { throw new Error("The saved supplier contract is unavailable."); }
   }
 
   function paymentState(order: OrderRow, finance?: ReturnType<typeof financeStore>): PaymentStatus {
@@ -245,6 +301,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
       const order = requireOrder(id);
       const payment = paymentState(order, finance);
       if (payment?.state !== "paid") throw new Error("Confirm the bank payment before queuing.");
+      verifyCatalogIntegrity(order);
       db.prepare("UPDATE bank_report_orders SET paid = 1 WHERE id = ? AND paid = 0").run(id);
       if (!order.jobId) {
         const jobId = jobs.enqueue(order.invoiceId, order.prompt, order.catalogArtifact ?? undefined);
@@ -258,6 +315,7 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
   const prepareDelivery = db.transaction((id: string, connectorId: string, finance: ReturnType<typeof financeStore>) => {
     const order = requireOrder(id);
     if (paymentState(order, finance).state !== "paid") throw new Error("The invoice has no active bank payment.");
+    verifyCatalogIntegrity(order);
     if (order.catalogArtifact !== null && order.artifact !== null && order.artifact !== order.catalogArtifact) {
       throw new Error("Pinned delivery does not match the verified catalog report.");
     }
@@ -304,6 +362,8 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
       let catalogFingerprint: string | null = null;
       let catalogInputHash: string | null = null;
       let catalogArtifact: string | null = null;
+      let catalogArtifactSha256: string | null = null;
+      const catalogContractSha256 = catalogContract === null ? null : createHash("sha256").update(catalogContract).digest("hex");
       if (catalog) {
         const cost = audCents(catalog.maxDirectCostAud, 0);
         if (cost >= terms.amountCents) {
@@ -329,19 +389,21 @@ export function createOrderStore(db: Database.Database, agent: string, jobs: Ord
           catalogInputHash = acceptedSupplierInputHash(catalog.before, catalog.after, currency, contract, comparisonFingerprint);
         }
         catalogArtifact = artifact;
+        catalogArtifactSha256 = createHash("sha256").update(artifact).digest("hex");
         maxDirectCostCents = cost;
       }
       if (!find.get(terms.id)) {
         const bank = withFinance(finance => finance.bank());
         if (!bank) throw new Error("Enter your Westpac deposit details before creating invoices.");
         insert.run({ ...terms, bankName: bank.name, bankBsb: bank.bsb, bankAccount: bank.accountNumber,
-          deliveryKey: `archipelago-report-${randomUUID()}`, catalogFingerprint, catalogInputHash, catalogArtifact, maxDirectCostCents,
-          catalogCurrency: currency, catalogContract });
+          deliveryKey: `archipelago-report-${randomUUID()}`, catalogFingerprint, catalogInputHash, catalogArtifact,
+          catalogArtifactSha256, catalogContractSha256, maxDirectCostCents, catalogCurrency: currency, catalogContract });
       }
       const order = requireOrder(terms.id);
       if (order.amountCents !== terms.amountCents ||
           order.recipient !== terms.recipient || order.prompt !== terms.prompt ||
           order.catalogFingerprint !== catalogFingerprint || order.catalogArtifact !== catalogArtifact ||
+          order.catalogArtifactSha256 !== catalogArtifactSha256 || order.catalogContractSha256 !== catalogContractSha256 ||
           order.maxDirectCostCents !== maxDirectCostCents || order.catalogCurrency !== currency || order.catalogContract !== catalogContract ||
           (order.catalogInputHash !== null && order.catalogInputHash !== catalogInputHash)) {
         throw new Error("Report order ID already exists with different terms.");
