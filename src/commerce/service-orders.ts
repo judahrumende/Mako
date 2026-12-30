@@ -112,12 +112,7 @@ export function issueServiceOrder(req:ServiceRequest){
       const fingerprint=digest(edition&&req.input===""?edition.input:req.input);
       if(saved.leadId!==req.leadId || saved.serviceId!==req.serviceId ||
          saved.experimentId!==req.experimentId || saved.fingerprint!==fingerprint)throw Error("Accepted terms or files changed.");
-      const proposalTable=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='accepted_proposals'").get();
-      const accepted=proposalTable?db.prepare<[string],{replyId:string;terms:string}>(
-        "SELECT replyId,terms FROM accepted_proposals WHERE reference=?").get(saved.reference):undefined;
-      if(saved.contractHash===null || saved.contractHash!==acceptedProposalHash(accepted?.terms) ||
-         (accepted && (accepted.replyId!==saved.replyId || JSON.parse(accepted.terms)?.messageId!==saved.messageId)))
-        throw Error("The accepted service contract changed or is unavailable. Review the existing order.");
+      acceptedTerms(db,saved);
       return ticket(saved,true);
     }
     const lead=requireLead(db,req.leadId);
@@ -297,9 +292,11 @@ export function paidResult<T>(reference:string,action:(db:Database.Database,row:
 // Use the exact accepted revision. Later catalogue or proposal edits cannot
 // change the agreed input, price, scope or acceptance line.
 function acceptedTerms(db:Database.Database,row:RecordRow):Proposal|undefined{
-  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='accepted_proposals'").get())return;
-  const saved=db.prepare<[string],{messageId:string;revision:number;replyId:string;terms:string}>(
-    "SELECT messageId,revision,replyId,terms FROM accepted_proposals WHERE reference=?").get(row.reference);
+  const proposalTable=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='accepted_proposals'").get();
+  const saved=proposalTable?db.prepare<[string],{messageId:string;revision:number;replyId:string;terms:string}>(
+    "SELECT messageId,revision,replyId,terms FROM accepted_proposals WHERE reference=?").get(row.reference):undefined;
+  if(typeof row.contractHash!=="string" || row.contractHash!==acceptedProposalHash(saved?.terms))
+    throw Error("Accepted service contract changed or is unavailable.");
   if(!saved)return;
   const p=JSON.parse(saved.terms) as Proposal;
   if(saved.messageId!==row.messageId || saved.replyId!==row.replyId || p.messageId!==row.messageId ||

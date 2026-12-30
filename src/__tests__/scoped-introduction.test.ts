@@ -665,6 +665,26 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     await action(services,{action:"checkout",reference:repeat.reference,provider:"stripe",approved:true});
     settled=true;
     await action(services,{action:"reconcile-checkout",reference:repeat.reference,approved:true});
+    const {serviceOrders,fulfilServiceOrders}=await import("../commerce/service-orders.js");
+    fulfilServiceOrders();
+    const beforeContractEdit=serviceOrders();
+    expect(beforeContractEdit).toHaveLength(2);
+    expect(beforeContractEdit.find(row=>row.reference===repeat.reference))
+      .toMatchObject({paid:true,ready:true,downloadAttempts:0,transmittedAt:null});
+    const repeatContract=acceptedProposalFor(repeat.reference)!;
+    const changedTerms={...repeatContract.proposal,deliveryBy:new Date(Date.now()+5*86400000).toISOString().slice(0,10)};
+    withSales(db=>db.prepare("UPDATE accepted_proposals SET terms=? WHERE reference=?")
+      .run(JSON.stringify(changedTerms),repeat.reference));
+    const rejectedBuyerDownload=await post(buyer,"/download",{token:repeat.token},"https://buyer.example.invalid");
+    expect(rejectedBuyerDownload.status).toBe(404);
+    expect(serviceOrders()).toHaveLength(2);
+    expect(serviceOrders().find(row=>row.reference===repeat.reference))
+      .toMatchObject({paid:true,ready:true,downloadAttempts:0,transmittedAt:null});
+    const rejectedReplay=await post(owner,services,{action:"issue",...repeatRequest,input:"city,count\nSydney,3",
+      approved:true,inputApproved:true});
+    expect(rejectedReplay.status).toBe(409);
+    withSales(db=>db.prepare("UPDATE accepted_proposals SET terms=? WHERE reference=?")
+      .run(JSON.stringify(repeatContract.proposal),repeat.reference));
     await action("/api/portfolio-scoreboard/independence",{reference:repeat.reference,buyerIdentity:"Independent fixture buyer",
       evidence:"Same verified organisation",independent:true,approved:true,supersedes:null});
     const second=await fetch(buyer+"/download",{method:"POST",headers:{"content-type":"application/json",origin:"https://buyer.example.invalid"},

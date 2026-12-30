@@ -85,9 +85,10 @@ it("replays one invoice, fulfils only exact bank payment, distinguishes preview 
 });
 
 it("holds an existing order without an accepted-contract pin after schema upgrade",()=>{
-  const {reference}=issueServiceOrder(request);
+  const {reference,token}=issueServiceOrder(request);
   const bank=settle(reference);
   expect(confirmServicePayment(bank)).toMatchObject({paid:true,ready:false});
+  expect(fulfilServiceOrders()).toBe(1);
   const paymentsBefore=readFinancePayments(finance=>finance.orderPayments("chief-of-staff")
     .filter(payment=>payment.reference===reference));
   expect(paymentsBefore).toHaveLength(1);
@@ -95,8 +96,9 @@ it("holds an existing order without an accepted-contract pin after schema upgrad
   // Model a pre-upgrade service_orders row. The next write migrates it by
   // adding a NULL contractHash, which cannot prove the accepted contract.
   withSales(db=>db.exec("ALTER TABLE service_orders DROP COLUMN contractHash"));
-  expect(()=>issueServiceOrder(request)).toThrow("The accepted service contract changed or is unavailable.");
-  expect(serviceOrders()).toMatchObject([{reference,paid:true,ready:false,downloadAttempts:0,transmittedAt:null}]);
+  expect(()=>issueServiceOrder(request)).toThrow("Accepted service contract changed or is unavailable.");
+  expect(()=>previewServiceOrder(token)).toThrow("Accepted service contract changed or is unavailable.");
+  expect(serviceOrders()).toMatchObject([{reference,paid:true,ready:true,downloadAttempts:0,transmittedAt:null}]);
   expect(readFinancePayments(finance=>finance.orderPayments("chief-of-staff")
     .filter(payment=>payment.reference===reference))).toEqual(paymentsBefore);
 });
