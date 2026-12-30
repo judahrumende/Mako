@@ -2,7 +2,7 @@ import { afterEach,beforeEach,it,expect,vi } from "vitest";
 import { mkdtempSync,rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { withFinance } from "../manual-finance.js";
+import { readFinancePayments, withFinance } from "../manual-finance.js";
 import { withSales } from "../sales-store.js";
 import { demandStore } from "../sales-demand.js";
 import { serviceQuoteSchema, serviceQuote } from "../commerce/service-quotes.js";
@@ -82,6 +82,25 @@ it("replays one invoice, fulfils only exact bank payment, distinguishes preview 
   expect(()=>downloadServiceOrder(token)).toThrow();
   expect(()=>previewServiceOrder(token)).toThrow();
   expect(()=>confirmServicePayment(bank)).toThrow();
+});
+
+it("holds an existing order without an accepted-contract pin after schema upgrade",()=>{
+  const {reference,token}=issueServiceOrder(request);
+  const bank=settle(reference);
+  expect(confirmServicePayment(bank)).toMatchObject({paid:true,ready:false});
+  expect(fulfilServiceOrders()).toBe(1);
+  const paymentsBefore=readFinancePayments(finance=>finance.orderPayments("chief-of-staff")
+    .filter(payment=>payment.reference===reference));
+  expect(paymentsBefore).toHaveLength(1);
+
+  // Model a pre-upgrade service_orders row. The next write migrates it by
+  // adding a NULL contractHash, which cannot prove the accepted contract.
+  withSales(db=>db.exec("ALTER TABLE service_orders DROP COLUMN contractHash"));
+  expect(()=>issueServiceOrder(request)).toThrow("Accepted service contract changed or is unavailable.");
+  expect(()=>previewServiceOrder(token)).toThrow("Accepted service contract changed or is unavailable.");
+  expect(serviceOrders()).toMatchObject([{reference,paid:true,ready:true,downloadAttempts:0,transmittedAt:null}]);
+  expect(readFinancePayments(finance=>finance.orderPayments("chief-of-staff")
+    .filter(payment=>payment.reference===reference))).toEqual(paymentsBefore);
 });
 
 it("withholds completion and retry access when settlement reverses during transmission",()=>{

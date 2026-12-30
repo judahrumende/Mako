@@ -550,13 +550,15 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     });
     (await import("../commerce/commercial-launch-clock.js")).startCommercialClockIfReady(Date.now()-60000);
     const capacity={serviceId:"csv-cleanup",minutes:30,hourlyCents:6000,otherCents:100,availableMinutes:600,
-      turnaroundHours:48,validUntil:Date.now()+86400000,evidence:"Measured fixture",approved:true};
+      turnaroundHours:48,validUntil:Date.now()+7*86400000,evidence:"Measured fixture",approved:true};
     recordProposalCapacity(capacity);
     recordProposalCapacity({...capacity,currency:"USD",maxPriceCents:300000,taxBps:0,taxEvidence:"Fixture tax review"});
     await action("/api/sales",{action:"qualify",id:lead.id,email:"buyer@example.net",
       consent:"Buyer explicitly requested the quote in the original thread",approved:true});
     const draft=await action("/api/sales",{action:"draft",id:lead.id});
-    await action(services,{action:"revise",messageId:draft.id,currency:"USD",priceCents:250000,turnaroundHours:48,approved:true});
+    const deliveryBy=new Date(Date.now()+4*86400000).toISOString().slice(0,10);
+    await action(services,{action:"revise",messageId:draft.id,currency:"USD",priceCents:250000,turnaroundHours:48,
+      deliveryBy,approved:true});
     const {salesLead}=await import("../sales.js");
     const quote=salesLead(lead.id).messages[0];
     const line=quote.body.split("\n").find(s=>s.startsWith("I accept csv-cleanup USD"))!;
@@ -574,6 +576,14 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     expect(accepted).toBeTruthy();
     const order=await action(services,{action:"issue",...accepted,input:"city,count\nPerth,2\nPerth,2",approved:true,inputApproved:true});
     const {reference,token}=order;
+    const {acceptedProposalFor}=await import("../commerce/service-proposals.js");
+    const acceptedContract=acceptedProposalFor(reference);
+    expect(acceptedContract).toMatchObject({replyId:"accepted-quote",proposal:{messageId:quote.id,revision:2,
+      leadId:lead.id,experimentId:1,serviceId:"csv-cleanup",seller:{contact:"seller@example.com"},
+      recipient:"buyer@example.net",currency:"USD",priceCents:250000,turnaroundHours:48,deliveryBy}});
+    expect(quote.body).toContain(`Delivery by ${deliveryBy} (UTC).`);
+    const replay=await action(services,{action:"issue",...accepted,input:"city,count\nPerth,2\nPerth,2",approved:true,inputApproved:true});
+    expect(replay).toMatchObject({reference,token});
     const attribution=()=>{
       const at=Date.now(),{businessId,managerId}=finder;
       const cohort=managerCommercialFunnel(businessId,managerId,at).find(c=>c.trialId===1)!;
@@ -655,6 +665,26 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     await action(services,{action:"checkout",reference:repeat.reference,provider:"stripe",approved:true});
     settled=true;
     await action(services,{action:"reconcile-checkout",reference:repeat.reference,approved:true});
+    const {serviceOrders,fulfilServiceOrders}=await import("../commerce/service-orders.js");
+    fulfilServiceOrders();
+    const beforeContractEdit=serviceOrders();
+    expect(beforeContractEdit).toHaveLength(2);
+    expect(beforeContractEdit.find(row=>row.reference===repeat.reference))
+      .toMatchObject({paid:true,ready:true,downloadAttempts:0,transmittedAt:null});
+    const repeatContract=acceptedProposalFor(repeat.reference)!;
+    const changedTerms={...repeatContract.proposal,deliveryBy:new Date(Date.now()+5*86400000).toISOString().slice(0,10)};
+    withSales(db=>db.prepare("UPDATE accepted_proposals SET terms=? WHERE reference=?")
+      .run(JSON.stringify(changedTerms),repeat.reference));
+    const rejectedBuyerDownload=await post(buyer,"/download",{token:repeat.token},"https://buyer.example.invalid");
+    expect(rejectedBuyerDownload.status).toBe(404);
+    expect(serviceOrders()).toHaveLength(2);
+    expect(serviceOrders().find(row=>row.reference===repeat.reference))
+      .toMatchObject({paid:true,ready:true,downloadAttempts:0,transmittedAt:null});
+    const rejectedReplay=await post(owner,services,{action:"issue",...repeatRequest,input:"city,count\nSydney,3",
+      approved:true,inputApproved:true});
+    expect(rejectedReplay.status).toBe(409);
+    withSales(db=>db.prepare("UPDATE accepted_proposals SET terms=? WHERE reference=?")
+      .run(JSON.stringify(repeatContract.proposal),repeat.reference));
     await action("/api/portfolio-scoreboard/independence",{reference:repeat.reference,buyerIdentity:"Independent fixture buyer",
       evidence:"Same verified organisation",independent:true,approved:true,supersedes:null});
     const second=await fetch(buyer+"/download",{method:"POST",headers:{"content-type":"application/json",origin:"https://buyer.example.invalid"},
@@ -684,6 +714,10 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     expect(retentionSnapshot().links[0].repeatCents).toBe(200000);
     expect(retentionSnapshot().orderCohorts).toContainEqual(expect.objectContaining({
       currency:"USD",paidBuyers:1,repeatBuyers:1,deliveredOrders:2,netCents:450000,repeatCents:200000}));
+    withSales(db=>db.prepare("UPDATE accepted_proposals SET terms='{}' WHERE reference=?").run(reference));
+    const changedContractReplay=await post(owner,services,{action:"issue",...accepted,input:"city,count\nPerth,2\nPerth,2",
+      approved:true,inputApproved:true});
+    expect(changedContractReplay.status).toBe(409);
     expect(intro.enabled).toBe(1);
   }finally{await close(ownerServer);await close(buyerServer);vi.unstubAllGlobals();}
 },120000);

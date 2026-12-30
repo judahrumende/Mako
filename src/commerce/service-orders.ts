@@ -37,7 +37,7 @@ type MilestoneStatus={reference:string;ordinal:number;label:string;amountCents:n
   paid:boolean;reversed:boolean;released:boolean;eligible:boolean;correctionPending:boolean;netCents:number;outstandingCents:number};
 export type RecordRow = Order & {
   input:string; fingerprint:string; invoice:string; output:string|null; checksum:string|null;
-  scope:string; messageId:string; review:number; transmittedAt?:number|null;
+  scope:string; messageId:string; review:number; transmittedAt?:number|null; contractHash:string|null;
 };
 export type ServiceRequest = {
   leadId:string; replyId:string; experimentId:number; serviceId:string;
@@ -53,9 +53,14 @@ function schema(db:Database.Database){
     messageId TEXT UNIQUE NOT NULL REFERENCES sales_messages(id), serviceId TEXT NOT NULL,
     priceCents INTEGER NOT NULL, issuedAt INTEGER NOT NULL, gstCents INTEGER NOT NULL,
     scope TEXT NOT NULL, input TEXT NOT NULL, fingerprint TEXT NOT NULL,
-    invoice TEXT NOT NULL, output TEXT, checksum TEXT, downloadedAt INTEGER, downloadAttempts INTEGER NOT NULL DEFAULT 0, transmittedAt INTEGER, review INTEGER NOT NULL DEFAULT 0
+    invoice TEXT NOT NULL, output TEXT, checksum TEXT, contractHash TEXT, downloadedAt INTEGER, downloadAttempts INTEGER NOT NULL DEFAULT 0, transmittedAt INTEGER, review INTEGER NOT NULL DEFAULT 0
   )`);
+  const columns=db.prepare<[],{name:string}>("PRAGMA table_info(service_orders)").all();
+  if(!columns.some(column=>column.name==="contractHash"))db.exec("ALTER TABLE service_orders ADD COLUMN contractHash TEXT");
 }
+
+const NO_ACCEPTED_PROPOSAL_HASH=digest("mako:service-order:accepted-proposal:none:v1");
+function acceptedProposalHash(terms:string|undefined){return terms===undefined?NO_ACCEPTED_PROPOSAL_HASH:digest(terms);}
 
 function secret(create:boolean){
   let key = privateRead(keyFile);
@@ -107,6 +112,7 @@ export function issueServiceOrder(req:ServiceRequest){
       const fingerprint=digest(edition&&req.input===""?edition.input:req.input);
       if(saved.leadId!==req.leadId || saved.serviceId!==req.serviceId ||
          saved.experimentId!==req.experimentId || saved.fingerprint!==fingerprint)throw Error("Accepted terms or files changed.");
+      acceptedTerms(db,saved);
       return ticket(saved,true);
     }
     const lead=requireLead(db,req.leadId);
@@ -166,9 +172,10 @@ export function issueServiceOrder(req:ServiceRequest){
           "BSB: "+bank.bsb,"Account: "+bank.accountNumber]),"Reference: "+reference,
     ].join("\n");
     db.prepare(`INSERT INTO service_orders(reference,leadId,replyId,experimentId,messageId,serviceId,
-      priceCents,issuedAt,gstCents,scope,input,fingerprint,invoice) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      priceCents,issuedAt,gstCents,scope,input,fingerprint,invoice,contractHash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(reference,lead.id,req.replyId,req.experimentId,match.messageId,service.id,amount,
-        issuedAt,gstCents,service.scope,input,fingerprint,invoice);
+        issuedAt,gstCents,service.scope,input,fingerprint,invoice,
+        acceptedProposalHash(proposal?JSON.stringify(proposal):undefined));
     if(proposal){
       if(proposal.milestones && (edition || input!==proposal.milestones[0].input))throw Error("The accepted milestone input changed.");
       acceptedProposal(db,match.messageId,req.replyId,reference,proposal,issuedAt);
@@ -285,9 +292,11 @@ export function paidResult<T>(reference:string,action:(db:Database.Database,row:
 // Use the exact accepted revision. Later catalogue or proposal edits cannot
 // change the agreed input, price, scope or acceptance line.
 function acceptedTerms(db:Database.Database,row:RecordRow):Proposal|undefined{
-  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='accepted_proposals'").get())return;
-  const saved=db.prepare<[string],{messageId:string;revision:number;replyId:string;terms:string}>(
-    "SELECT messageId,revision,replyId,terms FROM accepted_proposals WHERE reference=?").get(row.reference);
+  const proposalTable=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='accepted_proposals'").get();
+  const saved=proposalTable?db.prepare<[string],{messageId:string;revision:number;replyId:string;terms:string}>(
+    "SELECT messageId,revision,replyId,terms FROM accepted_proposals WHERE reference=?").get(row.reference):undefined;
+  if(typeof row.contractHash!=="string" || row.contractHash!==acceptedProposalHash(saved?.terms))
+    throw Error("Accepted service contract changed or is unavailable.");
   if(!saved)return;
   const p=JSON.parse(saved.terms) as Proposal;
   if(saved.messageId!==row.messageId || saved.replyId!==row.replyId || p.messageId!==row.messageId ||
