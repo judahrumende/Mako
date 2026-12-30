@@ -103,7 +103,7 @@ async function checkSentDraft(input: Record<string, unknown>, lease: SalesLease)
     if(account.kind!=="mcp")throw Error("Reconnect the original business mailbox.");
     const result=effect.state==="sent"?effect:await reconcileCommunicationEffect(lease,effect.id,(spec,effectId)=>
       confirmBusinessMail(lease,{to:spec.recipient,subject:spec.subject,body:spec.body,
-        messageId:effectId+"@archipelago.local",threadId:spec.threadId??undefined}));
+        messageId:effectId+"@archipelago.local",threadId:spec.threadId??undefined,replyId:spec.replyId??undefined}));
     if(!result.receipt)throw Error("The mailbox has not confirmed the exact sent message. It will not be resent automatically.");
     finishSalesMail(id,result.receipt);
     return result.receipt;
@@ -271,7 +271,7 @@ export async function salesTick() {
           messageId:id+"@archipelago.local",threadId:s.threadId??undefined,replyId:s.replyId??undefined});
       },
       confirm: (l,s,id) => confirmBusinessMail(l,{to:s.recipient,subject:s.subject,body:s.body,
-        messageId:id+"@archipelago.local",threadId:s.threadId??undefined}),
+        messageId:id+"@archipelago.local",threadId:s.threadId??undefined,replyId:s.replyId??undefined}),
     }).catch(() => {});
     if(inboxReady)await runScopedIntroductions(lease, {
       send: (l,s,id) => {
