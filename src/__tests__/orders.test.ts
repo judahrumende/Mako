@@ -104,6 +104,32 @@ it("binds the exact accepted supplier inputs to a stable order identity", () => 
   } })).toThrow("different terms");
 });
 
+it("keeps missing or malformed comparison contracts explicitly unavailable in durable artifact evidence", () => {
+  const noContract = orders.create({ ...terms, id: "report-no-contract", catalog: {
+    before: '{"SKU-1":100}', after: '{"SKU-1":125}', maxDirectCostAud: "8", currency: "USD",
+  } });
+  expect(noContract.catalogEvidence).toMatchObject({ contractStatus: "unavailable", objective: null,
+    artifactStatus: "pending", expectedArtifactSha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  db.prepare("UPDATE bank_report_orders SET catalogArtifact=? WHERE id=?").run("{malformed", "report-no-contract");
+  expect(() => orders.get("report-no-contract")).not.toThrow();
+  expect(orders.get("report-no-contract")?.catalogEvidence).toMatchObject({
+    contractStatus: "unavailable", objective: null, artifactStatus: "unavailable", expectedChangeCount: null,
+  });
+
+  const acceptedFiles = { before: "sku,unit_price\nSKU-1,1.00\n", after: "sku,unit_price\nSKU-1,1.25\n" };
+  const contract = { version: 2 as const, supplier: "Fixture supplier", unit: "each", currency: "USD" as const,
+    before: { sku: "sku", price: "unit_price" }, after: { sku: "sku", price: "unit_price" }, rowLimit: 5 };
+  const normalized = compareOrderExports(acceptedFiles, "USD", contract);
+  orders.create({ ...terms, id: "report-malformed-contract", catalog: {
+    before: normalized.before, after: normalized.after, maxDirectCostAud: "8", currency: "USD", contract,
+  } });
+  db.prepare("UPDATE bank_report_orders SET catalogContract=? WHERE id=?").run("{malformed", "report-malformed-contract");
+  expect(() => orders.get("report-malformed-contract")).not.toThrow();
+  expect(orders.get("report-malformed-contract")?.catalogEvidence).toMatchObject({
+    contractStatus: "unavailable", objective: null, artifactStatus: "pending",
+  });
+});
+
 it("replays a legacy semantic match without claiming an unavailable raw-input hash", () => {
   const acceptedFiles = { before: "sku,unit_price\nSKU-1,1.00\n", after: "sku,unit_price\nSKU-1,1.25\n" };
   const normalized = compareOrderExports(acceptedFiles, "USD");

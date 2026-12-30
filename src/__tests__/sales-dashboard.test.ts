@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import Database from "better-sqlite3";
 import { chromium } from "playwright";
 import { expect, it, vi } from "vitest";
 import { createDashboardServer } from "../dashboard/server.js";
@@ -250,6 +251,53 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByLabel(`I approve this exact message to ${customer}.`).check();
     await page.getByRole("button", { name: "Approve and send email" }).click();
     await expect.poll(async () => (await sales()).orders[0].state).toBe("delivered");
+    const completedSales = await sales();
+    const accepted = completedSales.leads[0].orderHistory[0];
+    expect(accepted).toMatchObject({
+      orderId: invoice.id,
+      scope: expect.stringContaining("One supplier, two approved CSV exports"),
+      acceptedInputHash: expect.any(String),
+      inputFingerprint: expect.any(String),
+      contractJson: JSON.stringify({ version: 2, supplier: "Fixture supplier", unit: "each", currency: "USD",
+        before: { sku: "sku", price: "unit_price" }, after: { sku: "sku", price: "unit_price" }, rowLimit: 1000 }),
+    });
+    expect(completedSales.orders[0]).toMatchObject({
+      id: invoice.id,
+      jobId: invoice.invoiceId,
+      catalogEvidence: {
+        contractStatus: "available",
+        objective: {
+          id: "supplier-price-differences-v1",
+          supplier: "Fixture supplier",
+          unit: "each",
+          currency: "USD",
+          rowLimit: 1000,
+          schema: ["sku", "beforeCents", "afterCents"],
+        },
+        inputFingerprint: expect.any(String),
+        acceptedInputHash: expect.any(String),
+        expectedArtifactSha256: expect.any(String),
+        artifactSha256: expect.any(String),
+        artifactStatus: "verified",
+        expectedChangeCount: 1,
+      },
+    });
+    expect(completedSales.orders[0].catalogEvidence.inputFingerprint).toBe(accepted.inputFingerprint);
+    expect(completedSales.orders[0].catalogEvidence.acceptedInputHash).toBe(accepted.acceptedInputHash);
+    await expect.poll(async () => page.getByRole("link", { name: `Open job ${invoice.invoiceId}` }).count()).toBe(1);
+    expect(await page.getByText("Artifact check · Verified exact match", { exact: true }).count()).toBe(1);
+    expect(await page.getByRole("link", { name: `Open job ${invoice.invoiceId}` }).getAttribute("href"))
+      .toBe(`/jobs/chief-of-staff/${invoice.invoiceId}`);
+    expect((await (await actualFetch(`${origin}/api/jobs/chief-of-staff/${invoice.invoiceId}`)).json()).state).toBe("succeeded");
+
+    const orderDb = new Database(path.join(home, "agents/chief-of-staff/bank-orders.db"));
+    try {
+      orderDb.prepare("UPDATE bank_report_orders SET artifact=? WHERE id=?").run("[]", invoice.id);
+    } finally { orderDb.close(); }
+    expect((await sales()).orders[0].catalogEvidence).toMatchObject({ artifactStatus: "mismatch", expectedChangeCount: 1 });
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await page.getByText("Artifact check · Mismatch (not verified)", { exact: true }).waitFor();
+    await page.getByText("Expected comparison changes · 1", { exact: true }).waitFor();
     expect(sends).toBe(3);
     expect(sentBodies[2]).toContain("ABC,10.00,12.50");
     expect(withFinance(finance => finance.budget()).revenueCents).toBe(29_900);

@@ -52,6 +52,24 @@ type Progress =
   | { state: "delivered"; jobId: string; connectorId: string; deliveryReceipt: string };
 
 export type ReportOrder = Terms & Progress & { bank: BankDetails; catalog?: CatalogTerms; cardReference?: string };
+export type CatalogEvidence = {
+  contractStatus: "available" | "unavailable";
+  objective: {
+    id: "supplier-price-differences-v1";
+    supplier: string;
+    unit: string;
+    currency: CatalogCurrency;
+    rowLimit: number;
+    schema: readonly ["sku", "beforeCents", "afterCents"];
+  } | null;
+  inputFingerprint: string;
+  acceptedInputHash: string | null;
+  expectedArtifactSha256: string;
+  artifactSha256: string | null;
+  artifactStatus: "pending" | "verified" | "mismatch" | "unavailable";
+  expectedChangeCount: number | null;
+};
+export type ReportOrderWithEvidence = ReportOrder & { catalogEvidence?: CatalogEvidence };
 type PaymentStatus = { state: "paid" | "reversed" | "awaiting"; cardReference?: string };
 
 type OrderRow = Terms & {
@@ -74,10 +92,35 @@ type OrderRow = Terms & {
 
 type SavedOrderRow = Omit<OrderRow, "catalogCurrency" | "catalogContract"> & Partial<Pick<OrderRow, "catalogCurrency" | "catalogContract">>;
 
-function orderView(row: SavedOrderRow, payment: PaymentStatus): ReportOrder {
+function orderView(row: SavedOrderRow, payment: PaymentStatus): ReportOrderWithEvidence {
   const { id, recipient, amountCents, prompt, invoiceId,
     jobId, connectorId, deliveryReceipt } = row;
   const { catalogFingerprint, maxDirectCostCents } = row;
+  let contract: SupplierContract | undefined;
+  try { contract = row.catalogContract ? supplierContract(JSON.parse(row.catalogContract)) : undefined; }
+  catch { contract = undefined; }
+  let expectedArtifact: unknown;
+  try { expectedArtifact = row.catalogArtifact === null ? undefined : JSON.parse(row.catalogArtifact); }
+  catch { expectedArtifact = undefined; }
+  const expectedChangeCount = Array.isArray(expectedArtifact) ? expectedArtifact.length : null;
+  const expectedArtifactValid = expectedChangeCount !== null;
+  const catalogEvidence: CatalogEvidence | undefined = catalogFingerprint !== null && row.catalogArtifact !== null
+    ? {
+        contractStatus: contract ? "available" : "unavailable",
+        objective: contract ? {
+          id: "supplier-price-differences-v1", supplier: contract.supplier, unit: contract.unit,
+          currency: contract.currency, rowLimit: contract.rowLimit,
+          schema: ["sku", "beforeCents", "afterCents"],
+        } : null,
+        inputFingerprint: catalogFingerprint,
+        acceptedInputHash: row.catalogInputHash ?? null,
+        expectedArtifactSha256: createHash("sha256").update(row.catalogArtifact).digest("hex"),
+        artifactSha256: row.artifact === null ? null : createHash("sha256").update(row.artifact).digest("hex"),
+        artifactStatus: !expectedArtifactValid ? "unavailable"
+          : row.artifact === null ? "pending" : row.artifact === row.catalogArtifact ? "verified" : "mismatch",
+        expectedChangeCount,
+      }
+    : undefined;
   const terms = {
     id, recipient, amountCents, prompt, invoiceId,
     ...(payment.cardReference && { cardReference: payment.cardReference }),
@@ -85,9 +128,10 @@ function orderView(row: SavedOrderRow, payment: PaymentStatus): ReportOrder {
     ...(catalogFingerprint !== null && maxDirectCostCents !== null && { catalog: {
       inputFingerprint: catalogFingerprint, acceptedInputHash: row.catalogInputHash ?? null,
       maxDirectCostCents, currency: row.catalogCurrency ?? "USD",
-      ...(row.catalogContract && { contract: supplierContract(JSON.parse(row.catalogContract)) }),
+      ...(contract && { contract }),
       projectedContributionCents: amountCents - maxDirectCostCents,
     } }),
+    ...(catalogEvidence && { catalogEvidence }),
   };
   if (payment.state === "reversed") return { ...terms, state: "reversed" };
   if (payment.state === "awaiting") return { ...terms, state: "awaiting_payment" };

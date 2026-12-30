@@ -334,6 +334,8 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       orders: readFinanceProjection((_db, finance) => orders.map(order => {
         const route = finance.cardRoute(order.invoiceId);
         return { id: order.id, state: order.state, amountCents: order.amountCents,
+          jobId: "jobId" in order ? order.jobId : null,
+          ...(order.catalogEvidence && { catalogEvidence: order.catalogEvidence }),
           cardReference: route?.merchantReference ?? null };
       })),
     };
