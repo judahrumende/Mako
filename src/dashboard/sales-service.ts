@@ -131,6 +131,11 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
   if (input.approved !== true) throw new Error("Approve the exact message and recipient before sending.");
   const kind = salesMessageKind(messageId);
   if (!kind || kind === "unknown") throw new Error("Review the saved message before sending.");
+  if (kind === "delivery") {
+    const deliveryOrder = salesMessageOrder(messageId);
+    if (!deliveryOrder?.orderId) throw new Error("The delivery order is missing.");
+    await assertSalesDeliveryAuthority(deliveryOrder.orderId);
+  }
   if (kind === "invoice") {
     const draft = salesInvoiceDraft(messageId);
     const order = await reports.show(draft.orderId);
@@ -154,7 +159,7 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
     const order = salesMessageOrder(messageId);
     if (!order?.orderId) throw new Error("The delivery order is missing.");
     // Recheck the active receipt even if a draft was prepared earlier.
-    const prepared = await reports.prepareDelivery(order.orderId);
+    const prepared = await prepareSalesDelivery(order.orderId);
     if (prepared.recipient !== order.email) throw new Error("The report recipient no longer matches this order.");
   }
   if (kind === "correction") {
@@ -193,6 +198,18 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
     }
   }
   return receipt;
+}
+
+async function assertSalesDeliveryAuthority(orderId: string) {
+  const order = await reports.show(orderId);
+  if (order.state === "delivering" && order.connectorId !== "manual") {
+    throw new Error("Automatic report delivery outcome is unconfirmed. Check the original connector before any further send.");
+  }
+}
+
+async function prepareSalesDelivery(orderId: string) {
+  await assertSalesDeliveryAuthority(orderId);
+  return reports.prepareDelivery(orderId);
 }
 
 async function draftCorrection(id: string, input: Record<string, unknown>) {
@@ -334,6 +351,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       orders: readFinanceProjection((_db, finance) => orders.map(order => {
         const route = finance.cardRoute(order.invoiceId);
         return { id: order.id, state: order.state, amountCents: order.amountCents,
+          automaticDeliveryUncertain: order.state === "delivering" && order.connectorId !== "manual",
           jobId: "jobId" in order ? order.jobId : null,
           ...(order.catalogEvidence && { catalogEvidence: order.catalogEvidence }),
           cardReference: route?.merchantReference ?? null };
@@ -397,7 +415,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     }
     if (input.action === "draft-delivery") {
       const orderId = salesDeliveryOrder(id, input.orderId);
-      const report = await reports.prepareDelivery(orderId);
+      const report = await prepareSalesDelivery(orderId);
       return draftSalesDelivery(id, orderId, report.recipient, report.artifact, report.contract);
     }
     if (input.action === "record-outcome") {
