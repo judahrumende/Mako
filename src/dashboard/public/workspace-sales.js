@@ -419,6 +419,7 @@ function stage(lead, order) {
   if (lead.restriction && !lead.orderId) return lead.restriction.label;
   if (permissionExpired(lead)) return "Permission expired";
   if (lead.stage === "invoiced" && order?.state === "reversed") return "Payment reversed";
+  if (uncertainAutomaticDelivery(order)) return "Delivery outcome unconfirmed";
   if (lead.messages.some(message => message.state === "draft")) return "Draft to review";
   if (lead.orderId) return orderStage(order);
   if (lead.stage === "found") return "Needs qualification";
@@ -430,7 +431,12 @@ function stage(lead, order) {
 
 function orderStage(order) {
   return ({ awaiting_payment: "Awaiting bank payment", paid: "Paid · report pending", queued: "Paid · report queued",
-    delivering: "Delivery prepared", delivered: "Delivered", reversed: "Payment reversed" })[order?.state] ?? "Invoice issued";
+    delivering: uncertainAutomaticDelivery(order) ? "Delivery outcome unconfirmed" : "Delivery prepared",
+    delivered: "Delivered", reversed: "Payment reversed" })[order?.state] ?? "Invoice issued";
+}
+
+function uncertainAutomaticDelivery(order) {
+  return order?.state === "delivering" && order.automaticDeliveryUncertain === true;
 }
 
 function permissionExpired(lead) {
@@ -450,6 +456,7 @@ function leadAttention(lead, order, demand) {
   if (lead.restriction && !lead.orderId) return null;
   if (permissionExpired(lead)) return [1, "Renew recipient permission", "Record current permission before further outreach."];
   if (order?.state === "reversed") return [1, "Review reversed payment", "Check the invoice before releasing any report."];
+  if (uncertainAutomaticDelivery(order)) return [0, "Check original delivery", "The connector may have accepted this report. Check its original receipt before any further send."];
   if (lead.messages.some(message => message.state === "draft" && (!lead.restriction || message.orderId))) return [2, "Review email draft", "Check the exact message and recipient. Sending requires your approval."];
   if (lead.stage === "qualified" && serviceScope(lead, demand)) {
     if (lead.replies.length) return [3, "Review buyer reply", "Check accepted service orders in Settings."];
@@ -547,6 +554,10 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
     const correction = message.id.startsWith("correction-");
     const messageOrder = orders.get(message.orderId);
     if (message.orderId) item.prepend(el("p", "ws-meta", `Order ${message.orderId}`));
+    if (delivery && uncertainAutomaticDelivery(messageOrder)) {
+      item.append(el("p", "ws-meta", "Automatic report delivery outcome is unconfirmed. Check the original connector. Mako will not prepare or send another delivery email."));
+      return item;
+    }
     if (cardCheckoutEnabled && message.state === "draft" && message.id.startsWith("invoice-") && messageOrder?.state === "awaiting_payment") {
       item.append(form(messageOrder.cardReference ? "Check linked card payment" : "Use card checkout", [
         field("I approve live card checkout for this exact invoice.", "approved", { type: "checkbox" }),
@@ -554,7 +565,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
     }
     const allowed = lead.stage === "qualified" || lead.stage === "invoiced" &&
       (message.repeatOffer || message.id.startsWith("invoice-") && messageOrder ||
-        delivery && ["queued", "delivering"].includes(messageOrder?.state) ||
+        delivery && (messageOrder?.state === "queued" || messageOrder?.state === "delivering" && messageOrder.automaticDeliveryUncertain === false) ||
         correction && messageOrder?.state === "delivered");
     if (lead.restriction && !message.orderId && message.state === "draft") return item;
     if (message.actions?.includes("replace")) {
@@ -725,7 +736,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
           ], values => post({ action: "record-outcome", id: lead.id, orderId: accepted.orderId,
             ...Object.fromEntries(values), approved: values.has("approved"), requestId: crypto.randomUUID() }))));
       }
-      if (lead.stage === "invoiced" && ["queued", "delivering"].includes(report?.state) &&
+      if (lead.stage === "invoiced" && (report?.state === "queued" || report?.state === "delivering" && report.automaticDeliveryUncertain === false) &&
           !lead.messages.some(message => message.orderId === accepted.orderId && message.id.startsWith("delivery-"))) {
         row.append(action("Prepare verified report email", { action: "draft-delivery", id: lead.id, orderId: accepted.orderId }, "primary"));
       }

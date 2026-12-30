@@ -10,6 +10,7 @@ import { createConfiguredAgent, setUnattended } from "../local-config.js";
 import { withFinance } from "../manual-finance.js";
 import { work } from "../agent/worker.js";
 import { salesTick } from "../dashboard/sales-service.js";
+import { createOrderStore } from "../orders.js";
 
 it("discovers a company, sends only an approved message, tracks a reply, and gates a verified AUD audit on payment", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-sales-"));
@@ -85,11 +86,11 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
         sends++;
         const payload = JSON.parse(String(init?.body));
         const raw = Buffer.from(payload.raw, "base64url").toString("utf8");
-        expect(raw).toContain(`To: ${sends === 4 ? "other@example.org" : sends === 5 ? "third@example.com" : customer}\r\n`);
+        expect(raw).toContain(`To: ${sends === 3 ? "other@example.org" : sends === 4 ? "third@example.com" : customer}\r\n`);
         expect(raw).not.toMatch(/\r\n(?:Cc|Bcc):/i);
         sentBodies.push(Buffer.from(raw.split("\r\n\r\n")[1], "base64").toString("utf8"));
         if (sendStatus !== 200) return new Response("fixture-mail", { status: sendStatus });
-        if (sends === 4) {
+        if (sends === 3) {
           uncertainMessage = { id: "sent-uncertain", header: /^Message-ID: (.+)\r$/m.exec(raw)![1],
             subject: /^Subject: (.+)\r$/m.exec(raw)![1], to: "other@example.org", body: sentBodies.at(-1)! };
           throw new Error("Connection interrupted after Gmail sent the message");
@@ -243,13 +244,75 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
       action: "confirm", id: invoice.id, statementId: "fixture-bank", amount: "299.00", date: "2026-12-06", confirmed: true,
     });
     expect(await settled.json()).toMatchObject({ state: "queued", jobId: invoice.invoiceId });
-    const delivered = await post("/api/payments/chief-of-staff", { action: "prepare-delivery", id: invoice.id });
-    expect(JSON.parse((await delivered.json()).artifact)).toEqual([{ sku: "ABC", beforeCents: 1000, afterCents: 1250 }]);
+    const preparedResponse = await post("/api/payments/chief-of-staff", { action: "prepare-delivery", id: invoice.id });
+    const prepared = await preparedResponse.json();
+    expect(JSON.parse(prepared.artifact)).toEqual([{ sku: "ABC", beforeCents: 1000, afterCents: 1250 }]);
     await page.getByRole("button", { name: "Refresh" }).click();
     await page.getByRole("button", { name: "Prepare verified report email" }).click();
     await page.getByText(/ABC,10.00,12.50/).waitFor();
-    await page.getByLabel(`I approve this exact message to ${customer}.`).check();
-    await page.getByRole("button", { name: "Approve and send email" }).click();
+
+    const providerInvocations: Array<{ idempotencyKey: string; recipient: string; artifact: string }> = [];
+    const providerEffects: Array<{ idempotencyKey: string; recipient: string; artifact: string; receipt: string }> = [];
+    const deliveryDb = new Database(path.join(home, "agents/chief-of-staff/bank-orders.db"));
+    const fixtureOrders = createOrderStore(deliveryDb, "chief-of-staff", {
+      enqueue: key => key,
+      get: () => ({ state: "succeeded", output: prepared.artifact }),
+    });
+    const fixtureConnector = {
+      id: "fixture-report-mailbox",
+      mode: "idempotent" as const,
+      async deliver(input: { idempotencyKey: string; recipient: string; artifact: string }) {
+        providerInvocations.push(input);
+        const prior = providerEffects.find(effect => effect.idempotencyKey === input.idempotencyKey);
+        if (prior) {
+          if (prior.recipient !== input.recipient || prior.artifact !== input.artifact) throw new Error("Fixture idempotency payload mismatch.");
+          return { receipt: prior.receipt };
+        }
+        providerEffects.push({ ...input, receipt: "fixture-report-receipt-1" });
+        throw new Error("Fixture provider accepted the report and dropped the acknowledgement.");
+      },
+    };
+    try {
+      // Model an automatic connector claim after the normal Sales email draft exists.
+      deliveryDb.prepare("UPDATE bank_report_orders SET connectorId=? WHERE id=?").run(fixtureConnector.id, invoice.id);
+      await expect(fixtureOrders.deliver(invoice.id, fixtureConnector)).rejects.toThrow("dropped the acknowledgement");
+      expect(fixtureOrders.get(invoice.id)).toMatchObject({ state: "delivering", connectorId: "fixture-report-mailbox" });
+      const beforeOwnerRetry = await sales();
+      expect(beforeOwnerRetry.orders[0]).toMatchObject({ state: "delivering", automaticDeliveryUncertain: true });
+      const deliveryDraft = beforeOwnerRetry.leads[0].messages.find((message: { id: string }) => message.id.startsWith("delivery-"));
+      expect(deliveryDraft).toMatchObject({ state: "draft", orderId: invoice.id });
+
+      await page.getByRole("button", { name: "Refresh" }).click();
+      const leadSummary = await page.locator(`#sales-${lead.id} > summary`).textContent() ?? "";
+      const uiObservations = {
+        uncertainLabel: leadSummary.includes("Delivery outcome unconfirmed"),
+        prepareButton: await page.getByRole("button", { name: "Prepare verified report email" }).count(),
+        sendButton: await page.getByRole("button", { name: "Approve and send email" }).count(),
+      };
+      const prepareAgain = await post("/api/sales", { action: "draft-delivery", id: lead.id, orderId: invoice.id });
+      const prepareError = await prepareAgain.json() as { error?: string };
+      // Exercise the independent Owner send path against the same uncertain persisted order.
+      deliveryDb.prepare("UPDATE bank_report_orders SET connectorId=? WHERE id=?").run(fixtureConnector.id, invoice.id);
+      const sendAgain = await post("/api/sales", { action: "send", id: deliveryDraft.id, approved: true });
+      const sendError = await sendAgain.json() as { error?: string };
+      expect({ uiObservations, prepareStatus: prepareAgain.status, prepareError: prepareError.error,
+        sendStatus: sendAgain.status, sendError: sendError.error }).toEqual({
+        uiObservations: { uncertainLabel: true, prepareButton: 0, sendButton: 0 },
+        prepareStatus: 400, sendStatus: 400,
+        prepareError: "Could not complete the sales action. Check its saved state before retrying.",
+        sendError: "Could not complete the sales action. Check its saved state before retrying.",
+      });
+      expect(sends).toBe(2);
+      expect(fixtureOrders.get(invoice.id)).toMatchObject({ state: "delivering", connectorId: fixtureConnector.id });
+      expect(providerEffects).toHaveLength(1);
+
+      await expect(fixtureOrders.deliver(invoice.id, fixtureConnector)).resolves.toMatchObject({ state: "delivered", deliveryReceipt: "fixture-report-receipt-1" });
+      expect(providerEffects).toHaveLength(1);
+      expect(providerInvocations).toHaveLength(2);
+      expect(new Set(providerInvocations.map(input => input.idempotencyKey)).size).toBe(1);
+    } finally {
+      deliveryDb.close();
+    }
     await expect.poll(async () => (await sales()).orders[0].state).toBe("delivered");
     const completedSales = await sales();
     const accepted = completedSales.leads[0].orderHistory[0];
@@ -307,8 +370,7 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByRole("button", { name: "Refresh" }).click();
     await page.getByText("Objective · Accepted comparison contract mismatch (not verified)", { exact: true }).waitFor();
     await page.getByText("Artifact check · Accepted contract mismatch (not verified)", { exact: true }).waitFor();
-    expect(sends).toBe(3);
-    expect(sentBodies[2]).toContain("ABC,10.00,12.50");
+    expect(sends).toBe(2);
     expect(withFinance(finance => finance.budget()).revenueCents).toBe(29_900);
     const secondLead = await (await post("/api/sales", { action: "add-lead", organization: "Second distributor",
       sourceUrl: "https://example.org/", evidence: "Fixture referral." })).json();
@@ -319,17 +381,17 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     expect((await post("/api/sales", { action: "send", id: secondDraft.id, approved: true })).status).toBe(400);
     expect((await sales()).leads.find((item: { id: string }) => item.id === secondId).messages[0].state).toBe("unconfirmed");
     expect((await post("/api/sales", { action: "send", id: secondDraft.id, approved: true })).status).toBe(400);
-    expect(sends).toBe(4);
+    expect(sends).toBe(3);
     sentLookupStatus = 403;
     expect((await post("/api/sales", { action: "check-sent", id: secondDraft.id })).status).toBe(400);
     expect(await gmailStatus()).toMatchObject({ state: "expired", email });
-    expect(sends).toBe(4);
+    expect(sends).toBe(3);
     sentLookupStatus = 200;
     expect((await post("/api/connectors", { action: "check-gmail" })).status).toBe(200);
     expect(await gmailStatus()).toMatchObject({ state: "connected", email });
     expect((await post("/api/sales", { action: "check-sent", id: secondDraft.id })).status).toBe(200);
     expect((await sales()).leads.find((item: { id: string }) => item.id === secondId).messages[0].state).toBe("sent");
-    expect(sends).toBe(4);
+    expect(sends).toBe(3);
     const thirdLead = await (await post("/api/sales", { action: "add-lead", organization: "Third distributor",
       sourceUrl: "https://example.com/", evidence: "Fixture referral." })).json();
     const thirdId = thirdLead.lead.id;
@@ -346,9 +408,9 @@ it("discovers a company, sends only an approved message, tracks a reply, and gat
     await page.getByText("Gmail · Expired", { exact: true }).waitFor();
     expect(await gmailStatus()).toMatchObject({ state: "expired", email });
     expect((await sales()).leads.find((item: { id: string }) => item.id === thirdId).messages[0].state).toBe("unconfirmed");
-    expect(sends).toBe(5);
+    expect(sends).toBe(4);
     expect((await post("/api/sales", { action: "send", id: thirdDraft.id, approved: true })).status).toBe(400);
-    expect(sends).toBe(5);
+    expect(sends).toBe(4);
     expect((await sales()).search).not.toHaveProperty("key");
     expect((await sales()).mailbox).not.toHaveProperty("accessToken");
     expect(pageErrors).toEqual([]);
