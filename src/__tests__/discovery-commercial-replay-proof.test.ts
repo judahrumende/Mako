@@ -153,6 +153,64 @@ it("replays an acknowledged page through commercialTick with the original reques
   }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
 });
 
+it("reconciles a paid discovery request through commercialTick without releasing malformed evidence",async()=>{
+  const now=Date.now(),target=await setup(now);
+  expect(ownerProgress(now,now).available).toBe(true);
+  decideOperation(true,1,true,now+1);
+  let reads=0,reconciliations=0,readRequestId="";
+  let reconcileNull=true;
+  const source:DiscoverySource={id:"commercial-paid-replay-fixture",kind:"signals",candidates:()=>[target.businessId],
+    inventory:()=>({key:"paid-v1",permission:"Synthetic approved paid search",dailyPages:1,dailyCostCents:2,pageCostCents:2,intervalMs:60000}),
+    async read({requestId}){reads++;readRequestId=requestId;throw Error("Synthetic timeout after paid dispatch.");},
+    async reconcile({requestId}){
+      reconciliations++;
+      expect(requestId).toBe(readRequestId);
+      if(reconcileNull)return null as unknown as undefined;
+      return {nextCursor:"paid-cursor-after",costCents:2,prospects:[{
+        identity:"commercial-paid-buyer",source:"https://buyer.example/paid-request",observedAt:now-3210,
+        fit:"CSV cleanup matches",need:"Please quote a paid CSV cleanup",contact:"unknown",
+        sourceKind:"request",offerId:"csv-cleanup",intentKey:"paid-occasion-one",fitEvidence:"supported"
+      }]};
+    }
+  };
+  vi.spyOn(sourceRegistry,"discoverySources").mockReturnValue([source]);
+  const networkFetch=vi.fn(async()=>{throw Error("Unexpected provider/network call in local paid replay fixture.");});
+  vi.stubGlobal("fetch",networkFetch);
+  await commercialTick(now+2);
+  expect(reads).toBe(1);
+  expect(discoveryScheduleStatus(target.businessId,target.managerId,now+2,[source]).sources[0])
+    .toMatchObject({state:"review",cursor:null,pagesToday:1,costTodayCents:2});
+  const reserved=operationStore(false,db=>({
+    job:db.prepare("SELECT requestId,state,cursor FROM discovery_jobs WHERE businessId=? AND sourceId=?")
+      .get(target.businessId,source.id),
+    attempt:db.prepare("SELECT id,state,reserved,cost,cursor FROM discovery_attempts WHERE sourceId=?").get(source.id)
+  }));
+  expect(reserved).toEqual({
+    job:{requestId:readRequestId,state:"review",cursor:null},
+    attempt:{id:readRequestId,state:"uncertain",reserved:2,cost:null,cursor:null}
+  });
+
+  await commercialTick(now+30002);
+  expect(reads).toBe(1);
+  expect(reconciliations).toBe(1);
+  expect(discoveryScheduleStatus(target.businessId,target.managerId,now+30002,[source]).sources[0])
+    .toMatchObject({state:"review",cursor:null,pagesToday:1,costTodayCents:2});
+  reconcileNull=false;
+  await commercialTick(now+60002);
+  expect(reads).toBe(1);
+  expect(reconciliations).toBe(2);
+  expect(networkFetch).not.toHaveBeenCalled();
+  expect(managerProspectHistory(target.businessId,target.managerId)).toMatchObject([{
+    identity:"commercial-paid-buyer",source:"https://buyer.example/paid-request",observedAt:now-3210,
+    need:"Please quote a paid CSV cleanup"
+  }]);
+  expect(buyerCounts(target.businessId)).toEqual({firstSeen:1,renewed:0});
+  expect(discoveryScheduleStatus(target.businessId,target.managerId,now+60002,[source]).sources[0])
+    .toMatchObject({state:"ready",cursor:"paid-cursor-after",pagesToday:1,costTodayCents:2,completedPages:1});
+  expect(operationStore(false,db=>db.prepare("SELECT id,state,reserved,cost,cursor,resultCursor,observations FROM discovery_attempts WHERE sourceId=?")
+    .get(source.id))).toEqual({id:readRequestId,state:"complete",reserved:2,cost:2,cursor:null,resultCursor:"paid-cursor-after",observations:1});
+});
+
 it("keeps one live same-source claim while a second scheduler races it",async()=>{
   const now=Date.now(),target=await setup(now);
   expect(ownerProgress(now,now).available).toBe(true);
