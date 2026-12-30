@@ -100,6 +100,20 @@ it("starts only on authorised readiness and keeps all elapsed UTC deadlines thro
     decideOperation(true,2,true,start+2000);
     await commercialTick(start+3000);
     expect(commercialLaunchClock(start+3000).launch).toBe(start);
+
+    const resumedServer=createDashboardServer();
+    await new Promise<void>(done=>resumedServer.listen(0,"127.0.0.1",done));
+    try {
+      const address=resumedServer.address();
+      if(!address || typeof address==="string") throw Error("No local address");
+      const owner=await (await fetch(`http://127.0.0.1:${address.port}/api/commercial-operation`)).json();
+      expect(owner.launch).toBe(start-1000);
+      expect(owner.progress.clock.milestones[0].deadline).toBe(start-1000+7*86_400_000);
+      expect(owner.commercialClock.launch).toBe(start);
+    } finally {
+      resumedServer.closeAllConnections();
+      await new Promise<void>(done=>resumedServer.close(()=>done()));
+    }
   } finally {
     vi.unstubAllEnvs();
     rmSync(home,{recursive:true,force:true});
