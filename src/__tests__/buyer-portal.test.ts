@@ -62,6 +62,7 @@ async function stop(server:Server){
 it("keeps supplier checkout unavailable on the Buyer listener until its order and remedy authority exist",async()=>{
   const server=createDeliveryServer("https://buyer.example.invalid");
   const base=await listen(server);
+  const payments=withFinance(finance=>finance.orderPayments("chief-of-staff"));
   try{
     expect((await fetch(base+"/supplier-report")).status).toBe(404);
     const attempt=await fetch(base+"/supplier-report/checkout",{
@@ -71,6 +72,7 @@ it("keeps supplier checkout unavailable on the Buyer listener until its order an
     expect(attempt.status).toBe(404);
     expect(serviceOrders()).toEqual([]);
     expect(salesOrderHistory()).toEqual([]);
+    expect(withFinance(finance=>finance.orderPayments("chief-of-staff"))).toEqual(payments);
   }finally{await stop(server);}
 });
 
