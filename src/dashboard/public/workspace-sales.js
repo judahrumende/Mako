@@ -677,13 +677,17 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
         row.append(
           objective
             ? el("p", "ws-meta", `Objective · ${objective.supplier} · ${objective.unit} · ${objective.currency} · up to ${objective.rowLimit} rows · ${objective.schema.join(", ")}`)
-            : el("p", "ws-meta", "Objective · Accepted comparison contract unavailable"),
+            : el("p", "ws-meta", evidence.contractStatus === "mismatch"
+              ? "Objective · Accepted comparison contract mismatch (not verified)"
+              : "Objective · Accepted comparison contract unavailable"),
           el("p", "ws-meta", `Accepted inputs · ${evidence.inputFingerprint} · source hash ${evidence.acceptedInputHash ?? "unavailable"}`),
-          el("p", "ws-meta", `Expected artifact SHA-256 · ${evidence.expectedArtifactSha256}`),
+          el("p", "ws-meta", `Expected artifact SHA-256 · ${evidence.expectedArtifactSha256 ?? "unavailable"}`),
           evidence.artifactSha256 ? el("p", "ws-meta", `Pinned artifact SHA-256 · ${evidence.artifactSha256}`) : el("p", "ws-meta", "Pinned artifact · Not available"),
           el("p", "ws-meta", evidence.artifactStatus === "verified" ? "Artifact check · Verified exact match"
             : evidence.artifactStatus === "mismatch" ? "Artifact check · Mismatch (not verified)"
-              : evidence.artifactStatus === "unavailable" ? "Artifact check · Expected evidence unavailable" : "Artifact check · Pending"),
+              : evidence.artifactStatus === "unavailable" ? evidence.contractStatus === "mismatch"
+                ? "Artifact check · Accepted contract mismatch (not verified)"
+                : "Artifact check · Expected evidence unavailable" : "Artifact check · Pending"),
           el("p", "ws-meta", `Expected comparison changes · ${evidence.expectedChangeCount ?? "unavailable"}`),
         );
       }
