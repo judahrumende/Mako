@@ -152,3 +152,15 @@ it("keeps a request scoped to its Business when another Business manager tries i
     expect(requests.listForManager(other.managerId,other.businessId)).toEqual([]);
   }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(f.home,{recursive:true,force:true});}
 });
+
+it("lets only a current specialist request a peer in its own role",async()=>{
+  const f=await fixture();
+  try{
+    const before=f.requests.listForManager(f.team.managerId,f.team.businessId);
+    expect(()=>f.requests.submit(f.team.managerId,{...f.scope,requesterId:f.team.managerId},1001)).toThrow();
+    expect(()=>f.requests.submit("worker",{...f.scope,role:"inventory-manager"},1001)).toThrow("Specialist required");
+    expect(()=>f.requests.submit("outsider",{...f.scope,requesterId:"outsider"},1001)).toThrow();
+    expect(()=>f.requests.submit("worker",{...f.scope,businessId:"business-b"},1001)).toThrow();
+    expect(f.requests.listForManager(f.team.managerId,f.team.businessId)).toEqual(before);
+  }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(f.home,{recursive:true,force:true});}
+});
