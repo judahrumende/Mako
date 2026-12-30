@@ -574,20 +574,25 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
       meta(`Commercial operation · ${operation}${isStale ? " · Last confirmed" : ""}`),
       isStale ? meta("Refresh unavailable. Showing the last confirmed scope and evidence.") : null,
       el("h3", "owner-home-evidence-heading", "Saved scope evidence"),
-      ...current.readiness.items.map(item => {
+      rowList(current.readiness.items.map(item => {
         const title = ({ seller: "Seller identity", receiving: "Receiving account", delivery: "Delivery scope", acquisition: "Acquisition scope" })[item.id] ?? "Scope evidence";
         const level = ({ configured: "Configured", verified: "Verified", blocked: "Blocked", unknown: "Unknown" })[item.status] ?? "Unknown";
         return row({ title, subtitle: [item.scope, item.reason].filter(Boolean).join(" · "), end: status(level, item.status, item.status === "verified" ? "ph ph-check-circle" : "ph ph-clock") });
-      }),
+      }), "No scope evidence recorded."),
     ];
     const offerDecisions = current.offerDecisions?.items;
     if (Array.isArray(offerDecisions) && offerDecisions.length) {
       content.push(el("h3", "owner-home-evidence-heading", "Private offer research"));
-      content.push(...offerDecisions.map(item => row({
-        title: `Offer assessment · ${item.decision}`,
-        subtitle: [item.reason, item.nextStep, "Research only · commitment not authorized"].filter(Boolean).join(" · "),
-        end: status("Private research", "waiting", "ph ph-magnifying-glass"),
-      })));
+      content.push(rowList(offerDecisions.map(item => {
+        const assessed = recordedTime(item.checkedAt);
+        const isCurrent = item.current === true;
+        return row({
+          title: `Offer assessment · ${item.decision}`,
+          subtitle: [assessed ? `Assessed ${assessed}` : "Assessment date unavailable", isCurrent ? null : "Not current · expired, withdrawn or superseded",
+            item.reason, item.nextStep, "Research only · commitment not authorized"].filter(Boolean).join(" · "),
+          end: status(isCurrent ? "Private research" : "Not current", isCurrent ? "waiting" : "stale", "ph ph-magnifying-glass"),
+        });
+      }), "No offer decision recorded."));
     } else {
       content.push(el("h3", "owner-home-evidence-heading", "Current offer evidence"));
       content.push(meta("No current offer decision is recorded. Saved scope alone does not verify buyer demand or authorize an offer."));
