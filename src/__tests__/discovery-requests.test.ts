@@ -404,6 +404,68 @@ it("reopens a persisted page in a fresh process before first handoff",async()=>{
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 },120000);
 
+it("reconciles a timed out paid source request after a real process restart",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"buying-paid-process-replay-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a]}=await fixture();
+    const scope=[a.businessId,a.managerId] as const;
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    const sourceId="restart-paid-proof",observedAt=now-3210;
+    const env={...process.env,ARCHIPELAGO_HOME:home,
+      DISCOVERY_REPLAY_BUSINESS:a.businessId,DISCOVERY_REPLAY_MANAGER:a.managerId,
+      DISCOVERY_REPLAY_NOW:String(now),DISCOVERY_REPLAY_SOURCE:sourceId,
+      DISCOVERY_REPLAY_OBSERVED_AT:String(observedAt)};
+    const childTest="src/__tests__/fixtures/discovery-replay-process.test.ts";
+    const runChild=(phase:"paid-save"|"paid-restart",requestId="")=>execFileSync(process.execPath,[
+      "node_modules/vitest/vitest.mjs","run",childTest,"--maxWorkers=1"],{
+        cwd:process.cwd(),encoding:"utf8",timeout:60000,
+        env:{...env,DISCOVERY_REPLAY_PHASE:phase,DISCOVERY_REPLAY_REQUEST_ID:requestId}
+      });
+
+    runChild("paid-save");
+    const checkpoint=operationStore(false,db=>({
+      job:db.prepare<[string,string],{state:string;requestId:string|null;cursor:string|null}>(
+        "SELECT state,requestId,cursor FROM discovery_jobs WHERE businessId=? AND sourceId=?"
+      ).get(a.businessId,sourceId),
+      attempt:db.prepare<[string],{id:string;state:string;reserved:number;cost:number|null;cursor:string|null}>(
+        "SELECT id,state,reserved,cost,cursor FROM discovery_attempts WHERE sourceId=?"
+      ).get(sourceId),
+      source:db.prepare<[string],{requestId:string;reads:number}>(
+        "SELECT requestId,reads FROM discovery_replay_test_reads WHERE sourceId=?"
+      ).get(sourceId)
+    }));
+    expect(checkpoint.job).toMatchObject({state:"review",cursor:null});
+    expect(checkpoint.job?.requestId).toBe(checkpoint.attempt?.id);
+    expect(checkpoint.attempt).toMatchObject({state:"uncertain",reserved:2,cost:null,cursor:null});
+    expect(checkpoint.source).toEqual({requestId:checkpoint.job!.requestId,reads:1});
+
+    runChild("paid-restart",checkpoint.job!.requestId!);
+    expect(managerProspectHistory(...scope)).toMatchObject([{
+      identity:"restart-paid-buyer",source:"https://buyer.example/paid-request",observedAt,
+      need:"Please quote a paid CSV cleanup"
+    }]);
+    const status=discoveryScheduleStatus(...scope,now+30000,[{
+      id:sourceId,kind:"requests",inventory:()=>({key:"restart-approved",permission:"Fixture public request",dailyPages:2,
+        dailyCostCents:2,pageCostCents:2,intervalMs:1000}),read:async()=>{throw Error("Paid request was reread after restart.");}
+    }]).sources[0];
+    expect(status).toMatchObject({cursor:"paid-after-page",pagesToday:1,costTodayCents:2,completedPages:1});
+    expect(operationStore(false,db=>({
+      attempt:db.prepare<[string],{id:string;state:string;reserved:number;cost:number;cursor:string|null;resultCursor:string|null}>(
+        "SELECT id,state,reserved,cost,cursor,resultCursor FROM discovery_attempts WHERE id=?"
+      ).get(checkpoint.job!.requestId!),
+      readCount:db.prepare<[string],{reads:number}>("SELECT reads FROM discovery_replay_test_reads WHERE sourceId=?").get(sourceId)?.reads,
+      reconciliation:db.prepare<[string],{requestId:string;reads:number}>(
+        "SELECT requestId,reads FROM discovery_replay_test_reconciliations WHERE sourceId=?"
+      ).get(sourceId)
+    }))).toEqual({
+      attempt:{id:checkpoint.job!.requestId,state:"complete",reserved:2,cost:2,cursor:null,resultCursor:"paid-after-page"},
+      readCount:1,reconciliation:{requestId:checkpoint.job!.requestId,reads:1}
+    });
+    expect(buyerCounts(a.businessId)).toEqual({firstSeen:1,renewed:0});
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},120000);
+
 it("replays after Finder admission when a fresh process died before cursor acknowledgement",async()=>{
   const home=mkdtempSync(join(tmpdir(),"buying-process-ack-loss-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);
