@@ -196,7 +196,18 @@ it("runs an authorised service through the dashboard and isolated buyer download
     const requests=(await read()).requests;
     expect(requests).toHaveLength(1);
     const issue={action:"issue",...requests[0],input:"city,count\nPerth,2\nPerth,2\nSydney,3",approved:true,inputApproved:true};
-    expect((await post(services,{...issue,inputApproved:false})).status).toBe(409);
+    const hostileInputs=[
+      {input:"",inputApproved:true},
+      {input:"not a CSV input",inputApproved:true},
+      {input:"x".repeat(65_537),inputApproved:true},
+      {input:issue.input,inputApproved:false},
+    ];
+    for(const hostile of hostileInputs){
+      const rejected=await post(services,{...issue,...hostile});
+      expect(rejected.status).toBe(409);
+      expect(await rejected.json()).toEqual({error:"Check the service, accepted terms, input format and payment records. Refresh before retrying."});
+      expect((await read()).orders).toEqual([]);
+    }
     browser=await chromium.launch({headless:true});
     const buyerContext=await browser.newContext({acceptDownloads:true});
     buyerUpstream=isolated;
@@ -537,6 +548,14 @@ it("runs an authorised service through the dashboard and isolated buyer download
     sales.finishSalesMail(secondDraft.id,{id:"second-sent",threadId:"second-thread"});
     sales.recordSalesReply(secondLead.id,{id:"second-accepted",from:secondBuyerEmail,text:secondLine,receivedAt:Date.now()});
     const secondRequest=(await secondRead()).requests[0];
+    const foreignRequest={action:"issue",...requests[0],input:issue.input,approved:true,inputApproved:true};
+    const foreignRejected=await secondPost(secondServices,foreignRequest);
+    expect(foreignRejected.status).toBe(409);
+    expect(await foreignRejected.json()).toEqual({error:"Check the service, accepted terms, input format and payment records. Refresh before retrying."});
+    expect((await secondRead()).orders).toEqual([]);
+    vi.stubEnv("ARCHIPELAGO_HOME",home);
+    expect(serviceOrders()).toHaveLength(1);
+    vi.stubEnv("ARCHIPELAGO_HOME",secondHome);
     const secondOrder=await secondAction({action:"issue",...secondRequest,input:"city,count\nAdelaide,2\nAdelaide,2\nHobart,1",approved:true,inputApproved:true});
     expect(secondOrder.invoice).toContain("Second Fixture Services");
     expect((await secondRead()).orders).toHaveLength(1);
