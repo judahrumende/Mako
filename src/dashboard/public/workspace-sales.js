@@ -669,6 +669,24 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       const row = el("div", "sales-message ws-stack-small",
         el("div", "ws-section-head", el("strong", "", accepted.offer === "monitoring" ? `Monitoring · ${accepted.period} (UTC)` : "Supplier audit"), el("strong", "", aud(accepted.amountCents))),
         el("p", "ws-meta", `${accepted.orderId} · ${orderStage(report)}`));
+      row.append(el("p", "ws-meta", `Accepted scope · ${accepted.scope}`));
+      if (report?.jobId) row.append(link(`Open job ${report.jobId}`, `/jobs/chief-of-staff/${encodeURIComponent(report.jobId)}`));
+      const evidence = report?.catalogEvidence;
+      if (evidence) {
+        const objective = evidence.objective;
+        row.append(
+          objective
+            ? el("p", "ws-meta", `Objective · ${objective.supplier} · ${objective.unit} · ${objective.currency} · up to ${objective.rowLimit} rows · ${objective.schema.join(", ")}`)
+            : el("p", "ws-meta", "Objective · Accepted comparison contract unavailable"),
+          el("p", "ws-meta", `Accepted inputs · ${evidence.inputFingerprint} · source hash ${evidence.acceptedInputHash ?? "unavailable"}`),
+          el("p", "ws-meta", `Expected artifact SHA-256 · ${evidence.expectedArtifactSha256}`),
+          evidence.artifactSha256 ? el("p", "ws-meta", `Pinned artifact SHA-256 · ${evidence.artifactSha256}`) : el("p", "ws-meta", "Pinned artifact · Not available"),
+          el("p", "ws-meta", evidence.artifactStatus === "verified" ? "Artifact check · Verified exact match"
+            : evidence.artifactStatus === "mismatch" ? "Artifact check · Mismatch (not verified)"
+              : evidence.artifactStatus === "unavailable" ? "Artifact check · Expected evidence unavailable" : "Artifact check · Pending"),
+          el("p", "ws-meta", `Expected comparison changes · ${evidence.expectedChangeCount ?? "unavailable"}`),
+        );
+      }
       for (const outcome of outcomes.filter(item => item.orderId === accepted.orderId)) {
         row.append(el("p", "ws-meta", `${outcome.kind} · ${outcome.minutes} min · ${outcome.evidence}`),
           outcome.nextUpdateOn ? el("p", "ws-meta", `Next update ${outcome.nextUpdateOn}${outcome.followUpPermission ? " · Follow-up requested" : ""}`) : null);
