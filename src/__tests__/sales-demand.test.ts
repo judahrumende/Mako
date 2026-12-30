@@ -174,7 +174,43 @@ it("holds a legacy pending acceptance when its original comparison cannot be est
     acceptedInputHash: null, issuedAt: null }]);
 });
 
-it("does not backfill an unavailable legacy acceptance hash on a semantic replay", () => {
+it("does not rebind a pending legacy acceptance to semantically equivalent changed bytes", () => {
+  restartSalesDemandTest({ hypothesis: "Test pending legacy raw input identity", approved: true });
+  const person = buyer(1);
+  sendQuote(person.id, 1);
+  const acceptedFiles = { before: "sku,unit_price\nSKU-1,1.00\n", after: "sku,unit_price\nSKU-1,1.25\n" };
+  const original = compareOrderExports(acceptedFiles, "USD");
+  const changedFiles = { ...acceptedFiles, before: acceptedFiles.before + "\n" };
+  const changed = compareOrderExports(changedFiles, "USD");
+  expect(changed.fingerprint).toBe(original.fingerprint);
+  expect(changed.acceptedInputHash).not.toBe(original.acceptedInputHash);
+  recordSalesReply(person.id, { id: "legacy-raw-identity", from: person.email, text: "Accept the audit.", receivedAt: Date.now() });
+  const acceptance = approvedSalesOrder({ id: person.id, replyId: "legacy-raw-identity", approved: true,
+    terms: salesOfferTerms("audit", null), inputFingerprint: original.fingerprint, priorFingerprints: new Map<string, string>(),
+    currency: "USD" }).acceptance;
+  const db = new Database(path.join(home, "sales.db"));
+  try { db.prepare("UPDATE sales_orders SET acceptedInputHash=NULL WHERE orderId=?").run(acceptance.orderId); }
+  finally { db.close(); }
+
+  expect(() => approvedSalesOrder({ id: person.id, replyId: "legacy-raw-identity", approved: true,
+    terms: salesOfferTerms("audit", null), inputFingerprint: changed.fingerprint, acceptedInputHash: changed.acceptedInputHash,
+    priorFingerprints: new Map<string, string>(), currency: "USD" })).toThrow("original accepted files");
+  expect(salesLead(person.id).orderHistory).toMatchObject([{ orderId: acceptance.orderId,
+    inputFingerprint: original.fingerprint, acceptedInputHash: null, issuedAt: null }]);
+
+  withFinance(finance => finance.saveBank({ name: "Fixture Owner", bsb: "032001", accountNumber: "123456" }));
+  const reportDb = new Database(path.join(home, "report-orders.db"));
+  try {
+    const reports = createOrderStore(reportDb, "fixture-sales", { enqueue: key => key, get: () => undefined });
+    const report = reports.create({ id: acceptance.orderId, optedIn: true, recipient: person.email, amountAud: "299.00",
+      prompt: "Prepare the verified fixture report.", catalog: { before: changed.before, after: changed.after,
+        maxDirectCostAud: "10.00", currency: "USD", acceptedInputs: changedFiles } });
+    expect(() => markSalesInvoiced(acceptance, report)).toThrow("original accepted files");
+    expect(salesLead(person.id).orderHistory[0].issuedAt).toBeNull();
+  } finally { reportDb.close(); }
+});
+
+it("does not backfill or rebind an unavailable legacy acceptance hash", () => {
   restartSalesDemandTest({ hypothesis: "Test legacy accepted report", approved: true });
   const person = buyer(1);
   sendQuote(person.id, 1);
@@ -197,7 +233,9 @@ it("does not backfill an unavailable legacy acceptance hash on a semantic replay
   } finally { readonlyDb.close(); }
 
   const changed = compareOrderExports({ ...acceptedFiles, before: acceptedFiles.before + "\n" }, "USD");
-  const replay = approvedSalesOrder({ ...input, acceptedInputHash: changed.acceptedInputHash }).acceptance;
+  expect(() => approvedSalesOrder({ ...input, acceptedInputHash: changed.acceptedInputHash }))
+    .toThrow("original accepted files");
+  const replay = approvedSalesOrder({ ...input, acceptedInputHash: undefined }).acceptance;
   expect(replay.orderId).toBe(initial.orderId);
   expect(replay.inputFingerprint).toBe(compared.fingerprint);
   expect(replay.acceptedInputHash).toBeNull();

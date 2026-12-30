@@ -37,7 +37,8 @@ export function approvedSalesOrder(input: {
     const existing = history.find(order => order.replyId === replyId);
     if (existing) {
       const establishedFingerprint = existing.inputFingerprint ?? priorFingerprints.get(existing.orderId);
-      if (existing.inputFingerprint === null && existing.acceptedInputHash === null && establishedFingerprint === undefined) {
+      if (existing.issuedAt === null && existing.acceptedInputHash === null &&
+          (establishedFingerprint === undefined || acceptedInputHash !== null)) {
         throw new Error("The original accepted files for this pending order cannot be verified. Resolve the existing order before retrying.");
       }
       if (existing.offer !== terms.offer || existing.period !== terms.period ||
@@ -119,6 +120,9 @@ export function markSalesInvoiced(acceptance: SalesAcceptance, order: ReportOrde
     if (!accepted) throw new Error("The accepted sales order is missing.");
     const { leadId: id, replyId } = accepted;
     const lead = requireLead(db, id);
+    if (accepted.issuedAt === null && accepted.acceptedInputHash === null) {
+      throw new Error("The original accepted files for this pending order cannot be verified. Resolve the existing order before invoicing.");
+    }
     if (order.id !== accepted.orderId || order.amountCents !== accepted.amountCents || lead.email !== order.recipient ||
         !order.catalog || order.catalog.currency !== acceptedCurrency(accepted) ||
         (accepted.inputFingerprint !== null && order.catalog.inputFingerprint !== accepted.inputFingerprint) ||
