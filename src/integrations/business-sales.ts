@@ -402,10 +402,14 @@ export async function confirmBusinessMail(lease: SalesLease, input: Outgoing) {
   const id = text(object(result.messages[0]).message_id);
   const item = object(await readTool(lease, "AGENT_MAIL_GET_MESSAGE", { inbox_id: mailbox.id, message_id: id }));
   const normalize = (value: string) => value.replace(/\r\n/g, "\n").trim();
+  // The reply tool has no subject input; sent-message readback supplies a
+  // provider-managed subject. The unique operation label, sender, recipient,
+  // thread and exact body still bind the read-back to this reply.
+  const subjectMatches = input.replyId !== undefined || item.subject === input.subject;
   if (item.message_id !== id || !Array.isArray(item.labels) || !item.labels.includes("sent") ||
       !item.labels.includes(input.messageId) || fromAddress(item.from) !== mailbox.email ||
       !Array.isArray(item.to) || item.to.length !== 1 || fromAddress(item.to[0]) !== input.to ||
-      item.subject !== input.subject || typeof item.text !== "string" || normalize(item.text) !== normalize(input.body)) return null;
+      !subjectMatches || typeof item.text !== "string" || normalize(item.text) !== normalize(input.body)) return null;
   const receipt = { id, threadId: text(item.thread_id) };
   if (input.threadId && receipt.threadId !== input.threadId) return null;
   const pending = read().pending;
