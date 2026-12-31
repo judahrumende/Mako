@@ -22,15 +22,17 @@ import { decideCommunication } from "../commerce/communication-mandate.js";
 import { decideCommunicationChannel } from "../commerce/communication-channel.js";
 import { selectServices, catalogueRevision } from "../commerce/service-mandate.js";
 import { copySchema } from "../commerce/business-copies.js";
-import { configureBusinessInbox } from "../commerce/business-sellers.js";
+import { bindBusinessInbox, configureBusinessInbox } from "../commerce/business-sellers.js";
 import { demandStore } from "../sales-demand.js";
 import { withSales } from "../sales-store.js";
 import { withSalesLock } from "../dispatch-lock.js";
 import * as commercial from "../commerce/commercial-mandate.js";
 import * as finance from "../manual-finance.js";
 import * as business from "../integrations/business-sales.js";
-import { introductionReview, bindIntroductionSeller, recordIntroductionPermission, revokeIntroductionPermission, prepareScopedIntroduction, runScopedIntroductions } from "../commerce/scoped-introductions.js";
-import { communicationEffects } from "../commerce/communication-effects.js";
+import * as businessMcp from "../integrations/business-mcp.js";
+import { handoffProspect } from "../commerce/customer-finder.js";
+import { introductionReview, bindIntroductionSeller, recordIntroductionPermission, revokeIntroductionPermission, prepareScopedIntroduction, resolveIntroduction, runScopedIntroductions } from "../commerce/scoped-introductions.js";
+import { communicationEffects, dispatchCommunicationEffect, type EffectSpec } from "../commerce/communication-effects.js";
 import { communicationMandate, revokeCommunication } from "../commerce/communication-mandate.js";
 import { revokeCommunicationChannel } from "../commerce/communication-channel.js";
 import { pauseFleet } from "../state/fleet-state.js";
@@ -149,7 +151,7 @@ it("never treats a qualified public address as permission",async()=>{
   await withSalesLock(home,lease=>runScopedIntroductions(lease,adapter));
   expect(adapter.send).not.toHaveBeenCalled();
 });
-it.each(["withdrawal","pause","lockdown","channel","revision","expiry","ownership","suppression"] as const)(
+it.each(["withdrawal","pause","lockdown","channel","revision","expiry","ownership","suppression","budget","mailbox"] as const)(
   "blocks a queued introduction after %s",async condition=>{
     const {home,finder,buyer,permission,adapter}=await setup();
     recordIntroductionPermission(permission);
@@ -163,6 +165,14 @@ it.each(["withdrawal","pause","lockdown","channel","revision","expiry","ownershi
     if(condition==="expiry")vi.spyOn(Date,"now").mockReturnValue(permission.expiresAt+1);
     if(condition==="ownership")expect(claimBuyerContact("other-business","buyer@example.net")).toBe("allowed");
     if(condition==="suppression")suppressBuyerContact("buyer@example.net");
+    if(condition==="budget"){
+      const status=business.businessSalesStatus();
+      vi.spyOn(business,"businessSalesStatus").mockReturnValue({...status,reservedMills:status.allowanceMills} as ReturnType<typeof business.businessSalesStatus>);
+    }
+    if(condition==="mailbox"){
+      const status=business.businessSalesStatus();
+      vi.spyOn(business,"businessSalesStatus").mockReturnValue({...status,email:"wrong@example.com"} as ReturnType<typeof business.businessSalesStatus>);
+    }
     await withSalesLock(home,lease=>runScopedIntroductions(lease,adapter));
     expect(adapter.send).not.toHaveBeenCalled();
     expect(communicationEffects()[0].state).not.toBe("sent");
@@ -179,6 +189,183 @@ it("reconciles an uncertain send by its original identity without resending",asy
   expect(adapter.send).toHaveBeenCalledTimes(1);
   expect(adapter.confirm).toHaveBeenCalledWith(expect.anything(),effect.spec,effect.id);
   expect(communicationEffects()[0]).toMatchObject({id:effect.id,state:"sent",receipt:{id:"confirmed"}});
+});
+it("arbitrates concurrent duplicate-Buyer introductions across Businesses without a fallback",async()=>{
+  const {home,finder,finders,buyer,permission}=await setup(true);
+  const south=finders.find(f=>f.managerId==="sol")!;
+  const sender="archipelago-1234567890abcdef@composio.agentmail.to";
+  const expiresAt=Date.now()+86400000;
+  vi.spyOn(business,"businessSalesStatus").mockRestore();
+  vi.spyOn(businessMcp,"businessMcpConnected").mockReturnValue(true);
+  privateWrite("business-sales.json",JSON.stringify({market:"Australia",enabled:true,allowanceMills:100,reservedMills:0,
+    reportedMills:0,unreportedCalls:0,pending:null,
+    mailbox:{id:sender+".fixture",email:sender,expiresAt},mailboxName:"archipelago-1234567890abcdef",
+    lastPoll:Date.now(),cursor:null,receivedThrough:new Date().toISOString(),pollError:false}));
+  let southTrial=0;
+  withSales(db=>{
+    db.prepare("UPDATE business_inboxes SET account=? WHERE copyId='copy'").run(sender);
+    southTrial=db.prepare<[],{id:number}>("SELECT id FROM demand_experiments WHERE id<>1 AND parentId IS NULL ORDER BY id DESC LIMIT 1").get()!.id;
+    db.prepare("INSERT INTO business_copies(id,template,brand,identity,snapshot,experimentId) VALUES ('copy-south','csv-cleanup','South','south','{}',?)").run(southTrial);
+    bindBusinessInbox(db,"copy-south",sender);
+  });
+  expect(southTrial).not.toBe(1);
+  expect(withSales(db=>db.prepare<[],{id:string;experimentId:number}>(
+    "SELECT id,experimentId FROM business_copies WHERE id IN ('copy','copy-south') ORDER BY id").all()))
+    .toEqual([{id:"copy",experimentId:1},{id:"copy-south",experimentId:southTrial}]);
+  for(const businessId of [finder.businessId,south.businessId]){
+    decideCommunication({businessId,seller:sender,offerId:"csv-cleanup",channel:"email",classes:["introduction"],
+      recipients:["buyer@example.net"],maxPerRecipient:2,windowHours:24,maxPerWindow:2,expiresAt},0,true);
+    decideCommunicationChannel({businessId,seller:sender,offerId:"csv-cleanup",revision:1,
+      lawfulBasis:"Fixture buyer request and current permission",platformBasis:"Fixture mailbox rules",expiresAt,approved:true});
+  }
+  const northBinding=introductionReview(finder.businessId).seller!;
+  bindIntroductionSeller({businessId:finder.businessId,copyId:"copy",confirmed:true,revision:northBinding.revision});
+  bindIntroductionSeller({businessId:south.businessId,copyId:"copy-south",confirmed:true,revision:0});
+  expect(introductionReview(finder.businessId).seller?.revision).toBe(northBinding.revision+1);
+  expect(introductionReview(south.businessId).seller?.revision).toBe(1);
+  handoffProspect(south.businessId,south.id,{identity:"buyer@example.net",source:"shared-request",
+    observedAt:Date.now()-1000,fit:"CSV cleanup",need:"Please clean our CSV",sourceKind:"request",
+    fitEvidence:"supported",contact:"unknown",offerId:"csv-cleanup"});
+  const southBuyer=managerQualifications(south.businessId,south.managerId,0,Date.now(),"csv-cleanup")
+    .find(row=>row.evidence.identity==="buyer@example.net");
+  expect(southBuyer).toBeTruthy();
+  expect(southBuyer!.buyerId).toBe(buyer.buyerId);
+  const noPermission=managerQualifications(south.businessId,south.managerId,0,Date.now(),"csv-cleanup")
+    .find(row=>row.evidence.identity==="private@example.net");
+  expect(noPermission).toBeTruthy();
+  expect(()=>prepareScopedIntroduction(south.businessId,noPermission!.buyerId)).toThrow(/permission/i);
+  expect(communicationEffects().some(effect=>effect.spec.recipient==="private@example.net")).toBe(false);
+  recordIntroductionPermission({...permission,businessId:finder.businessId,buyerId:buyer.buyerId,recipient:"buyer@example.net",
+    expiresAt,confirmed:true});
+  recordIntroductionPermission({businessId:south.businessId,buyerId:southBuyer!.buyerId,offerId:"csv-cleanup",recipient:"buyer@example.net",
+    evidence:"The same buyer requested this exact offer from South",expiresAt,confirmed:true});
+  const northEffect=prepareScopedIntroduction(finder.businessId,buyer.buyerId);
+  const southEffect=prepareScopedIntroduction(south.businessId,southBuyer!.buyerId);
+  let started!:()=>void,release!:()=>void;
+  const providerStarted=new Promise<void>(resolve=>{started=resolve;});
+  const providerGate=new Promise<void>(resolve=>{release=resolve;});
+  const sentRecipients:string[]=[];
+  const sendAttempts:{spec:EffectSpec;id:string}[]=[];
+  const send=vi.fn(async(spec:EffectSpec,_id:string)=>{
+    sentRecipients.push(spec.recipient);
+    sendAttempts.push({spec,id:_id});
+    started();await providerGate;return {id:"fixture-mail-1",threadId:"fixture-thread"};
+  });
+  const effects=[northEffect,southEffect];
+  await withSalesLock(home,async lease=>{
+    const first=dispatchCommunicationEffect(lease,northEffect.id,resolveIntroduction,send);
+    try{
+      await Promise.race([providerStarted,first.then(()=>{throw new Error("The first effect returned before its provider callback.");})]);
+      expect(sendAttempts[0]).toMatchObject({id:northEffect.id,spec:{businessId:finder.businessId,seller:sender,
+        recipient:"buyer@example.net",body:northEffect.spec.body}});
+      await expect(dispatchCommunicationEffect(lease,southEffect.id,resolveIntroduction,send))
+        .rejects.toThrow("Portfolio contact responsibility or withdrawal blocks this action.");
+    }finally{release();}
+    await expect(first).resolves.toMatchObject({state:"sent",receipt:{id:"fixture-mail-1",threadId:"fixture-thread"}});
+    const retried=prepareScopedIntroduction(south.businessId,southBuyer!.buyerId);
+    await expect(dispatchCommunicationEffect(lease,retried.id,resolveIntroduction,send))
+      .rejects.toThrow("Portfolio contact responsibility or withdrawal blocks this action.");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(sentRecipients).toEqual(["buyer@example.net"]);
+  });
+  const recorded=communicationEffects().filter(effect=>effects.some(expected=>expected.id===effect.id));
+  expect(recorded).toHaveLength(2);
+  expect(new Set(recorded.map(effect=>effect.state))).toEqual(new Set(["sent","blocked"]));
+  expect(recorded.filter(effect=>effect.state==="sent")).toMatchObject([
+    {receipt:{id:"fixture-mail-1",threadId:"fixture-thread"},spec:{recipient:"buyer@example.net"}}
+  ]);
+  expect(new Set(recorded.map(effect=>effect.spec.businessId))).toEqual(new Set([finder.businessId,south.businessId]));
+  const southAttempts=communicationEffects().filter(effect=>effect.spec.businessId===south.businessId && effect.spec.recipient==="buyer@example.net");
+  expect(southAttempts).toHaveLength(2);
+  expect(southAttempts.every(effect=>effect.state==="blocked" && effect.reasons.includes(
+    "Portfolio contact responsibility or withdrawal blocks this action."))).toBe(true);
+});
+it("allows one Business recipient permission and denies the duplicate Manager any fallback",async()=>{
+  const {home,finder,finders,buyer,permission}=await setup(true);
+  const south=finders.find(f=>f.managerId==="sol")!;
+  const sender="archipelago-1234567890abcdef@composio.agentmail.to";
+  const expiresAt=Date.now()+86400000;
+  vi.spyOn(business,"businessSalesStatus").mockRestore();
+  vi.spyOn(businessMcp,"businessMcpConnected").mockReturnValue(true);
+  privateWrite("business-sales.json",JSON.stringify({market:"Australia",enabled:true,allowanceMills:100,reservedMills:0,
+    reportedMills:0,unreportedCalls:0,pending:null,
+    mailbox:{id:sender+".fixture",email:sender,expiresAt},mailboxName:"archipelago-1234567890abcdef",
+    lastPoll:Date.now(),cursor:null,receivedThrough:new Date().toISOString(),pollError:false}));
+  let southTrial=0;
+  withSales(db=>{
+    db.prepare("UPDATE business_inboxes SET account=? WHERE copyId='copy'").run(sender);
+    southTrial=db.prepare<[],{id:number}>("SELECT id FROM demand_experiments WHERE id<>1 AND parentId IS NULL ORDER BY id DESC LIMIT 1").get()!.id;
+    db.prepare("INSERT INTO business_copies(id,template,brand,identity,snapshot,experimentId) VALUES ('copy-south','csv-cleanup','South','south','{}',?)").run(southTrial);
+    bindBusinessInbox(db,"copy-south",sender);
+  });
+  for(const businessId of [finder.businessId,south.businessId]){
+    decideCommunication({businessId,seller:sender,offerId:"csv-cleanup",channel:"email",classes:["introduction"],
+      recipients:["buyer@example.net"],maxPerRecipient:2,windowHours:24,maxPerWindow:2,expiresAt},0,true);
+    decideCommunicationChannel({businessId,seller:sender,offerId:"csv-cleanup",revision:1,
+      lawfulBasis:"Fixture buyer request and current permission",platformBasis:"Fixture mailbox rules",expiresAt,approved:true});
+  }
+  const northBinding=introductionReview(finder.businessId).seller!;
+  bindIntroductionSeller({businessId:finder.businessId,copyId:"copy",confirmed:true,revision:northBinding.revision});
+  bindIntroductionSeller({businessId:south.businessId,copyId:"copy-south",confirmed:true,revision:0});
+  handoffProspect(south.businessId,south.id,{identity:"buyer@example.net",source:"shared-request",
+    observedAt:Date.now()-1000,fit:"CSV cleanup",need:"Please clean our CSV",sourceKind:"request",
+    fitEvidence:"supported",contact:"unknown",offerId:"csv-cleanup"});
+  const southBuyer=managerQualifications(south.businessId,south.managerId,0,Date.now(),"csv-cleanup")
+    .find(row=>row.evidence.identity==="buyer@example.net");
+  expect(southBuyer?.buyerId).toBe(buyer.buyerId);
+  recordIntroductionPermission({...permission,businessId:finder.businessId,buyerId:buyer.buyerId,recipient:"buyer@example.net",
+    expiresAt,confirmed:true});
+  const northEffect=prepareScopedIntroduction(finder.businessId,buyer.buyerId);
+  expect(()=>prepareScopedIntroduction(south.businessId,southBuyer!.buyerId)).toThrow(/permission/i);
+  const privateBuyer=managerQualifications(south.businessId,south.managerId,0,Date.now(),"csv-cleanup")
+    .find(row=>row.evidence.identity==="private@example.net");
+  expect(privateBuyer).toBeTruthy();
+  expect(()=>prepareScopedIntroduction(south.businessId,privateBuyer!.buyerId)).toThrow(/permission/i);
+  const send=vi.fn(async()=>({id:"fixture-single-permission",threadId:"fixture-thread"}));
+  await withSalesLock(home,async lease=>{
+    await expect(dispatchCommunicationEffect(lease,northEffect.id,resolveIntroduction,send))
+      .resolves.toMatchObject({state:"sent",receipt:{id:"fixture-single-permission"}});
+    expect(()=>prepareScopedIntroduction(south.businessId,southBuyer!.buyerId)).toThrow(/permission/i);
+    expect(()=>prepareScopedIntroduction(south.businessId,privateBuyer!.buyerId)).toThrow(/permission/i);
+  });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({businessId:finder.businessId,recipient:"buyer@example.net"}),northEffect.id);
+  expect(communicationEffects().filter(e=>e.spec.businessId===south.businessId)).toHaveLength(0);
+});
+it("records one fixture send reservation as actual cost and clears pending state",async()=>{
+  const {home,finder,buyer,permission}=await setup();
+  const sender="archipelago-fedcba9876543210@composio.agentmail.to";
+  const expiresAt=Date.now()+86400000;
+  vi.spyOn(business,"businessSalesStatus").mockRestore();
+  vi.spyOn(businessMcp,"businessMcpConnected").mockReturnValue(true);
+  privateWrite("business-sales.json",JSON.stringify({market:"Australia",enabled:true,allowanceMills:100,reservedMills:0,
+    reportedMills:0,unreportedCalls:0,pending:null,
+    mailbox:{id:sender+".fixture",email:sender,expiresAt},mailboxName:"archipelago-fedcba9876543210",
+    lastPoll:Date.now(),cursor:null,receivedThrough:new Date().toISOString(),pollError:false}));
+  withSales(db=>db.prepare("UPDATE business_inboxes SET account=? WHERE copyId='copy'").run(sender));
+  decideCommunication({businessId:finder.businessId,seller:sender,offerId:"csv-cleanup",channel:"email",classes:["introduction"],
+    recipients:["buyer@example.net"],maxPerRecipient:2,windowHours:24,maxPerWindow:2,expiresAt},0,true);
+  decideCommunicationChannel({businessId:finder.businessId,seller:sender,offerId:"csv-cleanup",revision:1,
+    lawfulBasis:"Fixture buyer request and current permission",platformBasis:"Fixture mailbox rules",expiresAt,approved:true});
+  const currentBinding=introductionReview(finder.businessId).seller!;
+  bindIntroductionSeller({businessId:finder.businessId,copyId:"copy",confirmed:true,revision:currentBinding.revision});
+  recordIntroductionPermission({...permission,recipient:"buyer@example.net",expiresAt,confirmed:true});
+  const observed:ReturnType<typeof business.businessSalesStatus>[]=[];
+  const provider=vi.spyOn(businessMcp,"businessMcpCall").mockImplementation(async(tool,args)=>{
+    expect(tool).toBe("AGENT_MAIL_SEND_MESSAGE");
+    expect(args).toMatchObject({inbox_id:sender+".fixture",to:["buyer@example.net"],subject:effect.spec.subject,
+      text:effect.spec.body,labels:[effect.id],headers:{"X-Archipelago-Message-ID":effect.id}});
+    observed.push(business.businessSalesStatus());
+    return {data:{message_id:"fixture-cost-mail",thread_id:"fixture-cost-thread"},chargeMills:2};
+  });
+  const effect=prepareScopedIntroduction(finder.businessId,buyer.buyerId);
+  await withSalesLock(home,lease=>dispatchCommunicationEffect(lease,effect.id,resolveIntroduction,(spec,id)=>
+    business.sendBusinessMail(lease,{to:spec.recipient,subject:spec.subject,body:spec.body,messageId:id})));
+  expect(provider).toHaveBeenCalledTimes(1);
+  expect(observed).toHaveLength(1);
+  expect(observed[0]).toMatchObject({reservedMills:2,pending:{mills:2}});
+  expect(business.businessSalesStatus()).toMatchObject({reservedMills:2,reportedMills:2,pending:null,unreportedCalls:0});
+  expect(communicationEffects()[0]).toMatchObject({state:"sent",receipt:{id:"fixture-cost-mail",threadId:"fixture-cost-thread"}});
 });
 it("routes a buyer reply to the original operating Business and mailbox",async()=>{
   const {home,finder,permission,adapter}=await setup();
@@ -363,13 +550,15 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     });
     (await import("../commerce/commercial-launch-clock.js")).startCommercialClockIfReady(Date.now()-60000);
     const capacity={serviceId:"csv-cleanup",minutes:30,hourlyCents:6000,otherCents:100,availableMinutes:600,
-      turnaroundHours:48,validUntil:Date.now()+86400000,evidence:"Measured fixture",approved:true};
+      turnaroundHours:48,validUntil:Date.now()+7*86400000,evidence:"Measured fixture",approved:true};
     recordProposalCapacity(capacity);
     recordProposalCapacity({...capacity,currency:"USD",maxPriceCents:300000,taxBps:0,taxEvidence:"Fixture tax review"});
     await action("/api/sales",{action:"qualify",id:lead.id,email:"buyer@example.net",
       consent:"Buyer explicitly requested the quote in the original thread",approved:true});
     const draft=await action("/api/sales",{action:"draft",id:lead.id});
-    await action(services,{action:"revise",messageId:draft.id,currency:"USD",priceCents:250000,turnaroundHours:48,approved:true});
+    const deliveryBy=new Date(Date.now()+4*86400000).toISOString().slice(0,10);
+    await action(services,{action:"revise",messageId:draft.id,currency:"USD",priceCents:250000,turnaroundHours:48,
+      deliveryBy,approved:true});
     const {salesLead}=await import("../sales.js");
     const quote=salesLead(lead.id).messages[0];
     const line=quote.body.split("\n").find(s=>s.startsWith("I accept csv-cleanup USD"))!;
@@ -387,6 +576,14 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     expect(accepted).toBeTruthy();
     const order=await action(services,{action:"issue",...accepted,input:"city,count\nPerth,2\nPerth,2",approved:true,inputApproved:true});
     const {reference,token}=order;
+    const {acceptedProposalFor}=await import("../commerce/service-proposals.js");
+    const acceptedContract=acceptedProposalFor(reference);
+    expect(acceptedContract).toMatchObject({replyId:"accepted-quote",proposal:{messageId:quote.id,revision:2,
+      leadId:lead.id,experimentId:1,serviceId:"csv-cleanup",seller:{contact:"seller@example.com"},
+      recipient:"buyer@example.net",currency:"USD",priceCents:250000,turnaroundHours:48,deliveryBy}});
+    expect(quote.body).toContain(`Delivery by ${deliveryBy} (UTC).`);
+    const replay=await action(services,{action:"issue",...accepted,input:"city,count\nPerth,2\nPerth,2",approved:true,inputApproved:true});
+    expect(replay).toMatchObject({reference,token});
     const attribution=()=>{
       const at=Date.now(),{businessId,managerId}=finder;
       const cohort=managerCommercialFunnel(businessId,managerId,at).find(c=>c.trialId===1)!;
@@ -468,6 +665,26 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     await action(services,{action:"checkout",reference:repeat.reference,provider:"stripe",approved:true});
     settled=true;
     await action(services,{action:"reconcile-checkout",reference:repeat.reference,approved:true});
+    const {serviceOrders,fulfilServiceOrders}=await import("../commerce/service-orders.js");
+    fulfilServiceOrders();
+    const beforeContractEdit=serviceOrders();
+    expect(beforeContractEdit).toHaveLength(2);
+    expect(beforeContractEdit.find(row=>row.reference===repeat.reference))
+      .toMatchObject({paid:true,ready:true,downloadAttempts:0,transmittedAt:null});
+    const repeatContract=acceptedProposalFor(repeat.reference)!;
+    const changedTerms={...repeatContract.proposal,deliveryBy:new Date(Date.now()+5*86400000).toISOString().slice(0,10)};
+    withSales(db=>db.prepare("UPDATE accepted_proposals SET terms=? WHERE reference=?")
+      .run(JSON.stringify(changedTerms),repeat.reference));
+    const rejectedBuyerDownload=await post(buyer,"/download",{token:repeat.token},"https://buyer.example.invalid");
+    expect(rejectedBuyerDownload.status).toBe(404);
+    expect(serviceOrders()).toHaveLength(2);
+    expect(serviceOrders().find(row=>row.reference===repeat.reference))
+      .toMatchObject({paid:true,ready:true,downloadAttempts:0,transmittedAt:null});
+    const rejectedReplay=await post(owner,services,{action:"issue",...repeatRequest,input:"city,count\nSydney,3",
+      approved:true,inputApproved:true});
+    expect(rejectedReplay.status).toBe(409);
+    withSales(db=>db.prepare("UPDATE accepted_proposals SET terms=? WHERE reference=?")
+      .run(JSON.stringify(repeatContract.proposal),repeat.reference));
     await action("/api/portfolio-scoreboard/independence",{reference:repeat.reference,buyerIdentity:"Independent fixture buyer",
       evidence:"Same verified organisation",independent:true,approved:true,supersedes:null});
     const second=await fetch(buyer+"/download",{method:"POST",headers:{"content-type":"application/json",origin:"https://buyer.example.invalid"},
@@ -497,6 +714,10 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     expect(retentionSnapshot().links[0].repeatCents).toBe(200000);
     expect(retentionSnapshot().orderCohorts).toContainEqual(expect.objectContaining({
       currency:"USD",paidBuyers:1,repeatBuyers:1,deliveredOrders:2,netCents:450000,repeatCents:200000}));
+    withSales(db=>db.prepare("UPDATE accepted_proposals SET terms='{}' WHERE reference=?").run(reference));
+    const changedContractReplay=await post(owner,services,{action:"issue",...accepted,input:"city,count\nPerth,2\nPerth,2",
+      approved:true,inputApproved:true});
+    expect(changedContractReplay.status).toBe(409);
     expect(intro.enabled).toBe(1);
   }finally{await close(ownerServer);await close(buyerServer);vi.unstubAllGlobals();}
 },120000);

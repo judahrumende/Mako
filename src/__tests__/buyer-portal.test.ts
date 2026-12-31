@@ -6,13 +6,14 @@ import { withFinance } from "../manual-finance.js";
 import { withSales } from "../sales-store.js";
 import { demandStore } from "../sales-demand.js";
 import { serviceQuoteSchema, serviceQuote } from "../commerce/service-quotes.js";
-import { selectServices,catalogueRevision,recordServiceCost } from "../commerce/service-mandate.js";
+import { selectServices,catalogueRevision,recordServiceCost,recordServiceCostComponent,recordServiceLabor } from "../commerce/service-mandate.js";
 import { issueServiceOrder,serviceInvoice,serviceOrders,confirmServicePayment,reverseServicePayment,
   downloadServiceOrder,previewServiceOrder,fulfilServiceOrders,acceptServiceDelivery } from "../commerce/service-orders.js";
 
 import { acceptBuyerDelivery } from "../commerce/buyer-portal.js";
 import { createDeliveryServer } from "../dashboard/service-delivery.js";
 import { createDashboardServer } from "../dashboard/server.js";
+import { salesOrderHistory } from "../sales.js";
 import type { Server } from "node:http";
 vi.mock("../dashboard/dashboard-runtime.js",()=>({startDashboardRuntime:()=>{}}));
 import * as mandate from "../commerce/commercial-mandate.js";
@@ -58,6 +59,23 @@ async function stop(server:Server){
   server.closeAllConnections();
   await new Promise<void>(resolve=>server.close(()=>resolve()));
 }
+it("keeps supplier checkout unavailable on the Buyer listener",async()=>{
+  const server=createDeliveryServer("https://buyer.example.invalid");
+  const base=await listen(server);
+  const payments=withFinance(finance=>finance.orderPayments("chief-of-staff"));
+  try{
+    expect((await fetch(base+"/supplier-report")).status).toBe(404);
+    const attempt=await fetch(base+"/supplier-report/checkout",{
+      method:"POST",headers:{"content-type":"application/json",origin:"https://buyer.example.invalid"},
+      body:JSON.stringify({requestId:"buyer-order-621",accepted:true,before:"sku,unit_price\\nSKU-1,1.00",after:"sku,unit_price\\nSKU-1,1.25"})
+    });
+    expect(attempt.status).toBe(404);
+    expect(serviceOrders()).toEqual([]);
+    expect(salesOrderHistory()).toEqual([]);
+    expect(withFinance(finance=>finance.orderPayments("chief-of-staff"))).toEqual(payments);
+  }finally{await stop(server);}
+});
+
 it("keeps buyer status private and permits safe retrieval after settlement",async()=>{
   const {reference,token}=issueServiceOrder(request);
   const server=createDeliveryServer("https://buyer.example.invalid");
@@ -106,6 +124,9 @@ it("distinguishes separately recorded acceptance from a buyer portal response",(
   confirmServicePayment(settle(reference)); fulfilServiceOrders();
   downloadServiceOrder(token).complete();
   recordServiceCost(reference,0,"Fixture delivery cost evidence");
+  recordServiceCostComponent({reference,category:"acquisition",cents:0,sourceId:"ACQ-BUYER-1",evidence:"Owner confirmed direct fixture referral; no paid acquisition",approved:true});
+  recordServiceCostComponent({reference,category:"fee",cents:0,sourceId:"FEE-BUYER-1",evidence:"Owner matched synthetic bank transfer; no processor fee",approved:true});
+  recordServiceLabor({reference,minutes:0,hourlyCents:0,sourceId:"NO-LABOR-BUYER",evidence:"Owner confirmed no direct labor was required",approved:true});
   acceptServiceDelivery({reference,evidence:"Buyer confirmed the delivered file separately",approved:true});
   expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:null,recordedAcceptance:true,accepted:true});
   reverseServicePayment({reference,approved:true,reason:"Fixture reversal"});
