@@ -254,8 +254,21 @@ export function verifyService(serviceId:string,input:string,output:Delivery):boo
           [header,...data].every(row=>row.every(cell=>!/^[=+@\-＝＋＠－]/.test(cell)));
       }
       case "feedback-analysis": {
-        const totals=Array.from(content.matchAll(/^[1-5] stars\t(\d+)\t/gm),m=>Number(m[1]));
-        return totals.length===5 && totals.reduce((a,b)=>a+b,0)===csv(source).length-1;
+        const rows=csv(source,["rating","feedback"]).slice(1);
+        const counts=[0,0,0,0,0];
+        let sum=0;
+        for(const [rating] of rows){
+          if(!/^[1-5]$/.test(rating))return false;
+          const value=Number(rating);
+          counts[value-1]++;
+          sum+=value;
+        }
+        const totals=Array.from(content.matchAll(/^([1-5]) stars\t(\d+)\t([\d.]+)%$/gm),match=>({
+          rating:Number(match[1]),count:Number(match[2]),percentage:match[3],
+        }));
+        const mean=/^Mean rating (\d+\.\d{2}) \/ 5$/m.exec(content)?.[1];
+        return totals.length===5 && totals.every((total,index)=>total.rating===index+1 && total.count===counts[index] &&
+          total.percentage===(100*counts[index]/rows.length).toFixed(1)) && mean===(sum/rows.length).toFixed(2);
       }
       case "webvtt":
         return content.startsWith("WEBVTT\n\n") && content.trim().split("\n\n").length===source.trim().split(/\n(?:[ \t]*\n)+/).length+1;
