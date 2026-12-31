@@ -97,7 +97,7 @@ function setupWelcome() {
     el("section", "", el("h2", "", "Shortcuts"), resources));
 }
 
-function portfolioPanel(switcher, root, params) {
+function portfolioPanel(switcher, root, params, updatePortfolio) {
   let previous;
   function updateSwitcher(data) {
     const entries = data.parent ? data.destinations : data.businesses;
@@ -168,6 +168,7 @@ function portfolioPanel(switcher, root, params) {
     loading = true;
     try {
       const data = await get("/api/businesses");
+      updatePortfolio(data.businesses ?? data.destinations ?? []);
       updateSwitcher(data);
       if (data.parent) {
         add.hidden = true;
@@ -198,6 +199,7 @@ function portfolioPanel(switcher, root, params) {
       designs.onclick=()=>folderPicker(data.businesses,render);
       designs.hidden=false;
     } catch {
+      updatePortfolio([]);
       delete region.body.dataset.snapshot;
       replaceRegion(region, [meta("Business list unavailable. Retrying automatically.")]);
     }
@@ -282,6 +284,9 @@ function orderDashboard() {
 }
 
 export async function mountHome(root, params = new URLSearchParams(location.search)) {
+  const homeWorkspaceTab = params.get("business") === "1" ? "/workspace?business=1" : "/workspace";
+  let requestedInspection = params.get("inspect");
+  const activeScreen = () => root.getRootNode() === document;
   root.classList.add("owner-home");
   const sources = new Map();
   const value = name => sources.get(name)?.value;
@@ -356,7 +361,146 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
   const chartNotice = meta("Checking confirmed receipts…");
   trend.body.replaceChildren(chart, chartNotice);
   const costs = el("dl", "owner-home-cost-values");
-  const portfolio = portfolioPanel(switcher, root, params);
+  let portfolioRecords = [];
+  let inspectedId = null;
+  let inspectionSignature;
+  let opener = null;
+  let openerId = null;
+  const inspection = el("dialog", "home-inspection");
+  inspection.setAttribute("aria-label", "Business details");
+  let pendingModalTab;
+  inspection.addEventListener("keydown", event => {
+    if (event.key !== "Tab" || event.defaultPrevented || !inspection.matches(":modal") || document.querySelector("dialog:modal") !== inspection) return;
+    const controls = [...inspection.querySelectorAll('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')]
+      .filter(node => !node.hidden && !node.closest("[hidden], [inert]") && node.getClientRects().length);
+    if (!controls.includes(document.activeElement)) return;
+    pendingModalTab = { origin: document.activeElement, direction: event.shiftKey ? -1 : 1 };
+  });
+  document.addEventListener("keyup", event => {
+    if (event.key !== "Tab" || !pendingModalTab) return;
+    const pending = pendingModalTab;
+    pendingModalTab = null;
+    setTimeout(() => {
+      if (!inspection.matches(":modal") || document.querySelector("dialog:modal") !== inspection) return;
+      const controls = [...inspection.querySelectorAll('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')]
+        .filter(node => !node.hidden && !node.closest("[hidden], [inert]") && node.getClientRects().length);
+      if (controls.includes(document.activeElement)) return;
+      const index = controls.indexOf(pending.origin);
+      const next = index < 0 ? controls[0] : controls[(index + pending.direction + controls.length) % controls.length];
+      next?.focus({ preventScroll: true });
+    }, 0);
+  });
+  inspection.addEventListener("cancel", event => { event.preventDefault(); closeInspection(); });
+  const inspectionContent = el("div", "home-inspection-content");
+  const inspectionHeading = el("h2", "", "Business details");
+  const inspectionClose = el("button", "button button-quiet home-inspection-close", "Close");
+  inspectionClose.type = "button";
+  inspectionClose.addEventListener("click", closeInspection);
+  const inspectionDetails = el("div", "home-inspection-details");
+  const inspectionFacts = el("dl", "home-inspection-facts",
+    metric("Chief", "Unavailable"), metric("Workers", "Unavailable"), metric("Confirmed receipts", "Unavailable"));
+  const inspectionNotice = meta("");
+  const inspectionWorkspace = link("Open Business workspace", "#", "button button-primary");
+  inspectionDetails.append(inspectionFacts, inspectionNotice, inspectionWorkspace);
+  inspectionContent.append(el("header", "home-inspection-head", inspectionHeading, inspectionClose), inspectionDetails);
+  inspection.append(inspectionContent);
+  function restoreInspectionFocus(id) {
+    requestAnimationFrame(() => {
+      const targetId = id ?? openerId;
+      const current = opener?.isConnected && opener.dataset.businessId === targetId ? opener
+        : [...root.querySelectorAll("#businesses .coast-tile")].find(tile => tile.dataset.businessId === targetId);
+      if (current?.isConnected) current.focus({ preventScroll: true });
+      else focusHomeHeading();
+    });
+  }
+  function closeInspection() {
+    if (!inspectedId) return;
+    const selectedId = inspectedId;
+    pendingModalTab = null;
+    inspectedId = null;
+    requestedInspection = null;
+    inspectionSignature = undefined;
+    if (inspection.open) inspection.close();
+    const current = new URL(location.href);
+    if (current.searchParams.has("inspect")) {
+      if (history.state?.homeInspection === true) history.back();
+      else {
+        current.searchParams.delete("inspect");
+        history.replaceState({...history.state, workspaceTab:history.state?.workspaceTab ?? homeWorkspaceTab}, "", current.pathname + current.search + current.hash);
+      }
+    }
+    restoreInspectionFocus(selectedId);
+  }
+  function focusHomeHeading() {
+    const heading = root.querySelector("#businesses h2") ?? root.querySelector("h1");
+    if (!heading.hasAttribute("tabindex")) heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  }
+  function renderInspection(id, focus = true) {
+    const record = portfolioRecords.find(item => item.id === id);
+    const signature = JSON.stringify([id, record]);
+    if (inspection.open && inspectedId === id && inspectionSignature === signature) return;
+    const restoreFocus = !focus && inspection.contains(document.activeElement)
+      ? document.activeElement.matches("a[href]") ? ".home-inspection-content > .home-inspection-details > a[href]" : null
+      : null;
+    inspectedId = id;
+    inspectionSignature = signature;
+    inspectionHeading.textContent = record?.name ?? "Business unavailable";
+    inspectionFacts.hidden = !record;
+    const values = [...inspectionFacts.querySelectorAll(".owner-home-metric dd:not(.ws-meta)")];
+    values[0].textContent = record?.chief ?? (record?.partial ? "Unavailable" : "Not set up");
+    values[1].textContent = Number.isFinite(record?.workers) ? String(record.workers) : "Unavailable";
+    values[2].textContent = Number.isFinite(record?.grossCents) ? money(record.grossCents) : "Unavailable";
+    inspectionNotice.hidden = !!record && !record.partial && record.origin !== undefined;
+    inspectionNotice.textContent = !record
+      ? "This Business can’t be verified in this workspace. Return to Home and check access."
+      : record.partial ? "Some records are unavailable. Showing the last confirmed details."
+        : "Business connection unavailable. Retry from Home.";
+    inspectionWorkspace.hidden = !record || record.origin === undefined;
+    if (record?.origin !== undefined) inspectionWorkspace.href = record.origin + "/workspace";
+    if (!inspection.isConnected) root.append(inspection);
+    if (!inspection.open) {
+      if (matchMedia("(max-width: 1199px)").matches) {
+        inspectionClose.autofocus = true;
+        inspection.showModal();
+        inspectionClose.removeAttribute("autofocus");
+      }
+      else inspection.show();
+    }
+    if (focus) {
+      if (!inspection.matches(":modal")) setTimeout(() => {
+        if (inspection.open && inspectedId === id) inspectionClose.focus({ preventScroll: true });
+      }, 0);
+    }
+    else if (restoreFocus) requestAnimationFrame(() => inspection.querySelector(restoreFocus)?.focus({ preventScroll: true }));
+  }
+  function syncInspection() {
+    const current = new URL(location.href);
+    const id = requestedInspection;
+    if (!id) {
+      const wasSelected = !!inspectedId;
+      const previousId = inspectedId;
+      inspectedId = null;
+      pendingModalTab = null;
+      inspectionSignature = undefined;
+      if (inspection.open) inspection.close();
+      if (wasSelected) restoreInspectionFocus(previousId);
+      return;
+    }
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) {
+      current.searchParams.delete("inspect");
+      history.replaceState({...history.state, workspaceTab:history.state?.workspaceTab ?? homeWorkspaceTab}, "", current.pathname + current.search + current.hash);
+      return;
+    }
+    renderInspection(id, false);
+  }
+  function updatePortfolio(records) {
+    portfolioRecords = records;
+    if (!activeScreen()) return;
+    if (inspectedId) renderInspection(inspectedId, false);
+    else syncInspection();
+  }
+  const portfolio = portfolioPanel(switcher, root, params, updatePortfolio);
   const businesses = panel("Agents", link("View all", "/agents?view=teams"));
   const allDecisions = link("View all decisions", "/inbox");
   allDecisions.hidden = true;
@@ -383,6 +527,61 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
   more.classList.add("home-settings");
   decisions.heading.textContent = "Needs review";
   showWorkspacePage(root, header);
+  function openBusinessInspection(tile) {
+    if (!tile || !tile.matches("a[href]")) return false;
+    const record = portfolioRecords.find(item => item.id === tile.dataset.businessId);
+    if (!record?.id) return false;
+    opener = tile;
+    openerId = record.id;
+    const selected = new URL(location.href);
+    selected.searchParams.set("inspect", record.id);
+    requestedInspection = record.id;
+    history.pushState({...history.state, homeInspection: true, workspaceTab:history.state?.workspaceTab ?? homeWorkspaceTab}, "", selected.pathname + selected.search + selected.hash);
+    renderInspection(record.id);
+    return true;
+  }
+  let keyboardInspectionPending = null;
+  function hasSelectableInspection(tile) {
+    const id = tile?.dataset.businessId;
+    return !!id && portfolioRecords.some(record => record.id === id);
+  }
+  root.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    const tile = event.target.closest("#businesses .coast-tile");
+    if (!tile || !hasSelectableInspection(tile)) return;
+    event.preventDefault();
+    keyboardInspectionPending = tile;
+  });
+  root.addEventListener("keyup", event => {
+    if (event.key !== "Enter" || !keyboardInspectionPending) return;
+    event.preventDefault();
+    const tile = keyboardInspectionPending;
+    keyboardInspectionPending = null;
+    if (hasSelectableInspection(tile)) setTimeout(() => openBusinessInspection(tile), 0);
+    else tile.click();
+  });
+  root.addEventListener("click", event => {
+    const tile = event.target.closest("#businesses .coast-tile");
+    if (!tile) return;
+    if (openBusinessInspection(tile)) event.preventDefault();
+  });
+  window.addEventListener("popstate", () => {
+    if (!activeScreen()) return;
+    requestedInspection = new URL(location.href).searchParams.get("inspect");
+    syncInspection();
+  });
+  window.addEventListener("resize", () => {
+    if (!activeScreen() || !inspectedId || !inspection.open) return;
+    const wasModal = inspection.matches(":modal");
+    const shouldModal = matchMedia("(max-width: 1199px)").matches;
+    if (wasModal !== shouldModal) {
+      pendingModalTab = null;
+      const focused = inspection.contains(document.activeElement) ? document.activeElement : null;
+      inspection.close();
+      if (shouldModal) inspection.showModal(); else inspection.show();
+      focused?.focus({ preventScroll: true });
+    }
+  });
   root.setAttribute("data-screen-starting", "");
 
   function renderHeader() {
