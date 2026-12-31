@@ -1,5 +1,6 @@
 import {expect,it} from "vitest";
-import {decisionSchedule, evaluateDecision,commercialAccessForCohorts,chooseCohorts} from "../commerce/commercial-decisions.js";
+import {decisionSchedule, evaluateDecision,commercialAccessForCohorts,chooseCohorts,correctiveReplyOutcome} from "../commerce/commercial-decisions.js";
+import Database from "better-sqlite3";
 
 const hour=3600000;
 it("keeps the launch deadline and warns before day three when recorded capacity is insufficient",()=>{
@@ -35,6 +36,22 @@ it("projects every persisted corrective status to the Chief and owning Manager w
     expect(manager?.experiments.map(e=>e.corrective.status)).toEqual(statuses);
     expect(managerCommercialDecisionContext("b1")).not.toContain("private-buyer-id");
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("counts a generic corrective reply only on the exact proposal thread",()=>{
+  const db=new Database(":memory:");
+  try{
+    db.exec(`CREATE TABLE sales_replies(id TEXT,leadId TEXT,"from" TEXT,receivedAt INTEGER);
+      CREATE TABLE sales_inbound(id TEXT,leadId TEXT,account TEXT,threadId TEXT,"from" TEXT,receivedAt INTEGER);`);
+    db.prepare(`INSERT INTO sales_replies VALUES('reply-other','lead-1','buyer@example.invalid',110)` ).run();
+    db.prepare(`INSERT INTO sales_inbound VALUES('reply-other','lead-1','seller@example.invalid','thread-other','buyer@example.invalid',110)`).run();
+    const input={leadId:"lead-1",messageId:"proposal",email:"buyer@example.invalid",account:"seller@example.invalid",
+      threadId:"thread-proposal",sentAt:100,endsAt:200,feedbackWindowMs:100,variable:"message"};
+    expect(correctiveReplyOutcome(db,input)).toEqual({response:false,acceptedQuote:false});
+    db.prepare(`INSERT INTO sales_replies VALUES('reply-match','lead-1','buyer@example.invalid',120)` ).run();
+    db.prepare(`INSERT INTO sales_inbound VALUES('reply-match','lead-1','seller@example.invalid','thread-proposal','buyer@example.invalid',120)`).run();
+    expect(correctiveReplyOutcome(db,input)).toEqual({response:true,acceptedQuote:false});
+  }finally{db.close();}
 });
 
 it("simulates days four to seven, a missed deadline and recovery without resetting launch",()=>{

@@ -4,7 +4,7 @@ export type CorrectiveVariable="message"|"next step";
 export type CorrectiveStatus="selected"|"held"|"failed"|"inconclusive";
 export type CorrectiveExperiment={
   id:string;businessId:string;trialId:number;source:string;variable:CorrectiveVariable|null;
-  market:string;channel:string;offerVersion:string;costCapMills:number;timeLimitMinutes:number;
+  market:string;channel:string;offerVersion:string;costCapMills:number;costCapCents:number;timeLimitMinutes:number;
   attributableCostCents:number;costCurrency:"AUD";
   originalValue:"default proposal copy";changedValue:string|null;prediction:string;targetExposures:number;
   startedAt:number;endsAt:number;feedbackWindowMs:number;baselineStartedAt:number;baselineEndsAt:number;
@@ -14,7 +14,7 @@ export type CorrectiveExperiment={
 };
 export type CorrectiveInput={businessId:string;trialId:number|null;source:string|null;variable:string;
   market:string|null;channel:string|null;offerVersion:string|null;costCapMills:number|null;timeLimitMinutes:number|null;
-  attributableCostCents:number|null;actualCostCents:number|null;baselineExposure:number;baselineResponse:number;baselineBuyerIds:string[];
+  attributableCostCents:number|null;actualCostCents:number|null;costCapCents:number|null;baselineExposure:number;baselineResponse:number;baselineBuyerIds:string[];
   baselineStartedAt:number;baselineEndsAt:number;baselineWindowVerified:boolean;actualEffortMinutes:number|null;
   at:number;feedbackWindowMs:number};
 export type CorrectiveObservation={buyerId:string;at:number;variable:string;value:string;sent:boolean;
@@ -46,12 +46,13 @@ export function selectCorrectiveExperiment(input:CorrectiveInput):CorrectiveExpe
     input.baselineWindowVerified===true && input.actualEffortMinutes!==null &&
     Number.isSafeInteger(input.actualEffortMinutes) && input.actualEffortMinutes>=0 &&
     Number.isSafeInteger(input.actualCostCents) && input.actualCostCents!>=0 &&
+    Number.isSafeInteger(input.costCapCents) && input.costCapCents!>=0 &&
     Number.isSafeInteger(input.at) && input.at>0 && Number.isSafeInteger(input.feedbackWindowMs) && input.feedbackWindowMs>0;
   const variable=supported?input.variable as CorrectiveVariable:null;
   const id=createHash("sha256").update(JSON.stringify([input.businessId,input.trialId,input.source,input.at,variable])).digest("hex").slice(0,24);
   const selected=supported&&complete;
   return {id,businessId:input.businessId,trialId:input.trialId??0,source:input.source??"",variable,
-    market:input.market??"",channel:input.channel??"",offerVersion:input.offerVersion??"",
+    market:input.market??"",channel:input.channel??"",offerVersion:input.offerVersion??"",costCapCents:input.costCapCents??0,
     costCapMills:input.costCapMills??0,timeLimitMinutes:input.timeLimitMinutes??0,
     attributableCostCents:input.attributableCostCents??0,costCurrency:"AUD",
     originalValue:"default proposal copy",changedValue:variable?values[variable]:null,
@@ -84,9 +85,11 @@ export function assessCorrectiveExperiment(experiment:CorrectiveExperiment,now:n
   if(!experiment.baselineWindowVerified || experiment.actualCostCents===null || experiment.actualEffortMinutes===null)
     return {...experiment,status:"inconclusive",actualVariableChanged:actualExposures>0,actualExposures,
       result:"The equal-duration baseline or attributable cost and effort records are incomplete; no outcome is inferred."};
-  if(experiment.actualEffortMinutes>experiment.timeLimitMinutes)
+  if(experiment.actualCostCents>experiment.costCapCents || experiment.actualEffortMinutes>experiment.timeLimitMinutes)
     return {...experiment,status:"failed",actualVariableChanged:actualExposures>0,actualExposures,
-      result:"Verified attributable effort exceeded the frozen corrective limit."};
+      result:experiment.actualCostCents>experiment.costCapCents
+        ?"Verified attributable cost exceeded the frozen corrective cost cap."
+        :"Verified attributable effort exceeded the frozen corrective time limit."};
   if(actualExposures<experiment.targetExposures)return {...experiment,status:"inconclusive",actualVariableChanged:actualExposures>0,
     actualExposures,result:"Feedback window closed below the frozen unique-exposure target; no rejection is inferred."};
   const responses=[...unique.values()].filter(o=>experiment.variable==="next step"?o.acceptedQuote:o.response).length;
