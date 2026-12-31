@@ -207,8 +207,22 @@ it("keeps another Business order isolated from a valid buyer capability",async()
     db.prepare("INSERT INTO service_quotes(messageId,experimentId,serviceId,priceCents,expiresAt) VALUES ('other-sent',3,?,?,?)").run(request.serviceId,quote.priceCents,now+60000);
     db.prepare("INSERT INTO sales_replies VALUES ('other-reply','other','other@example.invalid','I accept csv-cleanup AUD $49.00',?)").run(now-5000);
   });
-  const second=issueServiceOrder({...request,experimentId:3,leadId:"other",replyId:"other-reply",input:"city,total\nAdelaide,3"});
+  // Settle seller A while A’s receiving account is still active.
   confirmServicePayment(settle(first.reference)); fulfilServiceOrders();
+  // The second Business uses a different legal seller identity. Keep the
+  // first invoice immutable while the shared owner fixture issues the second.
+  withFinance(f=>{
+    f.saveBank({name:"Other Fixture Seller",bsb:"082001",accountNumber:"654321"});
+    f.saveBusinessIdentity({name:"Other Fixture Seller",abn:"52000000080",
+      contact:"other-seller@example.invalid",gst:"not-registered",approved:true});
+  });
+  const second=issueServiceOrder({...request,experimentId:3,leadId:"other",replyId:"other-reply",input:"city,total\nAdelaide,3"});
+  expect(first.invoice).toContain("ABN 51824753556");
+  expect(first.invoice).toContain("BSB: 032001\nAccount: 123456");
+  expect(second.invoice).toContain("Other Fixture Seller\nABN 52000000080");
+  expect(second.invoice).toContain("BSB: 082001\nAccount: 654321");
+  expect(issueServiceOrder({...request,experimentId:3,leadId:"other",replyId:"other-reply",input:"city,total\nAdelaide,3"}).token)
+    .toBe(second.token);
   const server=createDeliveryServer("https://buyer.example.invalid");
   const base=await listen(server);
   const post=(token:string,reference:string)=>fetch(base+"/order/status",{method:"POST",headers:{"content-type":"application/json",origin:"https://buyer.example.invalid"},body:JSON.stringify({token,reference})});
