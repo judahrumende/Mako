@@ -144,7 +144,7 @@ it("separates beneficiaries, scopes and commitments, rejects stale decline and k
   expect((await api("pay-wallet")).entries).toEqual([]);
 });
 
-it("holds only the affected commitment through seven Perth days and distinguishes verified recovery from recurrence", async () => {
+it("holds only the affected commitment through seven Perth days and rejects unlinked recovery", async () => {
   const wallet = await api("pay-wallet");
   const first = await review();
   const id = recordFundingObservation(first);
@@ -173,19 +173,12 @@ it("holds only the affected commitment through seven Perth days and distinguishe
   expect(current).toMatchObject({ id, state: "open", held: true, unresolvedAt: initial.unresolvedAt });
   expect((await api("notifications")).items.filter((item: { kind: string }) => item.kind === "decision")).toHaveLength(1);
   const recovery = { ...obligation, decisionId: id, expectedRevision: current.revision, observedAt: ++now,
-    sourceEventId: randomUUID(), outcome: "permitted_alternative" as const };
-  withConversationAgent("chief-of-staff", db => db.transaction(() => resolveFunding(db, recovery)).immediate());
-  expect(await api(path)).toMatchObject({ state: "resolved", held: false, reason: expect.stringMatching(/alternative/i) });
-  expect((await api("inbox/funding")).items).toEqual([]);
-  recordFundingObservation(first);
-  recordFundingObservation({ ...first, sourceEventId: randomUUID(), observedAt: now - 10 });
-  expect((await api("inbox/funding")).items).toEqual([]);
-  const recurrence = recordFundingObservation(await review());
-  expect(recurrence).not.toBe(id);
-  expect((await api("inbox/funding")).items).toMatchObject([{ id: recurrence, state: "open" }]);
-  expect((await api(path)).evidence).toHaveLength(8);
+    sourceEventId: randomUUID(), outcome: "funds_available" as const };
+  expect(withConversationAgent("chief-of-staff", db => db.transaction(() => resolveFunding(db, recovery)).immediate())).toBe(false);
+  expect(await api(path)).toMatchObject({ state: "open", held: true, evidenceStatus: "incomplete", reason: null });
+  expect((await api("inbox/funding")).items).toMatchObject([{ id, state: "open" }]);
   expect((await api("notifications")).items.filter((item: { kind: string }) => item.kind === "decision"))
-    .toMatchObject([{ resolved: false }, { resolved: true }]);
+    .toMatchObject([{ resolved: false }]);
   expect(await api("pay-wallet")).toEqual(wallet);
 });
 
