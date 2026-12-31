@@ -38,6 +38,8 @@ import { fileWorkScope } from "../state/conversation-files.js";
 import { runConversationTools } from "./conversation-tools.js";
 import { delegatedExecutionBlock, delegatedPaymentBlock } from "../conversations/delegation-service.js";
 import { delegatedWorkerTask } from "../conversations/delegation-records.js";
+import { capabilityExecutionMatches, recordVerifiedCapabilityOutcome } from "../commerce/agent-capabilities.js";
+import { verifiedBusinessWorkCapabilityOutcome } from "../commerce/work-claims.js";
 
 function hasVerifiedArtifact(workspace: string, artifact: string | undefined, writtenFiles: string[]): boolean {
   if (!artifact || !writtenFiles.includes(artifact)) return false;
@@ -132,6 +134,13 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       let renewedAt=0;
       const commercial = venture || /^commercial-(team|chief)-/.test(job.id);
       let activity: JobActivity | undefined;
+      const recordCapabilityOutcome = () => {
+        if (!businessWork) return;
+        try {
+          const evidence=verifiedBusinessWorkCapabilityOutcome(id,job.id);
+          if(evidence)recordVerifiedCapabilityOutcome(db.raw,evidence);
+        } catch { console.error(`Capability outcome evidence could not be reconciled for Job ${job.id}.`); }
+      };
       try {
         observationDb = new Database(stateFile(directory), { fileMustExist: true, timeout: 0 });
         const observationJobs = new JobStore(observationDb, false);
@@ -186,6 +195,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           catch { throw new InferenceStop("limit","Business work needs reconciliation before another attempt."); }
           if (started.kind==="completed") {
             jobs.complete(job,started.output);
+            recordCapabilityOutcome();
             return {state:"succeeded" as const,jobId:job.id};
           }
           workClaim=started.claim;
@@ -236,7 +246,11 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const instructions = dispatch.kind === "chief-chat" ? minimiseEvidence(config.instructions) : config.instructions;
         const jobActivity = activity = new JobActivity(db.raw, job.id);
         const { inference, providerId } = admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active,
-          request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget, onText: review ? undefined : jobActivity.textStream(supervised), beforeReserve: review ? active : undefined } });
+          request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget, onText: review ? undefined : jobActivity.textStream(supervised),
+            beforeReserve: review ? active : undefined, beforeDispatch: active } });
+        if (job.capabilityScopeJson && !capabilityExecutionMatches(job.capabilityScopeJson, providerId, inference.getDefaultModel())) {
+          throw new InferenceStop("auth", "The pinned capability provider or model changed; reassessment is required.");
+        }
         if (mode.kind === "conversation") {
           const output = await runConversationTools({
             db: db.raw, jobId: job.id, scope: mode.scope, name: config.name,
@@ -315,6 +329,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           },
         });
         if (invalidReport) throw new InferenceStop("limit", "The supplier report did not match the approved catalog inputs.");
+        recordCapabilityOutcome();
         return { state: "succeeded" as const, jobId: job.id };
       } catch (error) {
         const kind = error instanceof InferenceStop ? error.kind : "internal";

@@ -25,6 +25,7 @@ import { reconcileWorkerCreations } from "../worker-approval.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { commercialEnabled } from "../commerce/commercial-mandate.js";
+import { runAgentCapabilityScheduler } from "../commerce/agent-capability-scheduler.js";
 
 export function startDashboardRuntime(server: Server, pendingUpgrades: string[], onStartupReviewComplete?:(errors:unknown[])=>void, reviewAuthority?: ReviewAuthority) {
   startDeliveryServer(server);
@@ -90,6 +91,9 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[],
     if(reviewing || !server.listening) return;
     reviewing=true;
     try { await commercialTick(Date.now(),true); } catch (error) { onError?.(error);console.warn("Commercial review unavailable."); }
+    if(commercialEnabled() && !fleetPaused()) {
+      try { await runAgentCapabilityScheduler(); } catch (error) { onError?.(error);console.warn("Capability reassessment unavailable."); }
+    }
     try { await etsyTick(fetch,()=>server.listening); } catch (error) { onError?.(error);console.warn("Etsy review unavailable."); }
     try { await syncMarketplace(fetch,false,()=>server.listening && !fleetPaused() && commercialEnabled()); } catch (error) { onError?.(error);console.warn("Marketplace reconciliation unavailable."); }
     finally { reviewing=false; }

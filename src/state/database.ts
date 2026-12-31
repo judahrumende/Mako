@@ -37,6 +37,7 @@ import {
 import { initializeRoleLearning } from "../skills/role-learning.js";
 import { initializeCommandHistory } from "./conversation-schema.js";
 import { initializeAgentDomains } from "./agent-schema.js";
+import { migrateAgentCapabilitySchema } from "../commerce/agent-capabilities.js";
 import { agentRecords } from "./agent-records.js";
 import { turnRecords } from "./turn-records.js";
 import { installedResources } from "./installed-resources.js";
@@ -217,6 +218,7 @@ function applyMigrations(db: DatabaseType): void {
         initializeCommandHistory(db);
       },
     },
+    { version: 18, apply: () => migrateAgentCapabilitySchema(db) },
   ];
 
   for (const m of migrations) {

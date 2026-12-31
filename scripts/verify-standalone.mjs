@@ -424,8 +424,12 @@ try {
           /^agents\/[^/]+\/state\.db$/.test(entry.path) && entry.path !== `agents/${id}/state.db`);
         assert.ok(futureEntry, "fixture needs a second agent state database");
         const futureArchiveState = new Database(join(backup, futureEntry.path), { fileMustExist: true });
+        let futureSchemaVersion;
         try {
-          futureArchiveState.exec("CREATE TABLE future_restore_marker (value TEXT NOT NULL); INSERT INTO future_restore_marker VALUES ('keep-v18'); INSERT INTO schema_version (version) VALUES (18);");
+          const currentVersion = futureArchiveState.prepare("SELECT MAX(version) AS version FROM schema_version").get().version;
+          futureSchemaVersion = currentVersion + 1;
+          futureArchiveState.exec("CREATE TABLE future_restore_marker (value TEXT NOT NULL); INSERT INTO future_restore_marker VALUES ('keep-future');");
+          futureArchiveState.prepare("INSERT INTO schema_version (version) VALUES (?)").run(futureSchemaVersion);
         } finally { futureArchiveState.close(); }
         futureEntry.sha256 = createHash("sha256").update(readFileSync(join(backup, futureEntry.path))).digest("hex");
         writeFileSync(backupManifestPath, JSON.stringify(backupManifest, null, 2) + "\n");
@@ -452,8 +456,8 @@ try {
         const unsupportedRestoredState = new Database(join(restored, futureEntry.path), { readonly: true, fileMustExist: true });
         try {
           assert.equal(unsupportedRestoredState.pragma("journal_mode")[0].journal_mode, "delete");
-          assert.equal(unsupportedRestoredState.prepare("SELECT value FROM future_restore_marker").get().value, "keep-v18");
-          assert.equal(unsupportedRestoredState.prepare("SELECT MAX(version) AS version FROM schema_version").get().version, 18);
+          assert.equal(unsupportedRestoredState.prepare("SELECT value FROM future_restore_marker").get().value, "keep-future");
+          assert.equal(unsupportedRestoredState.prepare("SELECT MAX(version) AS version FROM schema_version").get().version, futureSchemaVersion);
         } finally { unsupportedRestoredState.close(); }
         const singleBackup = join(scratch, "single-state-backup.db");
         const singleRestore = join(scratch, "single-state-restored.db");
@@ -470,10 +474,10 @@ try {
         const futureSingle = new Database(futureSingleRestore, { readonly: true, fileMustExist: true });
         try {
           assert.equal(futureSingle.pragma("journal_mode")[0].journal_mode, "delete");
-          assert.equal(futureSingle.prepare("SELECT value FROM future_restore_marker").get().value, "keep-v18");
-          assert.equal(futureSingle.prepare("SELECT MAX(version) AS version FROM schema_version").get().version, 18);
+          assert.equal(futureSingle.prepare("SELECT value FROM future_restore_marker").get().value, "keep-future");
+          assert.equal(futureSingle.prepare("SELECT MAX(version) AS version FROM schema_version").get().version, futureSchemaVersion);
         } finally { futureSingle.close(); }
-        assert.throws(() => createDatabase(futureSingleRestore), /Unsupported agent schema version 18/);
+        assert.throws(() => createDatabase(futureSingleRestore), new RegExp(`Unsupported agent schema version ${futureSchemaVersion}`));
 
         const raceSource = join(scratch, "snapshot-race-source.db");
         const raceCopy = join(scratch, "snapshot-race-copy.db");
@@ -483,7 +487,8 @@ try {
           await originalBackup.call(this, destination, ...options);
           const futureCopy = new Database(destination, { fileMustExist: true });
           try {
-            futureCopy.exec("CREATE TABLE future_copy_marker (value TEXT NOT NULL); INSERT INTO future_copy_marker VALUES ('keep-v18'); INSERT INTO schema_version (version) VALUES (18);");
+            futureCopy.exec("CREATE TABLE future_copy_marker (value TEXT NOT NULL); INSERT INTO future_copy_marker VALUES ('keep-future');");
+            futureCopy.prepare("INSERT INTO schema_version (version) VALUES (?)").run(futureSchemaVersion);
           } finally { futureCopy.close(); }
         };
         try { await snapshotDatabase(raceSource, raceCopy); }
@@ -491,14 +496,14 @@ try {
         const racedCopy = new Database(raceCopy, { readonly: true, fileMustExist: true });
         try {
           assert.equal(racedCopy.pragma("journal_mode")[0].journal_mode, "delete");
-          assert.equal(racedCopy.prepare("SELECT value FROM future_copy_marker").get().value, "keep-v18");
-          assert.equal(racedCopy.prepare("SELECT MAX(version) AS version FROM schema_version").get().version, 18);
+          assert.equal(racedCopy.prepare("SELECT value FROM future_copy_marker").get().value, "keep-future");
+          assert.equal(racedCopy.prepare("SELECT MAX(version) AS version FROM schema_version").get().version, futureSchemaVersion);
         } finally { racedCopy.close(); }
-        assert.throws(() => createDatabase(raceCopy), /Unsupported agent schema version 18/);
+        assert.throws(() => createDatabase(raceCopy), new RegExp(`Unsupported agent schema version ${futureSchemaVersion}`));
         const unchangedSource = new Database(raceSource, { readonly: true, fileMustExist: true });
         try {
           assert.equal(unchangedSource.pragma("journal_mode")[0].journal_mode, "wal");
-          assert.equal(unchangedSource.prepare("SELECT MAX(version) AS version FROM schema_version").get().version, 17);
+          assert.equal(unchangedSource.prepare("SELECT MAX(version) AS version FROM schema_version").get().version, futureSchemaVersion - 1);
         } finally { unchangedSource.close(); }
         const restoredCli = async (...args) => JSON.parse(await runCli({ ARCHIPELAGO_HOME: restored }, ...args));
         assert.deepEqual(await restoredCli("jobs", id), await jobs(id));

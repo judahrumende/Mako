@@ -132,6 +132,12 @@ export function createOpenRouter(options: OpenRouterOptions): ProviderClient {
       if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
       const maxOutput = reserve(attempt, purpose, Math.max(1, Math.min(2048, maxTokens)), inputBytes);
       try {
+        options.beforeDispatch?.();
+      } catch (error) {
+        ledger.reject(attempt);
+        throw error;
+      }
+      try {
         const timeout = AbortSignal.timeout(45_000);
         const response = await transport(`${API}chat/completions`, {
           method: "POST", redirect: "error",

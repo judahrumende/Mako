@@ -6,13 +6,15 @@ import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { createConfiguredAgent } from "../local-config.js";
+import { agentDirectory } from "../fleet-paths.js";
 import { withFinanceDatabase } from "../manual-finance.js";
 import { pauseFleet } from "../state/fleet-state.js";
 import { withCommercialJobs } from "../commerce/team-dispatch.js";
 import { operationStore } from "../commerce/commercial-store.js";
 import { work } from "../agent/worker.js";
 import * as localLoop from "../agent/local-loop.js";
-import { offerBusinessWork, dispatchBusinessWork, businessWorkClaims, startBusinessWork, completeBusinessWork, beginBusinessEffect, confirmBusinessEffect, renewBusinessWork, reconcileBusinessWork, handoverBusinessSubject, businessWorkAllowed, withdrawBusinessWork, recoverExpiredBusinessWork, reconcileBoundBusinessEffect } from "../commerce/work-claims.js";
+import { capabilityScopeDigest, migrateAgentCapabilitySchema } from "../commerce/agent-capabilities.js";
+import { offerBusinessWork as persistBusinessWork, businessWorkCapabilityScope, dispatchBusinessWork, businessWorkClaims, startBusinessWork, completeBusinessWork, beginBusinessEffect, confirmBusinessEffect, renewBusinessWork, reconcileBusinessWork, handoverBusinessSubject, businessWorkAllowed, withdrawBusinessWork, recoverExpiredBusinessWork, reconcileBoundBusinessEffect } from "../commerce/work-claims.js";
 
 const gate=vi.hoisted(()=>({enabled:true,funded:true}));
 vi.mock("../commerce/commercial-mandate.js",async orig=>({
@@ -24,6 +26,7 @@ vi.mock("../inference/openai-session.js",async orig=>({...await orig<typeof impo
 async function fleet(two=false) {
   const home=mkdtempSync(join(tmpdir(),"work-claims-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL","");
   const assignment={method:9,plan:1,revision:"v1",procedure:"Check exceptions",lessons:[],workerCapUsdCents:100};
   for(const id of ["chief-of-staff","mira","lee",...(two?["nora","zoe"]:[])]) {
     const assigned=id!=="chief-of-staff", jobId="approved-"+id;
@@ -46,6 +49,74 @@ async function fleet(two=false) {
 const business="method-9-plan-1-v1";
 const unit=(subject:string)=>({businessId:business,subject:{kind:"deliverable",id:subject},action:"review",revision:"v1",
   eligible:["mira","lee"],prompt:"Review the approved order.",dueAt:1000});
+function syntheticQualifiedScope(agentId:string,workOffer:ReturnType<typeof unit>){
+  const scope=businessWorkCapabilityScope(agentId,workOffer);
+  withCommercialJobs(agentId,(_jobs,db)=>{
+    migrateAgentCapabilitySchema(db);
+    const now=Date.now(),expiresAt=Number.MAX_SAFE_INTEGER,digest=capabilityScopeDigest(scope);
+    db.prepare(`INSERT INTO agent_capability_scopes(scope_hash,scope_json,status,reason,expires_at,production_uses,updated_at)
+      VALUES(?,?,'qualified','Synthetic test fixture only',?,0,?)
+      ON CONFLICT(scope_hash) DO UPDATE SET status='qualified',reason='Synthetic test fixture only',expires_at=excluded.expires_at,
+      production_uses=0,updated_at=excluded.updated_at`).run(digest,JSON.stringify(scope),expiresAt,now);
+    db.prepare(`INSERT INTO agent_capability_lifecycle(scope_hash,status,reason,next_assessment_at,retry_count,updated_at)
+      VALUES(?,'qualified','Synthetic test fixture only',?,0,?) ON CONFLICT(scope_hash) DO UPDATE SET
+      status='qualified',reason='Synthetic test fixture only',next_assessment_at=excluded.next_assessment_at,retry_count=0,updated_at=excluded.updated_at`)
+      .run(digest,expiresAt,now);
+  });
+}
+function offerBusinessWork(managerId:string,workOffer:ReturnType<typeof unit>){
+  const offered=persistBusinessWork(managerId,workOffer);
+  for(const agentId of workOffer.eligible)syntheticQualifiedScope(agentId,workOffer);
+  return offered;
+}
+
+it("keeps a structured Business action unqueued until its exact capability scope is qualified",async()=>{
+  const close=await fleet();
+  try{
+    const workOffer=unit("unqualified");
+    persistBusinessWork("mira",workOffer);
+    expect(dispatchBusinessWork(business,"mira",1000)).toBeUndefined();
+    expect(businessWorkClaims(business)).toMatchObject([{state:"ready",claimant:null,jobId:null}]);
+    expect(withCommercialJobs("mira",jobs=>jobs.next(false))).toBeUndefined();
+    expect(withCommercialJobs("mira",(_jobs,db)=>{
+      const scopes=db.prepare<[],{status:string}>("SELECT status FROM agent_capability_scopes").all();
+      return scopes.map(scope=>scope.status);
+    },true)).toEqual(["unassessed"]);
+  }finally{close();}
+});
+
+it.each([
+  ["order", "review", "financial"],
+  ["purchase-order", "review", "financial"],
+  ["financial-record", "review", "financial"],
+  ["cash", "review", "high"],
+  ["accounts-payable", "review", "high"],
+  ["unknown-record", "unknown-action", "high"],
+] as const)("classifies %s/%s conservatively for the higher financial evidence gate",async(kind,action,expected)=>{
+  const close=await fleet();
+  try{
+    expect(businessWorkCapabilityScope("mira",{...unit("risk-class"),subject:{kind,id:"risk-class"},action}).riskClass)
+      .toBe(expected);
+  }finally{close();}
+});
+
+it("rechecks the exact saved provider and execution limits before a pinned Job can start",async()=>{
+  const close=await fleet();
+  try{
+    const workOffer=unit("policy-revoked");
+    offerBusinessWork("mira",workOffer);
+    const claim=dispatchBusinessWork(business,"mira",1000)!;
+    expect(claim).toBeDefined();
+    const before=withCommercialJobs("mira",jobs=>jobs.get(claim.jobId)?.capabilityScopeJson,true);
+    expect(before).toBe(JSON.stringify(businessWorkCapabilityScope("mira",workOffer)));
+    const file=join(agentDirectory("mira"),"agent.json");
+    const config=JSON.parse(readFileSync(file,"utf8"));
+    writeFileSync(file,JSON.stringify({...config,unattended:{maxRequestNanos:9_000_000}}));
+    expect(businessWorkAllowed("mira",claim.jobId,1001)).toBe(false);
+    expect(()=>startBusinessWork("mira",claim.jobId,1001)).toThrow(/Current capability qualification/);
+    expect(businessWorkClaims(business)).toMatchObject([{state:"assigned",claimant:"mira"}]);
+  }finally{close();}
+});
 
 it("claims one canonical action and leaves another item available to the losing Agent",async()=>{
   const close=await fleet();
@@ -58,7 +129,9 @@ it("claims one canonical action and leaves another item available to the losing 
     expect(second?.subject.id).toBe("two");
     expect(businessWorkClaims(business).map(c=>c.claimant).sort()).toEqual(["lee","mira"]);
     expect(withCommercialJobs("mira",jobs=>jobs.get(first!.jobId)?.state,true)).toBe("queued");
-    expect(dispatchBusinessWork(business,"lee",1000)).toBeUndefined();
+    const recovered=dispatchBusinessWork(business,"lee",1000);
+    expect(recovered?.jobId).toBe(second?.jobId);
+    expect(businessWorkClaims(business).filter(c=>c.jobId===second?.jobId)).toHaveLength(1);
     const token=startBusinessWork("mira",first!.jobId,1001);
     expect(token.kind).toBe("started");
     completeBusinessWork(first!, "verified",1002);
@@ -275,6 +348,7 @@ it("divides forty independent results as peers become available without moving a
     expect(results.map(r=>r.output).sort()).toEqual([...ids].sort());
     expect(results.filter(r=>r.claimant==="mira")).toHaveLength(20);
     expect(results.filter(r=>r.claimant==="lee")).toHaveLength(20);
+    vi.stubEnv("ARCHIPELAGO_FIXTURE_URL","http://127.0.0.1:1");
     recordBusinessWorkQualityFailure("mira",results[0],"Reviewed fixture quality failure",now);
     recordBusinessWorkQualityFailure("mira",results[0],"Reviewed fixture quality failure",now);
     const report=readBusinessWorkReport("mira",business,now);

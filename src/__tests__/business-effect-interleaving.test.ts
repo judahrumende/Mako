@@ -12,12 +12,14 @@ import { commercialChecks, decideOperation, operationStore } from "../commerce/c
 import { pauseFleet } from "../state/fleet-state.js";
 import {
   type BusinessEffectBinding, beginBusinessEffect, businessWorkClaims, completeBusinessWork, confirmBusinessEffect,
-  dispatchBusinessWork, offerBusinessWork, reconcileBoundBusinessEffect, reconcileBusinessWork,
+  dispatchBusinessWork, reconcileBoundBusinessEffect, reconcileBusinessWork,
   recoverExpiredBusinessWork, startBusinessWork,
 } from "../commerce/work-claims.js";
+import { offerQualifiedBusinessWork } from "./helpers/qualified-business-work.js";
 
 const subject = { kind: "thread", id: "same-fixture-thread" };
 const stale = "Business work claim is no longer authorized.";
+const persistedBinding = (binding: BusinessEffectBinding) => ({ ...binding, executorId: null, intentHash: null });
 
 async function setup() {
   privateWrite("openai-connection.json", JSON.stringify({ key: "fixture", checkedAt: Date.now() }));
@@ -63,7 +65,7 @@ async function setup() {
 
 function claim(manager: string, revision: number, now: number) {
   const businessId = "method-5-plan-1-v" + revision;
-  offerBusinessWork(manager, { businessId, subject, ownerId: manager, action: "review",
+  offerQualifiedBusinessWork(manager, { businessId, subject, ownerId: manager, action: "review",
     revision: "v1", eligible: [manager], prompt: "Private review for " + manager, dueAt: now });
   return dispatchBusinessWork(businessId, manager, now)!;
 }
@@ -161,18 +163,18 @@ it("holds a crashed Business through peer completion and fences receipt replay o
   await expect(reconcileBoundBusinessEffect("nora", held, now + 5, inspect)).rejects.toThrow("Current Business Manager required");
   expect(inspect).not.toHaveBeenCalled();
   expect(await reconcileBoundBusinessEffect("mira", held, now + 6, inspect)).toBe(false);
-  expect(inspect).toHaveBeenCalledWith(a, first.effectId);
+  expect(inspect).toHaveBeenCalledWith(persistedBinding(a), first.effectId);
   expect(() => reconcileBusinessWork("mira", held, { kind: "retry-safe", evidence: "timeout" }, now + 7))
     .toThrow("Reconcile the original external effect first");
   await expect(reconcileBoundBusinessEffect("mira", held, now + 8, async () =>
-    ({ kind: "confirmed", binding: b, receipt: "receipt-b" }))).rejects.toThrow("Provider evidence does not match");
+    ({ kind: "confirmed", binding: persistedBinding(b), receipt: "receipt-b" }))).rejects.toThrow("Provider evidence does not match");
   expect(effects()).toEqual(before);
   const records = readFileSync(ledger, "utf8").trim().split("\n").map(line => JSON.parse(line));
   expect(records).toEqual([{ effectId: first.effectId, binding: a, receipt: "receipt-a" }]);
   const lookup = async (binding: BusinessEffectBinding, effectId: string) => {
     const record = records.find(row => row.effectId === effectId && row.binding.account === binding.account);
     if (!record) return { kind: "unknown" as const };
-    return { kind: "confirmed" as const, binding: record.binding, receipt: record.receipt };
+    return { kind: "confirmed" as const, binding: persistedBinding(record.binding), receipt: record.receipt };
   };
   const race = await Promise.allSettled([1, 2].map(() => reconcileBoundBusinessEffect("mira", held, now + 9, lookup)));
   expect(race.filter(r => r.status === "fulfilled")).toEqual([{ status: "fulfilled", value: true }]);
@@ -199,9 +201,9 @@ it.each([
   beginBusinessEffect(first, 1002, a);
   const now = first.expiresAt! + 1;
   const [held] = recoverExpiredBusinessWork(first.businessId, now);
-  const lookup = vi.fn(async () => ({ kind: "confirmed" as const, binding: a, receipt: "late" }));
+  const lookup = vi.fn(async () => ({ kind: "confirmed" as const, binding: persistedBinding(a), receipt: "late" }));
   const pending = reconcileBoundBusinessEffect("mira", held, now, lookup);
-  expect(lookup).toHaveBeenCalledWith(a, first.effectId);
+  expect(lookup).toHaveBeenCalledWith(persistedBinding(a), first.effectId);
   // The lookup has yielded, but its continuation cannot run until this turn finishes.
   const target = sql.endsWith("effectId=?") ? first.effectId : first.key;
   expect(operationStore(true, db => db.prepare(sql).run(target).changes)).toBe(1);
