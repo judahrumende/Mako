@@ -1,4 +1,4 @@
-import { capabilityScopeDigest, initializeAgentCapabilities } from "../../commerce/agent-capabilities.js";
+import { capabilityScopeDigest, migrateAgentCapabilitySchema } from "../../commerce/agent-capabilities.js";
 import { withCommercialJobs } from "../../commerce/team-dispatch.js";
 import { offerBusinessWork as persistBusinessWork, businessWorkCapabilityScope, type BusinessWork, type WorkOffer } from "../../commerce/work-claims.js";
 
@@ -12,7 +12,7 @@ export function offerQualifiedBusinessWork(managerId: string, work: WorkOffer) {
 export function qualifyBusinessWork(agentId: string, work: Pick<WorkOffer, "businessId" | "subject" | "action" | "revision" | "prompt"> | BusinessWork) {
   const scope = businessWorkCapabilityScope(agentId, work);
   withCommercialJobs(agentId, (_jobs, db) => {
-    initializeAgentCapabilities(db);
+    migrateAgentCapabilitySchema(db);
     const now = Date.now();
     const expiresAt = Number.MAX_SAFE_INTEGER;
     const digest = capabilityScopeDigest(scope);

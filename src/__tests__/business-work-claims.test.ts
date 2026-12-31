@@ -13,7 +13,7 @@ import { withCommercialJobs } from "../commerce/team-dispatch.js";
 import { operationStore } from "../commerce/commercial-store.js";
 import { work } from "../agent/worker.js";
 import * as localLoop from "../agent/local-loop.js";
-import { capabilityScopeDigest, initializeAgentCapabilities } from "../commerce/agent-capabilities.js";
+import { capabilityScopeDigest, migrateAgentCapabilitySchema } from "../commerce/agent-capabilities.js";
 import { offerBusinessWork as persistBusinessWork, businessWorkCapabilityScope, dispatchBusinessWork, businessWorkClaims, startBusinessWork, completeBusinessWork, beginBusinessEffect, confirmBusinessEffect, renewBusinessWork, reconcileBusinessWork, handoverBusinessSubject, businessWorkAllowed, withdrawBusinessWork, recoverExpiredBusinessWork, reconcileBoundBusinessEffect } from "../commerce/work-claims.js";
 
 const gate=vi.hoisted(()=>({enabled:true,funded:true}));
@@ -52,7 +52,7 @@ const unit=(subject:string)=>({businessId:business,subject:{kind:"deliverable",i
 function syntheticQualifiedScope(agentId:string,workOffer:ReturnType<typeof unit>){
   const scope=businessWorkCapabilityScope(agentId,workOffer);
   withCommercialJobs(agentId,(_jobs,db)=>{
-    initializeAgentCapabilities(db);
+    migrateAgentCapabilitySchema(db);
     const now=Date.now(),expiresAt=Number.MAX_SAFE_INTEGER,digest=capabilityScopeDigest(scope);
     db.prepare(`INSERT INTO agent_capability_scopes(scope_hash,scope_json,status,reason,expires_at,production_uses,updated_at)
       VALUES(?,?,'qualified','Synthetic test fixture only',?,0,?)
@@ -82,6 +82,19 @@ it("keeps a structured Business action unqueued until its exact capability scope
       const scopes=db.prepare<[],{status:string}>("SELECT status FROM agent_capability_scopes").all();
       return scopes.map(scope=>scope.status);
     },true)).toEqual(["unassessed"]);
+  }finally{close();}
+});
+
+it.each([
+  ["order", "review", "financial"],
+  ["purchase-order", "review", "financial"],
+  ["financial-record", "review", "financial"],
+  ["unknown-record", "unknown-action", "high"],
+] as const)("classifies %s/%s conservatively for the higher financial evidence gate",async(kind,action,expected)=>{
+  const close=await fleet();
+  try{
+    expect(businessWorkCapabilityScope("mira",{...unit("risk-class"),subject:{kind,id:"risk-class"},action}).riskClass)
+      .toBe(expected);
   }finally{close();}
 });
 

@@ -48,16 +48,21 @@ function validEffectReceipt(value:string) {
 function time(now:number) {
   if (!Number.isSafeInteger(now) || now<0 || !Number.isSafeInteger(now+leaseMs)) throw Error("Invalid work time.");
 }
+const financialTaskTerms=new Set(["bank","charge","checkout","financial","finance","invoice","money","order","payment","pay","payout","purchase","receipt","refund","settlement"]);
+const customerTaskTerms=new Set(["contact","customer","email","enquiry","lead","mail","quote","reply","thread"]);
+function businessWorkRiskClass(kind:string,action:string):CapabilityScope["riskClass"] {
+  const terms=new Set(`${kind}:${action}`.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+  if([...terms].some(term=>financialTaskTerms.has(term)))return "financial";
+  if([...terms].some(term=>customerTaskTerms.has(term)))return "customer";
+  // Caller-defined labels cannot silently inherit the lower, medium-risk gate.
+  return "high";
+}
 function capabilityScope(agentId:string,work:Pick<Row,"businessId"|"kind"|"action"|"revision"|"prompt">):CapabilityScope {
   const config=loadAgent(agentDirectory(agentId));
   const policy=approvedModelSpending(config);
   const provider=policy.monetary?.provider??policy.preferred;
   const model=provider==="openai"?OPENAI_MODEL:provider==="openrouter"?OPENROUTER_MODEL:chatGptStatus().model??"unavailable";
-  const action=work.action.toLowerCase();
-  const kind=work.kind.toLowerCase();
-  const riskClass:CapabilityScope["riskClass"]=["payment","invoice","checkout","order","refund"].includes(kind)||
-    /(?:charge|payment|invoice|refund|purchase|pay)/.test(action)?"financial":
-    ["thread","customer","lead","quote"].includes(kind)||/(?:customer|lead|email|quote|reply)/.test(action)?"customer":"medium";
+  const riskClass=businessWorkRiskClass(work.kind,work.action);
   return {agentId,businessId:work.businessId,task:`${work.kind}:${work.action}`,
     capabilityVersion:`business-work-v1:${createHash("sha256").update(work.prompt).digest("hex")}`,
     riskClass,policyVersion:capabilityPolicyVersion(config),dataRevision:work.revision,
@@ -92,9 +97,6 @@ function schema(db:Database.Database) {
     CREATE TABLE IF NOT EXISTS business_work_effect_bindings (
       effectId TEXT PRIMARY KEY,provider TEXT NOT NULL,account TEXT NOT NULL,
       operationId TEXT NOT NULL,reservationId TEXT,executorId TEXT,intentHash TEXT);`);
-  const bindingColumns=new Set((db.pragma("table_info(business_work_effect_bindings)") as {name:string}[]).map(column=>column.name));
-  if(!bindingColumns.has("executorId"))db.exec("ALTER TABLE business_work_effect_bindings ADD COLUMN executorId TEXT");
-  if(!bindingColumns.has("intentHash"))db.exec("ALTER TABLE business_work_effect_bindings ADD COLUMN intentHash TEXT");
 }
 function write<T>(fn:(db:Database.Database)=>T):T {
   return operationStore(true,db=>{schema(db);return db.transaction(()=>fn(db)).immediate();});

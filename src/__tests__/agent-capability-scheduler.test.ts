@@ -12,7 +12,7 @@ import {
   beginCapabilityAssessmentRun,
   capabilityAssessmentProviderJobId,
   capabilityScopeDigest,
-  initializeAgentCapabilities,
+  migrateAgentCapabilitySchema,
   registerCapabilityCorpus,
   registerSignedCapabilityCorpus,
   observeCapabilityScope,
@@ -45,7 +45,7 @@ function corpus() {
 function setup() {
   const db = new Database(":memory:");
   db.exec("CREATE TABLE agent_jobs (id TEXT PRIMARY KEY,state TEXT NOT NULL,execution_origin TEXT,capability_scope_json TEXT); CREATE TABLE identity (key TEXT PRIMARY KEY,value TEXT NOT NULL);");
-  initializeAgentCapabilities(db);
+  migrateAgentCapabilitySchema(db);
   return db;
 }
 function trust(db: Database.Database, now: number) {

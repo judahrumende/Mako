@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { admitCapabilityJob, beginCapabilityAssessmentRun, capabilityAssessmentDispatchCurrent, capabilityCandidateCases, capabilityCorpusSignaturePayload, capabilityDispatchAvailable, capabilityScopeDigest, initializeAgentCapabilities,
+import { admitCapabilityJob, beginCapabilityAssessmentRun, capabilityAssessmentDispatchCurrent, capabilityCandidateCases, capabilityCorpusSignaturePayload, capabilityDispatchAvailable, capabilityScopeDigest, migrateAgentCapabilitySchema,
   expireCapabilityScopes, qualifyCapabilityScope, qualificationBudgetNanos, recordCapabilityFailure, recordVerifiedCapabilityOutcome,
   registerCapabilityCorpus, registerSignedCapabilityCorpus, replaceCapabilityScope, scoreCapabilityCases,
   type CapabilityCaseScoreInput, type CapabilityScope } from "../commerce/agent-capabilities.js";
@@ -97,7 +97,7 @@ function database() {
   const db = new Database(":memory:");
   db.exec(`CREATE TABLE agent_jobs (id TEXT PRIMARY KEY,state TEXT NOT NULL,execution_origin TEXT,capability_scope_json TEXT);
     CREATE TABLE identity (key TEXT PRIMARY KEY,value TEXT NOT NULL);`);
-  initializeAgentCapabilities(db);
+  migrateAgentCapabilitySchema(db);
   return db;
 }
 

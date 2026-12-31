@@ -12,7 +12,6 @@ import { fleetDirectory } from "../fleet-paths.js";
 import {
   admitCapabilityJob,
   capabilityScopeDigest,
-  initializeAgentCapabilities,
   pinCapabilityScope,
   type CapabilityScope,
 } from "../commerce/agent-capabilities.js";
@@ -190,7 +189,6 @@ export class JobStore {
       ]) {
         if (!columns.some(column => column.name === name)) db.exec(`ALTER TABLE agent_jobs ADD COLUMN ${name} ${definition}`);
       }
-      initializeAgentCapabilities(db);
     }).immediate();
     this.fields = `${fields}, ${jobEvidenceFields(db)}`;
   }

@@ -133,7 +133,7 @@ function ensureCapabilityColumn(db: Database.Database): void {
   }
 }
 
-export function initializeAgentCapabilities(db: Database.Database): void {
+export function migrateAgentCapabilitySchema(db: Database.Database): void {
   ensureCapabilityColumn(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS agent_capability_scopes (
@@ -336,7 +336,6 @@ function writeLifecycle(db: Database.Database, scopeHash: string, status: Capabi
 
 /** Persist scope expiry separately from dispatch so a scheduled reassessment can recover it after restart. */
 export function expireCapabilityScopes(db: Database.Database, now = Date.now()): CapabilitySummary[] {
-  initializeAgentCapabilities(db);
   const rows = db.prepare<[], CapabilityRow>(
     "SELECT * FROM agent_capability_scopes WHERE status IN ('limited','qualified','expired') ORDER BY scope_hash").all();
   const expired: string[] = [];
@@ -445,7 +444,6 @@ function validateCorpus(cases: readonly CapabilityCorpusCase[]): void {
 
 export function registerCapabilityCorpus(db: Database.Database, inputScope: CapabilityScope,
   cases: readonly CapabilityCorpusCase[], now = Date.now()): string {
-  initializeAgentCapabilities(db);
   const scope = validatedScope(inputScope);
   validateCorpus(cases);
   const digest = capabilityScopeDigest(scope);
@@ -522,7 +520,6 @@ export function registerSignedCapabilityCorpus(db: Database.Database, scope: Cap
 
 export function capabilityCorpusTrusted(db: Database.Database, inputScope: CapabilityScope): boolean {
   try {
-    initializeAgentCapabilities(db);
     const digest = capabilityScopeDigest(inputScope);
     const row = db.prepare<[string], { corpus_digest: string; source_reference: string; signature: string }>(
       `SELECT t.corpus_digest,t.source_reference,t.signature FROM agent_capability_corpus_trust t
@@ -537,7 +534,6 @@ export function capabilityCorpusTrusted(db: Database.Database, inputScope: Capab
 /** True only when this exact scope was observed locally and has not been retired. */
 export function capabilityScopeObserved(db: Database.Database, inputScope: CapabilityScope): boolean {
   try {
-    initializeAgentCapabilities(db);
     const scope = validatedScope(inputScope);
     const digest = capabilityScopeDigest(scope);
     const row = db.prepare<[string], CapabilityRow>("SELECT * FROM agent_capability_scopes WHERE scope_hash=?").get(digest);
@@ -578,7 +574,6 @@ export type CapabilityAssessmentResult = CapabilityCaseScore & {
 };
 
 export function beginCapabilityAssessmentRun(db: Database.Database, scope: CapabilityScope, now = Date.now()): string {
-  initializeAgentCapabilities(db);
   const scopeHash = capabilityScopeDigest(scope);
   const row = db.prepare<[string], { corpus_digest: string | null }>(
     "SELECT corpus_digest FROM agent_capability_scopes WHERE scope_hash=?").get(scopeHash);
@@ -624,7 +619,6 @@ export function capabilityAssessmentRunBudget(db: Database.Database, runId: stri
 export function capabilityAssessmentDispatchCurrent(db: Database.Database, scope: CapabilityScope, runId: string,
   now = Date.now()): boolean {
   try {
-    initializeAgentCapabilities(db);
     const normalized = validatedScope(scope);
     const digest = capabilityScopeDigest(normalized);
     const scopeRow = db.prepare<[string], { scope_json: string; corpus_digest: string | null }>(
@@ -660,7 +654,6 @@ export function finishCapabilityAssessmentRun(db: Database.Database, runId: stri
 }
 
 export function holdCapabilityAssessment(db: Database.Database, scope: CapabilityScope, reason: string, now = Date.now()): number {
-  initializeAgentCapabilities(db);
   const digest = capabilityScopeDigest(scope);
   const row = db.prepare<[string], CapabilityRow>("SELECT * FROM agent_capability_scopes WHERE scope_hash=?").get(digest);
   if (!row) throw new Error("Capability scope has not been observed.");
@@ -698,7 +691,6 @@ export async function qualifyCapabilityScope(db: Database.Database, scope: Capab
     measureRunSpend?: () => Promise<{ reservedNanos: number; estimatedNanos: number }> | { reservedNanos: number; estimatedNanos: number };
     runId?: string;
   }, now = Date.now()): Promise<CapabilityAssessmentResult> {
-  initializeAgentCapabilities(db);
   const digest = capabilityScopeDigest(scope);
   const currentApprovedBudget = qualificationBudgetNanos(input.remainingApprovedNanos);
   const prompts = capabilityCandidateCases(db, scope);
@@ -849,7 +841,6 @@ function outcomeGate(scope: CapabilityScope, outcomes: Array<{ accepted: number;
 }
 
 export function recordVerifiedCapabilityOutcome(db: Database.Database, input: VerifiedCapabilityOutcome, now = Date.now()): CapabilitySummary {
-  initializeAgentCapabilities(db);
   const scope = validatedScope(input.scope);
   const digest = capabilityScopeDigest(scope);
   if (input.failureSeverity !== undefined && input.failureSeverity !== "critical" && input.failureSeverity !== "noncritical") {
@@ -906,7 +897,6 @@ export function recordVerifiedCapabilityOutcome(db: Database.Database, input: Ve
 
 export function recordCapabilityFailure(db: Database.Database, jobId: string, severity: "critical" | "noncritical",
   evidenceDigest: string, now = Date.now()): CapabilityStatus | undefined {
-  initializeAgentCapabilities(db);
   if (!validIdentifier(jobId) || !/^[a-f0-9]{64}$/.test(evidenceDigest)) throw new Error("Capability failure evidence is invalid.");
   const job = db.prepare<[string], { capability_scope_json: string | null; execution_origin: string | null }>(
     "SELECT capability_scope_json,execution_origin FROM agent_jobs WHERE id=?").get(jobId);
@@ -939,7 +929,6 @@ export function recordCapabilityFailure(db: Database.Database, jobId: string, se
 }
 
 export function observeCapabilityScope(db: Database.Database, scope: CapabilityScope, now = Date.now()): string {
-  initializeAgentCapabilities(db);
   const digest = capabilityScopeDigest(scope);
   const normalized = stable(validatedScope(scope));
   const prior = db.prepare<[string], { scope_json: string }>(
@@ -958,7 +947,6 @@ export function observeCapabilityScope(db: Database.Database, scope: CapabilityS
 /** Retire one exact capability scope and start an unqualified, separately reviewed replacement. */
 export function replaceCapabilityScope(db: Database.Database, previousInput: CapabilityScope,
   replacementInput: CapabilityScope, reason: string, now = Date.now()): { retiredDigest: string; replacementDigest: string } {
-  initializeAgentCapabilities(db);
   const previous = validatedScope(previousInput);
   const replacement = validatedScope(replacementInput);
   if (!validIdentifier(reason) || reason.length > 2_000 || previous.agentId !== replacement.agentId ||
@@ -987,7 +975,6 @@ export function replaceCapabilityScope(db: Database.Database, previousInput: Cap
 
 export function pinCapabilityScope(db: Database.Database, jobId: string, scope: CapabilityScope): void {
   observeCapabilityScope(db, scope);
-  initializeAgentCapabilities(db);
   const digest = capabilityScopeDigest(scope);
   let prior = db.prepare<[string], { status: CapabilityStatus; scope_json: string }>(
     "SELECT status,scope_json FROM agent_capability_scopes WHERE scope_hash=?").get(digest);
