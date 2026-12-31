@@ -1,6 +1,26 @@
 # Mako Live
 
-Finance links to the approved revision 3 screen at `/finance/live`. The
+The operational Live workspace is `/live`. Its Opportunity decisions section
+shows durable shadow receipts from the enabled Commercial Cycle. The scoped
+read endpoint is `/api/live/opportunity-decisions?business=<business-id>` with
+an optional bounded `limit` (1–20) and `before` cursor. Reads do not evaluate a
+request, refresh evidence or change a receipt. First use, complete empty,
+partial evidence, stale history and a failed check remain distinct. Current
+public Buying request evidence is linked to the exact canonical request and
+Buyer revision when available. The check reuses current Buyer qualification,
+restriction, Owner-attested recipient permission, communication mandate, seller
+binding, approved offer, saved delivery cost and capacity evidence. Deadline
+estimates include same-route committed queue work, same-route p95 where at least
+20 completed deliveries are recorded, or the saved Owner-approved turnaround
+bound marked provisional, plus a recovery margin of at least two Commercial
+Cycle intervals. Positive contribution requires observed scoped AUD outcome,
+accepted delivery, settlement, refund and cost evidence; unknown or unsupported
+currency remains held. Live shows the deterministically ranked eligible set,
+timing, contribution and missing evidence. A separately sourced Radar finding
+is not required by this decision. Shadow receipts reserve no capacity and
+dispatch no work.
+
+Finance links to the approved revision 3 receipts screen at `/finance/live`. The
 standalone page polls the read-only `/api/mako-live` endpoint every 2.5 seconds
 while visible and unpaused. It uses the reconciled customer ledger for USD
 receipts and authorised city centres. Older operator-confirmed structured pilot

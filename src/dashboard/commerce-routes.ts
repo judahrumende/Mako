@@ -54,6 +54,24 @@ export async function commerceRoutes({ request, response, pathname, searchParams
     try { return sendJson(response, 200, liveFeed(searchParams.get("agent"))); }
     catch { return sendJson(response, 503, { error: "Activity feed unavailable." }); }
   }
+  if (pathname === "/api/live/opportunity-decisions" && request.method === "GET") {
+    if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });
+    const businessId=searchParams.get("business");
+    if(!businessId)return sendJson(response,400,{error:"Choose a Business to read its opportunity decisions."});
+    try {
+      const { finderAssignment }=await import("../commerce/customer-finder.js");
+      if(!finderAssignment(businessId))return sendJson(response,404,{error:"This Business is unavailable."});
+      const { opportunityDecisionFeed }=await import("../commerce/opportunity-sniper.js");
+      const beforeText=searchParams.get("before"),limitText=searchParams.get("limit");
+      const before=beforeText===null?undefined:Number(beforeText);
+      const limit=limitText===null?10:Number(limitText);
+      return sendJson(response,200,opportunityDecisionFeed({businessId,before,limit}));
+    } catch(error) {
+      const message=error instanceof Error?error.message:"";
+      if(message.startsWith("Invalid opportunity"))return sendJson(response,400,{error:message});
+      return sendJson(response,503,{error:"Opportunity decision evidence unavailable."});
+    }
+  }
   if (pathname === "/api/growth" && (request.method === "GET" || request.method === "POST")) {
     if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Open Finance on this computer." });
     try {

@@ -31,7 +31,8 @@ import * as finance from "../manual-finance.js";
 import * as business from "../integrations/business-sales.js";
 import * as businessMcp from "../integrations/business-mcp.js";
 import { handoffProspect } from "../commerce/customer-finder.js";
-import { introductionReview, bindIntroductionSeller, recordIntroductionPermission, revokeIntroductionPermission, prepareScopedIntroduction, resolveIntroduction, runScopedIntroductions } from "../commerce/scoped-introductions.js";
+import { introductionReview, bindIntroductionSeller, inspectScopedIntroduction, recordIntroductionPermission,
+  revokeIntroductionPermission, prepareScopedIntroduction, resolveIntroduction, runScopedIntroductions } from "../commerce/scoped-introductions.js";
 import { communicationEffects, dispatchCommunicationEffect, type EffectSpec } from "../commerce/communication-effects.js";
 import { communicationMandate, revokeCommunication } from "../commerce/communication-mandate.js";
 import { revokeCommunicationChannel } from "../commerce/communication-channel.js";
@@ -150,6 +151,17 @@ it("never treats a qualified public address as permission",async()=>{
   const {home,adapter}=await setup();
   await withSalesLock(home,lease=>runScopedIntroductions(lease,adapter));
   expect(adapter.send).not.toHaveBeenCalled();
+});
+it("inspects exact route authority read only and holds it after recipient permission is revoked",async()=>{
+  const {finder,buyer,permission}=await setup();
+  recordIntroductionPermission(permission);
+  const current=inspectScopedIntroduction(finder.businessId,buyer.buyerId,buyer.evidence.source,"csv-cleanup",Date.now());
+  expect(current).toMatchObject({status:"eligible",permission:{status:"current"},restrictions:{status:"clear"},
+    authority:{status:"current"},sellerBinding:{status:"current"}});
+  revokeIntroductionPermission(finder.businessId,buyer.buyerId,true);
+  const revoked=inspectScopedIntroduction(finder.businessId,buyer.buyerId,buyer.evidence.source,"csv-cleanup",Date.now());
+  expect(revoked).toMatchObject({status:"held",permission:{status:"revoked"}});
+  expect(communicationEffects()).toEqual([]);
 });
 it.each(["withdrawal","pause","lockdown","channel","revision","expiry","ownership","suppression","budget","mailbox"] as const)(
   "blocks a queued introduction after %s",async condition=>{
