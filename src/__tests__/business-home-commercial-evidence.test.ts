@@ -6,6 +6,9 @@ import { expect, it, vi } from "vitest";
 import { createConfiguredAgent } from "../local-config.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { catalogueRevision } from "../commerce/service-mandate.js";
+import { withSales } from "../sales-store.js";
+import { demandStore } from "../sales-demand.js";
+import { refreshOfferDecisions } from "../commerce/offer-validation.js";
 
 vi.mock("../dashboard/dashboard-runtime.js", () => ({ startDashboardRuntime: () => {} }));
 
@@ -57,14 +60,25 @@ it("shows saved service scope separately from commercial readiness and offer evi
     const current = await (await fetch(origin + "/api/commercial-operation/services")).json() as { version: number };
     await post("/api/commercial-operation/services", { action: "select", ids: ["csv-cleanup"], version: current.version,
       catalogue: catalogueRevision, confirmed: true });
+    const assessedAt = Date.now();
+    withSales(db => {
+      demandStore(db);
+      db.prepare("INSERT INTO demand_experiments(id,hypothesis,market,channel,startedAt,timeLimitMinutes,serviceId,automatic) VALUES (42,'CSV cleanup','Operations','buyer-requests',?,60,'csv-cleanup',1)").run(assessedAt - 1_000);
+      db.prepare("INSERT INTO demand_observations(id,experimentId,kind,sourceUrl,evidence,recordedAt,details) VALUES ('business-home-offer',42,'buyer-request','https://example.invalid/csv','Need CSV cleanup this week',?,?)")
+        .run(assessedAt - 500, JSON.stringify({ fit: "supported", responseRoute: "Reply to the request" }));
+    });
+    refreshOfferDecisions(assessedAt);
     const commercial = await (await fetch(origin + "/api/commercial-operation")).json() as {
       enabled: boolean; running: boolean;
       readiness: { items: Array<{ id: string; status: string; scope: string }> };
-      offerDecisions: { total: number };
+      offerDecisions: { total: number; items: Array<{ experimentId: number; decision: string; current: boolean; checkedAt: number; nextStep: string; commitmentAuthorized: boolean }> };
     };
     expect(commercial).toMatchObject({ enabled: false, running: false });
     expect(commercial.readiness.items.find(item => item.id === "delivery")).toMatchObject({ status: "configured", scope: "Services · csv-cleanup" });
-    expect(commercial.offerDecisions.total).toBe(0);
+    expect(commercial.offerDecisions.total).toBe(1);
+    const offer = commercial.offerDecisions.items[0];
+    expect(offer).toMatchObject({ experimentId: 42, decision: "test", current: true, checkedAt: assessedAt, commitmentAuthorized: false });
+    expect(offer.nextStep).toBeTruthy();
 
     for (const engine of [chromium, webkit]) {
       const browser = await engine.launch();
@@ -85,7 +99,12 @@ it("shows saved service scope separately from commercial readiness and offer evi
           await visible(evidence.getByText(/csv-cleanup/));
           await visible(evidence.getByText("Delivery scope", { exact: true }));
           await visible(evidence.getByText("Configured", { exact: true }));
-          await visible(evidence.getByText("No current offer decision is recorded."));
+          await visible(evidence.getByText("Private offer research", { exact: true }));
+          await visible(evidence.getByText("Offer assessment · test", { exact: true }));
+          await visible(evidence.getByText("Private research", { exact: true }));
+          await visible(evidence.getByText(offer.nextStep));
+          await visible(evidence.getByText("Research only · commitment not authorized"));
+          expect(await evidence.innerText()).toMatch(new RegExp(`Assessed [\\s\\S]*${new Date(offer.checkedAt).getFullYear()}`));
           expect(await evidence.innerText()).not.toMatch(/(?:^|\n)null(?:\n|$)/);
           const recentOrders = page.getByRole("table", { name: "Recent orders" });
           await visible(recentOrders);
@@ -103,7 +122,7 @@ it("shows saved service scope separately from commercial readiness and offer evi
           await page.keyboard.press("Tab");
           expect(await page.evaluate(() => document.activeElement !== document.body)).toBe(true);
           await page.reload({ waitUntil: "domcontentloaded" });
-          await visible(evidence.getByText("No current offer decision is recorded."));
+          await visible(evidence.getByText("Private research", { exact: true }));
           await visible(recentOrders.getByRole("row").filter({ hasText: buyer }));
           await page.route("**/api/commercial-operation", route => route.fulfill({ status: 503, contentType: "application/json", body: "{}" }));
           const failedRefresh = page.waitForResponse(response => response.url().includes("/api/commercial-operation") && response.status() === 503);
