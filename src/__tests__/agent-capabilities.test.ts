@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { admitCapabilityJob, beginCapabilityAssessmentRun, capabilityAssessmentDispatchCurrent, capabilityCandidateCases, capabilityCorpusSignaturePayload, capabilityDispatchAvailable, capabilityScopeDigest, migrateAgentCapabilitySchema,
+import { admitCapabilityJob, beginCapabilityAssessmentRun, capabilityAssessmentDispatchCurrent, capabilityCandidateCases, capabilityCorpusSignaturePayload, capabilityDispatchAvailable, capabilityRequiresStrongOutcomeEvidence, capabilityScopeDigest, migrateAgentCapabilitySchema,
   expireCapabilityScopes, qualifyCapabilityScope, qualificationBudgetNanos, recordCapabilityFailure, recordVerifiedCapabilityOutcome,
   registerCapabilityCorpus, registerSignedCapabilityCorpus, replaceCapabilityScope, scoreCapabilityCases,
   type CapabilityCaseScoreInput, type CapabilityScope } from "../commerce/agent-capabilities.js";
@@ -71,6 +71,14 @@ describe("Agent capability case scoring", () => {
 });
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+
+it.each(["customer", "financial", "high"] as const)("requires the 20-outcome evidence floor for %s risk",riskClass=>{
+  expect(capabilityRequiresStrongOutcomeEvidence({riskClass})).toBe(true);
+});
+it.each(["low", "medium"] as const)("keeps explicitly bounded %s work on its normal evidence floor",riskClass=>{
+  expect(capabilityRequiresStrongOutcomeEvidence({riskClass})).toBe(false);
+});
+
 const scope: CapabilityScope = {
   agentId: "sales-one", businessId: "shop", task: "customer:respond", capabilityVersion: "v1",
   riskClass: "customer", policyVersion: "policy-a", dataRevision: "revision-a", route: "business-work",

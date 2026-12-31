@@ -89,6 +89,8 @@ it.each([
   ["order", "review", "financial"],
   ["purchase-order", "review", "financial"],
   ["financial-record", "review", "financial"],
+  ["cash", "review", "high"],
+  ["accounts-payable", "review", "high"],
   ["unknown-record", "unknown-action", "high"],
 ] as const)("classifies %s/%s conservatively for the higher financial evidence gate",async(kind,action,expected)=>{
   const close=await fleet();

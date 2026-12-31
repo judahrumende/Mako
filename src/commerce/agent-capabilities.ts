@@ -3,6 +3,7 @@ import type Database from "better-sqlite3";
 
 export type CapabilitySuite = "regression" | "sealed";
 export type CapabilityRiskClass = "low" | "medium" | "high" | "customer" | "financial";
+const capabilityRiskClasses = new Set<CapabilityRiskClass>(["low", "medium", "high", "customer", "financial"]);
 export type CapabilityScope = {
   agentId: string;
   businessId: string;
@@ -15,6 +16,14 @@ export type CapabilityScope = {
   provider: string;
   model: string;
 };
+
+/** Unknown and high-risk tasks keep the stronger customer/financial evidence floor. */
+export function capabilityRequiresStrongOutcomeEvidence(scope: Pick<CapabilityScope, "riskClass">): boolean {
+  if (!capabilityRiskClasses.has(scope.riskClass)) {
+    throw new Error("Invalid capability risk class.");
+  }
+  return scope.riskClass !== "low" && scope.riskClass !== "medium";
+}
 
 export type CapabilityCorpusCase = {
   id: string;
@@ -317,7 +326,7 @@ function readLifecycle(db: Database.Database, scopeHash: string, fallback: Capab
 function lifecycleStatusAt(scope: CapabilityScope, row: CapabilityRow, lifecycle: LifecycleRow, now: number): CapabilityStatus {
   if (!["limited", "qualified"].includes(lifecycle.status)) return lifecycle.status;
   const limit = lifecycle.status === "qualified" ? maxProductionUses
-    : scope.riskClass === "customer" || scope.riskClass === "financial" ? 20 : 5;
+    : capabilityRequiresStrongOutcomeEvidence(scope) ? 20 : 5;
   return row.expires_at !== null && row.expires_at <= now || row.production_uses >= limit ? "expired" : lifecycle.status;
 }
 
@@ -350,7 +359,7 @@ export function expireCapabilityScopes(db: Database.Database, now = Date.now()):
         continue;
       }
       const scope = validatedScope(JSON.parse(row.scope_json) as CapabilityScope);
-      const pilotLimit = scope.riskClass === "customer" || scope.riskClass === "financial" ? 20 : 5;
+      const pilotLimit = capabilityRequiresStrongOutcomeEvidence(scope) ? 20 : 5;
       const useLimit = row.status === "qualified" ? maxProductionUses : pilotLimit;
       const timeExpired = row.expires_at !== null && row.expires_at <= now;
       const useExpired = row.production_uses >= useLimit;
@@ -829,7 +838,7 @@ function outcomeGate(scope: CapabilityScope, outcomes: Array<{ accepted: number;
     return { qualified: false, reason: "Verified net is outside the exact accounting range.", net: 0, corrections, currency };
   }
   const net = Number(netBig);
-  if (scope.riskClass === "customer" || scope.riskClass === "financial") {
+  if (capabilityRequiresStrongOutcomeEvidence(scope)) {
     if (verified.length < 20) return { qualified: false, reason: `Requires 20 verified settled outcomes (${verified.length}/20).`, net, corrections, currency };
     if (corrections > 1) return { qualified: false, reason: "More than one Owner correction was recorded.", net, corrections, currency };
     if (net <= 0) return { qualified: false, reason: "Verified net after complete costs is not positive.", net, corrections, currency };
@@ -1011,7 +1020,7 @@ export function capabilityDispatchAvailable(db: Database.Database, inputScope: C
     return dispatchClass === "reconciliation" || dispatchClass === "obligation";
   }
   if (status === "limited") {
-    const pilotLimit = scope.riskClass === "customer" || scope.riskClass === "financial" ? 20 : 5;
+    const pilotLimit = capabilityRequiresStrongOutcomeEvidence(scope) ? 20 : 5;
     return row.production_uses < pilotLimit && latestPassingLiveAssessment(db, digest);
   }
   return status === "qualified" && (row.expires_at === null || row.expires_at > now) &&
@@ -1038,7 +1047,7 @@ export function capabilityEffectAdmissible(db: Database.Database, jobId: string,
   if (status === "suspended") return dispatchClass === "reconciliation" || dispatchClass === "obligation";
   if (status === "qualified") return (row.expires_at === null || row.expires_at > now) && row.production_uses < maxProductionUses;
   if (status === "limited") {
-    const pilotLimit = scope.riskClass === "customer" || scope.riskClass === "financial" ? 20 : 5;
+    const pilotLimit = capabilityRequiresStrongOutcomeEvidence(scope) ? 20 : 5;
     return row.production_uses < pilotLimit && latestPassingLiveAssessment(db, digest);
   }
   if (status !== "expired") return false;
@@ -1107,7 +1116,7 @@ export function admitCapabilityJob(db: Database.Database, jobId: string, now = D
     if (process.env.ARCHIPELAGO_FIXTURE_URL || !latestPassingLiveAssessment(db, digest)) {
       return { allowed: false, reason: "A live passing Judge assessment is required before the bounded production pilot." };
     }
-    const pilotLimit = scope.riskClass === "customer" || scope.riskClass === "financial" ? 20 : 5;
+    const pilotLimit = capabilityRequiresStrongOutcomeEvidence(scope) ? 20 : 5;
     if (row.production_uses >= pilotLimit) {
       db.prepare("UPDATE agent_capability_scopes SET status='expired',reason=?,expires_at=?,updated_at=? WHERE scope_hash=? AND status='limited'")
         .run(`Bounded ${pilotLimit}-use production cohort ended; reassessment is required.`, now, now, digest);
@@ -1175,7 +1184,7 @@ export function readCapabilitySummary(db: Database.Database, now = Date.now()): 
     const cohort = outcomes.get(row.scope_hash, assessment?.at ?? -1)!;
     const storedStatus: CapabilityStatus = currentLifecycle && capabilityStatuses.has(currentLifecycle.status)
       ? currentLifecycle.status : capabilityStatuses.has(row.status) ? row.status : "unassessed";
-    const scopeLimit = scope.riskClass === "customer" || scope.riskClass === "financial" ? 20 : 5;
+    const scopeLimit = capabilityRequiresStrongOutcomeEvidence(scope) ? 20 : 5;
     const effectiveStatus = ["limited", "qualified"].includes(storedStatus) &&
       (row.expires_at !== null && row.expires_at <= now || row.production_uses >= (storedStatus === "qualified" ? maxProductionUses : scopeLimit))
       ? "expired" : storedStatus;
