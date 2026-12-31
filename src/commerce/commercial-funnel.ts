@@ -426,6 +426,21 @@ export function readCommercialFunnel(now=Date.now()):{availability:"available"|"
   catch{return {availability:"unavailable",cohorts:[]};}
 }
 export type CommercialFunnelScope={businessId:string;trialId:number|null;source:string|null};
+/** Enumerate only observed non-null source identities for one bound Business trial. */
+export function readScopedCommercialSources(businessId:string,trialId:number,now=Date.now()):
+  {availability:"available"|"unavailable";sources:string[]}{
+  validate(now);
+  if(!businessId || !Number.isSafeInteger(trialId))return {availability:"unavailable",sources:[]};
+  if(!existsSync(join(fleetDirectory(),"commercial-operation.db")))return {availability:"available",sources:[]};
+  try{return operationStore(false,db=>{
+    const business=scopes(db,businessId).find(s=>s.businessId===businessId && s.trialId===trialId);
+    if(!business)return {availability:"available" as const,sources:[]};
+    const sources=[...groupedObservations(db,business,now).values()]
+      .filter(group=>group.trialId===trialId && typeof group.source==="string" && !!group.source)
+      .map(group=>group.source as string);
+    return {availability:"available" as const,sources};
+  });}catch{return {availability:"unavailable",sources:[]};}
+}
 /** Read one Business and return only the requested trial and source. */
 export function readScopedCommercialFunnel(scope:CommercialFunnelScope,now=Date.now()):
   ReturnType<typeof readCommercialFunnel>{
