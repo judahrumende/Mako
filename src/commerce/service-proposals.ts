@@ -8,7 +8,7 @@ import {allServices} from "./service-catalog.js";
 import {approvedServiceIds} from "./service-mandate.js";
 import {brandForTrial} from "./business-copies.js";
 import {quotedEdition, requestedEdition} from "./service-quotes.js";
-import {commercialDraftVariant} from "./commercial-offer-policy.js";
+import {commercialDraftExperiment,commercialDraftVariant} from "./commercial-offer-policy.js";
 import {assertServiceAvailable} from "./service-quarantine.js";
 import {buyerOfferReviewContext} from "./offer-validation.js";
 
@@ -24,7 +24,8 @@ export type Proposal={messageId:string;revision:number;leadId:string;experimentI
   quoteEvidence?:{checkedAt:number;offer:ReturnType<typeof buyerOfferReviewContext>;
     capacity:{revision:number;recordedAt:number;availableMinutes:number;usedMinutes:number;availableSlots:number;
       floorCents:number;minutes:number;validUntil:number;evidence:string}};
-  expiresAt:number;acceptance:string;body:string;exceptionId?:number;experimentVariant?:"message"|"next step"};
+  expiresAt:number;acceptance:string;body:string;exceptionId?:number;experimentVariant?:"message"|"next step";
+  commercialExperimentId?:string};
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
 const has=(db:DB,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
 export function proposalSchema(db:DB){
@@ -118,7 +119,7 @@ export function latestProposal(db:DB,messageId:string):Proposal|undefined{
 
 function build(db:DB, messageId:string, leadId:string, experimentId:number, serviceId:string,
   expiresAt:number, priceCents:number, turnaroundHours:number,currency:"AUD"|"USD"="AUD",exceptionId?:number,
-  variant?:"message"|"next step"|null,stages?:unknown,deliveryBy?:string):Proposal{
+  variant?:"message"|"next step"|null,stages?:unknown,deliveryBy?:string,commercialExperimentId?:string):Proposal{
   assertServiceAvailable(db,serviceId);
   const service=allServices.find(s=>s.id===serviceId);
   if(!service || !approvedServiceIds().includes(serviceId))throw Error("Service is outside the approved catalogue.");
@@ -170,7 +171,8 @@ function build(db:DB, messageId:string, leadId:string, experimentId:number, serv
   const offer=buyerOfferReviewContext(db,experimentId,leadId,checkedAt);
   const quoteEvidence={checkedAt,offer,capacity:{revision:capacityRevision,recordedAt,availableMinutes:c.availableMinutes,
     usedMinutes:used,availableSlots,floorCents,minutes:c.minutes,validUntil:c.validUntil,evidence:c.evidence}};
-  return {...base,acceptance,body,quoteEvidence,...(milestones?{milestones}:{}),...(variant?{experimentVariant:variant}:{})};
+  return {...base,acceptance,body,quoteEvidence,...(milestones?{milestones}:{}),...(variant?{experimentVariant:variant}:{}),
+    ...(commercialExperimentId?{commercialExperimentId}:{})};
 }
 function save(db:DB,p:Proposal){
   db.prepare("INSERT INTO service_proposals VALUES(?,?,?,?,?)")
@@ -185,7 +187,11 @@ export function initializeProposal(db:DB,messageId:string,leadId:string,experime
   try{
     const {c}=capacity(db,serviceId,messageId);
     const service=allServices.find(s=>s.id===serviceId)!;
-    p=build(db,messageId,leadId,experimentId,serviceId,Math.min(expiresAt,c.validUntil),service.priceCents,c.turnaroundHours,"AUD",undefined,commercialDraftVariant(experimentId));
+    const corrective=commercialDraftExperiment(experimentId);
+    const variant=corrective?.state==="selected"?corrective.variable:
+      corrective?.state==="held"?null:commercialDraftVariant(experimentId);
+    p=build(db,messageId,leadId,experimentId,serviceId,Math.min(expiresAt,c.validUntil),service.priceCents,c.turnaroundHours,
+      "AUD",undefined,variant,undefined,undefined,corrective?.state==="selected"?corrective.id:undefined);
   }catch{return;}
   save(db,p);
   db.prepare("UPDATE sales_messages SET body=?,quoteExpiresAt=? WHERE id=?").run(p.body,p.expiresAt,messageId);

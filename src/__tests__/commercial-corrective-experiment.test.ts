@@ -1,0 +1,40 @@
+import {expect,it} from "vitest";
+import {selectCorrectiveExperiment,assessCorrectiveExperiment} from "../commerce/commercial-corrective-experiment.js";
+
+it("freezes a linked single-copy change, prediction, exposure target and equal feedback window",()=>{
+  const experiment=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"message",
+    market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
+    baselineExposure:12,baselineResponse:2,baselineBuyerIds:Array.from({length:12},(_,i)=>"baseline-"+i),
+    at:1000,feedbackWindowMs:48*60*60_000});
+  expect(experiment).toMatchObject({businessId:"b1",trialId:41,source:"requests",variable:"message",
+    changedValue:"Here is the scope and price for your requested work.",prediction:expect.any(String),
+    targetExposures:12,startedAt:1000,endsAt:1000+48*60*60_000,status:"selected"});
+  expect(experiment.id).toEqual(expect.any(String));
+});
+
+it("verifies actual changed copy and classifies completed versus underexposed cohorts",()=>{
+  const base=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"message",
+    market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
+    baselineExposure:10,baselineResponse:1,baselineBuyerIds:Array.from({length:10},(_,i)=>"buyer-"+i),at:1000,feedbackWindowMs:100});
+  const low=assessCorrectiveExperiment(base,1100,[{buyerId:"buyer-1",at:1001,variable:"message",
+    value:base.changedValue,sent:true,response:false}]);
+  expect(low).toMatchObject({status:"inconclusive",actualVariableChanged:true,actualExposures:1});
+  const mismatch=assessCorrectiveExperiment(base,1050,[{buyerId:"buyer-2",at:1001,variable:"next step",
+    value:"different copy",sent:true,response:false}]);
+  expect(mismatch).toMatchObject({status:"failed",actualVariableChanged:false});
+  const enough=assessCorrectiveExperiment(base,1100,Array.from({length:10},(_,i)=>({buyerId:"buyer-"+i,
+    at:1001+i,variable:"message",value:base.changedValue,sent:true,response:i<3})));
+  expect(enough).toMatchObject({status:"selected",actualVariableChanged:true,actualExposures:10});
+});
+
+it("holds unsupported changes and never treats no reach as rejection",()=>{
+  const held=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"offer",
+    market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
+    baselineExposure:20,baselineResponse:5,baselineBuyerIds:Array.from({length:20},(_,i)=>"buyer-"+i),at:1000,feedbackWindowMs:100});
+  expect(held).toMatchObject({status:"held",variable:null,changedValue:null});
+  const incomplete=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"message",
+    market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:null,
+    baselineExposure:2,baselineResponse:0,baselineBuyerIds:["buyer-1","buyer-2"],at:1000,feedbackWindowMs:100});
+  expect(incomplete.status).toBe("inconclusive");
+  expect(assessCorrectiveExperiment(incomplete,1100,[]).status).toBe("inconclusive");
+});

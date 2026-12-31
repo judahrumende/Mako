@@ -153,12 +153,14 @@ it("records timed reviews through the commercial scheduler and serves the dated 
     operationStore(true,db=>db.prepare("INSERT INTO commercial_decisions VALUES(?,?,?)").run("peer-scope-fixture",now+2,
       JSON.stringify({at:now+2,deadline:now+3,warnings:["B2-only private constraint"],
         pivots:[{businessId:"b1",action:"own evidence"},{businessId:"b2",action:"peer evidence"}],
-        experiments:[{businessId:"b1",test:"own test"},{businessId:"b2",test:"peer test"}]})));
+        experiments:[{businessId:"b1",test:"own test",corrective:{id:"c1",baselineBuyerIds:["private-buyer-id"]}},
+          {businessId:"b2",test:"peer test"}]})));
     const ownDecision=managerCommercialDecisionContext("b1");
     expect(ownDecision).toContain("own evidence");
     expect(ownDecision).not.toContain("B2-only private constraint");
     expect(ownDecision).not.toContain("peer evidence");
     expect(ownDecision).not.toContain("peer test");
+    expect(ownDecision).not.toContain("private-buyer-id");
     decideOperation(false,1,true);
     expect(runCommercialDecisions(now+hour)).toBeNull();
   }finally{

@@ -1,10 +1,13 @@
 import {existsSync} from "node:fs";
 import {join} from "node:path";
+import {createHash} from "node:crypto";
 import {fleetDirectory} from "../fleet-paths.js";
 import {commercialLaunchClock,commercialTargets} from "./commercial-launch-clock.js";
 import {commercialEnabled, operationStore} from "./commercial-mandate.js";
 import {readCommercialProofProjection} from "./commercial-proof-projection.js";
-import {readCommercialFunnel, type FunnelCohort} from "./commercial-funnel.js";
+import {readCommercialFunnel,readScopedCommercialBuyerExposureEvidence,type FunnelCohort} from "./commercial-funnel.js";
+import {assessCorrectiveExperiment,selectCorrectiveExperiment,shareCorrectiveExperiment,
+  type CorrectiveExperiment,type CorrectiveObservation} from "./commercial-corrective-experiment.js";
 import {readCustomerPaymentLedger} from "./customer-payment-ledger.js";
 import {readSales} from "../sales-store.js";
 import {serviceOrders} from "./service-orders.js";
@@ -12,7 +15,8 @@ import {readDiscoveryAccess} from "./discovery-access.js";
 import {finderAssignment} from "./customer-finder.js";
 
 const HOUR=3600000, DAY=24*HOUR;
-type Cohort=Pick<FunnelCohort,"businessId"|"trialId"|"source"|"stages"|"bottleneck"|"costs">;
+type Cohort=Pick<FunnelCohort,"businessId"|"trialId"|"source"|"stages"|"bottleneck"|"costs">&{
+  buyerIds?:string[];market?:string;channel?:string;offerVersion?:string;costCapMills?:number;timeLimitMinutes?:number};
 type Input={
   launch:number;now:number;netCents:number|null;refundCents:number|null;reversedCents:number|null;
   bank:{balanceCents:number|null;at:number|null;requiresReview:boolean}|null;
@@ -136,7 +140,8 @@ function interventionFor(c:Cohort,scenario?:NonNullable<Input["feasibility"]>["c
 }
 
 type Experiment={businessId:string;day:string;at:number;variable:string;source:string|null;
-  baseline:Record<string,number|null>;costCents:number|null;costCurrency?:"AUD";test:string;stop:string;outcome:unknown};
+  baseline:Record<string,number|null>;costCents:number|null;costCurrency?:"AUD";test:string;stop:string;outcome:unknown;
+  corrective?:CorrectiveExperiment};
 const has=(db:import("better-sqlite3").Database,name:string)=>
   !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(name);
 function schema(db:import("better-sqlite3").Database){
@@ -156,6 +161,36 @@ function schema(db:import("better-sqlite3").Database){
       BEGIN SELECT RAISE(ABORT,'Decision history is immutable'); END;`);
 }
 function metrics(c:Cohort){return Object.fromEntries(c.stages.map(s=>[s.name,s.count]));}
+const emailHash=(email:string,legacy=false)=>{
+  const key="email:"+email.trim().toLowerCase();
+  return createHash("sha256").update(legacy?"email:"+key:key).digest("hex");
+};
+function correctiveObservations(db:import("better-sqlite3").Database,experiment:CorrectiveExperiment):CorrectiveObservation[]{
+  return readSales(sales=>{
+    if(!sales || !has(sales,"service_proposals") || !has(sales,"sales_messages") || !has(sales,"sales_leads") ||
+      !has(db,"portfolio_buyer_keys") || !has(db,"portfolio_buyers"))return [];
+    const rows=sales.prepare<[number,number,number],{terms:string;state:string;sentAt:number|null;email:string;leadId:string}>(`
+      SELECT p.terms,m.state,m.sentAt,l.email,m.leadId FROM service_proposals p
+      JOIN sales_messages m ON m.id=p.messageId JOIN sales_leads l ON l.id=m.leadId
+      WHERE p.experimentId=? AND m.sentAt BETWEEN ? AND ? AND m.state='sent'`).all(experiment.trialId,
+        experiment.startedAt,experiment.endsAt);
+    return rows.flatMap(row=>{
+      if(row.sentAt===null || !row.email)return [];
+      let p:{commercialExperimentId?:string;experimentVariant?:string;body?:string};
+      try{p=JSON.parse(row.terms);}catch{return [];}
+      if(p.commercialExperimentId!==experiment.id)return [];
+      const buyer=db.prepare<[string,string,string],{id:string}>(`SELECT DISTINCT b.id FROM portfolio_buyer_keys k
+        JOIN portfolio_buyers b ON b.id=k.buyer WHERE k.key IN (?,?) AND b.owner=? AND b.review=0 AND b.suppressed=0`)
+        .all(emailHash(row.email),emailHash(row.email,true),experiment.businessId);
+      if(buyer.length!==1)return [];
+      const response=has(sales,"sales_replies") && !!sales.prepare<[string,number],unknown>(
+        "SELECT 1 FROM sales_replies WHERE leadId=? AND receivedAt>=? LIMIT 1").get(row.leadId,row.sentAt);
+      const value=experiment.changedValue && typeof p.body==="string" && p.body.includes(experiment.changedValue)
+        ?experiment.changedValue:"";
+      return [{buyerId:buyer[0].id,at:row.sentAt,variable:p.experimentVariant??"",value,sent:true,response}];
+    });
+  })??[];
+}
 // Resolve outstanding obligations before optimizing the furthest funnel stage.
 function obligationPriority(c:Cohort){
   if((c.stages.find(s=>s.name==="refunds")?.count??0)>0 || c.bottleneck.stage==="refunds")return 3;
@@ -208,7 +243,18 @@ function readInputs(launch:number,now:number):Input{
   if(funnel.availability!=="available")unknowns.push("Business funnel unavailable.");
   if(ledger.payments.some(p=>p.currency==="USD" && p.timePrecision==="date"))unknowns.push("Date-only payments excluded from daily repeatability.");
   unknowns.push("No verified upper bound for future settlement capacity.");
-  const cohorts=chooseCohorts(funnel.cohorts);
+  const cohorts=chooseCohorts(funnel.cohorts).map(c=>{
+    const buyerEvidence=c.trialId!==null && c.source
+      ?readScopedCommercialBuyerExposureEvidence({businessId:c.businessId,trialId:c.trialId,source:c.source},now):null;
+    const trial=c.trialId===null?undefined:readSales(db=>{
+      if(!has(db,"demand_experiments"))return;
+      const columns=new Set(db.prepare<[],{name:string}>("PRAGMA table_info(demand_experiments)").all().map(r=>r.name));
+      if(!["market","channel","offerVersion","businessCeilingMills","timeLimitMinutes"].every(name=>columns.has(name)))return;
+      return db.prepare<[number],{market:string;channel:string;offerVersion:string;businessCeilingMills:number;timeLimitMinutes:number}>(
+        "SELECT market,channel,offerVersion,businessCeilingMills,timeLimitMinutes FROM demand_experiments WHERE id=?").get(c.trialId!);
+    });
+    return {...c,buyerIds:buyerEvidence?.complete?buyerEvidence.buyerIds:[],...trial};
+  });
   // A quote is a credible near-term commitment only when its accepted
   // revision matches an actual open order. Keep AUD commitments separate.
   const orderByReference=new Map(orders.map(o=>[o.reference,o]));
@@ -275,21 +321,53 @@ export function runCommercialDecisions(now=Date.now()){
       for(const c of input.cohorts){
         const pivot=pivotByBusiness.get(c.businessId)!;
         const previous=priorByBusiness.get(c.businessId);
+        const latestCorrection=previous?.corrective
+          ?assessCorrectiveExperiment(previous.corrective,now,correctiveObservations(db,previous.corrective)):undefined;
         if(previous?.day===day){
           const counts=metrics(c);
-          if((counts.refunds??0)>(previous.baseline.refunds??0) || c.bottleneck.stage==="delivery" || pivot.action.variable==="pause offer"){
-            stop.run(c.businessId,day,"Refund or delivery issue requires investigation.",now);
+          const obligationFailure=(counts.refunds??0)>(previous.baseline.refunds??0) ||
+            c.bottleneck.stage==="delivery" || pivot.action.variable==="pause offer";
+          const sourceRevoked=!!previous.source&&!!revocations.get(c.businessId)?.has(previous.source);
+          if(obligationFailure || sourceRevoked){
+            stop.run(c.businessId,day,sourceRevoked?"Source permission was withdrawn or revised.":
+              "Refund or delivery issue requires investigation.",now);
           }
-          experiments.push(previous);continue;
+          const corrected=latestCorrection?.status==="selected" && (obligationFailure||sourceRevoked)
+            ?{...latestCorrection,status:"failed" as const,actualVariableChanged:false,
+              result:sourceRevoked?"The source permission was revoked during the frozen feedback window.":
+                "A refund or delivery obligation stopped the corrective experiment before completion."}:latestCorrection;
+          const current={...previous,...(corrected?{corrective:corrected}:{})};
+          if(corrected)db.prepare("UPDATE commercial_experiments SET body=? WHERE businessId=? AND day=?")
+            .run(JSON.stringify(current),current.businessId,current.day);
+          experiments.push(current);continue;
+        }
+        if(previous?.corrective?.status==="selected" && now<previous.corrective.endsAt){
+          const current={...previous,corrective:latestCorrection??previous.corrective};
+          db.prepare("UPDATE commercial_experiments SET body=? WHERE businessId=? AND day=?")
+            .run(JSON.stringify(current),current.businessId,current.day);
+          experiments.push(current);continue;
         }
         const baseline=metrics(c);
         const outcome=previous?{from:previous.day,previousVariable:previous.variable,
           before:previous.baseline,after:baseline,priorCostCents:previous.costCents,currentCostCents:c.costs.attributableCents,costCurrency:"AUD",
           result:(baseline["eligible exposure"]??0)<10?"Inconclusive. Low eligible exposure.":
             "Observed changes only. Attribution requires comparable effort and source."}:null;
+        const supported=pivot.action.variable==="message"||pivot.action.variable==="next step";
+        const corrective=selectCorrectiveExperiment({businessId:c.businessId,trialId:c.trialId,source:c.source,
+          market:c.market??null,channel:c.channel??null,offerVersion:c.offerVersion??null,
+          costCapMills:c.costCapMills??null,timeLimitMinutes:c.timeLimitMinutes??null,
+          attributableCostCents:c.costs.attributableCents,
+          variable:pivot.action.variable,baselineExposure:c.buyerIds?.length??0,
+          baselineResponse:c.buyerIds?.length? (pivot.action.variable==="next step"?baseline["accepted quote"]:baseline.engagement)??0:0,
+          baselineBuyerIds:c.buyerIds??[],at:now,feedbackWindowMs:48*HOUR});
+        if(!report.missed.length){
+          corrective.status="held";
+          corrective.result="No immutable milestone has been missed; no corrective copy change is selected.";
+        }
         const experiment:Experiment={businessId:c.businessId,day,at:now,variable:pivot.action.variable,
           source:c.source,baseline,costCents:c.costs.attributableCents,costCurrency:"AUD",test:pivot.action.test,
-          stop:pivot.action.stop,outcome};
+          stop:pivot.action.stop,outcome,corrective:supported?corrective:{...corrective,status:"held",
+            result:"The recommended variable is outside the verified one-variable proposal-copy path."}};
         if(c.source && revocations.get(c.businessId)?.has(c.source))
           stop.run(c.businessId,day,"Source permission was withdrawn or revised.",now);
         db.prepare("INSERT OR IGNORE INTO commercial_experiments VALUES(?,?,?)")
@@ -366,7 +444,9 @@ export function readCommercialDecisions(){
         json_extract(report,'$.scheduledAt') scheduledAt
         FROM commercial_decisions ORDER BY rowid DESC LIMIT 60`).all();
     const latestReport=latest?JSON.parse(latest.report):null;
-    return {latest:latestReport && latest?{...latestReport,...(projectRecordedCheckpoint(latest.key)??{})}:null,
+    const shared=(report:Record<string,unknown>|null)=>report?{...report,experiments:
+      ((report.experiments as Experiment[]|undefined)??[]).map(e=>({...e,corrective:e.corrective?shareCorrectiveExperiment(e.corrective):undefined}))}:null;
+    return {latest:latestReport && latest?{...shared(latestReport),...(projectRecordedCheckpoint(latest.key)??{})}:null,
       channelTrials:has(db,"commercial_channel_trials")?db.prepare(
         "SELECT businessId,day,sourceId,at FROM commercial_channel_trials ORDER BY at DESC LIMIT 100").all():[],
       history:history.map(r=>({...r,...(projectRecordedCheckpoint(r.key)??{}),warnings:JSON.parse(r.warnings)}))};
@@ -387,7 +467,8 @@ export function managerCommercialDecisionContext(businessId:string){
     const experiments=(report.experiments??[]).filter(e=>e.businessId===businessId);
     if(!pivots.length && !experiments.length)return "";
     return JSON.stringify({at:report.at??null,deadline:report.deadline??null,
-      pivots,experiments,authorizesSpending:false});
+      pivots,experiments:experiments.map(e=>({...e,corrective:e.corrective?shareCorrectiveExperiment(e.corrective as CorrectiveExperiment):undefined})),
+      authorizesSpending:false});
   });}catch{return "";}
 }
 

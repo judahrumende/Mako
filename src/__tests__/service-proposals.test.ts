@@ -6,6 +6,7 @@ import {withFinance} from "../manual-finance.js";
 import {withSales} from "../sales-store.js";
 import {demandStore} from "../sales-demand.js";
 import {selectServices,catalogueRevision} from "../commerce/service-mandate.js";
+import {operationStore} from "../commerce/commercial-mandate.js";
 import {recordProposalCapacity,proposalFloor} from "../commerce/service-proposals.js";
 
 let home:string;
@@ -71,6 +72,48 @@ it("selects the latest observation for the quoted buyer within the trial",()=>{
   expect(future.proposal.quoteEvidence?.offer).toBeNull();
 });
 
+it("applies and stamps only the active persisted corrective copy on a fresh proposal",()=>{
+  draft(false);
+  const now=Date.now();
+  operationStore(true,db=>{
+    db.exec(`CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,serviceId TEXT,enabled INTEGER,approvedAt INTEGER,revision INTEGER);
+      CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT);
+      CREATE TABLE commercial_experiment_stops(businessId TEXT,day TEXT,reason TEXT,at INTEGER);`);
+    const plan={variable:"message",corrective:{id:"corrective-fixture-1",status:"selected",startedAt:now-1,
+      endsAt:now+48*60*60_000}};
+    db.prepare("INSERT INTO discovery_trial_bindings VALUES('b1',2,'csv-cleanup',1,?,1)").run(now-10);
+    db.prepare("INSERT INTO commercial_experiments VALUES('b1',?,?)").run(new Date(now).toISOString().slice(0,10),JSON.stringify(plan));
+  });
+  const expiry=withSales(db=>{
+    const quote=db.prepare("SELECT expiresAt FROM service_quotes WHERE messageId='draft'").get() as {expiresAt:number};
+    initializeProposal(db,"draft","buyer",2,"csv-cleanup",quote.expiresAt);
+    return quote.expiresAt;
+  });
+  expect(expiry).toBeGreaterThan(now);
+  expect(withSales(db=>latestProposal(db,"draft"))).toMatchObject({experimentVariant:"message",
+    commercialExperimentId:"corrective-fixture-1",body:expect.stringContaining("Here is the scope and price for your requested work.")});
+});
+it("does not apply an unverified held correction through the legacy draft path",()=>{
+  draft(false);
+  const now=Date.now();
+  operationStore(true,db=>{
+    db.exec(`CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,serviceId TEXT,enabled INTEGER,approvedAt INTEGER,revision INTEGER);
+      CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT);
+      CREATE TABLE commercial_experiment_stops(businessId TEXT,day TEXT,reason TEXT,at INTEGER);`);
+    db.prepare("INSERT INTO discovery_trial_bindings VALUES('b1',2,'csv-cleanup',1,?,1)").run(now-10);
+    db.prepare("INSERT INTO commercial_experiments VALUES('b1',?,?)").run(new Date(now).toISOString().slice(0,10),
+      JSON.stringify({variable:"message",corrective:{id:"held-fixture",status:"inconclusive",startedAt:now,
+        endsAt:now+48*60*60_000}}));
+  });
+  withSales(db=>{
+    const quote=db.prepare("SELECT expiresAt FROM service_quotes WHERE messageId='draft'").get() as {expiresAt:number};
+    initializeProposal(db,"draft","buyer",2,"csv-cleanup",quote.expiresAt);
+  });
+  expect(withSales(db=>latestProposal(db,"draft"))).toMatchObject({body:expect.not.stringContaining(
+    "Here is the scope and price for your requested work.")});
+  expect(withSales(db=>latestProposal(db,"draft"))).not.toHaveProperty("commercialExperimentId");
+});
+
 it("allows missing buyer evidence without borrowing another buyer's observation",()=>{
   draft();
   otherBuyer();
@@ -126,7 +169,7 @@ it("keeps the quote-time observation and capacity when research is replaced",()=
   expect(acceptedProposalFor(order.reference)?.proposal.quoteEvidence).toEqual(pinned);
 });
 
-function draft(){
+function draft(initialize=true){
   withFinance(f=>f.saveBank({name:"Fixture",bsb:"032001",accountNumber:"123456"}));
   recordProposalCapacity({serviceId:"csv-cleanup",minutes:20,hourlyCents:6000,otherCents:200,
     availableMinutes:40,turnaroundHours:48,validUntil:Date.now()+30*86400000,evidence:"Measured fixture",approved:true});
@@ -139,7 +182,7 @@ function draft(){
     const quote=serviceQuote("csv-cleanup",expiry);
     db.prepare("INSERT INTO sales_messages(id,leadId,subject,body,state,createdAt,kind) VALUES ('draft','buyer',?,?,'draft',?,'quote')").run(quote.subject,quote.body,now-7000);
     db.prepare("INSERT INTO service_quotes VALUES ('draft',2,'csv-cleanup',?,?)").run(quote.priceCents,expiry);
-    initializeProposal(db,"draft","buyer",2,"csv-cleanup",expiry);
+    if(initialize)initializeProposal(db,"draft","buyer",2,"csv-cleanup",expiry);
   })());
 }
 it("revises within the floor, records exceptions and accepts only the exact sent revision once",()=>{
