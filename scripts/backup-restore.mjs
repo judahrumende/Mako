@@ -125,6 +125,35 @@ async function fleetManifest(root, entries) {
   return { version: 1, entries: files };
 }
 
+async function preflightFleetBackup(source) {
+  const root = fs.realpathSync(source);
+  if (!fs.lstatSync(root).isDirectory()) throw new Error("Fleet backup must be a directory.");
+  const manifestFile = path.join(root, manifestName);
+  if (!fs.lstatSync(manifestFile, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error("Fleet backup has no regular manifest file.");
+  }
+  const expectedManifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
+  const entries = fleetEntries(root);
+  if (!entries.some(entry => entry.path === "agents" || entry.kind === "sqlite")) {
+    throw new Error("Fleet backup has no Archipelago fleet state.");
+  }
+  const actualManifest = await fleetManifest(root, entries);
+  if (!isDeepStrictEqual(expectedManifest, actualManifest)) throw new Error("Fleet backup does not match its manifest.");
+  for (const entry of entries) {
+    if (entry.kind === "sqlite") openVerified(path.join(root, entry.path)).close();
+  }
+  return {
+    restoreCandidate: "VALID",
+    handover: "HOLD",
+    blockers: [
+      "Owner authorization is not recorded in the fleet backup.",
+      "No remote executor fence can be verified from local backup data.",
+      "External effects require source-side reconciliation before handover.",
+      "The unsigned manifest establishes consistency, not backup provenance.",
+    ],
+  };
+}
+
 async function copyFleet(command, source, target) {
   if (!fs.lstatSync(path.resolve(source)).isDirectory()) throw new Error("Fleet source must be a directory.");
   const root = fs.realpathSync(source);
@@ -135,14 +164,15 @@ async function copyFleet(command, source, target) {
   }
   if (fs.lstatSync(destination, { throwIfNoEntry: false })) throw new Error(`Destination already exists: ${destination}`);
   const entries = fleetEntries(root);
+  if (!entries.some(entry => entry.path === "agents" || entry.kind === "sqlite")) {
+    throw new Error("Source has no Archipelago fleet state.");
+  }
   const restoring = command === "restore-fleet";
   let expectedManifest;
   if (restoring) {
     const file = path.join(root, manifestName);
     if (!fs.lstatSync(file).isFile()) throw new Error("Fleet backup has no regular manifest file.");
     expectedManifest = JSON.parse(fs.readFileSync(file, "utf8"));
-  } else if (!entries.some(entry => entry.path === "agents" || entry.kind === "sqlite")) {
-    throw new Error("Source has no Archipelago fleet state.");
   }
 
   const temporary = fs.mkdtempSync(path.join(path.dirname(destination), ".archipelago-fleet-"));
@@ -194,6 +224,10 @@ async function copyFleet(command, source, target) {
 }
 
 async function main([command, source, target]) {
+  if (command === "preflight-fleet" && source && !target) {
+    console.log(JSON.stringify(await preflightFleetBackup(source), null, 2));
+    return;
+  }
   if (command === "verify" && source && !target) {
     openVerified(source).close();
     console.log("SQLite integrity check passed.");
@@ -204,7 +238,7 @@ async function main([command, source, target]) {
     return;
   }
   if ((command !== "backup" && command !== "restore") || !source || !target) {
-    throw new Error("Use backup|restore|backup-fleet|restore-fleet SOURCE NEW_DESTINATION or verify SOURCE.");
+    throw new Error("Use backup|restore|backup-fleet|restore-fleet SOURCE NEW_DESTINATION, preflight-fleet BACKUP, or verify DATABASE.");
   }
   const destination = path.resolve(target);
   const temporary = fs.mkdtempSync(path.join(path.dirname(destination), ".archipelago-snapshot-"));
