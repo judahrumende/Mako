@@ -71,10 +71,11 @@ describe("local agent dashboard server", () => {
     expect(html).toContain('aria-label="Main navigation"');
     expect(html).toContain("/workspace-pages.js");
     expect(html).not.toContain("Cloud office");
-    expect(html).not.toContain('href="/live"');
-    const legacy = await fetch(origin + "/live?business=alpha", { redirect: "manual" });
-    expect(legacy.status).toBe(302);
-    expect(legacy.headers.get("location")).toBe("/agents");
+    expect(html).toContain('href="/live"');
+    expect(html).toContain('href="/finance/live"');
+    const live = await fetch(origin + "/live?business=alpha");
+    expect(live.status).toBe(200);
+    expect(await live.text()).toContain('id="working-title">Working now</h2>');
 
     const directory = await fetch(`${origin}/agents`, { redirect: "manual" });
     expect(directory.status).toBe(200);
@@ -84,6 +85,9 @@ describe("local agent dashboard server", () => {
     expect(await setup.text()).toContain('name="openRouterKey"');
     const finance = await fetch(`${origin}/finance?tab=goals`);
     expect(await finance.text()).toContain('id="revenue-settings"');
+    const receipts = await fetch(`${origin}/finance/live`);
+    expect(receipts.status).toBe(200);
+    expect(await receipts.text()).toContain("Mako • Live portfolio");
     expect(await (await fetch(`${origin}/api/jobs`)).json()).toEqual({ jobs: [], partial: [], next: null });
 
     const agentPage = await fetch(`${origin}/agents?agent=fieldnotes`);
