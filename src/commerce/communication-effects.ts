@@ -18,7 +18,7 @@ export type EffectEvidence = Omit<CommunicationEvidence, "recipientCount" | "win
 // This is a trusted server-side adapter. It must read current records using
 // the supplied database and other authoritative stores. Never accept it from
 // a request, a model, or a saved evidence snapshot.
-export type ResolveEffect = (db: Database.Database, spec: EffectSpec) => EffectEvidence;
+export type ResolveEffect = (db: Database.Database, spec: EffectSpec, now?: number) => EffectEvidence;
 export type EffectReceipt = { id: string; threadId: string };
 type State = "queued" | "sending" | "unconfirmed" | "sent" | "superseded" | "blocked";
 export type CommunicationEffect = {
@@ -103,7 +103,7 @@ export function inspectCommunicationEffect(input:EffectSpec,resolve:ResolveEffec
     const revision=communicationMandate().scopes.find(s=>s.businessId===spec.businessId&&s.seller===spec.seller)?.revision;
     if(!revision)return {allowed:false as const,revision:null,evidence:null,reasons:["No current communication authority."]};
     try{
-      const evidence=observe(db,spec,resolve,now);
+      const evidence=observe(db,spec,(store,current)=>resolve(store,current,now),now);
       const decision=communicationEligibility(evidence,revision,now);
       return {allowed:decision.allowed,revision,evidence,reasons:decision.reasons};
     }catch(error){
