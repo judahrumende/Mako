@@ -1007,6 +1007,57 @@ it("keeps the intentional Chief and Worker pause policies for new and recovered 
   });
 }, 30000);
 
+it("refreshes Chief pause state after a visibility event overlaps a stale overview read", async () => {
+  await withRecoveryDashboard(async (page, origin) => {
+    pauseFleet(false);
+    await page.goto(`${origin}/chief`);
+    const editor = page.getByRole("textbox", { name: "Message your Chief of Staff" });
+    const send = page.getByRole("button", { name: "Send message" });
+    const retry = page.getByRole("button", { name: "Retry same message" });
+    await expect.poll(() => page.locator("#chief-status").textContent()).not.toContain("paused");
+
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let requests = 0, active = 0, maximum = 0;
+    const overviewRoute = `${origin}/api/chief/overview`;
+    await page.route(overviewRoute, async route => {
+      requests++; active++; maximum = Math.max(maximum, active);
+      try {
+        const response = await route.fetch();
+        if (requests === 1) await held;
+        await route.fulfill({ response });
+      } finally { active--; }
+    });
+    let sends = 0, submitted: unknown;
+    await page.route(`${origin}/api/chief/conversations/messages`, route => {
+      sends++; submitted = route.request().postDataJSON();
+      return route.abort();
+    });
+    await editor.fill("Keep this failed message for the same-message retry.");
+    await send.click();
+    await retry.waitFor();
+    await expect.poll(() => requests).toBe(1);
+    expect(await retry.isEnabled()).toBe(true);
+    expect(sends).toBe(1);
+    expect(submitted).toMatchObject({ text: "Keep this failed message for the same-message retry.", id: expect.any(String) });
+    await page.evaluate(() => {
+      const native = window.setTimeout.bind(window);
+      window.setTimeout = ((handler: TimerHandler, timeout = 0, ...args: unknown[]) =>
+        timeout >= 900 ? 0 : native(handler, timeout, ...args)) as typeof window.setTimeout;
+    });
+
+    pauseFleet(true);
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    release();
+    await expect.poll(() => requests).toBe(2);
+    await expect.poll(() => page.locator("#chief-status").textContent()).toContain("paused");
+    await expect.poll(() => retry.isDisabled()).toBe(true);
+    expect(maximum).toBe(1);
+    expect(sends).toBe(1);
+    await page.unroute(overviewRoute);
+  });
+}, 30000);
+
 
 it("serves the real workspace and practice modules but not the retired demo entry point", async () => {
   await withRecoveryDashboard(async (_page, origin) => {

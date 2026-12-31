@@ -164,6 +164,192 @@ it("replaces a superseded free read without delivering its old page",async()=>{
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
 
+it("drops a late v1 page after v2 supersedes it while an unrelated source completes",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"directory-scope-late-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture();
+    const [target,healthy]=finders;
+    let revision=1;
+    let started!:()=>void,release!:()=>void;
+    const ready=new Promise<void>(r=>{started=r;});
+    const hold=new Promise<void>(r=>{release=r;});
+    let healthyDone!:()=>void;
+    const healthyReady=new Promise<void>(r=>{healthyDone=r;});
+    const calls:string[]=[];
+    const old:DiscoverySource={id:"scope-rotation",kind:"directory",candidates:()=>[target.businessId],
+      inventory:()=>({key:"v"+revision,permission:"Owner-approved local snapshot",dailyPages:10,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      async read({scope}){
+        calls.push(scope.key);
+        if(scope.key==="v1"){started();await hold;}
+        return {nextCursor:scope.key,costCents:0,prospects:[{identity:"domain:acme.example",source:"scope-"+scope.key,
+          observedAt:now-1000,fit:"Identity",need:"Identity only",contact:"unknown"}]};
+      }};
+    const independent:DiscoverySource={id:"healthy-source",kind:"directory",candidates:()=>[healthy.businessId],
+      inventory:()=>({key:"healthy-v1",permission:"Owner-approved local snapshot",dailyPages:10,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      async read(){healthyDone();return {nextCursor:"healthy-cursor",costCents:0,prospects:[{identity:"domain:healthy.example",source:"healthy-source",
+        observedAt:now-1000,fit:"Identity",need:"Identity only",contact:"unknown"}]};}};
+    const first=runDiscoverySchedules(now,[old,independent]);
+    await ready;
+    await healthyReady;
+    await new Promise(resolve=>setImmediate(resolve));
+    expect(managerProspects(healthy.businessId,healthy.managerId)).toHaveLength(1);
+    revision=2;
+    await runDiscoverySchedules(now+1000,[old,independent]);
+    release();
+    await first;
+    expect(calls).toEqual(["v1","v2"]);
+    expect(managerProspectHistory(target.businessId,target.managerId).map(p=>p.source)).toEqual(["scope-v2"]);
+    expect(discoveryScheduleStatus(target.businessId,target.managerId,now+1000,[old]).sources[0].cursor).toBe("v2");
+    const attempts=operationStore(false,db=>db.prepare("SELECT scopeKey,state FROM discovery_attempts WHERE businessId=? AND sourceId=?").all(target.businessId,old.id));
+    expect(attempts).toHaveLength(2);
+    expect(attempts).toEqual(expect.arrayContaining([{scopeKey:"v1",state:"superseded"},{scopeKey:"v2",state:"complete"}]));
+    expect(managerProspectHistory(healthy.businessId,healthy.managerId).map(p=>p.source)).toEqual(["healthy-source"]);
+    expect(buyerCounts().union).toBe(2);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("rechecks source scope before dispatching a queued bulk read",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"discovery-queued-revocation-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture(5);
+    const ordered=[...finders].sort((a,b)=>a.businessId.localeCompare(b.businessId));
+    let revoked=false;
+    const calls=new Map<string,number>();
+    const make=(id:string,businessId:string,onRead?:()=>void):DiscoverySource=>({id,kind:"directory",
+      candidates:()=>[businessId],localBulk:true,
+      inventory:()=>id==="z-revoked" && revoked?{key:"scope-v1",permission:"Reduced synthetic authority",dailyPages:1,
+        dailyCostCents:0,pageCostCents:0,intervalMs:1000}:{key:"scope-v1",permission:"Synthetic local source",dailyPages:2,
+        dailyCostCents:0,pageCostCents:0,intervalMs:1000},
+      async read(){
+        calls.set(id,(calls.get(id)??0)+1);
+        onRead?.();
+        return {nextCursor:null,costCents:0,prospects:[]};
+      }});
+    const sources=[
+      make("a-trigger",ordered[0].businessId,()=>{revoked=true;}),
+      make("b-healthy",ordered[1].businessId),
+      make("c-healthy",ordered[2].businessId),
+      make("d-healthy",ordered[3].businessId),
+      make("z-revoked",ordered[4].businessId)
+    ];
+    await runDiscoverySchedules(now,sources);
+    expect(calls.get("a-trigger")).toBe(1);
+    expect(calls.get("b-healthy")).toBe(1);
+    expect(calls.get("c-healthy")).toBe(1);
+    expect(calls.get("d-healthy")).toBe(1);
+    expect(calls.get("z-revoked")??0).toBe(0);
+    expect(operationStore(false,db=>db.prepare<[string],{count:number}>(
+      "SELECT count(*) count FROM discovery_attempts WHERE businessId=? AND sourceId='z-revoked'")
+      .get(ordered[4].businessId)!.count)).toBe(0);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},30000);
+
+it.each(["scope","finder"] as const)("releases a source reservation when %s authority changes before the read starts",async change=>{
+  const home=mkdtempSync(join(tmpdir(),"discovery-pre-read-revocation-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  let finderBusinessId:string|undefined;
+  try{
+    const {now,finders:[finder]}=await fixture(1);
+    finderBusinessId=finder.businessId;
+    let inventoryReads=0,sourceReads=0;
+    const source:DiscoverySource={id:"pre-read-revocation",kind:"directory",candidates:()=>[finder.businessId],
+      inventory(){
+        inventoryReads++;
+        if(inventoryReads===3 && change==="finder")pauseCustomerFinder(finder.businessId,true);
+        return inventoryReads<3 || change==="finder"?{key:"scope-v1",permission:"Synthetic local source",dailyPages:2,
+          dailyCostCents:0,pageCostCents:0,intervalMs:1000}:{key:"scope-v1",permission:"Reduced synthetic authority",dailyPages:1,
+          dailyCostCents:0,pageCostCents:0,intervalMs:1000};
+      },
+      async read(){sourceReads++;return {nextCursor:null,costCents:0,prospects:[]};}};
+    await runDiscoverySchedules(now,[source]);
+    expect(sourceReads).toBe(0);
+    expect(operationStore(false,db=>db.prepare<[string],{state:string;cost:number|null}>(
+      "SELECT state,cost FROM discovery_attempts WHERE businessId=? AND sourceId=?")
+      .get(finder.businessId,source.id))).toEqual({state:"not-dispatched",cost:0});
+  }finally{if(finderBusinessId)pauseCustomerFinder(finderBusinessId,false);vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},30000);
+
+it("holds a paid receipt when its scope fields change under the same key and resumes the original receipt",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"discovery-held-scope-fields-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  let finderBusinessId:string|undefined;
+  try{
+    const {now,finders:[finder]}=await fixture(1);
+    finderBusinessId=finder.businessId;
+    let permission="Original owner-approved scope",reads=0,started!:()=>void,release!:()=>void;
+    const ready=new Promise<void>(resolve=>{started=resolve;});
+    const held=new Promise<void>(resolve=>{release=resolve;});
+    const source:DiscoverySource={id:"same-key-scope-fields",kind:"requests",candidates:()=>[finder.businessId],
+      inventory:()=>({key:"stable-key",permission,dailyPages:3,dailyCostCents:20,pageCostCents:5,intervalMs:1000}),
+      async read(){reads++;started();await held;return {nextCursor:"saved",costCents:5,prospects:[{
+        identity:"same-key-buyer",source:"original-paid-request",observedAt:now-1000,
+        fit:"Synthetic request",need:"Synthetic need",contact:"unknown"}]};}};
+    const running=runDiscoverySchedules(now,[source]);
+    await ready;
+    pauseCustomerFinder(finder.businessId,true);
+    release();
+    await running;
+    const original=operationStore(false,db=>db.prepare<[string,string],{id:string;state:string;scope:string}>(
+      "SELECT id,state,scope FROM discovery_attempts WHERE businessId=? AND sourceId=?")
+      .get(finder.businessId,source.id));
+    expect(original?.state).toBe("received");
+    pauseCustomerFinder(finder.businessId,false);
+    permission="Changed authority with same key";
+    await runDiscoverySchedules(now+1000,[source]);
+    expect(managerProspects(finder.businessId,finder.managerId)).toHaveLength(0);
+    expect(operationStore(false,db=>db.prepare<[string],{id:string;state:string}>(
+      "SELECT id,state FROM discovery_attempts WHERE businessId=? AND sourceId=?")
+      .get(finder.businessId,source.id))).toMatchObject({id:original?.id,state:"received"});
+    permission="Original owner-approved scope";
+    await runDiscoverySchedules(now+2000,[source]);
+    expect(reads).toBe(1);
+    expect(managerProspects(finder.businessId,finder.managerId).map(row=>row.identity)).toEqual(["same-key-buyer"]);
+    expect(operationStore(false,db=>db.prepare<[string],{id:string;state:string;scope:string}>(
+      "SELECT id,state,scope FROM discovery_attempts WHERE businessId=? AND sourceId=?")
+      .get(finder.businessId,source.id))).toMatchObject({id:original?.id,state:"complete",scope:original?.scope});
+  }finally{if(finderBusinessId)pauseCustomerFinder(finderBusinessId,false);vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},30000);
+
+it("keeps an uncertain paid attempt until its original same-key scope returns",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"discovery-review-scope-fields-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  let finderBusinessId:string|undefined;
+  try{
+    const {now,finders:[finder]}=await fixture(1);
+    finderBusinessId=finder.businessId;
+    let permission="Original owner-approved scope",reads=0,reconciles=0;
+    const source:DiscoverySource={id:"review-scope-fields",kind:"requests",candidates:()=>[finder.businessId],
+      inventory:()=>({key:"stable-key",permission,dailyPages:3,dailyCostCents:20,pageCostCents:5,intervalMs:1000}),
+      async read(){reads++;throw Error("Synthetic uncertain paid response");},
+      async reconcile(){
+        reconciles++;
+        return {nextCursor:"saved",costCents:5,prospects:[{identity:"reviewed-buyer",source:"original-paid-request",
+          observedAt:now-1000,fit:"Synthetic request",need:"Synthetic need",contact:"unknown"}]};
+      }};
+    await runDiscoverySchedules(now,[source]);
+    const original=operationStore(false,db=>db.prepare<[string,string],{id:string;state:string;reserved:number}>(
+      "SELECT id,state,reserved FROM discovery_attempts WHERE businessId=? AND sourceId=?")
+      .get(finder.businessId,source.id));
+    expect(original).toMatchObject({state:"uncertain",reserved:5});
+    permission="Changed authority with same key";
+    await runDiscoverySchedules(now+400000,[source]);
+    expect(reconciles).toBe(0);
+    expect(operationStore(false,db=>db.prepare<[string,string],{id:string;state:string;reserved:number}>(
+      "SELECT id,state,reserved FROM discovery_attempts WHERE businessId=? AND sourceId=?")
+      .get(finder.businessId,source.id))).toMatchObject({id:original?.id,state:"uncertain",reserved:5});
+    permission="Original owner-approved scope";
+    await runDiscoverySchedules(now+500000,[source]);
+    expect(reads).toBe(1);
+    expect(reconciles).toBe(1);
+    expect(managerProspects(finder.businessId,finder.managerId).map(row=>row.identity)).toEqual(["reviewed-buyer"]);
+    expect(operationStore(false,db=>db.prepare<[string,string],{id:string;state:string;reserved:number}>(
+      "SELECT id,state,reserved FROM discovery_attempts WHERE businessId=? AND sourceId=?")
+      .get(finder.businessId,source.id))).toMatchObject({id:original?.id,state:"complete",reserved:5});
+  }finally{if(finderBusinessId)pauseCustomerFinder(finderBusinessId,false);vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},30000);
+
 it("never repeats an outstanding paid read after authority changes",async()=>{
   const home=mkdtempSync(join(tmpdir(),"directory-paid-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);
@@ -185,5 +371,50 @@ it("never repeats an outstanding paid read after authority changes",async()=>{
     await runDiscoverySchedules(now+2000,[source]);
     expect(calls).toBe(1);
     expect(discoveryScheduleStatus(finders[0].businessId,finders[0].managerId,now+2000,[source]).sources[0].state).toBe("blocked");
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("holds a paid v1 receipt across v2 and admits that same receipt only when v1 returns",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"directory-paid-scope-recovery-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture(),target=finders[0];
+    let revision=1,calls=0,started!:()=>void,release!:()=>void;
+    const ready=new Promise<void>(r=>{started=r;}),hold=new Promise<void>(r=>{release=r;});
+    const source:DiscoverySource={id:"paid-scope-recovery",kind:"directory",candidates:()=>[target.businessId],
+      inventory:()=>({key:"v"+revision,permission:"Synthetic paid research",dailyPages:3,dailyCostCents:30,pageCostCents:10,intervalMs:1000}),
+      async read({scope,requestId}){calls++;if(scope.key==="v1"){started();await hold;}
+        return {nextCursor:"receipt-v1",costCents:10,prospects:[{identity:"domain:paid.example",source:"receipt-v1",requestId,
+          observedAt:now-1000,fit:"Synthetic identity",need:"Original authorized request",contact:"unknown"}]};}};
+    const first=runDiscoverySchedules(now,[source]);
+    await ready;
+    revision=2;
+    await runDiscoverySchedules(now+1000,[source]);
+    release();
+    await first;
+    const held=operationStore(false,db=>({
+      job:db.prepare("SELECT scopeKey,cursor,state,requestId FROM discovery_jobs WHERE businessId=? AND sourceId=?").get(target.businessId,source.id),
+      attempt:db.prepare("SELECT scopeKey,state,reserved,cost,resultCursor FROM discovery_attempts WHERE businessId=? AND sourceId=?").get(target.businessId,source.id)
+    }));
+    expect(calls).toBe(1);
+    expect(managerProspects(target.businessId,target.managerId)).toHaveLength(0);
+    expect(held.job).toMatchObject({scopeKey:"v1",cursor:null,state:"received"});
+    expect(held.job.requestId).toBeTruthy();
+    expect(held.attempt).toMatchObject({scopeKey:"v1",state:"received",reserved:10,cost:10,resultCursor:"receipt-v1"});
+    const originalRequestId=held.job.requestId;
+    await runDiscoverySchedules(now+2000,[source]);
+    expect(calls).toBe(1);
+    expect(managerProspects(target.businessId,target.managerId)).toHaveLength(0);
+    revision=1;
+    await runDiscoverySchedules(now+3000,[source]);
+    expect(calls).toBe(1);
+    expect(managerProspectHistory(target.businessId,target.managerId).map(p=>p.source)).toEqual(["receipt-v1"]);
+    const completed=operationStore(false,db=>({
+      job:db.prepare("SELECT scopeKey,cursor,state,requestId FROM discovery_jobs WHERE businessId=? AND sourceId=?").get(target.businessId,source.id),
+      attempt:db.prepare("SELECT id,scopeKey,state,reserved,cost FROM discovery_attempts WHERE businessId=? AND sourceId=?").get(target.businessId,source.id)
+    }));
+    expect(completed.job).toMatchObject({scopeKey:"v1",cursor:"receipt-v1",state:"ready",requestId:null});
+    expect(completed.attempt).toMatchObject({id:originalRequestId,scopeKey:"v1",state:"complete",reserved:10,cost:10});
+    expect(managerProspects(target.businessId,target.managerId)).toHaveLength(1);
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });

@@ -39,7 +39,7 @@ it.runIf(process.env.ARCHIPELAGO_FLEET_BENCH==="1")("drains 3000 non-empty local
       db.exec("CREATE TABLE customer_finders(businessId TEXT PRIMARY KEY,id TEXT,managerId TEXT,generation INTEGER,paused INTEGER); CREATE TABLE benchmark_receipts(businessId TEXT,identity TEXT,PRIMARY KEY(businessId,identity))");
       const insert=db.prepare("INSERT INTO customer_finders VALUES(?,?,?,1,0)");
       db.transaction(()=>{
-        for(let i=0;i<3000;i++)insert.run("b"+i,"f"+i,"m"+i);
+        for(let i=0;i<3000;i++)insert.run("b"+i,"finder-b"+i,"m"+i);
       }).immediate();
     });
     const now=Date.now(),seen=new Set<string>();
