@@ -45,6 +45,59 @@ describe("downloadable tools", () => {
     expect(output("manual-search","Model|Rev A|Tea\nA|Teapot|7")).toContain("No exact match");
   });
 
+  it("keeps venue FAQ answers cited and holds partial or unknown questions safely", async () => {
+    const { chromium } = await import("playwright");
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      const supplied = [
+        "Desk & staff",
+        "When do doors open?|Doors open at 6 pm.|Sample visitor guide p. 2",
+        "Where is the coat room?|The coat room is next to reception.|Sample visitor guide p. 4",
+      ].join("\n");
+      await page.setContent(output("venue-faq", supplied));
+
+      const search = page.locator("input[type=search]");
+      const exactOnly = page.locator("input[type=checkbox]");
+      const visible = page.locator("tbody tr:visible");
+      expect(await page.locator("main > p").textContent()).toContain("refer to Desk & staff. Never confirm availability here.");
+      await search.fill("When do doors open?");
+      expect(await visible.allTextContents()).toEqual(["When do doors open?Doors open at 6 pm.Sample visitor guide p. 2"]);
+      await search.fill("doors");
+      expect(await visible.count()).toBe(0);
+      await exactOnly.uncheck();
+      expect(await visible.allTextContents()).toEqual(["When do doors open?Doors open at 6 pm.Sample visitor guide p. 2"]);
+      await search.fill("coat");
+      expect(await visible.allTextContents()).toEqual(["Where is the coat room?The coat room is next to reception.Sample visitor guide p. 4"]);
+      await search.fill("parking");
+      expect(await visible.count()).toBe(0);
+      expect(await page.locator("output").textContent()).toBe("No approved match. Ask staff before answering.");
+      expect(errors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it("keeps manual-search results inside the supplied edition and holds unknown parts", () => {
+    const index = "Studio 5|Rev B|P-15\nP-15|Tray|11\nP-22|Stand|13";
+    const exact = output("manual-search", index).split("\n\nPARTS INDEX")[0].split("\n");
+    expect(exact).toEqual([
+      "Studio 5   /   Rev B",
+      "Exact lookup · P-15",
+      "Tray · P-15 · p. 11",
+      "Confirm against the cited edition.",
+    ]);
+
+    const unknown = output("manual-search", "Studio 5|Rev B|M-99\nP-15|Tray|11\nP-22|Stand|13").split("\n\nPARTS INDEX")[0].split("\n");
+    expect(unknown).toEqual([
+      "Studio 5   /   Rev B",
+      "Exact lookup · M-99",
+      "No exact match in this index.",
+    ]);
+  });
+
   it("filters by inclusive closing dates and discloses paid listings", () => {
     const listings = output("deal-directory","2027-03-01\nB|Shop|SAVE|10%|2027-03-01|sponsored\nB|Shop|OLD|20%|2027-02-28|organic");
     expect(listings).toContain("[sponsored]");
