@@ -3,7 +3,10 @@ import { approvedModelSpending } from "../inference/approved-model-spending.js";
 import { agentDirectory, loadAgent } from "../local-config.js";
 import { jobResolvedByOwner } from "../state/jobs.js";
 import { readUsage, remainingMonthlyAllowance } from "../state/provider-usage.js";
+import { providerCapabilities } from "../inference/provider-capabilities.js";
 import { commercialJobAllowed, withCommercialJobs } from "./team-dispatch.js";
+import { commercialMandate } from "./commercial-mandate.js";
+import { beginCurrentVentureAutonomyAttempt, resolveCurrentVentureAutonomyAttempt } from "./autonomy-cohorts.js";
 import {channelSelectionFor} from "./channel-selection.js";
 import {offerDecisionFor} from "./offer-validation.js";
 import type { Venture } from "./ventures.js";
@@ -45,11 +48,43 @@ function assignment(v:Venture) {
 
 export function dispatchVenture(v:Venture,now:number):Outcome {
   const jobId = ventureJobId(v);
+  let attemptId:string|undefined;
   try {
-    if (!Number.isSafeInteger(now) || now<=0 || !commercialJobAllowed(chief,jobId)) return {status:"blocked"};
-    const model = approvedModelSpending(loadAgent(agentDirectory(chief))).monetary;
-    if (model?.provider!=="openai" || !model.automatic) return {status:"blocked"};
-    return withCommercialJobs(chief,(jobs,db):Outcome=>{
+    if (!Number.isSafeInteger(now) || now<=0) return {status:"blocked"};
+    const mandate=commercialMandate();
+    let model:ReturnType<typeof approvedModelSpending>["monetary"]|undefined;
+    if(mandate){
+      const directory=agentDirectory(chief);
+      let capabilityVersion="unavailable";
+      try{
+        const config=loadAgent(directory);
+        model=approvedModelSpending(config).monetary;
+        const capability=providerCapabilities(config,directory);
+        capabilityVersion=createHash("sha256").update(JSON.stringify({
+          policy:capability.policy,canAuthorizeWork:capability.canAuthorizeWork,monetary:model,
+        })).digest("hex");
+      }catch{/* Keep the missing capability snapshot explicit and fail the later policy check closed. */}
+      const attempt=beginCurrentVentureAutonomyAttempt({businessId:v.predecessor??v.id,generation:v.generation,jobId,
+        authorityRevision:mandate.revision,capabilityVersion,at:now});
+      if("alreadyResolved" in attempt&&attempt.alreadyResolved)return {status:"blocked"};
+      attemptId=attempt.attemptId;
+      if("sourceRevisionMismatch" in attempt&&attempt.sourceRevisionMismatch){
+        resolveCurrentVentureAutonomyAttempt({attemptId,outcome:"rejected-before-dispatch",at:now,
+          reason:"The bound venture assignment uses a different authority revision."});
+        return {status:"blocked"};
+      }
+    }else try{model=approvedModelSpending(loadAgent(agentDirectory(chief))).monetary;}catch{/* No commercial store is available. */}
+    if (!commercialJobAllowed(chief,jobId)) {
+      if(attemptId)resolveCurrentVentureAutonomyAttempt({attemptId,outcome:"rejected-before-dispatch",at:now,
+        reason:"Current commercial authority does not admit this Job."});
+      return {status:"blocked"};
+    }
+    if (!model||model.provider!=="openai" || !model.automatic) {
+      if(attemptId)resolveCurrentVentureAutonomyAttempt({attemptId,outcome:"rejected-before-dispatch",at:now,
+        reason:"The saved capped automatic model is unavailable."});
+      return {status:"blocked"};
+    }
+    const outcome=withCommercialJobs(chief,(jobs,db):Outcome=>{
       const existing=jobs.get(jobId);
       if (existing) {
         if (existing.state==="running" || existing.state==="queued") return {status:"waiting",jobId};
@@ -62,5 +97,9 @@ export function dispatchVenture(v:Venture,now:number):Outcome {
       jobs.enqueueOnce(jobId,assignment(v));
       return {status:"queued",jobId};
     });
+    if(outcome.status==="blocked"&&!outcome.jobId&&attemptId)
+      resolveCurrentVentureAutonomyAttempt({attemptId,outcome:"rejected-before-dispatch",at:now,
+        reason:"The existing cap or authority check rejected the Job before enqueue."});
+    return outcome;
   } catch { return {status:"blocked"}; }
 }
