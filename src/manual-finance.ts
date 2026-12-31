@@ -155,13 +155,13 @@ function financeRecords(db: Database.Database, sql = (query: string) => query, r
       ORDER BY day
     `)).all({ startDay, endDay }),
     calendar: (start: number, end: number) => db.prepare<[{ start: number; end: number }], {
-      date: number; amountCents: number; agent: string; kind: "deposit" | "purchase";
+      date: number; amountCents: number; agent: string; reference: string | null; kind: "deposit" | "purchase";
     }>(receiptQuery(`
-      SELECT receivedAt AS date, amountCents, agent, 'deposit' AS kind FROM bank_receipts
+      SELECT receivedAt AS date, amountCents, agent, reference, 'deposit' AS kind FROM bank_receipts
         WHERE receivedAt >= @start AND receivedAt < @end
           AND reference NOT IN (SELECT reference FROM bank_reversals)
       UNION ALL
-      SELECT createdAt AS date, amountCents, agent, 'purchase' AS kind FROM purchase_requests
+      SELECT createdAt AS date, amountCents, agent, NULL AS reference, 'purchase' AS kind FROM purchase_requests
         WHERE createdAt >= @start AND createdAt < @end
       ORDER BY date, agent, kind
       LIMIT 301

@@ -27,7 +27,37 @@ const monthStart = (time, offset = 0) => {
 };
 
 export function financeCalendar(main) {
-  let month = monthStart(Date.now());
+  const initialUrl = new URL(location.href);
+  const parseDate = value => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value ?? "")) return null;
+    const date = Date.parse(`${value}T00:00:00Z`);
+    return Number.isFinite(date) && new Date(date).toISOString().slice(0, 10) === value ? date : null;
+  };
+  const requestedDate = parseDate(initialUrl.searchParams.get("calendarDate"));
+  const requestedMonth = /^\d{4}-\d{2}$/.test(initialUrl.searchParams.get("calendarMonth") ?? "")
+    ? Date.parse(`${initialUrl.searchParams.get("calendarMonth")}-01T00:00:00Z`) : NaN;
+  let month = Number.isFinite(requestedMonth) ? monthStart(requestedMonth) : monthStart(requestedDate ?? Date.now());
+  const updateCalendarAddress = (start, date) => {
+    const current = new URL(location.href);
+    current.searchParams.set("tab", "overview");
+    current.searchParams.set("calendarMonth", new Date(start).toISOString().slice(0, 7));
+    if (date === null) current.searchParams.delete("calendarDate");
+    else current.searchParams.set("calendarDate", new Date(date).toISOString().slice(0, 10));
+    current.searchParams.delete("inspect");
+    current.searchParams.delete("return");
+    history.replaceState({ ...history.state, workspaceTab: history.state?.workspaceTab ?? "/finance" }, "", current.pathname + current.search + current.hash);
+  };
+  const validatedReturn = value => {
+    if (!value?.startsWith("/finance?")) return null;
+    let target;
+    try { target = new URL(value, location.origin); } catch { return null; }
+    const date = parseDate(target.searchParams.get("calendarDate"));
+    const monthValue = target.searchParams.get("calendarMonth");
+    if (target.origin !== location.origin || target.pathname !== "/finance" || target.searchParams.get("tab") !== "overview" ||
+        target.searchParams.size !== 3 || !/^\d{4}-\d{2}$/.test(monthValue ?? "") || date === null ||
+        new Date(date).toISOString().slice(0, 7) !== monthValue) return null;
+    return target.pathname + target.search;
+  };
   let request = 0;
   const caption = meta("");
   caption.setAttribute("aria-live", "polite");
@@ -39,6 +69,7 @@ export function financeCalendar(main) {
   const recordsList = el("div", "ws-calendar-records");
   const clear = action("Show whole month", () => {
     days.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
+    updateCalendarAddress(month, null);
     select(null);
   }, "quiet");
   const legend = el("div", "ws-calendar-legend",
@@ -47,9 +78,10 @@ export function financeCalendar(main) {
     summary, clear);
   const heading = el("h2", "", icon("calendar-dots"), "Calendar");
   heading.id = "finance-calendar-title";
+  heading.tabIndex = -1;
   const calendar = card(inline(grow(heading),
-    iconButton("arrow-left", "Previous month", () => draw(monthStart(month, -1))),
-    iconButton("arrow-right", "Next month", () => draw(monthStart(month, 1)))),
+    iconButton("arrow-left", "Previous month", () => { month = monthStart(month, -1); updateCalendarAddress(month, null); void draw(month); }),
+    iconButton("arrow-right", "Next month", () => { month = monthStart(month, 1); updateCalendarAddress(month, null); void draw(month); })),
     caption, el("div", "calendar-body", el("div", "", weekdays, days), legend), recordsList);
   calendar.id = "calendar";
   calendar.classList.add("finance-calendar-card");
@@ -80,7 +112,20 @@ export function financeCalendar(main) {
     if (visible.length) recordsList.append(rowList(visible.map(item => row({
       title: item.kind === "deposit" ? "Confirmed deposit" : "Purchase requested",
       subtitle: `${recordTime.format(item.date)} UTC · ${item.agent}`,
-      href: `/finance?tab=${item.kind === "deposit" ? "invoices" : "purchases"}&agent=${encodeURIComponent(item.agent)}`,
+      href: item.kind === "deposit" && item.selectionId
+        ? (() => {
+            const monthValue = new Date(month).toISOString().slice(0, 7);
+            const date = new Date(selection ?? item.date).toISOString().slice(0, 10);
+            const query = new URLSearchParams({
+              tab: "overview",
+              calendarMonth: monthValue,
+              calendarDate: date,
+              inspect: item.selectionId,
+              return: `/finance?tab=overview&calendarMonth=${monthValue}&calendarDate=${date}`,
+            });
+            return `/finance?${query}`;
+          })()
+        : `/finance?tab=${item.kind === "deposit" ? "invoices" : "purchases"}&agent=${encodeURIComponent(item.agent)}`,
       end: meta(metricText(aud(item.amountCents))),
     })), ""));
   }
@@ -118,8 +163,13 @@ export function financeCalendar(main) {
       const first = start - ((new Date(start).getUTCDay() + 6) % 7) * dayMs;
       const focusDay = selected ?? (monthStart(today) === start ? today : start);
       function choose(date) {
-        if (date < start || date >= end) return draw(monthStart(date), date);
+        if (date < start || date >= end) {
+          const nextMonth = monthStart(date);
+          updateCalendarAddress(nextMonth, date);
+          return draw(nextMonth, date);
+        }
         for (const cell of days.children) cell.tabIndex = Number(cell.dataset.date) === date ? 0 : -1;
+        updateCalendarAddress(month, date);
         select(date);
       }
       for (let i = 0; i < 42; i++) {
@@ -158,7 +208,137 @@ export function financeCalendar(main) {
       summary.replaceChildren(meta("Couldn’t check this month."), action("Try again", () => draw(start, selected)));
     }
   }
-  void draw(month);
+  void draw(month, requestedDate);
+  const inspection = el("dialog", "home-inspection");
+  inspection.classList.add("finance-receipt-inspection");
+  inspection.setAttribute("aria-label", "Owner receipt details");
+  main.append(inspection);
+  let inspectionRequest = 0;
+  let receiptContextValid = false;
+  let changingPresentation = false;
+  let activeSelectionToken = null;
+  function restoreReceiptFocus(token, attempt = 0) {
+    const opener = [...main.querySelectorAll("a[href]")].find(link => new URL(link.href).searchParams.get("inspect") === token);
+    if (opener?.getClientRects().length) { opener.focus({ preventScroll: true }); return; }
+    if (attempt < 4) requestAnimationFrame(() => restoreReceiptFocus(token, attempt + 1));
+    else main.querySelector("#finance-calendar-title")?.focus({ preventScroll: true });
+  }
+  let pendingTab;
+  inspection.addEventListener("keydown", event => {
+    if (event.key !== "Tab" || event.defaultPrevented || !inspection.matches(":modal") || document.querySelector("dialog:modal") !== inspection) return;
+    const controls = [...inspection.querySelectorAll('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')]
+      .filter(node => !node.hidden && !node.closest("[hidden], [inert]") && node.getClientRects().length);
+    if (controls.includes(document.activeElement)) pendingTab = { origin: document.activeElement, direction: event.shiftKey ? -1 : 1 };
+  });
+  document.addEventListener("keyup", event => {
+    if (event.key !== "Tab" || !pendingTab) return;
+    const pending = pendingTab;
+    pendingTab = null;
+    setTimeout(() => {
+      if (!inspection.matches(":modal") || document.querySelector("dialog:modal") !== inspection) return;
+      const controls = [...inspection.querySelectorAll('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')]
+        .filter(node => !node.hidden && !node.closest("[hidden], [inert]") && node.getClientRects().length);
+      if (controls.includes(document.activeElement)) return;
+      const index = controls.indexOf(pending.origin);
+      controls[index < 0 ? 0 : (index + pending.direction + controls.length) % controls.length]?.focus({ preventScroll: true });
+    }, 0);
+  });
+  async function syncInspection() {
+    if (main.getRootNode() !== document) return;
+    const token = new URL(location.href).searchParams.get("inspect");
+    const revision = ++inspectionRequest;
+    if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
+      if (token) { location.replace("/workspace#home-return"); return; }
+      const returningToken = activeSelectionToken;
+      activeSelectionToken = null;
+      if (inspection.open) inspection.close();
+      if (returningToken) requestAnimationFrame(() => restoreReceiptFocus(returningToken));
+      return;
+    }
+    activeSelectionToken = token;
+    receiptContextValid = false;
+    inspection.replaceChildren(meta("Checking receipt…"));
+    try {
+      const receipt = await get(`/api/owner-receipts/${token}`);
+      if (revision !== inspectionRequest || new URL(location.href).searchParams.get("inspect") !== token) return;
+      const current = new URL(location.href);
+      const selectedDate = current.searchParams.get("calendarDate");
+      const selectedMonth = current.searchParams.get("calendarMonth");
+      if ((selectedDate !== null && parseDate(selectedDate) !== midnight(receipt.receivedAt)) ||
+          (selectedMonth !== null && (!/^\d{4}-\d{2}$/.test(selectedMonth) || selectedMonth !== new Date(receipt.receivedAt).toISOString().slice(0, 7))) ||
+          (selectedMonth !== null && selectedDate === null)) throw new Error("Receipt context mismatch.");
+      receiptContextValid = true;
+      const close = action("Close", () => inspection.close(), "quiet");
+      inspection.replaceChildren(el("header", "owner-home-panel-head", el("h2", "", "Owner receipt details"), close),
+        el("p", "", "Verified"), el("dl", "owner-home-metrics",
+          el("dt", "", "Confirmed amount"), el("dd", "", metricText(aud(receipt.amountCents))),
+          el("dt", "", "Received"), el("dd", "", fullDate.format(receipt.receivedAt))));
+      if (!inspection.open) {
+        if (matchMedia("(max-width: 1199px)").matches) inspection.showModal();
+        else inspection.show();
+      }
+      close.focus({ preventScroll: true });
+    } catch {
+      if (revision !== inspectionRequest) return;
+      inspection.replaceChildren(el("header", "owner-home-panel-head", el("h2", "", "Owner receipt details"),
+        action("Close", () => inspection.close(), "quiet")), el("p", "", "Receipt unavailable."));
+      if (!inspection.open) {
+        if (matchMedia("(max-width: 1199px)").matches) inspection.showModal();
+        else inspection.show();
+      }
+    }
+  }
+  function adaptInspectionToViewport() {
+    if (!inspection.open) return;
+    const modal = matchMedia("(max-width: 1199px)").matches;
+    if (modal === inspection.matches(":modal")) return;
+    const close = inspection.querySelector('button[aria-label="Close"], button');
+    const scroll = { x: window.scrollX, y: window.scrollY };
+    changingPresentation = true;
+    inspection.close();
+    if (modal) {
+      const drawer = document.querySelector("#ws-drawer");
+      if (drawer?.open) drawer.close();
+      inspection.showModal();
+    } else inspection.show();
+    close?.focus({ preventScroll: true });
+    requestAnimationFrame(() => window.scrollTo(scroll.x, scroll.y));
+    setTimeout(() => { changingPresentation = false; }, 0);
+  }
+  inspection.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !inspection.matches(":modal")) {
+      event.preventDefault();
+      inspection.close();
+    }
+  });
+  inspection.addEventListener("close", () => {
+    if (changingPresentation) return;
+    const current = new URL(location.href);
+    if (!current.searchParams.has("inspect")) return;
+    const target = receiptContextValid ? validatedReturn(current.searchParams.get("return")) : null;
+    const marker = history.state?.ownerReceiptSelection;
+    if (target && marker?.token === current.searchParams.get("inspect") && marker.return === target) history.back();
+    else location.replace("/workspace#home-return");
+  });
+  recordsList.addEventListener("click", event => {
+    if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    const anchor = event.target.closest("a[href]");
+    if (!anchor || anchor.target || anchor.hasAttribute("download")) return;
+    const target = new URL(anchor.href);
+    const token = target.searchParams.get("inspect");
+    const returnTo = validatedReturn(target.searchParams.get("return"));
+    if (target.origin !== location.origin || target.pathname !== "/finance" || !token || !returnTo) return;
+    event.preventDefault();
+    history.pushState({
+      ...history.state,
+      workspaceTab: history.state?.workspaceTab ?? "/finance",
+      ownerReceiptSelection: { token, return: returnTo },
+    }, "", target.pathname + target.search);
+    void syncInspection();
+  });
+  window.addEventListener("popstate", () => { void syncInspection(); });
+  window.addEventListener("resize", adaptInspectionToViewport);
+  void syncInspection();
   watchVisible(() => { if (!calendar.contains(document.activeElement)) return draw(month, selection, true); }, main);
   return calendar;
 }

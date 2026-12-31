@@ -350,13 +350,16 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
   const heading = el("h1", "", businessView ? businessName : "Home");
   const header = el("header", "home-top", el("div", "home-identity",
     el("div", "business-heading", heading, switcher, businessView ? askChief("business", "workspace") : null), operating), autopilotControl);
+  heading.tabIndex = -1;
   const setup = el("div", "");
   const headline = el("dl", "owner-home-metrics");
   const receipts = el("span");
   const purchases = el("span");
   const modelCostsValue = el("span");
   const period = el("select", "", new Option("Last 7 days", "7"), new Option("Last 30 days", "30"));
-  const trend = panel("Confirmed receipt trend", el("label", "owner-home-period", el("span", "", "Period"), period));
+  const viewReceipts = link("View receipts", `/finance?tab=overview&calendarDate=${new Date().toISOString().slice(0, 10)}`);
+  const trend = panel("Confirmed receipt trend", el("div", "owner-home-panel-actions",
+    el("label", "owner-home-period", el("span", "", "Period"), period), viewReceipts));
   const chart = el("div", "owner-home-chart");
   const chartNotice = meta("Checking confirmed receipts…");
   trend.body.replaceChildren(chart, chartNotice);
@@ -527,6 +530,14 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
   more.classList.add("home-settings");
   decisions.heading.textContent = "Needs review";
   showWorkspacePage(root, header);
+  if (location.hash === "#home-return") {
+    requestAnimationFrame(() => {
+      heading.focus({ preventScroll: true });
+      const current = new URL(location.href);
+      current.hash = "";
+      history.replaceState({ ...history.state, workspaceTab: history.state?.workspaceTab ?? homeWorkspaceTab }, "", current.pathname + current.search);
+    });
+  }
   function openBusinessInspection(tile) {
     if (!tile || !tile.matches("a[href]")) return false;
     const record = portfolioRecords.find(item => item.id === tile.dataset.businessId);

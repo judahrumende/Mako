@@ -236,6 +236,23 @@
 .finance-calendar-day[aria-current="date"] .ws-calendar-number { box-shadow: inset 0 0 0 1px var(--ac-muted); font-weight: 600; }
 .finance-calendar-day:hover .ws-calendar-number { background: var(--ac-hover); }
 .finance-calendar-day[aria-pressed="true"] .ws-calendar-number { background: var(--ar-series-0); color: var(--ac-canvas); font-weight: 600; }
+.finance-receipt-inspection[open] {
+  position: fixed; z-index: 90; inset: 88px 24px auto auto; margin: 0;
+  width: min(420px, calc(100vw - 48px)); max-height: calc(100dvh - 112px); overflow: auto;
+  padding: 22px; color: var(--ac-ink); background: var(--ac-surface);
+  border: 1px solid var(--ac-line); border-radius: 18px; box-shadow: 0 20px 60px rgb(0 0 0 / .18);
+}
+.finance-receipt-inspection::backdrop { background: rgb(0 0 0 / .32); }
+@media (max-width: 1199px) {
+  .finance-receipt-inspection[open] {
+    inset: auto 0 0; width: 100%; max-width: none; max-height: min(86dvh, 760px);
+    padding: 24px max(20px, env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+    border-radius: 22px 22px 0 0; border-bottom: 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .finance-receipt-inspection[open] { animation: home-inspector-in 180ms cubic-bezier(.2,.8,.2,1); }
+}
 .ws-calendar-marks { position: absolute; bottom: 2px; display: flex; gap: 3px; }
 .ws-calendar-marks span { width: 5px; height: 5px; border-radius: 50%; }
 .ws-calendar-legend { display: grid; justify-items: start; gap: .875rem; }

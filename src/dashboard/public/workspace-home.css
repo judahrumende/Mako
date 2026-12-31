@@ -132,6 +132,7 @@
 .owner-home .ws-avatar { width: var(--ac-avatar-lg); height: var(--ac-avatar-lg); }
 .owner-home .ws-list { border-top: var(--ac-hairline) solid var(--ac-line); }
 .owner-home-period { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ac-space-2); font-size: var(--ac-caption); color: var(--ac-muted); }
+.owner-home-panel-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--ac-space-3); }
 .owner-home .ws-receipt-plot svg { touch-action: pan-y; height: 7rem; }
 .owner-home .ws-receipt-plot .ws-money-value { color: var(--ac-ink); }
 .owner-home .ws-receipt-plot { min-width: 0; }

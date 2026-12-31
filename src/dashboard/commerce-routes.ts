@@ -7,6 +7,7 @@ import { growthService } from "../commerce/growth-service.js";
 import { compareSupplierExports } from "../skills/supplier-export.js";
 import type { checkoutSandbox } from "./checkout-sandbox.js";
 import { localHost, localReadOrMutation, readJsonBody, sameLocalOrigin, sendJson, type RouteContext } from "./dashboard-http.js";
+import { matchesOwnerReceiptSelection, ownerReceiptSelectionId } from "./owner-receipt-selection.js";
 
 export async function commerceRoutes({ request, response, pathname, searchParams }: RouteContext, sandbox: ReturnType<typeof checkoutSandbox>): Promise<void | false> {
   if (pathname === "/api/doop/allocations" && request.method === "GET") {
@@ -199,9 +200,33 @@ export async function commerceRoutes({ request, response, pathname, searchParams
     try {
       const { readFinanceRecords } = await import("../manual-finance.js");
       const rows = readFinanceRecords(finance => finance.calendar(start, end)) ?? [];
-      return sendJson(response, 200, { records: rows.slice(0, 300), more: rows.length > 300 });
+      return sendJson(response, 200, { records: rows.slice(0, 300).map(({ reference, ...row }) => ({
+        ...row,
+        ...(row.kind === "deposit" && reference ? { selectionId: ownerReceiptSelectionId(row.agent, reference) } : {}),
+      })), more: rows.length > 300 });
     } catch {
       return sendJson(response, 503, { error: "Couldn’t check finance calendar records." });
+    }
+  }
+  const ownerReceiptMatch = pathname.match(/^\/api\/owner-receipts\/([A-Za-z0-9_-]{43})$/);
+  if (ownerReceiptMatch && request.method === "GET") {
+    if (!localReadOrMutation(request) || (request.headers.origin && !sameLocalOrigin(request))) {
+      return sendJson(response, 403, { error: "Local access only." });
+    }
+    try {
+      const { readFinanceRecords } = await import("../manual-finance.js");
+      const selectionId = ownerReceiptMatch[1];
+      const receipt = readFinanceRecords(finance => agentIds().flatMap(agent =>
+        finance.receipts(agent).filter(item => matchesOwnerReceiptSelection(selectionId, agent, item.reference)))[0]) ?? null;
+      if (!receipt) return sendJson(response, 404, { error: "Receipt unavailable." });
+      return sendJson(response, 200, {
+        amountCents: receipt.amountCents,
+        receivedAt: receipt.receivedAt,
+        confirmedAt: receipt.confirmedAt,
+        status: "Verified",
+      });
+    } catch {
+      return sendJson(response, 503, { error: "Receipt unavailable." });
     }
   }
   if (pathname === "/api/purchase-notifications" && request.method === "GET") {
