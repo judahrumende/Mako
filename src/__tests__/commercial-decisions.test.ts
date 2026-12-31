@@ -19,6 +19,24 @@ it("keeps the launch deadline and warns before day three when recorded capacity 
   expect(result.floor.observedDailyCents).toBe(50000);
 });
 
+it("projects every persisted corrective status to the Chief and owning Manager without Buyer identities",()=>{
+  const home=mkdtempSync(join(tmpdir(),"decision-corrective-projection-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    operationStore(true,db=>db.exec("CREATE TABLE commercial_decisions(key TEXT PRIMARY KEY,at INTEGER NOT NULL,report TEXT NOT NULL)"));
+    const statuses=["selected","held","failed","inconclusive"] as const;
+    const report={at:123,deadline:456,pivots:[{businessId:"b1",trialId:41,action:{variable:"message"}}],experiments:
+      statuses.map(status=>({businessId:"b1",test:"Review corrective experiment",corrective:{id:"c-"+status,
+        businessId:"b1",trialId:41,status,baselineBuyerIds:["private-buyer-id"],actualCostCents:null,actualEffortMinutes:null}}))};
+    operationStore(true,db=>db.prepare("INSERT INTO commercial_decisions VALUES(?,?,?)").run("projection",123,JSON.stringify(report)));
+    const chief=readCommercialDecisions().latest as {experiments:Array<{corrective:{status:string}}>}|null;
+    const manager=JSON.parse(managerCommercialDecisionContext("b1")) as {experiments:Array<{corrective:{status:string}}>}|null;
+    expect(chief?.experiments.map(e=>e.corrective.status)).toEqual(statuses);
+    expect(manager?.experiments.map(e=>e.corrective.status)).toEqual(statuses);
+    expect(managerCommercialDecisionContext("b1")).not.toContain("private-buyer-id");
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
 it("simulates days four to seven, a missed deadline and recovery without resetting launch",()=>{
   const launch=1_700_000_000_000;
   const base={launch,netCents:0,refundCents:0,reversedCents:0,bank:null,unknowns:[],

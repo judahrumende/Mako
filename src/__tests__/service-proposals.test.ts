@@ -79,7 +79,7 @@ it("applies and stamps only the active persisted corrective copy on a fresh prop
     db.exec(`CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,serviceId TEXT,enabled INTEGER,approvedAt INTEGER,revision INTEGER);
       CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT);
       CREATE TABLE commercial_experiment_stops(businessId TEXT,day TEXT,reason TEXT,at INTEGER);`);
-    const plan={variable:"message",corrective:{id:"corrective-fixture-1",status:"selected",startedAt:now-1,
+    const plan={variable:"message",corrective:{id:"corrective-fixture-1",trialId:2,status:"selected",startedAt:now-1,
       endsAt:now+48*60*60_000}};
     db.prepare("INSERT INTO discovery_trial_bindings VALUES('b1',2,'csv-cleanup',1,?,1)").run(now-10);
     db.prepare("INSERT INTO commercial_experiments VALUES('b1',?,?)").run(new Date(now).toISOString().slice(0,10),JSON.stringify(plan));
@@ -93,6 +93,24 @@ it("applies and stamps only the active persisted corrective copy on a fresh prop
   expect(withSales(db=>latestProposal(db,"draft"))).toMatchObject({experimentVariant:"message",
     commercialExperimentId:"corrective-fixture-1",body:expect.stringContaining("Here is the scope and price for your requested work.")});
 });
+it("does not stamp a correction that belongs to another trial",()=>{
+  draft(false);
+  const now=Date.now();
+  operationStore(true,db=>{
+    db.exec(`CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,serviceId TEXT,enabled INTEGER,approvedAt INTEGER,revision INTEGER);
+      CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT);
+      CREATE TABLE commercial_experiment_stops(businessId TEXT,day TEXT,reason TEXT,at INTEGER);`);
+    db.prepare("INSERT INTO discovery_trial_bindings VALUES('b1',2,'csv-cleanup',1,?,1)").run(now-10);
+    db.prepare("INSERT INTO commercial_experiments VALUES('b1',?,?)").run(new Date(now).toISOString().slice(0,10),
+      JSON.stringify({trialId:2,variable:"message",corrective:{id:"other-trial",trialId:3,status:"selected",startedAt:now-1,
+        endsAt:now+48*60*60_000}}));
+  });
+  withSales(db=>{
+    const quote=db.prepare("SELECT expiresAt FROM service_quotes WHERE messageId='draft'").get() as {expiresAt:number};
+    initializeProposal(db,"draft","buyer",2,"csv-cleanup",quote.expiresAt);
+  });
+  expect(withSales(db=>latestProposal(db,"draft"))).not.toHaveProperty("commercialExperimentId");
+});
 it("does not apply an unverified held correction through the legacy draft path",()=>{
   draft(false);
   const now=Date.now();
@@ -102,7 +120,7 @@ it("does not apply an unverified held correction through the legacy draft path",
       CREATE TABLE commercial_experiment_stops(businessId TEXT,day TEXT,reason TEXT,at INTEGER);`);
     db.prepare("INSERT INTO discovery_trial_bindings VALUES('b1',2,'csv-cleanup',1,?,1)").run(now-10);
     db.prepare("INSERT INTO commercial_experiments VALUES('b1',?,?)").run(new Date(now).toISOString().slice(0,10),
-      JSON.stringify({variable:"message",corrective:{id:"held-fixture",status:"inconclusive",startedAt:now,
+      JSON.stringify({variable:"message",corrective:{id:"held-fixture",trialId:2,status:"inconclusive",startedAt:now,
         endsAt:now+48*60*60_000}}));
   });
   withSales(db=>{

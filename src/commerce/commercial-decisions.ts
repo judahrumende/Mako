@@ -169,8 +169,8 @@ function correctiveObservations(db:import("better-sqlite3").Database,experiment:
   return readSales(sales=>{
     if(!sales || !has(sales,"service_proposals") || !has(sales,"sales_messages") || !has(sales,"sales_leads") ||
       !has(db,"portfolio_buyer_keys") || !has(db,"portfolio_buyers"))return [];
-    const rows=sales.prepare<[number,number,number],{terms:string;state:string;sentAt:number|null;email:string;leadId:string}>(`
-      SELECT p.terms,m.state,m.sentAt,l.email,m.leadId FROM service_proposals p
+    const rows=sales.prepare<[number,number,number],{terms:string;state:string;sentAt:number|null;email:string;leadId:string;messageId:string}>(`
+      SELECT p.terms,m.state,m.sentAt,l.email,m.leadId,m.id messageId FROM service_proposals p
       JOIN sales_messages m ON m.id=p.messageId JOIN sales_leads l ON l.id=m.leadId
       WHERE p.experimentId=? AND m.sentAt BETWEEN ? AND ? AND m.state='sent'`).all(experiment.trialId,
         experiment.startedAt,experiment.endsAt);
@@ -183,11 +183,20 @@ function correctiveObservations(db:import("better-sqlite3").Database,experiment:
         JOIN portfolio_buyers b ON b.id=k.buyer WHERE k.key IN (?,?) AND b.owner=? AND b.review=0 AND b.suppressed=0`)
         .all(emailHash(row.email),emailHash(row.email,true),experiment.businessId);
       if(buyer.length!==1)return [];
-      const response=has(sales,"sales_replies") && !!sales.prepare<[string,number],unknown>(
-        "SELECT 1 FROM sales_replies WHERE leadId=? AND receivedAt>=? LIMIT 1").get(row.leadId,row.sentAt);
+      const response=has(sales,"sales_replies") && !!sales.prepare<[string,string,number,number],unknown>(`
+        SELECT 1 FROM sales_replies WHERE leadId=? AND lower(trim("from"))=lower(trim(?))
+          AND receivedAt>=? AND receivedAt<=? LIMIT 1`).get(row.leadId,row.email,row.sentAt,
+            Math.min(experiment.endsAt,row.sentAt+experiment.feedbackWindowMs));
+      const acceptedQuote=experiment.variable==="next step" && has(sales,"accepted_proposals") && has(sales,"sales_replies") &&
+        !!sales.prepare<[string,string,string,number,number,number],unknown>(`
+          SELECT 1 FROM accepted_proposals a JOIN sales_replies r ON r.id=a.replyId AND r.leadId=?
+          WHERE a.messageId=? AND lower(trim(r."from"))=lower(trim(?))
+            AND r.receivedAt>=? AND r.receivedAt<=? AND a.acceptedAt<=? LIMIT 1`).get(row.leadId,row.messageId,row.email,
+              row.sentAt,Math.min(experiment.endsAt,row.sentAt+experiment.feedbackWindowMs),
+              Math.min(experiment.endsAt,row.sentAt+experiment.feedbackWindowMs));
       const value=experiment.changedValue && typeof p.body==="string" && p.body.includes(experiment.changedValue)
         ?experiment.changedValue:"";
-      return [{buyerId:buyer[0].id,at:row.sentAt,variable:p.experimentVariant??"",value,sent:true,response}];
+      return [{buyerId:buyer[0].id,at:row.sentAt,variable:p.experimentVariant??"",value,sent:true,response:!!response,acceptedQuote}];
     });
   })??[];
 }
@@ -357,9 +366,11 @@ export function runCommercialDecisions(now=Date.now()){
           market:c.market??null,channel:c.channel??null,offerVersion:c.offerVersion??null,
           costCapMills:c.costCapMills??null,timeLimitMinutes:c.timeLimitMinutes??null,
           attributableCostCents:c.costs.attributableCents,
+          actualCostCents:null,
           variable:pivot.action.variable,baselineExposure:c.buyerIds?.length??0,
           baselineResponse:c.buyerIds?.length? (pivot.action.variable==="next step"?baseline["accepted quote"]:baseline.engagement)??0:0,
-          baselineBuyerIds:c.buyerIds??[],at:now,feedbackWindowMs:48*HOUR});
+          baselineBuyerIds:c.buyerIds??[],baselineStartedAt:now-48*HOUR,baselineEndsAt:now,
+          baselineWindowVerified:false,actualEffortMinutes:null,at:now,feedbackWindowMs:48*HOUR});
         if(!report.missed.length){
           corrective.status="held";
           corrective.result="No immutable milestone has been missed; no corrective copy change is selected.";

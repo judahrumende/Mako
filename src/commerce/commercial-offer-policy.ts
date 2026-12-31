@@ -6,7 +6,7 @@ import {operationStore} from "./commercial-store.js";
 const has=(db:import("better-sqlite3").Database,name:string)=>
   !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(name);
 type Experiment={variable:string};
-type DraftExperiment={variable:string;corrective?:{id:string;status:string;startedAt:number;endsAt:number}};
+type DraftExperiment={variable:string;corrective?:{id:string;trialId:number;status:string;startedAt:number;endsAt:number}};
 
 // Enforce only the scoped safety hold. Accepted orders and fulfilment remain
 // available through their existing authority and settlement checks.
@@ -52,7 +52,7 @@ export function commercialDraftExperiment(trialId:number,now=Date.now()):
     if(!row)return null;
     const experiment=JSON.parse(row.body) as DraftExperiment;
     const c=experiment.corrective;
-    if(c)return c.status==="selected" && Number.isSafeInteger(c.startedAt) && Number.isSafeInteger(c.endsAt) &&
+    if(c)return c.trialId===trialId && c.status==="selected" && Number.isSafeInteger(c.startedAt) && Number.isSafeInteger(c.endsAt) &&
       c.startedAt<=now && now<c.endsAt && c.id &&
       (experiment.variable==="message"||experiment.variable==="next step")
       ?{state:"selected",id:c.id,variable:experiment.variable}:{state:"held"};
