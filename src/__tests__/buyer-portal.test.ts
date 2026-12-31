@@ -135,6 +135,7 @@ it("distinguishes separately recorded acceptance from a buyer portal response",(
 
 it("reviews a correction once, preserves the original and rechecks Business and settlement",async()=>{
   const {reference,token}=issueServiceOrder(request);
+  const originalInvoice=serviceInvoice(reference);
   confirmServicePayment(settle(reference)); fulfilServiceOrders();
   const server=createDeliveryServer("https://buyer.example.invalid");
   const ownerServer=createDashboardServer();
@@ -156,6 +157,9 @@ it("reviews a correction once, preserves the original and rechecks Business and 
     expect((await review({...correction,business:3})).status).toBe(409);
     expect((await review({...correction,approved:false})).status).toBe(409);
     expect((await review(correction)).status).toBe(200);
+    expect(serviceInvoice(reference)).toEqual(originalInvoice);
+    expect(serviceOrders()).toHaveLength(1);
+    expect(serviceOrders()[0]).toMatchObject({reference,serviceId:"csv-cleanup",priceCents:4900,paid:true,reversed:false});
     expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:null,recordedAcceptance:false,accepted:false});
     expect((await review(correction)).status).toBe(200);
     expect((await buyer("/order/accept",{version:2})).status).toBe(404);
