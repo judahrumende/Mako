@@ -419,6 +419,7 @@ function stage(lead, order) {
   if (lead.restriction && !lead.orderId) return lead.restriction.label;
   if (permissionExpired(lead)) return "Permission expired";
   if (lead.stage === "invoiced" && order?.state === "reversed") return "Payment reversed";
+  if (uncertainAutomaticDelivery(order)) return "Delivery outcome unconfirmed";
   if (lead.messages.some(message => message.state === "draft")) return "Draft to review";
   if (lead.orderId) return orderStage(order);
   if (lead.stage === "found") return "Needs qualification";
@@ -430,7 +431,12 @@ function stage(lead, order) {
 
 function orderStage(order) {
   return ({ awaiting_payment: "Awaiting bank payment", paid: "Paid · report pending", queued: "Paid · report queued",
-    delivering: "Delivery prepared", delivered: "Delivered", reversed: "Payment reversed" })[order?.state] ?? "Invoice issued";
+    delivering: uncertainAutomaticDelivery(order) ? "Delivery outcome unconfirmed" : "Delivery prepared",
+    delivered: "Delivered", reversed: "Payment reversed" })[order?.state] ?? "Invoice issued";
+}
+
+function uncertainAutomaticDelivery(order) {
+  return order?.state === "delivering" && order.automaticDeliveryUncertain === true;
 }
 
 function permissionExpired(lead) {
@@ -450,6 +456,7 @@ function leadAttention(lead, order, demand) {
   if (lead.restriction && !lead.orderId) return null;
   if (permissionExpired(lead)) return [1, "Renew recipient permission", "Record current permission before further outreach."];
   if (order?.state === "reversed") return [1, "Review reversed payment", "Check the invoice before releasing any report."];
+  if (uncertainAutomaticDelivery(order)) return [0, "Check original delivery", "The connector may have accepted this report. Check its original receipt before any further send."];
   if (lead.messages.some(message => message.state === "draft" && (!lead.restriction || message.orderId))) return [2, "Review email draft", "Check the exact message and recipient. Sending requires your approval."];
   if (lead.stage === "qualified" && serviceScope(lead, demand)) {
     if (lead.replies.length) return [3, "Review buyer reply", "Check accepted service orders in Settings."];
@@ -547,6 +554,10 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
     const correction = message.id.startsWith("correction-");
     const messageOrder = orders.get(message.orderId);
     if (message.orderId) item.prepend(el("p", "ws-meta", `Order ${message.orderId}`));
+    if (delivery && uncertainAutomaticDelivery(messageOrder)) {
+      item.append(el("p", "ws-meta", "Automatic report delivery outcome is unconfirmed. Check the original connector. Mako will not prepare or send another delivery email."));
+      return item;
+    }
     if (cardCheckoutEnabled && message.state === "draft" && message.id.startsWith("invoice-") && messageOrder?.state === "awaiting_payment") {
       item.append(form(messageOrder.cardReference ? "Check linked card payment" : "Use card checkout", [
         field("I approve live card checkout for this exact invoice.", "approved", { type: "checkbox" }),
@@ -554,7 +565,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
     }
     const allowed = lead.stage === "qualified" || lead.stage === "invoiced" &&
       (message.repeatOffer || message.id.startsWith("invoice-") && messageOrder ||
-        delivery && ["queued", "delivering"].includes(messageOrder?.state) ||
+        delivery && (messageOrder?.state === "queued" || messageOrder?.state === "delivering" && messageOrder.automaticDeliveryUncertain === false) ||
         correction && messageOrder?.state === "delivered");
     if (lead.restriction && !message.orderId && message.state === "draft") return item;
     if (message.actions?.includes("replace")) {
@@ -669,6 +680,28 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
       const row = el("div", "sales-message ws-stack-small",
         el("div", "ws-section-head", el("strong", "", accepted.offer === "monitoring" ? `Monitoring · ${accepted.period} (UTC)` : "Supplier audit"), el("strong", "", aud(accepted.amountCents))),
         el("p", "ws-meta", `${accepted.orderId} · ${orderStage(report)}`));
+      row.append(el("p", "ws-meta", `Accepted scope · ${accepted.scope}`));
+      if (report?.jobId) row.append(link(`Open job ${report.jobId}`, `/jobs/chief-of-staff/${encodeURIComponent(report.jobId)}`));
+      const evidence = report?.catalogEvidence;
+      if (evidence) {
+        const objective = evidence.objective;
+        row.append(
+          objective
+            ? el("p", "ws-meta", `Objective · ${objective.supplier} · ${objective.unit} · ${objective.currency} · up to ${objective.rowLimit} rows · ${objective.schema.join(", ")}`)
+            : el("p", "ws-meta", evidence.contractStatus === "mismatch"
+              ? "Objective · Accepted comparison contract mismatch (not verified)"
+              : "Objective · Accepted comparison contract unavailable"),
+          el("p", "ws-meta", `Accepted inputs · ${evidence.inputFingerprint} · source hash ${evidence.acceptedInputHash ?? "unavailable"}`),
+          el("p", "ws-meta", `Expected artifact SHA-256 · ${evidence.expectedArtifactSha256 ?? "unavailable"}`),
+          evidence.artifactSha256 ? el("p", "ws-meta", `Pinned artifact SHA-256 · ${evidence.artifactSha256}`) : el("p", "ws-meta", "Pinned artifact · Not available"),
+          el("p", "ws-meta", evidence.artifactStatus === "verified" ? "Artifact check · Verified exact match"
+            : evidence.artifactStatus === "mismatch" ? "Artifact check · Mismatch (not verified)"
+              : evidence.artifactStatus === "unavailable" ? evidence.contractStatus === "mismatch"
+                ? "Artifact check · Accepted contract mismatch (not verified)"
+                : "Artifact check · Expected evidence unavailable" : "Artifact check · Pending"),
+          el("p", "ws-meta", `Expected comparison changes · ${evidence.expectedChangeCount ?? "unavailable"}`),
+        );
+      }
       for (const outcome of outcomes.filter(item => item.orderId === accepted.orderId)) {
         row.append(el("p", "ws-meta", `${outcome.kind} · ${outcome.minutes} min · ${outcome.evidence}`),
           outcome.nextUpdateOn ? el("p", "ws-meta", `Next update ${outcome.nextUpdateOn}${outcome.followUpPermission ? " · Follow-up requested" : ""}`) : null);
@@ -703,7 +736,7 @@ function leadPanel(lead, connected, orders, demand, outcomes, cardCheckoutEnable
           ], values => post({ action: "record-outcome", id: lead.id, orderId: accepted.orderId,
             ...Object.fromEntries(values), approved: values.has("approved"), requestId: crypto.randomUUID() }))));
       }
-      if (lead.stage === "invoiced" && ["queued", "delivering"].includes(report?.state) &&
+      if (lead.stage === "invoiced" && (report?.state === "queued" || report?.state === "delivering" && report.automaticDeliveryUncertain === false) &&
           !lead.messages.some(message => message.orderId === accepted.orderId && message.id.startsWith("delivery-"))) {
         row.append(action("Prepare verified report email", { action: "draft-delivery", id: lead.id, orderId: accepted.orderId }, "primary"));
       }
