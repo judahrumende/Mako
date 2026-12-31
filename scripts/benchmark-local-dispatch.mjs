@@ -26,7 +26,7 @@ const latencyMs = arg("latency-ms", 150);
 const sequential = process.argv.includes("--sequential");
 const outputPath = process.argv.find(item => item.startsWith("--output="))?.slice("--output=".length);
 assert([1, 4].includes(workers), "--workers must be 1 or 4");
-assert.equal(profiles, 16, "This benchmark is defined for 16 profiles");
+assert([16, 100, 1_000, 3_000].includes(profiles), "--profiles must be 16, 100, 1000, or 3000");
 assert([0, 20_000].includes(history), "--history must be 0 or 20000");
 assert(samples > 0 && warmup >= 0 && latencyMs >= 0, "Invalid repetition or latency count");
 
@@ -93,6 +93,7 @@ const providerUsage = ids => {
 };
 const profileIds = Array.from({ length: profiles }, (_, i) => `bench-profile-${String(i + 1).padStart(2, "0")}`);
 const activeProfileIds = profileIds.slice(0, workers);
+const idleProfileIds = profileIds.slice(workers);
 const jobRows = [];
 const enqueueDurations = [];
 let supervisor;
@@ -134,7 +135,11 @@ try {
   };
   for (let i = 0; i < (sequential ? Math.min(workers, total) : total); i++) enqueueIndex(i);
 
-  const dbBytesBefore = databaseBytes(activeProfileIds);
+  const dbBytesBefore = databaseBytes(profileIds);
+  const dbBytesByGroupBefore = {
+    active: databaseBytes(activeProfileIds),
+    idle: databaseBytes(idleProfileIds),
+  };
   const metricsFile = join(home, "supervisor-metrics.json");
   const preloadFile = join(home, "supervisor-metrics.mjs");
   writeFileSync(preloadFile, `
@@ -222,9 +227,15 @@ try {
   await exit;
   const activeDispatchMs = jobsDrainedAt - supervisorStarted;
   const supervisorLifecycleMs = performance.now() - supervisorStarted;
-  const dbBytesAfter = databaseBytes(activeProfileIds);
+  const dbBytesAfter = databaseBytes(profileIds);
+  const dbBytesByGroupAfter = {
+    active: databaseBytes(activeProfileIds),
+    idle: databaseBytes(idleProfileIds),
+  };
   const supervisorMetrics = JSON.parse(readFileSync(metricsFile, "utf8"));
-  const providerUsageCounts = providerUsage(activeProfileIds);
+  const activeProviderUsage = providerUsage(activeProfileIds);
+  const idleProviderUsage = providerUsage(idleProfileIds);
+  assert.equal(idleProviderUsage.reservationRows, 0, "Idle profiles must make zero provider attempts");
   const stages = { admissionToClaimMs: [], claimToFixtureRequestMs: [], providerFixtureMs: [], fixtureResponseToTerminalMs: [], claimToTerminalMs: [], activeWorkOutsideFixtureMs: [], admissionToTerminalMs: [] };
   let successfulSamples = 0;
   for (const row of jobRows.filter(entry => entry.sample)) {
@@ -259,7 +270,7 @@ try {
   const result = {
     benchmark: "mako-local-dispatch-fixture", fixtureOnly: true, acceptance,
     environment: { node: process.version, platform: process.platform, arch: process.arch, cpus: (await import("node:os")).cpus().length, runMode: sequential ? "sequential-sliding-window" : "burst-backlog", workers, profiles, activeProfiles: activeProfileIds.length, idleProfiles, historyTerminalJobsPerProfile: history, repetitions: samples, warmup: warmup, fixtureLatencyMs: latencyMs },
-    evidence: { completedJobs: successfulSamples, providerRequestsTotalIncludingWarmup: providerEvents.length, providerUsageCounts, fixtureReportedCostUsd: providerEvents.length * 0.000012345, peakConcurrentFixtureRequests: peakInFlight, observedPeakRunningJobs: workerPeak, maxObservedWorkerProcessLifetimeAvgCpuPercent: workerLifetimeAvgCpuPercentMaxObserved, sampledWorkerRssBytesPeak: workerRssBytesPeak, workerStatsSamples, workerIdleBaseline: { cpuPercent: percentiles(idleWorkerCpu), rssBytes: percentiles(idleWorkerRss) }, idleSupervisorBaseline: { cpuPercent: { known: false, denominator: idleSupervisorRss.length, reason: "ps %CPU is a process-lifetime average and cannot isolate post-drain idle CPU" }, postDrainRssBytes: percentiles(idleSupervisorRss) }, supervisorEventLoopDelayMs: Object.fromEntries(Object.entries(supervisorMetrics.eventLoopDelayNs).map(([key, value]) => [key, key === "n" ? value : value / 1_000_000])), supervisorTotalProcessCpuMs: supervisorMetrics.cpuMs, supervisorRssBytesAtExit: supervisorMetrics.rssBytes, stateDatabaseBytes: { beforeSupervisor: dbBytesBefore, afterRun: dbBytesAfter }, blockedClaimWaitMs: { known: false, denominator: samples, reason: "dispatcher lock wait is not exposed by current durable records" }, databaseQueryTimingMs: { known: false, denominator: samples, reason: "query-level timers are not exposed by current durable records" }, activeDispatchWallMs: activeDispatchMs, supervisorLifecycleWallMs: supervisorLifecycleMs, idleObservationMs: supervisorLifecycleMs - activeDispatchMs, enqueueCallMs: percentiles(enqueueDurations.slice(warmup)), stages: Object.fromEntries(Object.entries(stages).map(([key, values]) => [key, percentiles(values)])), notes: ["Burst-backlog runs enqueue all jobs before starting the supervisor; sequential runs hold at most one outstanding job per eligible Worker and refill on completion.", "The one-worker case uses one of 16 configured profiles; the four-worker case uses four, with the remaining profiles idle. Production capacity remains four.", "Admission time uses benchmark wall clock before enqueue; claim/terminal times use persisted job transition timestamps.", "Claim to fixture request and fixture response to terminal use wall clock timestamps at the loopback boundary plus persisted claim/terminal records.", "activeWorkOutsideFixtureMs is claim-to-terminal time minus the measured loopback response duration; it includes local prompt/provider setup and result persistence.", "Worker idle baseline has no Worker processes after jobs drain; zero CPU/RSS values have the sample count shown. Idle supervisor CPU is unknown because ps %CPU is a lifetime average that cannot isolate the idle phase; post-drain supervisor RSS is sampled across 12 × 250ms.", "Provider usage rows are local OpenRouter-client reservations and fixture responses; their returned usage/cost values are synthetic fixture data, not live provider charges. Exact row statuses and fixture request denominator are included.", "Database query timing and blocked claim/lock wait are not directly observable and are reported unknown with denominators.", "Worker CPU is ps process-lifetime average percent; the maximum is the highest lifetime-average observation, not instantaneous peak CPU. RSS is the highest sampled aggregate; 250ms sampling may miss short memory spikes.", "The benchmark uses actual local supervisor and Worker processes with synthetic loopback provider responses; it does not estimate live-provider capacity."] },
+    evidence: { completedJobs: successfulSamples, providerRequestsTotalIncludingWarmup: providerEvents.length, providerUsageCounts: { active: activeProviderUsage, idle: idleProviderUsage }, fixtureReportedCostUsd: providerEvents.length * 0.000012345, peakConcurrentFixtureRequests: peakInFlight, observedPeakRunningJobs: workerPeak, maxObservedWorkerProcessLifetimeAvgCpuPercent: workerLifetimeAvgCpuPercentMaxObserved, sampledWorkerRssBytesPeak: workerRssBytesPeak, workerStatsSamples, workerIdleBaseline: { cpuPercent: percentiles(idleWorkerCpu), rssBytes: percentiles(idleWorkerRss) }, idleSupervisorBaseline: { cpuPercent: { known: false, denominator: idleSupervisorRss.length, reason: "ps %CPU is a process-lifetime average and cannot isolate post-drain idle CPU" }, postDrainRssBytes: percentiles(idleSupervisorRss) }, supervisorEventLoopDelayMs: Object.fromEntries(Object.entries(supervisorMetrics.eventLoopDelayNs).map(([key, value]) => [key, key === "n" ? value : value / 1_000_000])), supervisorTotalProcessCpuMs: supervisorMetrics.cpuMs, supervisorRssBytesAtExit: supervisorMetrics.rssBytes, stateDatabaseBytes: { active: { profiles: activeProfileIds.length, beforeSupervisor: dbBytesByGroupBefore.active, afterRun: dbBytesByGroupAfter.active }, idle: { profiles: idleProfileIds.length, beforeSupervisor: dbBytesByGroupBefore.idle, afterRun: dbBytesByGroupAfter.idle }, total: { profiles: profileIds.length, beforeSupervisor: dbBytesBefore, afterRun: dbBytesAfter } }, blockedClaimWaitMs: { known: false, denominator: samples, reason: "dispatcher lock wait is not exposed by current durable records" }, databaseQueryTimingMs: { known: false, denominator: samples, reason: "query-level timers are not exposed by current durable records" }, activeDispatchWallMs: activeDispatchMs, supervisorLifecycleWallMs: supervisorLifecycleMs, idleObservationMs: supervisorLifecycleMs - activeDispatchMs, enqueueCallMs: percentiles(enqueueDurations.slice(warmup)), stages: Object.fromEntries(Object.entries(stages).map(([key, values]) => [key, percentiles(values)])), notes: ["Burst-backlog runs enqueue all jobs before starting the supervisor; sequential runs hold at most one outstanding job per eligible Worker and refill on completion.", `The run uses ${activeProfileIds.length} active profile(s) and ${idleProfileIds.length} idle profile(s); configured profile count is independent of the supported one- or four-worker capacity.`, "Admission time uses benchmark wall clock before enqueue; claim/terminal times use persisted job transition timestamps.", "Claim to fixture request and fixture response to terminal use wall clock timestamps at the loopback boundary plus persisted claim/terminal records.", "activeWorkOutsideFixtureMs is claim-to-terminal time minus the measured loopback response duration; it includes local prompt/provider setup and result persistence.", "Worker idle baseline has no Worker processes after jobs drain; zero CPU/RSS values have the sample count shown. Idle supervisor CPU is unknown because ps %CPU is a lifetime average that cannot isolate the idle phase; post-drain supervisor RSS is sampled across 12 × 250ms.", "Provider usage rows are local OpenRouter-client reservations and fixture responses; their returned usage/cost values are synthetic fixture data, not live provider charges. Active and idle status counts are reported separately; idle profiles are asserted to have zero reservations.", "Database query timing and blocked claim/lock wait are not directly observable and are reported unknown with denominators.", "Worker CPU is ps process-lifetime average percent; the maximum is the highest lifetime-average observation, not instantaneous peak CPU. RSS is the highest sampled aggregate; 250ms sampling may miss short memory spikes.", "The benchmark uses actual local supervisor and Worker processes with synthetic loopback provider responses; it does not estimate live-provider capacity."] },
   };
   const output = JSON.stringify(result, null, 2) + "\n";
   if (outputPath) writeFileSync(resolve(outputPath), output);
