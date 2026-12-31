@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { expect, it, vi } from "vitest";
 import { DoopAllocator, DoopCreationRejected, canvasFingerprint, type DoopAdapter, type DoopConfig } from "../commerce/doop-allocation.js";
 
@@ -77,6 +78,35 @@ it("recovers lost canvas and frame acknowledgements without duplicate writes",as
     await restarted.addFrame("b","r1",{name:"Mobile",html:"<main>Mobile</main>"});
     expect(f.counts()).toEqual({creates:1,frames:1});
     expect(f.content.get("second")!.frames[0].html).toBe("approved");
+  } finally {f.close();}
+});
+
+it.each([
+  ["missing", /unconfirmed/i],
+  ["duplicate", /unconfirmed/i],
+  ["changed-base", /unexpected canvas work/i],
+] as const)("keeps a lost-ack frame intent pending when read-back is %s",async(readback,expected)=>{
+  const f=fixture();
+  const frame={name:"Mobile",html:"<main>Mobile</main>"};
+  try {
+    await f.service.reserve("b");
+    f.loseFrame();
+    await expect(f.service.addFrame("b","r1",frame)).rejects.toThrow("lost acknowledgement");
+    const saved=f.content.get("second")!;
+    if(readback==="missing")saved.frames=saved.frames.filter(item=>item.name!==frame.name);
+    if(readback==="duplicate")saved.frames.push({id:"frame-duplicate",...frame});
+    if(readback==="changed-base")saved.frames[0]!.html="changed after the saved base";
+
+    const restarted=new DoopAllocator(f.home,f.adapter,()=>f.config,()=>({revision:"r1"}));
+    await expect(restarted.reconcileFrame("b","r1",frame.name)).rejects.toThrow(expected);
+    await expect(restarted.addFrame("b","r1",frame)).rejects.toThrow(expected);
+    expect(f.counts().frames).toBe(1);
+    expect(restarted.status().assignments.find(item=>item.businessId==="b")?.state).toBe("reserved");
+    const db=new Database(join(f.home,"doop-allocations.db"),{readonly:true,fileMustExist:true});
+    try {
+      expect(db.prepare("SELECT state FROM frame_intents WHERE businessId='b' AND revision='r1' AND name='Mobile'").get())
+        .toEqual({state:"pending"});
+    } finally {db.close();}
   } finally {f.close();}
 });
 
