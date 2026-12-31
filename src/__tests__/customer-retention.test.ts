@@ -35,7 +35,7 @@ function addOrder(reference:string,experimentId:number,issuedAt:number,buyer="bu
   evidence.orders.push({reference,experimentId,issuedAt,serviceId:"csv-cleanup",accepted:true,
     review:false,transmittedAt:issuedAt+1,priceCents:4900,currency:"AUD"});
   evidence.bindings[reference]={business:"Fixture",buyer,seller:{abn:"51824753556"}};
-  evidence.identities[reference]="independent-buyer";
+  evidence.identities[reference]="independent-buyer:"+buyer.toLowerCase();
   evidence.payments.push({reference,business:"Fixture",cohort:String(experimentId),sellerAbn:"51824753556",
     currency:"AUD",amountCents:4900,netCents:state==="settled"?4900:0,independentAt:10,state,paidAt:issuedAt,
     history:[{observedAt:issuedAt,state,netCents:state==="settled"?4900:0}]});

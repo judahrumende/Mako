@@ -12,6 +12,7 @@ import {introductionRouteForCopy} from "./introduction-seller.js";
 const has=(db:Database.Database,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
 const day=86400000;
+const customerKey=(sellerAbn:string,identity:string)=>JSON.stringify([sellerAbn,identity]);
 type Thread={account:string;threadId:string;buyer:string;businessId:string};
 function threadFor(reference:string):Thread|undefined{
   const thread=readSales(db=>{
@@ -86,7 +87,7 @@ export function retentionSnapshot(){
     if(!binding || !identity || !payment || payment.independentAt===null || !order.transmittedAt ||
       !(order.recordedAcceptance || order.buyerAcceptance || order.accepted) || order.review ||
       !payment.history.some(h=>h.state==="settled" || h.state==="refunded"))continue;
-    const key=JSON.stringify([binding.seller.abn,identity,binding.buyer.toLowerCase()]);
+    const key=customerKey(binding.seller.abn,identity);
     let original=first.get(key);
     if(!original){first.set(key,row);original=row;}
     const thread=threadFor(original.order.reference);
@@ -121,9 +122,9 @@ export function reconcileCustomerRepeats(){
   const links:{reference:string;originalReference:string;cohort:string}[]=[];
   for(const row of rows){
     if(!row.binding || !row.identity)continue;
-    // Require the same verified seller, buyer identity and exact recipient.
+    // Require the same verified seller and Owner-verified buyer organization.
     // The original order supplies the cohort even when a later trial differs.
-    const key=JSON.stringify([row.binding.seller.abn,row.identity,row.binding.buyer.toLowerCase()]);
+    const key=customerKey(row.binding.seller.abn,row.identity);
     const original=first.get(key);
     if(original){
       links.push({reference:row.order.reference,originalReference:original.order.reference,cohort:String(original.order.experimentId)});
