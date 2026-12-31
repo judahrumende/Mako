@@ -117,7 +117,9 @@ it("shows saved service scope separately from commercial readiness and offer evi
           await visible(currentOfferRow.getByText(currentOffer!.nextStep));
           await visible(staleOfferRow.getByText(staleOffer!.nextStep));
           expect(await evidence.getByText("Research only · commitment not authorized").count()).toBe(2);
-          expect(await evidence.innerText()).toMatch(new RegExp(`Assessed [\\s\\S]*${new Date(currentOffer!.checkedAt).getFullYear()}`));
+          const assessed = (checkedAt: number) => page.evaluate(time => `Assessed ${new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(time)}`, checkedAt);
+          expect(await currentOfferRow.innerText()).toContain(await assessed(currentOffer!.checkedAt));
+          expect(await staleOfferRow.innerText()).toContain(await assessed(staleOffer!.checkedAt));
           expect(await evidence.innerText()).not.toMatch(/(?:^|\n)null(?:\n|$)/);
           const recentOrders = page.getByRole("table", { name: "Recent orders" });
           await visible(recentOrders);
@@ -139,7 +141,7 @@ it("shows saved service scope separately from commercial readiness and offer evi
           const staleAfterReload = evidence.getByRole("listitem").filter({ hasText: "Not current · expired, withdrawn or superseded" });
           await visible(staleAfterReload);
           await visible(staleAfterReload.getByText(staleOffer!.nextStep));
-          expect(await staleAfterReload.innerText()).toMatch(new RegExp(`Assessed [\\s\\S]*${new Date(staleOffer!.checkedAt).getFullYear()}`));
+          expect(await staleAfterReload.innerText()).toContain(await assessed(staleOffer!.checkedAt));
           await visible(recentOrders.getByRole("row").filter({ hasText: buyer }));
           await page.route("**/api/commercial-operation", route => route.fulfill({ status: 503, contentType: "application/json", body: "{}" }));
           const failedRefresh = page.waitForResponse(response => response.url().includes("/api/commercial-operation") && response.status() === 503);
