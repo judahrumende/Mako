@@ -140,6 +140,12 @@ try {
   await page.waitForFunction(() => document.activeElement?.textContent === "Close");
   await page.keyboard.press("Shift+Tab");
   await page.waitForFunction(() => document.activeElement?.textContent === "Close");
+  await page.setViewportSize({ width: 390, height: 844 });
+  const phoneDialog = await receiptDialog.boundingBox();
+  assert.ok(phoneDialog);
+  assert.ok(Math.abs(phoneDialog.x) <= 1);
+  assert.ok(Math.abs(phoneDialog.width - 390) <= 1);
+  await receiptDialog.getByText("AUD 299.00", { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector(".finance-receipt-inspection")).animationName), "none");
   await page.keyboard.press("Escape");
   await receiptDialog.waitFor({ state: "hidden" });
@@ -201,9 +207,11 @@ try {
   await change.waitFor({ state: "visible" });
   await page.goForward();
   await page.waitForURL(url => url.pathname === "/" || url.pathname === "/workspace");
-  withFinance(finance => finance.reverse(reference, "chief-of-staff", "Disposable reversal"));
-  assert.equal(await fetch(`${origin}/api/owner-receipts/${selectionId}`).then(response => response.status), 404);
   fs.renameSync(chiefDirectory, `${chiefDirectory}.removed`);
+  assert.equal(await fetch(`${origin}/api/owner-receipts/${selectionId}`).then(response => response.status), 404);
+  fs.renameSync(`${chiefDirectory}.removed`, chiefDirectory);
+  assert.equal(await fetch(`${origin}/api/owner-receipts/${selectionId}`).then(response => response.status), 200);
+  withFinance(finance => finance.reverse(reference, "chief-of-staff", "Disposable reversal"));
   assert.equal(await fetch(`${origin}/api/owner-receipts/${selectionId}`).then(response => response.status), 404);
   assert.deepEqual(errors, []);
   console.log("Home receipt and Inbox review selections passed.");
