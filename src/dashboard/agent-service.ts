@@ -19,6 +19,7 @@ import { visibleJobPrompt } from "../jobs/workspace-reads.js";
 import { jobExecutionEvidence } from "../jobs/job-execution-evidence.js";
 import { createWorkerFromApproval } from "../worker-approval.js";
 import { profileIdentity } from "./profile-identity.js";
+import { capabilityDispatchAvailable, readCapabilitySummary, type CapabilitySummary } from "../commerce/agent-capabilities.js";
 
 export interface AgentSummary {
   id: string;
@@ -105,6 +106,7 @@ export interface AgentDetail {
     outputTokens: number;
     costNanos: number | null;
   }>;
+  capabilities: Array<CapabilitySummary & { dispatchEligible: boolean }>;
 }
 
 interface AgentJob extends ReturnType<ReturnType<typeof jobExecutionEvidence>["summary"]> {
@@ -346,6 +348,9 @@ export async function getAgentDetail(id: string): Promise<AgentDetail | undefine
         schedules: jobs.schedules(),
         credentials,
         providers,
+        capabilities: readCapabilitySummary(db, checkedAt).map(item => ({
+          ...item, dispatchEligible: capabilityDispatchAvailable(db, item.scope, checkedAt),
+        })),
       };
     });
   } catch {

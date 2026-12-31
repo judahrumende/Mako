@@ -17,6 +17,7 @@ export interface ProviderRequestContext {
   db: Database.Database;
   jobId?: string;
   beforeReserve?: () => void;
+  beforeDispatch?: () => void;
   jobBudget?: {
     maxCalls: number;
     maxTokens: number;

@@ -13,7 +13,8 @@ import {serviceQuoteSchema,serviceQuote} from "../commerce/service-quotes.js";
 import {issueServiceOrder,confirmServicePayment,fulfilServiceOrders,serviceInvoice,downloadServiceOrder,reverseServicePayment} from "../commerce/service-orders.js";
 import {createBusinessPartition,advanceBusinessPartitions,assembleBusinessPartition,releaseBusinessPartition,
   readBusinessPartition,retryBusinessPartitionUnit,partitionJobAllowed} from "../commerce/business-partitions.js";
-import {dispatchBusinessWork} from "../commerce/work-claims.js";
+import {dispatchBusinessWork,businessWorkClaims} from "../commerce/work-claims.js";
+import {qualifyBusinessWork} from "./helpers/qualified-business-work.js";
 import {work} from "../agent/worker.js";
 import * as loop from "../agent/local-loop.js";
 import * as mandate from "../commerce/commercial-mandate.js";
@@ -30,6 +31,9 @@ const ranges=[
   {id:"first",start:0,end:2,output:"first",dependsOn:[],agentId:"mira"},
   {id:"second",start:2,end:5,output:"second",dependsOn:[],agentId:"lee"},
 ];
+function qualifyPartitionWork(){
+  for(const work of businessWorkClaims(business))for(const agentId of work.eligible)qualifyBusinessWork(agentId,work);
+}
 let home:string;
 afterEach(()=>{
   vi.restoreAllMocks();vi.unstubAllEnvs();
@@ -101,6 +105,7 @@ it("runs, repairs and releases a paid parent once through the Agent queue",async
   createBusinessPartition("mira",request,now);
   expect(fulfilServiceOrders()).toBe(0);
   advanceBusinessPartitions(now);
+  qualifyPartitionWork();
   const first=dispatchBusinessWork(business,"mira",now)!;
   const second=dispatchBusinessWork(business,"lee",now)!;
   expect(first.subject.kind).toBe("partition-unit");
@@ -155,6 +160,7 @@ it("blocks release and execution after settlement reversal",async()=>{
   createBusinessPartition("mira",{reference,businessId:business,expectedVersion:0,assemblerId:"mira",
     releaseOwnerId:"mira",budgetNanos:30_000_000,ranges},now);
   advanceBusinessPartitions(now);
+  qualifyPartitionWork();
   const claim=dispatchBusinessWork(business,"mira",now)!;
   reverseServicePayment({reference,reason:"Fixture reversal",approved:true});
   expect(partitionJobAllowed("mira",claim.jobId)).toBe(false);
@@ -169,6 +175,7 @@ it("rejects stale work after a new accepted source revision",async()=>{
     budgetNanos:50_000_000,ranges};
   createBusinessPartition("mira",request,now);
   advanceBusinessPartitions(now);
+  qualifyPartitionWork();
   const old=dispatchBusinessWork(business,"mira",now)!;
   const revised=input.replace("C,4","D,5");
   const fingerprint=(await import("node:crypto")).createHash("sha256").update(revised).digest("hex");

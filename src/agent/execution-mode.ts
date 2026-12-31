@@ -21,6 +21,7 @@ export type Dispatch =
 type ExecutionMode =
   | { kind: "queue" }
   | { kind: "review"; selection: ChiefModelSelection }
+  | { kind: "capability"; scopeDigest: string }
   | { kind: "text"; origin: "dashboard" | ConversationDispatch["kind"]; selection?: ChiefModelSelection }
   | { kind: "conversation"; scope: FileWorkScope; selection?: ChiefModelSelection };
 
@@ -44,7 +45,7 @@ export function admittedInference({ id, directory, config, policy, mode, unatten
   active: () => void;
   request: ProviderRequestContext & { onText?: (delta: string) => void };
 }) {
-  const selection = mode.kind === "queue" ? undefined : mode.selection;
+  const selection = "selection" in mode ? mode.selection : undefined;
   if (selection) {
     if (id !== "chief-of-staff") throw new InferenceStop("auth", "Model selection is available only for Chief conversations.");
     requireChiefModel(selection, config, directory);

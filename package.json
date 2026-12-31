@@ -42,6 +42,7 @@
   "scripts": {
     "build": "pnpm build:workspace && tsc && pnpm -r build",
     "build:workspace": "node scripts/build-workspace-islands.mjs",
+    "capability:provision": "tsx scripts/provision-capability-corpus.ts",
     "dev": "tsx watch src/index.ts",
     "demo:portfolio": "tsx src/dashboard/server.ts",
     "test": "vitest run --exclude 'src/__tests__/{business-products,service-journey}.test.ts' && vitest run src/__tests__/business-products.test.ts && vitest run src/__tests__/service-journey.test.ts",

@@ -11,6 +11,7 @@ const params = new URLSearchParams(location.search);
 const tabs = [
   ["overview", "Overview", ["agent-overview", "agent-activity"]],
   ["jobs", "Jobs", ["recent-work", "reviews", "agent-schedule"]],
+  ["capabilities", "Capabilities", ["agent-capabilities"]],
   ["files", "Files", ["workspace"]],
   ["settings", "Settings", ["providers", "agent-workflows"]],
   ["money", "Money", ["money"]],
@@ -43,6 +44,9 @@ if (id) {
   const schedule = el("section", "fleet-card agent-section");
   schedule.id = "agent-schedule";
   $("recent-work").after(schedule);
+  const capabilityPanel = el("section", "fleet-card agent-section");
+  capabilityPanel.id = "agent-capabilities";
+  schedule.after(capabilityPanel);
   $("agent-tabs").replaceChildren(...tabs.map(([key, label, panels]) => {
     for (const panel of panels) $(panel).hidden = key !== chosen[0];
     const item = link(label, path(key));
@@ -90,6 +94,27 @@ if (id) {
       rowList(agent.schedules.map(item => row({
         title: item.id, subtitle: item.enabled ? `Next due ${recordedTime(item.nextDueAt) ?? "time unavailable"}` : "Paused",
       })), "No recurring jobs are scheduled."));
+    const capabilityCards = (agent.capabilities ?? []).map(item => el("article", "ws-agent-card cloud-glass ws-stack-small",
+      el("div", "ws-section-head", el("h3", "", item.scope.task), badge(item.status)),
+      el("p", "ws-meta", `${item.scope.businessId} · ${item.scope.riskClass} risk · ${item.scope.capabilityVersion}`),
+      el("p", "", `Pinned route ${item.scope.route} · ${item.scope.provider} · ${item.scope.model}`),
+      el("p", "", `Policy ${item.scope.policyVersion.slice(0, 12)} · data revision ${item.scope.dataRevision}`),
+      el("p", "", `Qualification cases ${item.cases.passed}/${item.cases.total} passed · ${item.cases.regression} regression · ${item.cases.sealed} sealed`),
+      el("p", "", `Capability dispatch eligibility: ${item.dispatchEligible ? "eligible within this exact scope" : "not eligible"}`),
+      item.corpusDigest ? el("p", "ws-meta", `Corpus ${item.corpusDigest.slice(0, 12)} · evaluator ${(item.evaluatorDigest ?? "unknown").slice(0, 12)}`) : null,
+      el("p", "", `Verified production outcomes ${item.evidenceOutcomes} · ${item.productionUses} uses in current evidence window`),
+      el("p", "", `Owner corrections ${item.ownerCorrections} · net after complete costs ${item.netCurrency ? `${item.netCurrency} ${(item.netNanos / 1_000_000_000).toFixed(4)}` : "unavailable across mixed or missing currency evidence"}`),
+      el("p", "", `Last assessed ${recordedTime(item.assessedAt) ?? "not assessed"} · expires ${recordedTime(item.expiresAt) ?? "not qualified"}`),
+      el("p", "ws-meta", item.nextReassessmentAt
+        ? `Next reassessment ${recordedTime(item.nextReassessmentAt)}`
+        : "No reassessment is scheduled."),
+      item.lastAssessmentOrigin === "fixture"
+        ? el("p", "ws-meta", "Fixture assessment is recorded for review and does not count as production evidence.") : null,
+      item.reason ? el("p", "ws-meta", item.reason) : null));
+    refreshContent(capabilityPanel,
+      el("div", "ws-section-head", el("h2", "", "Capabilities"), meta("Read only")),
+      ...(capabilityCards.length ? capabilityCards : [el("p", "ws-meta", "No capability scope is recorded for this Agent.")]),
+      meta("Qualification records what this Agent demonstrated. Capability eligibility is separate from current Business authority, saved spending limits, provider availability and settlement rules, which are checked again at dispatch. Observation cannot change them."));
     const [fleet, team] = await Promise.all([
       get("/api/agents").catch(() => null),
       currentChiefOverview(),
