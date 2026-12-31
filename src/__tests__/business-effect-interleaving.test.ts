@@ -18,6 +18,23 @@ import {
 
 const subject = { kind: "thread", id: "same-fixture-thread" };
 const stale = "Business work claim is no longer authorized.";
+const recoverySeeds = [3, 6, 47, 83] as const;
+
+function seededRecoveryOrder(seed: number) {
+  let state = seed >>> 0;
+  const bit = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return (state >>> 30) & 1;
+  };
+  return {
+    recoverBeforePeerStarts: bit() === 0,
+    reconcileBeforePeerCompletes: bit() === 0,
+  };
+}
+
+it("uses all four seeded recovery/peer-completion order combinations", () => {
+  expect(new Set(recoverySeeds.map(seed => JSON.stringify(seededRecoveryOrder(seed)))).size).toBe(4);
+});
 
 async function setup() {
   privateWrite("openai-connection.json", JSON.stringify({ key: "fixture", checkedAt: Date.now() }));
@@ -180,6 +197,85 @@ it("holds a crashed Business through peer completion and fences receipt replay o
   reconcileBusinessWork("mira", held, { kind: "completed", evidence: "verified", output: "private-mira", receipt: "receipt-a" }, now + 10);
   expect(startBusinessWork("mira", first.jobId, now + 11)).toEqual({ kind: "completed", output: "private-mira" });
   expect(startBusinessWork("nora", peer.jobId, now + 11)).toEqual({ kind: "completed", output: "private-nora" });
+  expect(effects()).toEqual([{ ...before[0] as object, state: "confirmed", receipt: "receipt-a" }, before[1]]);
+}, 60000);
+
+it.each(recoverySeeds)("keeps an independent Business and provider receipt exact across seeded recovery order %i", async seed => {
+  const order = seededRecoveryOrder(seed);
+  const { a, b } = await setup();
+  const first = claim("mira", 1, 1000);
+  const ledger = join(root, `provider-${seed}.jsonl`);
+  const child = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { appendFileSync } from "node:fs";
+    import { startBusinessWork, beginBusinessEffect } from "./src/commerce/work-claims.ts";
+    const [job, binding, path] = process.argv.slice(1);
+    const { claim } = startBusinessWork("mira", job, 1001);
+    const effectId = beginBusinessEffect(claim, 1002, JSON.parse(binding));
+    appendFileSync(path, JSON.stringify({ effectId, binding: JSON.parse(binding), receipt: "receipt-a" }) + "\\n");
+    process.kill(process.pid, "SIGKILL");
+  `, first.jobId, JSON.stringify(a), ledger], { encoding: "utf8", timeout: 30000 });
+  expect(child.error).toBeUndefined();
+  expect(child.signal, child.stderr).toBe("SIGKILL");
+
+  const peer = claim("nora", 2, 2000);
+  const now = first.expiresAt! + 1;
+  let held;
+  if (order.recoverBeforePeerStarts) {
+    [held] = recoverExpiredBusinessWork(first.businessId, now);
+    startBusinessWork("nora", peer.jobId, 2001);
+  } else {
+    startBusinessWork("nora", peer.jobId, 2001);
+    [held] = recoverExpiredBusinessWork(first.businessId, now);
+  }
+  expect(held).toMatchObject({ state: "blocked", effectId: first.effectId });
+  expect(recoverExpiredBusinessWork(peer.businessId, now)).toEqual([]);
+
+  pauseFleet(true);
+  expect(() => beginBusinessEffect(peer, now, b)).toThrow(new Error(stale));
+  pauseFleet(false);
+  expect(beginBusinessEffect(peer, now + 1, b)).toBe(peer.effectId);
+  expect(() => beginBusinessEffect(peer, now + 2, b))
+    .toThrow(new Error("Effect already attempted. Reconcile its original identity."));
+  confirmBusinessEffect(peer, "receipt-b", now + 3);
+
+  const before = effects();
+  expect(before).toEqual([
+    { ...a, workKey: first.key, generation: first.generation, effectId: first.effectId, state: "unknown", receipt: null },
+    { ...b, workKey: peer.key, generation: peer.generation, effectId: peer.effectId, state: "confirmed", receipt: "receipt-b" },
+  ]);
+  const records = readFileSync(ledger, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  expect(records).toEqual([{ effectId: first.effectId, binding: a, receipt: "receipt-a" }]);
+
+  const lookup = vi.fn(async (binding: BusinessEffectBinding, effectId: string) => {
+    if (effectId !== first.effectId || JSON.stringify(binding) !== JSON.stringify(a)) return { kind: "unknown" as const };
+    return { kind: "confirmed" as const, binding, receipt: records[0].receipt as string };
+  });
+  const reconcile = async () => Promise.allSettled([1, 2].map(() =>
+    reconcileBoundBusinessEffect("mira", held, now + 9, lookup)));
+  if (order.reconcileBeforePeerCompletes) {
+    const race = await reconcile();
+    expect(race.filter(result => result.status === "fulfilled")).toEqual([{ status: "fulfilled", value: true }]);
+    expect(race.filter(result => result.status === "rejected")).toEqual([
+      { status: "rejected", reason: new Error("Effect changed.") },
+    ]);
+    reconcileBusinessWork("mira", held, { kind: "completed", evidence: "verified", output: "private-mira", receipt: "receipt-a" }, now + 10);
+    completeBusinessWork(peer, "private-nora", now + 11);
+  } else {
+    completeBusinessWork(peer, "private-nora", now + 8);
+    const race = await reconcile();
+    expect(race.filter(result => result.status === "fulfilled")).toEqual([{ status: "fulfilled", value: true }]);
+    expect(race.filter(result => result.status === "rejected")).toEqual([
+      { status: "rejected", reason: new Error("Effect changed.") },
+    ]);
+    reconcileBusinessWork("mira", held, { kind: "completed", evidence: "verified", output: "private-mira", receipt: "receipt-a" }, now + 10);
+  }
+
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(lookup).toHaveBeenNthCalledWith(1, a, first.effectId);
+  expect(lookup).toHaveBeenNthCalledWith(2, a, first.effectId);
+  expect(readFileSync(ledger, "utf8").trim().split("\n")).toHaveLength(1);
+  expect(startBusinessWork("mira", first.jobId, now + 12)).toEqual({ kind: "completed", output: "private-mira" });
+  expect(startBusinessWork("nora", peer.jobId, now + 12)).toEqual({ kind: "completed", output: "private-nora" });
   expect(effects()).toEqual([{ ...before[0] as object, state: "confirmed", receipt: "receipt-a" }, before[1]]);
 }, 60000);
 
