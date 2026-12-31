@@ -28,6 +28,7 @@ import { commerceRoutes } from "./commerce-routes.js";
 import { agentRoutes } from "./agent-routes.js";
 import { pageRoutes } from "./page-routes.js";
 import { notificationRoutes } from "./workspace-notifications.js";
+import { homePerformanceRoute } from "./home-performance-route.js";
 import { startDashboardRuntime } from "./dashboard-runtime.js";
 import { sendJson, type RouteContext, type RouteHandler } from "./dashboard-http.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
@@ -37,7 +38,7 @@ export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthorit
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
-  const routes: RouteHandler[] = [storefrontDesignRoutes, notificationRoutes, decisionRoutes, context => commandRoutes(context, options?.allocationAuthority),
+  const routes: RouteHandler[] = [homePerformanceRoute, storefrontDesignRoutes, notificationRoutes, decisionRoutes, context => commandRoutes(context, options?.allocationAuthority),
     context => conversationRoutes(context, options?.allocationAuthority), connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
   async function handleRequest(context: RouteContext) {
     if (restrictForwardedChief(context.pathname, context.request.headers))

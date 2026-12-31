@@ -21,8 +21,9 @@ it("upgrades legacy Business effect bindings once through the operation-store mi
       const columns=(db.pragma("table_info(business_work_effect_bindings)") as {name:string}[]).map(column=>column.name);
       expect(columns).toContain("executorId");
       expect(columns).toContain("intentHash");
-      expect(db.prepare("SELECT version FROM operation_schema_version").pluck().all()).toEqual([1]);
+      expect(db.prepare("SELECT version FROM operation_schema_version").pluck().all()).toEqual([1,2]);
+      expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='business_performance'").get()).toBeTruthy();
     });
-    operationStore(true,db=>expect(db.prepare("SELECT version FROM operation_schema_version").pluck().all()).toEqual([1]));
+    operationStore(true,db=>expect(db.prepare("SELECT version FROM operation_schema_version").pluck().all()).toEqual([1,2]));
   }finally{rmSync(home,{recursive:true,force:true});}
 });

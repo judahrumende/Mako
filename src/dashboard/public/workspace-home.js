@@ -29,6 +29,77 @@ function panel(title, action) {
   return { node, heading, body };
 }
 
+function performancePanel(root, params) {
+  const filter = el("select", "owner-home-performance-filter");
+  for (const [value, label] of [["all","All Businesses"],["retained","Qualified"],["observing","Evaluating"],
+    ["improving","Improving"],["unresolved","Unresolved"],["closed","Closed"]]) {
+    filter.append(new Option(label,value));
+  }
+  const state = {data:null,page:Math.max(0,Number(params.get("performancePage"))||0),filter:params.get("performance") ?? "all"};
+  filter.value = [...filter.options].some(option => option.value === state.filter) ? state.filter : "all";
+  state.filter=filter.value;
+  const previous=button("Previous",()=>turn(-1));
+  const next=button("Next",()=>turn(1));
+  const pageLabel=el("span","","");
+  const list=el("div","owner-home-performance-list");
+  const notice=meta("Checking stored Business performance…");
+  const controls=el("div","owner-home-performance-controls",el("label","",el("span","","Classification"),filter),
+    previous,pageLabel,next);
+  const region=panel("Business performance",null);
+  region.node.id="business-performance";
+  region.heading.after(controls);
+  region.body.replaceChildren(notice,list);
+  const pageSize=10;
+  function turn(direction){
+    const rows=selected();
+    const pages=Math.max(1,Math.ceil(rows.length/pageSize));
+    state.page=Math.max(0,Math.min(pages-1,state.page+direction));
+    saveListState();
+    render();
+  }
+  function saveListState(){
+    const url=new URL(location.href);
+    if(state.filter==="all")url.searchParams.delete("performance");else url.searchParams.set("performance",state.filter);
+    if(state.page)url.searchParams.set("performancePage",String(state.page));else url.searchParams.delete("performancePage");
+    history.replaceState(history.state,"",url.pathname+url.search+url.hash);
+  }
+  function selected(){
+    const items=state.data?.items;
+    if(!Array.isArray(items))return [];
+    return state.filter==="all"?items:items.filter(item=>item.state===state.filter);
+  }
+  function render(){
+    const data=state.data;
+    if(!data?.available){notice.textContent=data?.error ?? "Business performance records are unavailable. No classification is confirmed.";list.replaceChildren();controls.hidden=true;return;}
+    controls.hidden=false;
+    const rows=selected();
+    const pages=Math.max(1,Math.ceil(rows.length/pageSize));
+    state.page=Math.min(state.page,pages-1);
+    previous.disabled=state.page===0; next.disabled=state.page+1>=pages;
+    pageLabel.textContent=`${state.page+1} of ${pages}`;
+    const counts=data.counts ?? {};
+    notice.textContent=`${counts.retained ?? 0} qualified · ${counts.observing ?? 0} evaluating · ${counts.improving ?? 0} improving · ${counts.unresolved ?? 0} unresolved · ${data.overdue ?? 0} overdue review${data.overdue===1?"":"s"}`;
+    const returnTo=encodeURIComponent(location.pathname+location.search);
+    list.replaceChildren(...rows.slice(state.page*pageSize,(state.page+1)*pageSize).map(item=>{
+      const recovery=item.state==="improving"&&item.recovery&&item.weeklyNetCents!==null
+        ? `${Math.max(0,Math.ceil((Date.parse(item.recovery.dueOn+"T00:00:00+08:00")-Date.parse(data.latestCompletedDay+"T00:00:00+08:00"))/86400000))} improvement days left · ${aud(Math.max(0,70000-item.weeklyNetCents))} shortfall`
+        : item.reason;
+      return row({title:"Business · "+item.businessId,subtitle:recovery,end:item.weeklyNetCents===null?"Net unavailable":aud(item.weeklyNetCents),
+        href:"/workspace?business=1&return="+returnTo});
+    }),...(rows.length?[]:[meta("No Businesses in this classification.")]));
+  }
+  filter.addEventListener("change",()=>{state.filter=filter.value;state.page=0;saveListState();render();});
+  async function refresh(initial=false){
+    if(initial!==true&&root.getRootNode()!==document)return;
+    try{state.data=await get("/api/home/business-performance");}
+    catch(error){state.data={available:false,error:error?.message||"Business performance records are unavailable."};}
+    render();
+  }
+  void refresh(true);
+  root.closest("main")?.addEventListener("workspace:activate",refresh);
+  return {node:region.node,refresh};
+}
+
 function replaceRegion(region, content) {
   const focused = region.body.contains(document.activeElement) ? document.activeElement : null;
   const next = el("div", "", ...content);
@@ -180,7 +251,11 @@ function portfolioPanel(switcher, root, params) {
       if (params.get("business")==="1") {
         add.hidden=false;
         region.heading.textContent="Businesses";
-        replaceRegion(region,[link("All businesses","/workspace"),link("Chief of Staff","/agents")]);
+        const back=params.get("return");
+        let safeBack=null;
+        try { const candidate=new URL(back,location.origin); if(candidate.origin===location.origin&&candidate.pathname==="/workspace") safeBack=candidate.pathname+candidate.search; }
+        catch { /* Keep the local directory when a return path is invalid. */ }
+        replaceRegion(region,[safeBack?link("Back to performance",safeBack):link("All businesses","/workspace"),link("Chief of Staff","/agents")]);
         return;
       }
       add.hidden = false;
@@ -376,6 +451,7 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
   trend.node.classList.add("coast-revenue");
   trend.heading.replaceChildren(link("Revenue · AUD", "/finance"));
   const dashboard = el("div", "home-overview", decisions.node, trend.node, financialOverview);
+  const performance=performancePanel(root,params);
   businesses.node.classList.add("home-workers");
   allDecisions.setAttribute("aria-label", "View all decisions");
   allDecisions.textContent = "Inbox";
@@ -676,7 +752,7 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
       }));
       reads.push(update("growth", () => get("/api/growth")));
       const mount = () => {
-        root.append(scope, setup, dashboard, recent.node, portfolio, businesses.node, orders.recent, more);
+        root.append(scope, setup, dashboard, performance.node, recent.node, portfolio, businesses.node, orders.recent, more);
         root.removeAttribute("data-screen-starting");
       };
       if (!dashboard.isConnected) {

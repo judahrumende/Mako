@@ -26,6 +26,7 @@ import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { commercialEnabled } from "../commerce/commercial-mandate.js";
 import { runAgentCapabilityScheduler } from "../commerce/agent-capability-scheduler.js";
+import { runBusinessPerformanceReview } from "../commerce/business-performance.js";
 
 export function startDashboardRuntime(server: Server, pendingUpgrades: string[], onStartupReviewComplete?:(errors:unknown[])=>void, reviewAuthority?: ReviewAuthority) {
   startDeliveryServer(server);
@@ -144,4 +145,13 @@ export function startDashboardRuntime(server: Server, pendingUpgrades: string[],
   }, 30_000);
   growthTimer.unref();
   server.once("close", () => clearInterval(growthTimer));
+  const performanceTimer = setInterval(() => {
+    if (!server.listening) return;
+    try { runBusinessPerformanceReview(); } catch { console.warn("Business performance review unavailable."); }
+  }, 30_000);
+  performanceTimer.unref();
+  server.once("listening", () => {
+    try { runBusinessPerformanceReview(); } catch { console.warn("Business performance review unavailable."); }
+  });
+  server.once("close", () => clearInterval(performanceTimer));
 }
