@@ -7,6 +7,7 @@ import { observeWorking, workingLabel } from "./workspace-activity.js";
 import { receiptLine, receiptTrend } from "./workspace-receipt-chart.js";
 import { agentAvatar, agentPath, agentSetupEmpty, agentStatus, aud, liveInterval, button, el, get, jobPath, jobStatus, jobTime, jobTitle, link, primary, readPendingRun, recordedTime, row, rowList, showWorkspacePage } from "./workspace-ui.js";
 import { card, table, expandable, grow, icon, label, meta, row as inline } from "./workspace-library.js";
+import { createOwnerReceiptPanel } from "./home-owner-receipts.js";
 
 const executionFreshMs = 20_000;
 
@@ -372,6 +373,7 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
     el("div", "owner-home-panel-head", el("h2", "", "All time"), link("Finance", "/finance")), headline,
     expandable("Cost details", costs,
       meta("Receipts exclude reversals. USD costs are separate. Totals don’t represent your bank balance.")));
+  const ownerReceiptPanel = createOwnerReceiptPanel({ businessView });
   const orders=orderDashboard();
   trend.node.classList.add("coast-revenue");
   trend.heading.replaceChildren(link("Revenue · AUD", "/finance"));
@@ -675,8 +677,9 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
         if (dashboard.isConnected) renderActivity();
       }));
       reads.push(update("growth", () => get("/api/growth")));
+      if (!businessView) reads.push(ownerReceiptPanel.refresh());
       const mount = () => {
-        root.append(scope, setup, dashboard, recent.node, portfolio, businesses.node, orders.recent, more);
+        root.append(scope, setup, ownerReceiptPanel.node, dashboard, recent.node, portfolio, businesses.node, orders.recent, more);
         root.removeAttribute("data-screen-starting");
       };
       if (!dashboard.isConnected) {
