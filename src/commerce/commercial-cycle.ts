@@ -39,6 +39,7 @@ import {refreshCommercialDeliveryLessons} from "./commercial-delivery-learning.j
 import {channels} from "./commercial-channels.js";
 import {reconcileUniversalIntake,invalidateUniversalIntake} from "./universal-intake.js";
 import {dispatchBusinessCases} from "./universal-dispatch.js";
+import {refreshBusinessAssetSources} from "./business-asset-refresh.js";
 
 // The lock is shared by processes using this fleet directory. A busy tick
 // leaves the current review in charge; the next scheduled tick can retry.
@@ -50,6 +51,11 @@ export async function discoveryTick(now=Date.now()){
 
 export async function commercialTick(now=Date.now(),separateBulk=false){
   await withFleetLock(fleetDirectory(),"commercial-cycle",()=>executeCommercialCycle(now,separateBulk));
+  // Business asset research uses this existing review tick and its own exact
+  // source grants. It has no separate timer and does not borrow the commercial
+  // customer-research mandate.
+  try{await refreshBusinessAssetSources({now,trigger:"schedule"});}
+  catch{console.warn("Business asset research is unavailable.");}
 }
 
 function hasAuthority(revision:number){

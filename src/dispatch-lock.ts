@@ -54,7 +54,7 @@ export function withProviderAccount<T>(directory: string, mode: "read" | "write"
 }
 
 type LockName = "organisation-monitor" | "authorized-analytics" | "channel-websites" | "channel-discovery" | "global-discovery" | "commercial-discovery" | "commercial-cycle" | "etsy" | "worker" | "supervisor" | "reports" | "onlinepay" | "sales" | "worker-approval" |
-  "chatgpt-session" | `execution-${number}` | `provider-key-${string}`;
+  "competitor-monitor" | "competitor-source-cap" | "business-asset-research" | "business-asset-refresh" | "chatgpt-session" | `execution-${number}` | `provider-key-${string}`;
 
 export function withFleetLock<T>(directory: string, name: LockName, action: () => Promise<T>): Promise<T | undefined> {
   return withDatabaseLock(directory, name, "IMMEDIATE", action);
