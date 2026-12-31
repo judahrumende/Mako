@@ -1,3 +1,24 @@
+## Execution rules
+
+Before starting a commercial build unit, refresh its issue and parent, blocker
+state, current branch and relevant existing PR and CI evidence. Work only a
+ready, unblocked ticket. Use one isolated linked worktree per ticket and keep
+one active writer across the project. Preserve unrelated checkout changes.
+
+Use the Matt Pocock workflow where applicable: triage the ticket, implement a
+vertical slice visible through public behavior, use TDD for behavior changes,
+and review the result. Keep the change within the ticket. Preserve existing
+permissions, spending limits, settlement gates and duplicate-safe recovery.
+Live provider use, spending, contact, purchase, publication or transfer needs
+existing explicit approval for that action; this guide grants none.
+
+Verify with Node 22 and the relevant checks from `package.json` and the issue.
+Report the branch and commit, exact commands, and each result as pass, fail or
+skipped with the reason. Label evidence as fixture, local, live or device, and
+state what each label covers. Close a ticket only after all acceptance criteria,
+protected checks and required approval are satisfied; otherwise leave it open
+and report the remaining gap.
+
 ## Demand-driven creation, 20 December 2026
 
 [Business creation and measured results](../docs/agents/demand-businesses.md)
