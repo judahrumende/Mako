@@ -7,6 +7,7 @@ import { observeWorking, workingLabel } from "./workspace-activity.js";
 import { receiptLine, receiptTrend } from "./workspace-receipt-chart.js";
 import { agentAvatar, agentPath, agentSetupEmpty, agentStatus, aud, liveInterval, button, el, get, jobPath, jobStatus, jobTime, jobTitle, link, primary, readPendingRun, recordedTime, row, rowList, showWorkspacePage } from "./workspace-ui.js";
 import { card, table, expandable, grow, icon, label, meta, row as inline } from "./workspace-library.js";
+import { renderOwnerEarnings } from "./home-milestones.js";
 
 const executionFreshMs = 20_000;
 
@@ -312,6 +313,7 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
   let pauseRevision = 0;
   let refreshing = false;
   let freshnessTimer;
+  let ownerEarningsAttempted = false;
 
   let trendRevision = 0;
   let selectedPeriod = "7";
@@ -372,10 +374,12 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
     el("div", "owner-home-panel-head", el("h2", "", "All time"), link("Finance", "/finance")), headline,
     expandable("Cost details", costs,
       meta("Receipts exclude reversals. USD costs are separate. Totals don’t represent your bank balance.")));
+  const ownerEarnings = panel("Received by you");
+  ownerEarnings.node.classList.add("home-owner-earnings");
   const orders=orderDashboard();
   trend.node.classList.add("coast-revenue");
   trend.heading.replaceChildren(link("Revenue · AUD", "/finance"));
-  const dashboard = el("div", "home-overview", decisions.node, trend.node, financialOverview);
+  const dashboard = el("div", "home-overview", ownerEarnings.node, decisions.node, trend.node, financialOverview);
   businesses.node.classList.add("home-workers");
   allDecisions.setAttribute("aria-label", "View all decisions");
   allDecisions.textContent = "Inbox";
@@ -453,6 +457,14 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
       metric("Merchant processing fees", money(growth?.cardFeesCents), stale("growth") ? "Last recorded AUD total" : "AUD · recorded fees"),
       metric("Additional cash expenses", reconciled ? money(growth.review?.cashExpensesCents) : "Unconfirmed", reconciled ? "AUD · recorded reconciliation" : "Current expense reconciliation required"),
       metric("Economic labor", reconciled ? money(growth.review?.laborCents) : "Unconfirmed", reconciled ? "AUD · recorded reconciliation" : "Current economic cost reconciliation required"));
+  }
+
+  function renderOwnerPayouts() {
+    const source = sources.get("ownerEarnings");
+    const expired = source && Date.now() - source.at >= 60_000;
+    renderOwnerEarnings(ownerEarnings.body, businessView || source?.stale || expired
+      ? { unavailable: Boolean(source) || businessView } : source?.value ??
+        (ownerEarningsAttempted ? { unavailable: true } : null));
   }
 
   function renderActivity() {
@@ -554,6 +566,7 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
   function render() {
     renderHeader();
     renderFinance();
+    renderOwnerPayouts();
     renderActivity();
     scheduleFreshness();
   }
@@ -563,9 +576,13 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
     if (document.hidden) return;
     const overview = value("overview");
     const timestamps = [overview?.checkedAt, overview?.dispatcher?.lastObservedAt];
-    const deadline = Math.min(...timestamps.filter(at => fresh(at)).map(at => at + executionFreshMs));
+    const ownerSource = sources.get("ownerEarnings");
+    const deadlines = timestamps.filter(at => fresh(at)).map(at => at + executionFreshMs);
+    if (ownerSource && ownerSource.at + 60_000 > Date.now()) deadlines.push(ownerSource.at + 60_000);
+    const deadline = Math.min(...deadlines);
     if (Number.isFinite(deadline)) freshnessTimer = setTimeout(() => {
       renderHeader();
+      renderOwnerPayouts();
       renderActivity();
       scheduleFreshness();
     }, Math.max(1, deadline - Date.now()));
@@ -658,10 +675,14 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
     if (refreshing || document.hidden) return;
     refreshing = true;
     try {
+      const earningsRead = businessView ? Promise.resolve()
+        : update("ownerEarnings", () => get("/api/commercial-operation/clock")).finally(() => {
+          ownerEarningsAttempted = true;
+        });
       const fleetRead = update("fleet", () => get("/api/agents"));
       const trendRead = refreshTrend();
       const reads = [
-        fleetRead, trendRead,
+        earningsRead, fleetRead, trendRead,
         update("purchases", () => get("/api/purchase-notifications")),
         update("readiness", () => get("/api/workspace-readiness")),
         readPause(),

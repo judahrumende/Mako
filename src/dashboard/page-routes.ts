@@ -85,7 +85,7 @@ for (const file of ["workspace-profile.js", "profile-identity.js", "profile-usag
 for (const file of ["fleet-polish.css", "pay-polish.css", "money-graph.css", "workspace-profile.css", "profile-identity.css", "profile-usage.css", "profile-story.css"]) {
   assets.set(`/${file}`, { file, type: "text/css; charset=utf-8" });
 }
-for (const file of ["workspace-library.js", "workspace-home.js", "workspace-receipt-chart.js", "workspace-owner-setup.js", "workspace-owner-tools.js", "owner-operating-model.js"]) {
+for (const file of ["workspace-library.js", "workspace-home.js", "home-milestones.js", "workspace-receipt-chart.js", "workspace-owner-setup.js", "workspace-owner-tools.js", "owner-operating-model.js"]) {
   assets.set(`/${file}`, { file, type: "text/javascript; charset=utf-8" });
 }
 for (const file of ["workspace-library.css", "workspace-home.css", "workspace-owner-setup.css", "owner-operating-model-scene.css"]) {
