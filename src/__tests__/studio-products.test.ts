@@ -71,4 +71,36 @@ describe("Studio downloads", () => {
     expect(p.build(p.example).content).toContain("Sam &amp; Lee");
     expect(() => get("pet-portraits").build('Pip|dog|url(https://example.org)')).toThrow();
   });
+  it("keeps studio-workflows a manual, versioned handoff with an explicit receipt check", () => {
+    const p = get("studio-workflows");
+    const output = JSON.parse(p.build(p.example).content) as {
+      project: string;
+      steps: Array<{ trigger: string; owner: string; folders?: string[]; task?: string; check: string }>;
+    };
+
+    expect(Object.keys(output)).toEqual(["project", "steps"]);
+    expect(output.project).toBe("Spring campaign");
+    expect(output.steps).toHaveLength(3);
+    expect(output.steps.map(step => step.trigger)).toEqual([
+      "Brief accepted",
+      "Proof saved",
+      "Version approved",
+    ]);
+    expect(output.steps.map(step => step.owner)).toEqual(["Art lead", "Editor", "Art lead"]);
+    expect(Object.keys(output.steps[0])).toEqual(["trigger", "owner", "folders", "check"]);
+    expect(Object.keys(output.steps[1])).toEqual(["trigger", "owner", "task", "check"]);
+    expect(Object.keys(output.steps[2])).toEqual(["trigger", "owner", "task", "check"]);
+    expect(output.steps[0].folders).toEqual([
+      "Spring campaign / 01 Source",
+      "Spring campaign / 02 Proofs",
+      "Spring campaign / 03 Release",
+    ]);
+    expect(output.steps[0].check).toContain("Confirm source rights");
+    expect(output.steps[0].check).toContain("restrict client access to approved copies");
+    expect(output.steps[1].task).toContain("Return numbered changes to Art lead");
+    expect(output.steps[1].check).toContain("file version and date");
+    expect(output.steps[2].task).toContain("Verify recipient access in Shared drive");
+    expect(output.steps[2].check).toContain("Match the received file to the approved version");
+    expect(output.steps[2].check).toContain("log receipt");
+  });
 });

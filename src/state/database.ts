@@ -54,10 +54,28 @@ export function createDatabase(dbPath: string): AutomatonDatabase {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
+  const databaseExisted = dbPath !== ":memory:" && fs.existsSync(dbPath);
+  if (databaseExisted) {
+    // Reject a stable future-schema file through a readonly handle, before a
+    // writable SQLite open can perform any optional journal maintenance.
+    const preflight = new Database(dbPath, { readonly: true, fileMustExist: true });
+    try {
+      assertSupportedAgentSchemaVersion(preflight);
+    } finally {
+      preflight.close();
+    }
+  }
   const db = new Database(dbPath);
 
   try {
-    db.pragma("journal_mode = WAL");
+    // Refuse databases written by a newer runtime before changing any SQLite
+    // settings or allowing older code to operate on unknown schema state.
+    assertSupportedAgentSchemaVersion(db);
+    // Keep the persisted journal mode for an existing database. Changing it
+    // here races a newer runtime that may commit a future schema after the
+    // version check above but before this pragma. New databases can still
+    // start in WAL mode; existing databases retain their current mode.
+    if (!databaseExisted) db.pragma("journal_mode = WAL");
     db.pragma("wal_autocheckpoint = 1000");
     db.pragma("foreign_keys = ON");
     const integrity = db.pragma("integrity_check") as { integrity_check: string }[];
@@ -65,6 +83,9 @@ export function createDatabase(dbPath: string): AutomatonDatabase {
       throw new Error(`Database integrity check failed: ${JSON.stringify(integrity)}`);
     }
     ensureAgentSchema(db);
+    // A newer runtime can finish an upgrade while this runtime is opening the
+    // connection. Recheck before handing a possibly stale-schema handle out.
+    assertSupportedAgentSchemaVersion(db);
   } catch (error) {
     db.close();
     throw error;
@@ -89,10 +110,20 @@ export function agentSchemaVersion(db: DatabaseType): number {
   return db.prepare<[], { version: number | null }>("SELECT MAX(version) AS version FROM schema_version").get()?.version ?? 0;
 }
 
+/** Fail closed when a database was written by a runtime newer than this one. */
+export function assertSupportedAgentSchemaVersion(db: DatabaseType): void {
+  const version = agentSchemaVersion(db);
+  if (version > SCHEMA_VERSION) {
+    throw new Error(`Unsupported agent schema version ${version}; this runtime supports up to ${SCHEMA_VERSION}. Refusing to open or migrate this database.`);
+  }
+}
+
 export function ensureAgentSchema(db: DatabaseType): void {
-  if (agentSchemaVersion(db) >= SCHEMA_VERSION) return;
+  assertSupportedAgentSchemaVersion(db);
+  if (agentSchemaVersion(db) === SCHEMA_VERSION) return;
   db.transaction(() => {
-    if (agentSchemaVersion(db) >= SCHEMA_VERSION) return;
+    assertSupportedAgentSchemaVersion(db);
+    if (agentSchemaVersion(db) === SCHEMA_VERSION) return;
     db.exec(CREATE_TABLES);
     applyMigrations(db);
   }).immediate();
