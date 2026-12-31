@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 
@@ -15,6 +16,11 @@ test("100-profile fixture benchmark reports active and idle provider evidence", 
 
   assert.equal(result.status, 0, result.stderr || result.stdout);
   const report = JSON.parse(result.stdout);
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  assert.equal(report.candidateRevision, head);
+  assert.equal(typeof report.candidateWorkingTreeDirty, "boolean");
+  assert.equal(report.seed.applies, false);
+  assert.match(report.seed.reason, /no seeded PRNG/i);
   assert.equal(report.environment.activeProfiles, 1);
   assert.equal(report.environment.idleProfiles, 99);
   assert.equal(report.evidence.providerUsageCounts.active.actualRows, 1);
