@@ -387,14 +387,16 @@ it("shuts down on SIGTERM with a durable wake pending and recovers the job exact
     await waitForExit(resumedSupervisor, 5_000);
 
     const claimCount = db.raw.prepare("SELECT COUNT(*) AS count FROM job_transitions WHERE job_id=? AND kind='claim'").get(jobId) as { count: number };
+    const completionCount = db.raw.prepare("SELECT COUNT(*) AS count FROM job_transitions WHERE job_id=? AND kind='complete'").get(jobId) as { count: number };
     expect(resumedSupervisor.exitCode).toBe(0);
     expect(jobs.get(jobId)?.state).toBe("succeeded");
     expect(jobs.get(jobId)?.attempts).toBe(1);
     expect(claimCount.count).toBe(1);
+    expect(completionCount.count).toBe(1);
     expect(requests).toHaveLength(1);
     expect(requests[0]).toContain("queued fixture job after restart");
     expect(supervisorError).toBe("");
-    console.info("Supervisor signal recovery:", { shutdownMs: Number(shutdownMs.toFixed(1)), claims: claimCount.count, completions: 1, fixtureRequests: requests.length });
+    console.info("Supervisor signal recovery:", { shutdownMs: Number(shutdownMs.toFixed(1)), claims: claimCount.count, completions: completionCount.count, fixtureRequests: requests.length });
   } finally {
     db.close();
     if (firstSupervisor && firstSupervisor.exitCode === null && firstSupervisor.signalCode === null) firstSupervisor.kill("SIGTERM");
