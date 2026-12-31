@@ -205,6 +205,9 @@ function initializeSales(db: Database.Database) {
         id TEXT PRIMARY KEY, leadId TEXT NOT NULL REFERENCES sales_leads(id), "from" TEXT NOT NULL,
         text TEXT NOT NULL, receivedAt INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS sales_reply_lineage (
+        replyId TEXT PRIMARY KEY REFERENCES sales_replies(id), account TEXT NOT NULL, threadId TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS sales_search_runs (
         day TEXT PRIMARY KEY, state TEXT NOT NULL, message TEXT NOT NULL, found INTEGER NOT NULL DEFAULT 0
       );
@@ -245,6 +248,8 @@ function initializeSales(db: Database.Database) {
         UNIQUE(orderId,inputFingerprint)
       );
     `);
+    db.exec(`INSERT OR IGNORE INTO sales_reply_lineage(replyId,account,threadId)
+      SELECT r.id,i.account,i.threadId FROM sales_replies r JOIN sales_inbound i ON i.id=r.id AND i.leadId=r.leadId`);
     db.transaction(() => {
       const columns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_messages)").all();
       if (!db.prepare<[], { name: string }>("PRAGMA table_info(sales_search_runs)").all().some(column => column.name === "startedAt")) {

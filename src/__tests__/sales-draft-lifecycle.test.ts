@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { salesService } from "../dashboard/sales-service.js";
+import { withSales } from "../sales-store.js";
+import { recordBusinessInbound } from "../sales.js";
 import {
   addSalesLead, claimSalesMail, defaultSalesDraft, finishSalesMail,
   qualifySalesLead, recordSalesReply, salesLead,
@@ -12,6 +14,42 @@ let home: string;
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "sales-lifecycle-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
+});
+
+it("persists exact reply lineage idempotently and leaves legacy replies unbound",()=>{
+  const {lead}=addSalesLead({organization:"Buyer",sourceUrl:"https://buyer.example/lineage",evidence:"Requested quote"});
+  qualifySalesLead(lead.id,"buyer@buyer.example","Requested a comparison");
+  const sent=defaultSalesDraft(lead.id);
+  claimSalesMail(sent.id,"sales@example.org",true);
+  finishSalesMail(sent.id,{id:"sent-lineage",threadId:"proposal-thread"});
+  const reply={id:"bound-reply",from:"buyer@buyer.example",text:"Please proceed",receivedAt:Date.now()};
+  expect(recordSalesReply(lead.id,reply,{account:"sales@example.org",threadId:"proposal-thread"})).toBe(true);
+  expect(recordSalesReply(lead.id,reply,{account:"sales@example.org",threadId:"proposal-thread"})).toBe(false);
+  expect(withSales(db=>db.prepare("SELECT account,threadId FROM sales_reply_lineage WHERE replyId=?").get(reply.id)))
+    .toEqual({account:"sales@example.org",threadId:"proposal-thread"});
+  const old={id:"unbound-reply",from:"buyer@buyer.example",text:"Old caller",receivedAt:Date.now()};
+  expect(recordSalesReply(lead.id,old)).toBe(true);
+  expect(withSales(db=>db.prepare("SELECT 1 FROM sales_reply_lineage WHERE replyId=?").get(old.id))).toBeUndefined();
+  expect(salesLead(lead.id).replies).not.toContainEqual(expect.objectContaining({threadId:"proposal-thread"}));
+  withSales(db=>{
+    db.prepare("INSERT INTO sales_replies VALUES(?,?,?,?,?)").run("legacy-reply",lead.id,"buyer@buyer.example","Legacy",Date.now());
+    db.prepare("INSERT INTO sales_inbound VALUES(?,?,?,?,?,?,?,?)").run("legacy-reply",lead.id,"sales@example.org",
+      "legacy-thread","buyer@buyer.example","Re: quote","Legacy",Date.now());
+  });
+  expect(withSales(db=>db.prepare("SELECT account,threadId FROM sales_reply_lineage WHERE replyId='legacy-reply'").get()))
+    .toEqual({account:"sales@example.org",threadId:"legacy-thread"});
+});
+
+it("records the exact account and thread for Business inbox replies",()=>{
+  const {lead}=addSalesLead({organization:"Business buyer",sourceUrl:"https://buyer.example/business-lineage",evidence:"Requested quote"});
+  qualifySalesLead(lead.id,"buyer@buyer.example","Requested a comparison");
+  const sent=defaultSalesDraft(lead.id);
+  claimSalesMail(sent.id,"sales@example.org",true);
+  finishSalesMail(sent.id,{id:"sent-business",threadId:"business-proposal-thread"});
+  recordBusinessInbound("sales@example.org",{id:"business-reply",threadId:"business-proposal-thread",
+    from:"buyer@buyer.example",subject:"Re: Quote",text:"Please proceed",receivedAt:Date.now()});
+  expect(withSales(db=>db.prepare("SELECT account,threadId FROM sales_reply_lineage WHERE replyId='business-reply'").get()))
+    .toEqual({account:"sales@example.org",threadId:"business-proposal-thread"});
 });
 afterEach(() => {
   vi.unstubAllEnvs();

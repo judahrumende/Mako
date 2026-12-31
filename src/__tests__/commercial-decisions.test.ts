@@ -42,14 +42,14 @@ it("counts a generic corrective reply only on the exact proposal thread",()=>{
   const db=new Database(":memory:");
   try{
     db.exec(`CREATE TABLE sales_replies(id TEXT,leadId TEXT,"from" TEXT,receivedAt INTEGER);
-      CREATE TABLE sales_inbound(id TEXT,leadId TEXT,account TEXT,threadId TEXT,"from" TEXT,receivedAt INTEGER);`);
+      CREATE TABLE sales_reply_lineage(replyId TEXT,account TEXT,threadId TEXT);`);
     db.prepare(`INSERT INTO sales_replies VALUES('reply-other','lead-1','buyer@example.invalid',110)` ).run();
-    db.prepare(`INSERT INTO sales_inbound VALUES('reply-other','lead-1','seller@example.invalid','thread-other','buyer@example.invalid',110)`).run();
+    db.prepare(`INSERT INTO sales_reply_lineage VALUES('reply-other','seller@example.invalid','thread-other')`).run();
     const input={leadId:"lead-1",messageId:"proposal",email:"buyer@example.invalid",account:"seller@example.invalid",
       threadId:"thread-proposal",sentAt:100,endsAt:200,feedbackWindowMs:100,variable:"message"};
     expect(correctiveReplyOutcome(db,input)).toEqual({response:false,acceptedQuote:false});
     db.prepare(`INSERT INTO sales_replies VALUES('reply-match','lead-1','buyer@example.invalid',120)` ).run();
-    db.prepare(`INSERT INTO sales_inbound VALUES('reply-match','lead-1','seller@example.invalid','thread-proposal','buyer@example.invalid',120)`).run();
+    db.prepare(`INSERT INTO sales_reply_lineage VALUES('reply-match','seller@example.invalid','thread-proposal')`).run();
     expect(correctiveReplyOutcome(db,input)).toEqual({response:true,acceptedQuote:false});
   }finally{db.close();}
 });

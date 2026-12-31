@@ -167,17 +167,17 @@ const emailHash=(email:string,legacy=false)=>{
 };
 export function correctiveReplyOutcome(sales:import("better-sqlite3").Database,input:{leadId:string;messageId:string;
   email:string;account:string|null;threadId:string|null;sentAt:number;endsAt:number;feedbackWindowMs:number;variable:string}){
-  if(!input.account || !input.threadId || !has(sales,"sales_inbound") || !has(sales,"sales_replies"))
+  if(!input.account || !input.threadId || !has(sales,"sales_reply_lineage") || !has(sales,"sales_replies"))
     return {response:false,acceptedQuote:false};
   const cutoff=Math.min(input.endsAt,input.sentAt+input.feedbackWindowMs);
   const reply=!!sales.prepare<[string,string,string,string,number,number],unknown>(`
-    SELECT 1 FROM sales_replies r JOIN sales_inbound i ON i.id=r.id AND i.leadId=r.leadId
+    SELECT 1 FROM sales_replies r JOIN sales_reply_lineage i ON i.replyId=r.id
     WHERE r.leadId=? AND lower(trim(r."from"))=lower(trim(?)) AND i.account=? AND i.threadId=?
       AND r.receivedAt>=? AND r.receivedAt<=? LIMIT 1`).get(input.leadId,input.email,input.account,input.threadId,input.sentAt,cutoff);
   const acceptedQuote=input.variable==="next step" && has(sales,"accepted_proposals") && !!sales.prepare<
     [string,string,string,string,string,number,number,number],unknown>(`
       SELECT 1 FROM accepted_proposals a JOIN sales_replies r ON r.id=a.replyId AND r.leadId=?
-      JOIN sales_inbound i ON i.id=r.id AND i.leadId=r.leadId
+      JOIN sales_reply_lineage i ON i.replyId=r.id
       WHERE a.messageId=? AND lower(trim(r."from"))=lower(trim(?)) AND i.account=? AND i.threadId=?
         AND r.receivedAt>=? AND r.receivedAt<=? AND a.acceptedAt<=? LIMIT 1`).get(input.leadId,input.messageId,
           input.email,input.account,input.threadId,input.sentAt,cutoff,cutoff);
