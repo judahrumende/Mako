@@ -28,6 +28,32 @@ it("shows saved service scope separately from commercial readiness and offer evi
       expect(response.status, JSON.stringify(value)).toBe(200);
       return value;
     };
+    const orderId = "business-home-order-evidence";
+    const buyer = "fixture-buyer@example.test";
+    const quote = {
+      id: orderId, kind: "audit", rail: "bank", buyer, source: "owner-business-home-fixture",
+      mappingId: "supplier-map-fixture", scope: "One supplier comparison", priceCents: 29_900,
+      maxCostCents: 10_000, requireReceipt: true,
+    };
+    const before = "sku,unit_price\nSKU-1,10.00";
+    const after = "sku,unit_price\nSKU-1,12.50";
+    const draft = await post("/api/work", {
+      kind: "save-draft", id: orderId, destination: "new", revision: 0,
+      fields: { buyer, source: quote.source, mappingId: quote.mappingId, scope: quote.scope,
+        price: "299.00", budget: "100.00", rail: quote.rail },
+    });
+    expect(draft).toMatchObject({ id: orderId, revision: 1 });
+    const opened = await post("/api/work", {
+      kind: "open", quote, draftRevision: draft.revision, approvedFiles: true, before, after,
+    });
+    expect(opened.order).toMatchObject({ id: orderId, buyer, priceCents: 29_900, scope: quote.scope });
+    const persisted = await (await fetch(origin + "/api/work")).json() as {
+      orders: Array<{ order: { id: string; buyer: string; priceCents: number }; accepted: boolean | null; money: { netCashCents: number } }>;
+    };
+    expect(persisted.orders).toHaveLength(1);
+    expect(persisted.orders[0]).toMatchObject({
+      order: { id: orderId, buyer, priceCents: 29_900 }, accepted: null, money: { netCashCents: 0 },
+    });
     const current = await (await fetch(origin + "/api/commercial-operation/services")).json() as { version: number };
     await post("/api/commercial-operation/services", { action: "select", ids: ["csv-cleanup"], version: current.version,
       catalogue: catalogueRevision, confirmed: true });
@@ -61,12 +87,24 @@ it("shows saved service scope separately from commercial readiness and offer evi
           await visible(evidence.getByText("Configured", { exact: true }));
           await visible(evidence.getByText("No current offer decision is recorded."));
           expect(await evidence.innerText()).not.toMatch(/(?:^|\n)null(?:\n|$)/);
+          const recentOrders = page.getByRole("table", { name: "Recent orders" });
+          await visible(recentOrders);
+          const orderRow = recentOrders.getByRole("row").filter({ hasText: buyer });
+          await visible(orderRow);
+          const orderText = await orderRow.innerText();
+          expect(orderText).toContain(buyer);
+          expect(orderText).toMatch(/USD[\s\u00a0]*299\.00/);
+          expect(orderText).toContain("Waiting for payment");
+          const orderLink = orderRow.getByRole("link", { name: `Order ${orderId}` });
+          await visible(orderLink);
+          expect(await orderLink.getAttribute("href")).toBe(`/jobs/order?order=${encodeURIComponent(orderId)}`);
           expect(await page.locator("html").getAttribute("data-theme")).toBe(theme);
           expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(true);
           await page.keyboard.press("Tab");
           expect(await page.evaluate(() => document.activeElement !== document.body)).toBe(true);
           await page.reload({ waitUntil: "domcontentloaded" });
           await visible(evidence.getByText("No current offer decision is recorded."));
+          await visible(recentOrders.getByRole("row").filter({ hasText: buyer }));
           await page.route("**/api/commercial-operation", route => route.fulfill({ status: 503, contentType: "application/json", body: "{}" }));
           const failedRefresh = page.waitForResponse(response => response.url().includes("/api/commercial-operation") && response.status() === 503);
           await page.evaluate(() => window.dispatchEvent(new Event("focus")));
