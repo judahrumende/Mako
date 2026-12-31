@@ -68,7 +68,7 @@ export function salesScope(offer: keyof typeof salesOffers, currency: CatalogCur
 export type OfferTerms = { offer: "audit"; period: null } | { offer: "monitoring"; period: string };
 export type SalesAcceptance = OfferTerms & {
   orderId: string; leadId: string; replyId: string; acceptedAt: number;
-  amountCents: number; scope: string; inputFingerprint: string | null; issuedAt: number | null;
+  amountCents: number; scope: string; inputFingerprint: string | null; acceptedInputHash: string | null; issuedAt: number | null;
   invoiceIdentity?: string | null; gstCents?: number | null;
   contractJson?: string | null;
   currency: CatalogCurrency | null; version: AuditVersion | null;
@@ -163,7 +163,7 @@ export function readSales<T>(action: (db: Database.Database) => T, options?: { p
         const columns = new Set(db.prepare<[], { name: string }>(`PRAGMA table_info(${table})`).all().map(column => column.name));
         return required.every(column => columns.has(column));
       };
-      const current = hasColumns("sales_orders", ["invoiceIdentity", "gstCents", "contractJson", "currency", "version"]) &&
+      const current = hasColumns("sales_orders", ["invoiceIdentity", "gstCents", "contractJson", "currency", "version", "acceptedInputHash"]) &&
         hasColumns("sales_messages", ["orderId", "repeatOffer", "kind", "paymentRoute", "cardReference", "checkoutUrl",
           "quoteCurrency", "quoteVersion", "quoteExpiresAt"]) &&
         hasColumns("sales_leads", ["consentExpiresAt"]) && hasColumns("sales_search_runs", ["startedAt"]);
@@ -229,6 +229,7 @@ function initializeSales(db: Database.Database) {
         orderId TEXT PRIMARY KEY, leadId TEXT NOT NULL REFERENCES sales_leads(id),
         replyId TEXT NOT NULL REFERENCES sales_replies(id), offer TEXT NOT NULL CHECK(offer IN ('audit','monitoring')),
         period TEXT, acceptedAt INTEGER NOT NULL, amountCents INTEGER NOT NULL, scope TEXT NOT NULL,
+        acceptedInputHash TEXT,
         inputFingerprint TEXT, issuedAt INTEGER, UNIQUE(leadId, replyId), UNIQUE(leadId, period),
         CHECK((offer='audit' AND period IS NULL) OR (offer='monitoring' AND period IS NOT NULL))
       );
@@ -261,6 +262,7 @@ function initializeSales(db: Database.Database) {
       const leadColumns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_leads)").all();
       if (!leadColumns.some(column => column.name === "consentExpiresAt")) db.exec("ALTER TABLE sales_leads ADD COLUMN consentExpiresAt INTEGER");
       const orderColumns = db.prepare<[], { name: string }>("PRAGMA table_info(sales_orders)").all();
+      if (!orderColumns.some(column => column.name === "acceptedInputHash")) db.exec("ALTER TABLE sales_orders ADD COLUMN acceptedInputHash TEXT");
       if (!orderColumns.some(column => column.name === "invoiceIdentity")) db.exec("ALTER TABLE sales_orders ADD COLUMN invoiceIdentity TEXT");
       if (!orderColumns.some(column => column.name === "gstCents")) db.exec("ALTER TABLE sales_orders ADD COLUMN gstCents INTEGER");
       if (!orderColumns.some(column => column.name === "contractJson")) db.exec("ALTER TABLE sales_orders ADD COLUMN contractJson TEXT");

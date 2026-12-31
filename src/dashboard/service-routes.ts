@@ -7,7 +7,7 @@ import {matchCustomerBankEvidence} from "../commerce/customer-payment-ledger.js"
 import {fulfilService,verifyService} from "../commerce/service-catalog.js";
 import { localReadOrMutation, readJsonBody, sendJson, type RouteHandler } from "./dashboard-http.js";
 import { runningDeliveryOrigin, sendArtifact } from "./service-delivery.js";
-import { catalogueRevision, recordServiceCost, selectServices, serviceCosts, serviceMandate } from "../commerce/service-mandate.js";
+import { catalogueRevision, recordServiceCost, recordServiceCostComponent, recordServiceLabor, selectServices, serviceCosts, serviceCostComponents, serviceLabor, serviceMandate } from "../commerce/service-mandate.js";
 import { allServices as services } from "../commerce/service-catalog.js";
 import { rankServices, serviceSignals } from "../commerce/service-discovery.js";
 import {resolveMilestoneCorrection,acceptMilestoneDelivery,confirmMilestonePayment,reverseMilestonePayment, acceptServiceDelivery, confirmServicePayment, fulfilServiceOrders, issueServiceOrder, previewServiceOrder, resumeServiceOrder, reverseServicePayment, serviceInvoice, serviceOrders } from "../commerce/service-orders.js";
@@ -19,6 +19,8 @@ import { withSales } from "../sales-store.js";
 function status(){
   const mandate=serviceMandate();
   const costs=serviceCosts();
+  const components=serviceCostComponents();
+  const labor=serviceLabor();
   const proposals=acceptedProposals();
   const orders=serviceOrders().map(o=>({...o,milestones:o.milestones?.map(s=>({...s,
     checkout:customerCheckout(s.reference),stripe:customerCheckoutAvailability(s.reference),
@@ -29,7 +31,8 @@ function status(){
     checkout:customerCheckout(o.reference),stripe:customerCheckoutAvailability(o.reference),paypal:customerCheckoutAvailability(o.reference,"paypal"),
     onlinepay:(()=>{try{const b=customerCheckout(o.reference)?.binding; const abn=b?.seller.abn??proposals.get(o.reference)?.seller.abn;
       const c=customerOnlinePayConfig(abn??"");return {state:"configured",mode:c.mode};
-    }catch{return {state:"unavailable",mode:null};}})()}));
+    }catch{return {state:"unavailable",mode:null};}})(),costComponents:components.get(o.reference)??null,ownerMinutes:labor.get(o.reference)?.minutes??0,
+    laborCostCents:labor.get(o.reference)?.costCents??0,ownerLabor:labor.get(o.reference)?.entries??[]}));
   const issued=new Set(orders.map(o=>o.replyId));
   const requests=withSales(db=>{
     demandStore(db);serviceQuoteSchema(db);
@@ -95,7 +98,8 @@ export const serviceRoute:RouteHandler=async(context)=>{
             taxBps:b.taxBps as number|undefined,taxEvidence:b.taxEvidence as string|undefined});break;
         case "revise":
           detail=reviseServiceProposal({messageId:b.messageId as string,priceCents:b.priceCents as number,
-            turnaroundHours:b.turnaroundHours as number,currency:b.currency as "AUD"|"USD"|undefined,approved,claims:b.claims,commitments:b.commitments,milestones:b.milestones});break;
+            turnaroundHours:b.turnaroundHours as number,deliveryBy:b.deliveryBy as string|undefined,
+            currency:b.currency as "AUD"|"USD"|undefined,approved,claims:b.claims,commitments:b.commitments,milestones:b.milestones});break;
         case "select":{
           selectServices(b.ids as string[],b.version as number,b.catalogue as string,b.confirmed===true);
           if(serviceMandate().ids.length)withSales(db=>db.transaction(()=>{
@@ -138,6 +142,16 @@ export const serviceRoute:RouteHandler=async(context)=>{
           if(!approved || !serviceOrders().some(o=>o.reference===reference && o.transmittedAt && o.paid && !o.reversed && !o.review))
             throw Error("Check delivery and payment.");
           recordServiceCost(reference,b.cents as number,b.evidence as string);break;
+        case "owner-labor":
+          if(!approved || !serviceOrders().some(o=>o.reference===reference && o.transmittedAt && o.paid && !o.reversed && !o.review))
+            throw Error("Check delivery and payment.");
+          recordServiceLabor({reference,minutes:b.minutes as number,hourlyCents:b.hourlyCents as number,
+            sourceId:b.sourceId as string,evidence:b.evidence as string,approved});break;
+        case "cost-component":
+          if(!approved || !serviceOrders().some(o=>o.reference===reference && o.transmittedAt && o.paid && !o.reversed && !o.review))
+            throw Error("Check delivery and payment.");
+          recordServiceCostComponent({reference,category:b.category as "acquisition"|"fee",cents:b.cents as number,
+            sourceId:b.sourceId as string,evidence:b.evidence as string,approved});break;
         default:throw Error("Unknown action.");
       }
     }

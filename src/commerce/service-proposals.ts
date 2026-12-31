@@ -19,6 +19,7 @@ type Capacity={serviceId:string;minutes:number;hourlyCents:number;otherCents:num
 export type Proposal={messageId:string;revision:number;leadId:string;experimentId:number;serviceId:string;
   seller:BusinessIdentity;brand:string;recipient:string;currency:"AUD"|"USD";priceCents:number;floorCents:number;taxEvidence?:string;approvedTaxCents?:number;
   scope:string;inputs:string;exclusions:string;turnaroundHours:number;minutes:number;capacityRevision:number;
+  deliveryBy?:string;
   milestones?:Milestone[];
   quoteEvidence?:{checkedAt:number;offer:ReturnType<typeof buyerOfferReviewContext>;
     capacity:{revision:number;recordedAt:number;availableMinutes:number;usedMinutes:number;availableSlots:number;
@@ -117,7 +118,7 @@ export function latestProposal(db:DB,messageId:string):Proposal|undefined{
 
 function build(db:DB, messageId:string, leadId:string, experimentId:number, serviceId:string,
   expiresAt:number, priceCents:number, turnaroundHours:number,currency:"AUD"|"USD"="AUD",exceptionId?:number,
-  variant?:"message"|"next step"|null,stages?:unknown):Proposal{
+  variant?:"message"|"next step"|null,stages?:unknown,deliveryBy?:string):Proposal{
   assertServiceAvailable(db,serviceId);
   const service=allServices.find(s=>s.id===serviceId);
   if(!service || !approvedServiceIds().includes(serviceId))throw Error("Service is outside the approved catalogue.");
@@ -130,6 +131,13 @@ function build(db:DB, messageId:string, leadId:string, experimentId:number, serv
     throw Error("Delivery timing is outside the supported commitment.");
   if(!Number.isSafeInteger(expiresAt)||expiresAt<=Date.now()||expiresAt>c.validUntil)
     throw Error("Proposal expiry exceeds the current capacity review.");
+  if(deliveryBy!==undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(deliveryBy) ||
+    !Number.isFinite(Date.parse(deliveryBy+"T00:00:00.000Z")) ||
+    new Date(deliveryBy+"T00:00:00.000Z").toISOString().slice(0,10)!==deliveryBy ||
+    Date.parse(deliveryBy+"T23:59:59.999Z")<=Date.now() ||
+    Date.parse(deliveryBy+"T23:59:59.999Z")<Date.now()+turnaroundHours*3_600_000 ||
+    Date.parse(deliveryBy+"T23:59:59.999Z")>c.validUntil))
+    throw Error("Choose a future delivery date in UTC.");
   const lead=db.prepare<[string],{email:string}>("SELECT email FROM sales_leads WHERE id=?").get(leadId);
   if(!lead?.email)throw Error("Confirm the buyer.");
   const revision=Number(db.prepare<[string],{n:number}>(
@@ -140,7 +148,8 @@ function build(db:DB, messageId:string, leadId:string, experimentId:number, serv
   const base={messageId,revision,leadId,experimentId,serviceId,seller:identity,brand,recipient:lead.email,
     currency,priceCents,floorCents,...(currency==="USD"?{taxEvidence:c.taxEvidence!,
       approvedTaxCents:Math.round(priceCents*c.taxBps!/(10000+c.taxBps!))}:{}),scope:service.scope,inputs:edition?"Fixed edition. No source material required.":service.inputGuide,
-    exclusions,turnaroundHours,minutes:c.minutes,capacityRevision,expiresAt,...(exceptionId===undefined?{}:{exceptionId})};
+    exclusions,turnaroundHours,minutes:c.minutes,capacityRevision,expiresAt,...(deliveryBy?{deliveryBy}:{}),
+    ...(exceptionId===undefined?{}:{exceptionId})};
   const milestones=stages===undefined?undefined:agreedMilestones(serviceId,priceCents,stages);
   const token=hash(JSON.stringify([base,edition??null,...(variant?[variant]:[]),...(milestones?[milestones]:[])])).slice(0,20);
   const acceptance=`I accept ${serviceId} ${currency} $${(priceCents/100).toFixed(2)} proposal ${revision} ${token}`;
@@ -152,7 +161,8 @@ function build(db:DB, messageId:string, leadId:string, experimentId:number, serv
     "Exclusions: "+exclusions,
     ...(milestones?milestones.map((m,i)=>"Stage "+(i+1)+" · "+m.label+" · "+currency+" $"+(m.amountCents/100).toFixed(2)+" · "+m.filename+" · "+m.checksum):[]),
     ...(milestones?["Each stage unlocks after its exact payment settles and earlier stages are released."]:[]),
-    "Delivery within "+turnaroundHours+" hours after confirmed payment and approved input. One delivery slot reserved.",
+    ...(deliveryBy?["Delivery by "+deliveryBy+" (UTC). One delivery slot reserved."]:
+      ["Delivery within "+turnaroundHours+" hours after confirmed payment and approved input. One delivery slot reserved."]),
     variant==="next step"?"To proceed, reply with the exact first line below. The delivered file must meet the scope and input specification.":
       "Acceptance requires the exact first line below. The delivered file must meet the scope and input specification.",
     acceptance,"Valid until "+new Date(expiresAt).toISOString()+" (UTC). Reply stop to opt out."].join("\n\n");
@@ -182,7 +192,7 @@ export function initializeProposal(db:DB,messageId:string,leadId:string,experime
   db.prepare("UPDATE service_quotes SET expiresAt=? WHERE messageId=?").run(p.expiresAt,messageId);
 }
 
-export function reviseServiceProposal(input:{messageId:string;priceCents:number;turnaroundHours:number;approved:boolean;
+export function reviseServiceProposal(input:{messageId:string;priceCents:number;turnaroundHours:number;approved:boolean;deliveryBy?:string;
   currency?:"AUD"|"USD";claims?:unknown;commitments?:unknown;milestones?:unknown}){
   return withSales(db=>db.transaction(()=>{
     proposalSchema(db);
@@ -196,7 +206,7 @@ export function reviseServiceProposal(input:{messageId:string;priceCents:number;
       if(input.currency!==undefined && input.currency!=="AUD" && input.currency!=="USD")throw Error("Unsupported currency.");
       const currency=input.currency??"AUD";
       const {c}=capacity(db,row.serviceId,input.messageId,currency);
-      p=build(db,input.messageId,row.leadId,row.experimentId,row.serviceId,Math.min(row.expiresAt,c.validUntil),input.priceCents,input.turnaroundHours,currency,undefined,undefined,input.milestones);
+      p=build(db,input.messageId,row.leadId,row.experimentId,row.serviceId,Math.min(row.expiresAt,c.validUntil),input.priceCents,input.turnaroundHours,currency,undefined,undefined,input.milestones,input.deliveryBy);
     }catch(error){
       const reason=error instanceof Error?error.message:"Review requested terms.";
       db.prepare("INSERT INTO proposal_exceptions(leadId,messageId,reason,recommendation,at) VALUES(?,?,?,?,?)")
@@ -238,7 +248,7 @@ export function checkProposal(db:DB,messageId:string,body:string,experimentId:nu
     p.experimentId!==experimentId || p.serviceId!==serviceId || p.body!==body || p.expiresAt<=Date.now() ||
     (p.priceCents>(p.currency==="USD"?c.maxPriceCents!:service.priceCents) &&
       (p.exceptionId===undefined || !approvedException(db,p.exceptionId,messageId,p.revision,p.priceCents))) ||
-    p.capacityRevision!==revision ||
+    p.capacityRevision!==revision || (p.deliveryBy!==undefined && Date.parse(p.deliveryBy+"T23:59:59.999Z")<=Date.now()) ||
     JSON.stringify(identity)!==JSON.stringify(p.seller) || lead?.email!==p.recipient ||
     p.brand!==brandForTrial(db,experimentId,!quotedEdition(db,messageId)) || p.priceCents<floorCents || !availableSlots ||
     p.turnaroundHours<c.turnaroundHours)
