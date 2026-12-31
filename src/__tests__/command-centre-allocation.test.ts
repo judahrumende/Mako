@@ -171,6 +171,32 @@ it("confirms once, then recovers the same Pay receipt and current figures from C
   expect(JSON.stringify(command)).not.toContain(access.ownerRef);
 });
 
+it("races distinct approval identities on one Chief preview and recovers only the winning receipt", async () => {
+  const { proposal, path, preview } = await review();
+  const approvals = [randomUUID(), randomUUID()];
+  const results = await Promise.all(approvals.map(approvalId => fetch(origin + "/api/" + path + "/confirm", {
+    method: "POST", headers: { cookie, origin, "Content-Type": "application/json" },
+    body: JSON.stringify({ expectedRevision: preview.revision, previewId: preview.previewId, approvalId }),
+  }).then(async response => ({ status: response.status, body: await response.json() }))));
+  expect(results.map(result => result.status).sort()).toEqual([200, 409]);
+  const winnerIndex = results.findIndex(result => result.status === 200);
+  const winner = results[winnerIndex];
+  expect(winner.body).toMatchObject({ state: "completed", receipt: { id: proposal.operationId,
+    amount: 50_000, balance: 30_000, seed: 70_000 }, canConfirm: false });
+  expect(results[1 - winnerIndex].body).toMatchObject({ code: "conflict", retryable: false });
+  const replay = await api(path + "/confirm", { expectedRevision: preview.revision,
+    previewId: preview.previewId, approvalId: approvals[winnerIndex] });
+  expect(replay.receipt).toEqual(winner.body.receipt);
+  const pay = await api("pay-wallet");
+  expect(pay).toMatchObject({ balance: 30_000, seedCents: 70_000,
+    entries: [expect.objectContaining({ id: proposal.operationId, kind: "allocate", amount: 50_000 }), expect.any(Object)] });
+  expect(pay.entries.map((entry: { kind: string }) => entry.kind).sort()).toEqual(["allocate", "deposit"]);
+  expect(readFinanceOverview(null)).toMatchObject({ bank: null, purchases: [], budget: {
+    seedCents: 70_000, reserveCents: 5_000, revenueCents: 0, spentCents: 0,
+  } });
+  expect((await api("jobs")).jobs).toEqual([]);
+});
+
 it("blocks forwarded or unauthenticated requests, a lost lease, revoked access, pause, lockdown and altered terms", async () => {
   const { path, approval, proposal } = await review();
   for (const headers of [{ cookie: "" }, { forwarded: "for=127.0.0.1" }, { "x-forwarded-host": "localhost" },
