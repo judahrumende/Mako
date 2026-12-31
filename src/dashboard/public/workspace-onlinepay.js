@@ -194,22 +194,35 @@ export async function loadOnlinePay(root) {
         row(grow(el("h3", "", invoice.description)), status(label, tone)),
         row(grow(metric(aud(invoice.amountCents), mode === "test" ? "Test invoice" : "Live invoice")), pay),
         details);
-    }) : [el("p", "ws-empty", "No invoices yet.")]));
+    }) : [el("p", "ws-empty", ["not-configured", "incomplete"].includes(data.evidenceStatus)
+      ? "Invoice history is unavailable; past payment amounts are unknown."
+      : "No invoices yet.")]));
   }
 
   function renderConnection() {
-    const connected = data.connections.some(item => item.mode === mode);
-    connectionStatus.replaceChildren(status(connected ? "API access checked" : "Not connected", connected ? "success" : "neutral"));
-    emptyAction.hidden = connected || (mode === "live" && !data.liveEnabled);
-    modeNote.textContent = mode === "test" ? "Test mode · No real charges." : !data.liveEnabled ? "Live mode · Invoicing is off." : "Live mode · Real card charges.";
+    const connectionSaved = data.connections.some(item => item.mode === mode);
+    const connected = connectionSaved && data.evidenceStatus !== "incomplete";
+    connectionStatus.replaceChildren(status(data.evidenceStatus === "incomplete" ? "History unavailable" : connected ? "API access checked" : "Not connected",
+      data.evidenceStatus === "incomplete" ? "attention" : connected ? "success" : "neutral"));
+    emptyAction.hidden = data.evidenceStatus === "incomplete" || connected || (mode === "live" && !data.liveEnabled);
+    modeNote.textContent = data.evidenceStatus === "incomplete"
+      ? data.evidenceReason === "finance-card-records"
+        ? "Finance card records remain, but the OnlinePay invoice history and past payment amounts are unknown. Restore the original OnlinePay store before continuing."
+        : data.evidenceReason === "finance-source-missing" || data.evidenceReason === "finance-source-unavailable"
+          ? "Finance settlement evidence for an order-linked invoice is missing or unavailable. Payment status and settlement are unknown; restore the original Finance records before continuing."
+        : "Saved OnlinePay credentials remain, but invoice history and past payment amounts are unknown. Restore the original OnlinePay store before continuing."
+      : data.evidenceStatus === "not-configured"
+      ? "No local OnlinePay store is configured. Invoice history and past payment amounts are unknown."
+      : mode === "test" ? "Test mode · No real charges." : !data.liveEnabled ? "Live mode · Invoicing is off." : "Live mode · Real card charges.";
     modeNote.dataset.mode = mode;
     const resolvedDraft = data.invoices.find(invoice => invoice.reference === `AP-${invoiceId}`);
     if (resolvedDraft?.checkoutId || resolvedDraft?.state === "failed") invoiceId = crypto.randomUUID();
     const unresolved = data.invoices.some(invoice => invoice.mode === mode && !invoice.checkoutId && invoice.state !== "failed");
-    issuePanel.hidden = !connected || unresolved || (mode === "live" && !data.liveEnabled);
-    settlement.hidden = mode !== "live" || !data.liveEnabled ||
+    issuePanel.hidden = data.evidenceStatus === "incomplete" || !connected || unresolved || (mode === "live" && !data.liveEnabled);
+    settlement.hidden = data.evidenceStatus === "incomplete" || mode !== "live" || !data.liveEnabled ||
       !data.invoices.some(invoice => invoice.mode === "live" && invoice.orderReference && invoice.state === "captured");
-    connect.hidden = mode === "live" && !data.liveEnabled;
+    connect.hidden = data.evidenceStatus === "incomplete" || (mode === "live" && !data.liveEnabled);
+    identityForm.hidden = data.evidenceStatus === "incomplete";
     approval.hidden = mode !== "live";
     approve.required = mode === "live";
     issueForm.querySelector("button").textContent = mode === "live" ? "Create invoice" : "Create test invoice";
@@ -292,7 +305,7 @@ export async function loadOnlinePay(root) {
     if (document.hidden || busy || [connect, issueForm, settleForm, invoices].some(item => item.contains(focused))) return;
     try {
       const latest = await get(endpoint);
-      if (!busy && JSON.stringify(latest.invoices) !== JSON.stringify(data.invoices)) {
+      if (!busy && JSON.stringify(latest) !== JSON.stringify(data)) {
         data = latest;
         renderConnection();
       }

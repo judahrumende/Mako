@@ -3,7 +3,7 @@ import {withFleetLock} from "../dispatch-lock.js";
 import {fleetDirectory} from "../fleet-paths.js";
 import {cloneDecisionAuthority} from "./clone-decisions.js";
 import {cloneRequests,cloneTeams,cloneWorkload,type CloneRequest} from "./clone-requests.js";
-import {operationStore} from "./commercial-store.js";
+import {commercialMandate,operationStore} from "./commercial-mandate.js";
 import {managedAgent,managedAgentId,managedIdentityConfirmed,managedReportingCurrent,provisionManagedAgent,
   type ManagedIntent} from "./managed-agent.js";
 import {businessWorkMember} from "./team-dispatch.js";
@@ -28,6 +28,7 @@ function authorized(r:CloneRequest,now:number) {
     if(!team || team.managerId!==r.managerId || team.generation!==r.managerGeneration ||
       team.roles?.[r.requesterId]!==r.role || !["approved","provisioning","blocked"].includes(current.state) ||
       current.revision!==r.revision || current.roleFingerprint!==r.roleFingerprint ||
+      current.mandateRevision!==commercialMandate()?.revision ||
       current.decision?.approverId!==r.managerId || current.decision.revision!==r.revision ||
       current.decision.sourceRole!==r.role || (current.decision.expiresAt??0)<=now ||
       !businessWorkMember(r.businessId,r.managerId,true))return false;

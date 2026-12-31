@@ -7,7 +7,7 @@ import { agentDirectory, fleetDirectory } from "../fleet-paths.js";
 import { loadAgent } from "../local-config.js";
 import { providerCapabilities } from "../inference/provider-capabilities.js";
 import { readFinanceOverview } from "../manual-finance.js";
-import { fleetPaused } from "../state/fleet-state.js";
+import { emergencyLockdownActive, fleetPaused } from "../state/fleet-state.js";
 import { startCommercialClockIfReady } from "./commercial-launch-clock.js";
 
 type Mandate = { launch:number; enabled:number; revision:number; binding:string; lastCheck:number|null; report:string|null };
@@ -25,6 +25,7 @@ export function commercialChecks(){
   const blockers:string[]=[];
   if(process.env.ARCHIPELAGO_FIXTURE_URL || process.env.ARCHIPELAGO_PORTFOLIO_ORIGIN) blockers.push("Use the main local workspace.");
   if(fleetPaused()) blockers.push("Resume fleet automation.");
+  if(emergencyLockdownActive()) blockers.push("Emergency lockdown is active.");
   const {bank,budget}=readFinanceOverview(null);
   if(!bank) blockers.push("Save the approved receiving account in Finance.");
   if(!budget.configured || budget.reserveCents<1000 || budget.reserveShortfallCents!==0)

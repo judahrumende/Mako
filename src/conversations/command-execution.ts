@@ -8,7 +8,7 @@ import { OPENAI_MODEL } from "../inference/openai-session.js";
 import { OPENROUTER_MODEL } from "../inference/openrouter.js";
 import type { ChiefModelSelection } from "../inference/chief-models.js";
 import { InferenceStop } from "../inference/client.js";
-import { fleetPaused } from "../state/fleet-state.js";
+import { emergencyLockdownActive, fleetPaused } from "../state/fleet-state.js";
 import { chiefChatJobPrefix, executionStatus, JobStore } from "../state/jobs.js";
 import { conversationIdentifier, countOutstandingTurns, withConversationAgent } from "./conversation-records.js";
 import { CommandRejection, type CommandRequest } from "./command-records.js";
@@ -42,7 +42,7 @@ function denied(): never {
 function blocked() {
   const fleet = fleetDirectory();
   const root = /\/businesses\/[a-f0-9]{64}$/.test(fleet) ? resolve(fleet, "../..") : fleet;
-  return fleetPaused() || [join(root, "emergency-lock.json"), root + ".migration-freeze.json", join(root, "automation.paused")]
+  return fleetPaused() || emergencyLockdownActive() || [root + ".migration-freeze.json", join(root, "automation.paused")]
     .some(file => lstatSync(file, { throwIfNoEntry: false }));
 }
 
