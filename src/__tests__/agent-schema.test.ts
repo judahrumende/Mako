@@ -14,6 +14,9 @@ import { workspaceAgentWork } from "../jobs/workspace-reads.js";
 import { registerFileWork } from "../state/conversation-files.js";
 import { readAgentSnapshot, upgradeExistingAgents } from "../state/agent-snapshot.js";
 
+const futureSchemaVersion = SCHEMA_VERSION + 1;
+const unsupportedSchemaError = () => new RegExp(`Unsupported agent schema version ${futureSchemaVersion}`);
+
 it("installs every agent domain once and upgrades a version 11 subset without losing work", () => {
   const connection = createDatabase(":memory:");
   try {
@@ -76,7 +79,7 @@ it("preserves an existing database journal mode during startup schema checks", (
   }
 });
 
-it("refuses a future schema before writes and leaves the v18 database intact", async () => {
+it("refuses a future schema before writes and leaves the newer database intact", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "archipelago-future-schema-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   const agentId = "future-schema-agent";
@@ -87,7 +90,7 @@ it("refuses a future schema before writes and leaves the v18 database intact", a
 
     const fixture = new Database(file);
     fixture.pragma("journal_mode = DELETE");
-    fixture.exec("CREATE TABLE future_schema_marker (value TEXT NOT NULL); INSERT INTO future_schema_marker VALUES ('keep-v18'); INSERT INTO schema_version (version) VALUES (18);");
+    fixture.exec(`CREATE TABLE future_schema_marker (value TEXT NOT NULL); INSERT INTO future_schema_marker VALUES ('keep-v${futureSchemaVersion}'); INSERT INTO schema_version (version) VALUES (${futureSchemaVersion});`);
     const schemaBefore = fixture.prepare<[], { name: string; sql: string | null }>(
       "SELECT name,sql FROM sqlite_master WHERE type IN ('table','index','trigger','view') ORDER BY type,name",
     ).all();
@@ -96,7 +99,7 @@ it("refuses a future schema before writes and leaves the v18 database intact", a
     const bytesBeforeOpen = fs.readFileSync(file);
     const sidecarsBeforeOpen = fs.readdirSync(home).filter(name => name.startsWith(path.basename(file) + "-"));
 
-    expect(() => createDatabase(file)).toThrow(/Unsupported agent schema version 18/);
+    expect(() => createDatabase(file)).toThrow(unsupportedSchemaError());
     expect(fs.readFileSync(file)).toEqual(bytesBeforeOpen);
     expect(fs.readdirSync(home).filter(name => name.startsWith(path.basename(file) + "-"))).toEqual(sidecarsBeforeOpen);
 
@@ -105,23 +108,23 @@ it("refuses a future schema before writes and leaves the v18 database intact", a
       const directSchemaBefore = direct.prepare<[], { name: string; sql: string | null }>(
         "SELECT name,sql FROM sqlite_master WHERE type IN ('table','index','trigger','view') ORDER BY type,name",
       ).all();
-      expect(() => ensureAgentSchema(direct)).toThrow(/Unsupported agent schema version 18/);
-      expect(direct.prepare("SELECT value FROM future_schema_marker").get()).toEqual({ value: "keep-v18" });
-      expect(direct.prepare("SELECT MAX(version) AS version FROM schema_version").get()).toEqual({ version: 18 });
+      expect(() => ensureAgentSchema(direct)).toThrow(unsupportedSchemaError());
+      expect(direct.prepare("SELECT value FROM future_schema_marker").get()).toEqual({ value: `keep-v${futureSchemaVersion}` });
+      expect(direct.prepare("SELECT MAX(version) AS version FROM schema_version").get()).toEqual({ version: futureSchemaVersion });
       expect(direct.prepare("SELECT name,sql FROM sqlite_master WHERE type IN ('table','index','trigger','view') ORDER BY type,name").all()).toEqual(directSchemaBefore);
     } finally {
       direct.close();
     }
 
     const snapshotRead = vi.fn(() => "should not run");
-    expect(() => readAgentSnapshot(agentId, snapshotRead)).toThrow(/Unsupported agent schema version 18/);
+    expect(() => readAgentSnapshot(agentId, snapshotRead)).toThrow(unsupportedSchemaError());
     expect(snapshotRead).not.toHaveBeenCalled();
     expect(upgradeExistingAgents([agentId])).toEqual([agentId]);
 
     const verify = new Database(file, { readonly: true });
     try {
-      expect(verify.prepare("SELECT value FROM future_schema_marker").get()).toEqual({ value: "keep-v18" });
-      expect(verify.prepare("SELECT MAX(version) AS version FROM schema_version").get()).toEqual({ version: 18 });
+      expect(verify.prepare("SELECT value FROM future_schema_marker").get()).toEqual({ value: `keep-v${futureSchemaVersion}` });
+      expect(verify.prepare("SELECT MAX(version) AS version FROM schema_version").get()).toEqual({ version: futureSchemaVersion });
       expect(verify.prepare("SELECT name,sql FROM sqlite_master WHERE type IN ('table','index','trigger','view') ORDER BY type,name").all()).toEqual(schemaBefore);
       expect((verify.pragma("journal_mode") as { journal_mode: string }[])[0].journal_mode).toBe(journalModeBefore);
     } finally {
@@ -148,7 +151,7 @@ it("refuses a future WAL schema without changing its schema or journal mode", as
     expect(pinnedReader.prepare("SELECT MAX(version) AS version FROM schema_version").get()).toEqual({ version: SCHEMA_VERSION });
     const writer = new Database(file);
     try {
-      writer.exec("CREATE TABLE future_wal_marker (value TEXT NOT NULL); INSERT INTO future_wal_marker VALUES ('keep-v18'); INSERT INTO schema_version (version) VALUES (18);");
+      writer.exec(`CREATE TABLE future_wal_marker (value TEXT NOT NULL); INSERT INTO future_wal_marker VALUES ('keep-v${futureSchemaVersion}'); INSERT INTO schema_version (version) VALUES (${futureSchemaVersion});`);
     } finally {
       writer.close();
     }
@@ -167,12 +170,12 @@ it("refuses a future WAL schema without changing its schema or journal mode", as
       schemaBefore.close();
     }
 
-    expect(() => createDatabase(file)).toThrow(/Unsupported agent schema version 18/);
+    expect(() => createDatabase(file)).toThrow(unsupportedSchemaError());
 
     const after = new Database(file, { readonly: true, fileMustExist: true });
     try {
-      expect(after.prepare("SELECT value FROM future_wal_marker").get()).toEqual({ value: "keep-v18" });
-      expect(after.prepare("SELECT MAX(version) AS version FROM schema_version").get()).toEqual({ version: 18 });
+      expect(after.prepare("SELECT value FROM future_wal_marker").get()).toEqual({ value: `keep-v${futureSchemaVersion}` });
+      expect(after.prepare("SELECT MAX(version) AS version FROM schema_version").get()).toEqual({ version: futureSchemaVersion });
       expect(after.prepare<[], { name: string; sql: string | null }>(
         "SELECT name,sql FROM sqlite_master WHERE type IN ('table','index','trigger','view') ORDER BY type,name",
       ).all()).toEqual(before);
@@ -206,7 +209,7 @@ it("pins snapshot schema validation to the read transaction when a newer runtime
       return ((...args: unknown[]) => {
         const newer = new Database(file);
         try {
-          newer.exec("CREATE TABLE future_snapshot_marker (value TEXT NOT NULL); INSERT INTO future_snapshot_marker VALUES ('v18'); INSERT INTO schema_version (version) VALUES (18);");
+          newer.exec(`CREATE TABLE future_snapshot_marker (value TEXT NOT NULL); INSERT INTO future_snapshot_marker VALUES ('v${futureSchemaVersion}'); INSERT INTO schema_version (version) VALUES (${futureSchemaVersion});`);
         } finally {
           newer.close();
         }
@@ -216,7 +219,7 @@ it("pins snapshot schema validation to the read transaction when a newer runtime
 
     const reader = vi.fn(() => "must not read a newer schema");
     try {
-      expect(() => readAgentSnapshot(agentId, reader)).toThrow(/Unsupported agent schema version 18/);
+      expect(() => readAgentSnapshot(agentId, reader)).toThrow(unsupportedSchemaError());
       expect(reader).not.toHaveBeenCalled();
     } finally {
       transactionSpy.mockRestore();

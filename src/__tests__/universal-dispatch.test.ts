@@ -32,8 +32,11 @@ it("routes a disputed delivery through one accountable Care lead and scoped help
     const started=startBusinessWork("mira",id,Date.now());
     if(started.kind!=="started")throw Error("Unexpected replay");
     const output=JSON.stringify({evidence:[source],blocker:"",next:"Manager review",proposal:"Review the recorded evidence."});
+    use((_,db)=>{
+      const result=db.prepare("UPDATE agent_jobs SET state='succeeded',output=? WHERE id=?").run(output,id);
+      if(!result.changes)throw Error("Expected the claimed Agent Job to exist.");
+    });
     completeBusinessWork(started.claim,output,Date.now());
-    use((_,db)=>db.prepare("UPDATE agent_jobs SET state='succeeded',output=? WHERE id=?").run(output,id));
   }
   try{
     for(const id of ["chief-of-staff","mira"]){
