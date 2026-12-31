@@ -103,7 +103,7 @@ async function checkSentDraft(input: Record<string, unknown>, lease: SalesLease)
     if(account.kind!=="mcp")throw Error("Reconnect the original business mailbox.");
     const result=effect.state==="sent"?effect:await reconcileCommunicationEffect(lease,effect.id,(spec,effectId)=>
       confirmBusinessMail(lease,{to:spec.recipient,subject:spec.subject,body:spec.body,
-        messageId:effectId+"@archipelago.local",threadId:spec.threadId??undefined}));
+        messageId:effectId+"@archipelago.local",threadId:spec.threadId??undefined,replyId:spec.replyId??undefined}));
     if(!result.receipt)throw Error("The mailbox has not confirmed the exact sent message. It will not be resent automatically.");
     finishSalesMail(id,result.receipt);
     return result.receipt;
@@ -131,6 +131,11 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
   if (input.approved !== true) throw new Error("Approve the exact message and recipient before sending.");
   const kind = salesMessageKind(messageId);
   if (!kind || kind === "unknown") throw new Error("Review the saved message before sending.");
+  if (kind === "delivery") {
+    const deliveryOrder = salesMessageOrder(messageId);
+    if (!deliveryOrder?.orderId) throw new Error("The delivery order is missing.");
+    await assertSalesDeliveryAuthority(deliveryOrder.orderId);
+  }
   if (kind === "invoice") {
     const draft = salesInvoiceDraft(messageId);
     const order = await reports.show(draft.orderId);
@@ -154,7 +159,7 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
     const order = salesMessageOrder(messageId);
     if (!order?.orderId) throw new Error("The delivery order is missing.");
     // Recheck the active receipt even if a draft was prepared earlier.
-    const prepared = await reports.prepareDelivery(order.orderId);
+    const prepared = await prepareSalesDelivery(order.orderId);
     if (prepared.recipient !== order.email) throw new Error("The report recipient no longer matches this order.");
   }
   if (kind === "correction") {
@@ -195,6 +200,18 @@ async function sendApprovedDraft(input: Record<string, unknown>, lease: SalesLea
   return receipt;
 }
 
+async function assertSalesDeliveryAuthority(orderId: string) {
+  const order = await reports.show(orderId);
+  if (order.state === "delivering" && order.connectorId !== "manual") {
+    throw new Error("Automatic report delivery outcome is unconfirmed. Check the original connector before any further send.");
+  }
+}
+
+async function prepareSalesDelivery(orderId: string) {
+  await assertSalesDeliveryAuthority(orderId);
+  return reports.prepareDelivery(orderId);
+}
+
 async function draftCorrection(id: string, input: Record<string, unknown>) {
   if (input.approved !== true || input.approvedFiles !== true || typeof input.before !== "string" || typeof input.after !== "string") {
     throw new Error("Confirm the buyer's correction and both approved exports.");
@@ -227,7 +244,7 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
   if (!withFinance(finance => finance.businessIdentity())) throw new Error("Confirm your business identity and GST treatment in Billing settings first.");
   if (input.approvedFiles !== true) throw new Error(`Confirm both exports match the agreed supplier, ${currency} currency and unit.`);
   if (typeof input.before !== "string" || typeof input.after !== "string") throw new Error("Choose the two customer-approved CSV files.");
-  const { before, after, fingerprint } = compareOrderExports({ before: input.before, after: input.after }, currency, contract);
+  const { before, after, fingerprint, acceptedInputHash } = compareOrderExports({ before: input.before, after: input.after }, currency, contract);
   const history = salesLead(id).orderHistory;
   const priorFingerprints = new Map<string, string>();
   for (const prior of history) {
@@ -239,13 +256,15 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
       priorFingerprints.set(prior.orderId, order.catalog.inputFingerprint);
     }
   }
-  const { lead, acceptance } = approvedSalesOrder({ id, replyId, approved: true, terms, inputFingerprint: fingerprint, priorFingerprints, currency, contract, version });
+  const { lead, acceptance } = approvedSalesOrder({ id, replyId, approved: true, terms, inputFingerprint: fingerprint,
+    acceptedInputHash, priorFingerprints, currency, contract, version });
   if (!lead.email) throw new Error("The customer email is missing.");
   const order = await reports.issue({
     id: acceptance.orderId, recipient: lead.email, optedIn: true, amountAud: (acceptance.amountCents / 100).toFixed(2),
     prompt: terms.offer === "audit" ? `Prepare the verified supplier price-change report from the two customer-approved ${currency === "AUD" ? "AUD " : ""}exports.`
       : `Prepare the one prepaid supplier comparison for monitoring month ${terms.period} (UTC) from the two customer-approved ${currency === "AUD" ? "AUD " : ""}exports.`,
-    catalog: { before, after, maxDirectCostAud: "10.00", currency, contract },
+    catalog: { before, after, maxDirectCostAud: "10.00", currency, contract,
+      acceptedInputs: { before: input.before, after: input.after } },
   });
   markSalesInvoiced(acceptance, order);
   return order;
@@ -269,7 +288,7 @@ export async function salesTick() {
           messageId:id+"@archipelago.local",threadId:s.threadId??undefined,replyId:s.replyId??undefined});
       },
       confirm: (l,s,id) => confirmBusinessMail(l,{to:s.recipient,subject:s.subject,body:s.body,
-        messageId:id+"@archipelago.local",threadId:s.threadId??undefined}),
+        messageId:id+"@archipelago.local",threadId:s.threadId??undefined,replyId:s.replyId??undefined}),
     }).catch(() => {});
     if(inboxReady)await runScopedIntroductions(lease, {
       send: (l,s,id) => {
@@ -332,6 +351,9 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
       orders: readFinanceProjection((_db, finance) => orders.map(order => {
         const route = finance.cardRoute(order.invoiceId);
         return { id: order.id, state: order.state, amountCents: order.amountCents,
+          automaticDeliveryUncertain: order.state === "delivering" && order.connectorId !== "manual",
+          jobId: "jobId" in order ? order.jobId : null,
+          ...(order.catalogEvidence && { catalogEvidence: order.catalogEvidence }),
           cardReference: route?.merchantReference ?? null };
       })),
     };
@@ -393,7 +415,7 @@ export async function salesService(payload?: unknown, origin?: string, query?: U
     }
     if (input.action === "draft-delivery") {
       const orderId = salesDeliveryOrder(id, input.orderId);
-      const report = await reports.prepareDelivery(orderId);
+      const report = await prepareSalesDelivery(orderId);
       return draftSalesDelivery(id, orderId, report.recipient, report.artifact, report.contract);
     }
     if (input.action === "record-outcome") {
