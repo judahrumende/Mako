@@ -5,7 +5,8 @@ state, current branch and relevant existing PR and CI evidence. Work only a
 ready, unblocked ticket. Use one isolated linked worktree per ticket and keep
 one active writer across the project. Preserve unrelated checkout changes.
 
-Use the Matt Pocock workflow where applicable: triage the ticket, implement a
+Use the Matt Pocock workflow where applicable: assess ticket readiness against
+its acceptance criteria, and triage only incoming/raw issues. Implement a
 vertical slice visible through public behavior, use TDD for behavior changes,
 and review the result. Keep the change within the ticket. Preserve existing
 permissions, spending limits, settlement gates and duplicate-safe recovery.
