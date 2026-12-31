@@ -72,7 +72,7 @@ if (mode === "openai-accept-and-crash" || mode === "openai-restart" || mode === 
   process.exit(0);
 }
 
-if (mode === "worker-crash-before-complete" || mode === "worker-restart") {
+if (mode === "worker-crash-before-complete" || mode === "worker-overrun-crash-before-provider-record" || mode === "worker-restart") {
   privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-only-key", checkedAt: Date.now() }));
   globalThis.fetch = (async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
@@ -91,6 +91,24 @@ if (mode === "worker-crash-before-complete" || mode === "worker-restart") {
     JobStore.prototype.complete = function (..._args: Parameters<JobStore["complete"]>) {
       process.kill(process.pid, "SIGKILL");
     };
+  }
+  if (mode === "worker-overrun-crash-before-provider-record") {
+    ProviderUsageLedger.prototype.record = function (..._args: Parameters<ProviderUsageLedger["record"]>) {
+      process.kill(process.pid, "SIGKILL");
+    };
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname.endsWith("/responses/input_tokens")) {
+        record({ kind: "token_count", payload: String(init?.body) });
+        return Response.json({ input_tokens: 40 });
+      }
+      record({ kind: "accepted", payload: String(init?.body), providerId: "fixture-openai-overrun-receipt-1" });
+      const response = { id: "fixture-openai-overrun-receipt-1", model: "gpt-6-luna", status: "completed",
+        usage: { input_tokens: 40, output_tokens: 3000 },
+        output: [{ type: "message", content: [{ type: "output_text", text: "Over-reservation fixture answer." }] }] };
+      return new Response(`data: ${JSON.stringify({ type: "response.completed", response })}\n\n`,
+        { headers: { "Content-Type": "text/event-stream" } });
+    }) as typeof fetch;
   }
   const { work } = await import("../../agent/worker.js");
   const result = await work(effectId);

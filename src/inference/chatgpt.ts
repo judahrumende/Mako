@@ -206,11 +206,11 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
           throw new InferenceStop("usage", "OpenAI API returned an unexpected model.");
         }
         const cost = paid ? inputTokens * inputNanos + output * outputNanos : null;
+        if(paid && cost!==null && reserved!==null)settleManagedSpend(attempt,cost);
         ledger.record(attempt, { kind: "accounted", requestId: data.id, reportedModel: data.model,
           inputTokens, outputTokens: output, costNanos: cost, totalTokens: inputTokens + output,
           cachedTokens: optionalCount(record(usage.input_tokens_details).cached_tokens),
           reasoningTokens: optionalCount(record(usage.output_tokens_details).reasoning_tokens) });
-        if(paid && cost!==null && reserved!==null)settleManagedSpend(attempt,cost);
         if (paid && (cost === null || reserved === null || cost > reserved)) {
           throw new InferenceStop("usage", "OpenAI API exceeded its reservation or returned an unexpected model. Review billing before continuing.");
         }

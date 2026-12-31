@@ -9,12 +9,13 @@ import { privateWrite } from "../inference/chatgpt-session.js";
 import { createOpenAi } from "../inference/chatgpt.js";
 import { queueCommunicationEffect, communicationEffects } from "../commerce/communication-effects.js";
 import { decideCommunication } from "../commerce/communication-mandate.js";
-import { createConfiguredAgent, stateFile } from "../local-config.js";
+import { createConfiguredAgent, setUnattended, stateFile } from "../local-config.js";
 import { JobStore } from "../state/jobs.js";
 import { withWorkerLock } from "../dispatch-lock.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { agentOperation } from "../dashboard/agent-operations.js";
 import { operationStore } from "../commerce/commercial-store.js";
+import { enrollManagedBudget, reserveManagedSpend } from "../commerce/managed-budget.js";
 
 const homes: string[] = [];
 const child = path.join(process.cwd(), "src/__tests__/fixtures/recovery-process.ts");
@@ -162,6 +163,57 @@ it("keeps an orphaned OpenAI manager reservation held after a pre-attempt proces
     expect(headroom).toBeGreaterThan(0);
     expect(headroom).toBeLessThan(spend!.amount);
     expect(afterRestart.map(entry => entry.kind)).toEqual(["token_count", "token_count"]);
+  } finally { db.close(); }
+});
+
+it("keeps an over-reservation Manager charge after a crash before provider usage commits", async () => {
+  const root = home(), fixtureLedger = path.join(root, "openai-manager-overrun-fixture.json");
+  vi.stubEnv("ARCHIPELAGO_HOME", root);
+  privateWrite("chatgpt-session.json", JSON.stringify({ clientId: "fixture", subject: "fixture", email: "fixture@example.com",
+    accessToken: "fixture-session", refreshToken: "fixture-refresh", idToken: "fixture-token", expiresAt: Date.now() + 3_600_000,
+    checkedAt: Date.now(), refreshedAt: Date.now(), model: "gpt-6-luna", scopes: ["chatgpt.tokens.use.direct"] }));
+  privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-only-key", checkedAt: Date.now() }));
+  const directory = await createConfiguredAgent({ id: "recovery-agent", name: "Recovery agent",
+    instructions: "Review local fixture evidence.", provider: "openai" });
+  setUnattended(directory, { monthlyLimitNanos: 10_000_000, maxRequestNanos: 1_029_000 });
+  const dbPath = stateFile(directory), jobId = "initial-review";
+  const initialDb = createDatabase(dbPath).raw;
+  try {
+    expect(new JobStore(initialDb).get(jobId)?.state).toBe("queued");
+    enrollManagedBudget("manager", "recovery-agent", 2_500_000, 1_029_000, initialDb);
+  } finally { initialDb.close(); }
+
+  const crashed = await run("worker-overrun-crash-before-provider-record", dbPath, fixtureLedger, "recovery-agent", root);
+  expect(crashed.signal, crashed.output).toBe("SIGKILL");
+  const providerFixture = JSON.parse(fs.readFileSync(fixtureLedger, "utf8")) as Array<{ kind: string }>;
+  expect(providerFixture.map(entry => entry.kind)).toEqual(["token_count", "accepted"]);
+  const db = createDatabase(dbPath).raw;
+  try {
+    const attempt = db.prepare(`SELECT attempt_id,status,reserved_cost_nanos,cost_nanos,job_id
+      FROM provider_usage`).get() as { attempt_id: string; status: string; reserved_cost_nanos: number; cost_nanos: number|null; job_id: string };
+    expect(attempt).toMatchObject({ status: "pending", reserved_cost_nanos: 1_029_000, cost_nanos: null, job_id: jobId });
+    const spend = operationStore(false, shared => shared.prepare(
+      "SELECT attempt,agent,manager,amount FROM managed_spend WHERE attempt=?").get(attempt.attempt_id)) as
+      { attempt: string; agent: string; manager: string; amount: number } | undefined;
+    expect(spend).toEqual({ attempt: attempt.attempt_id, agent: "recovery-agent", manager: "manager", amount: 1_505_000 });
+
+    const restarted = await run("worker-restart", dbPath, fixtureLedger, "recovery-agent", root);
+    expect(restarted).toMatchObject({ code: 0, signal: null });
+    expect(JSON.parse(fs.readFileSync(fixtureLedger, "utf8")).filter((entry: { kind: string }) => entry.kind === "accepted")).toHaveLength(1);
+    const recovered = new JobStore(db, false);
+    await withWorkerLock(directory, async lease => recovered.recover(lease));
+    expect(recovered.get(jobId)?.state).toBe("needs_review");
+    expect(db.prepare("SELECT status,cost_nanos FROM provider_usage WHERE attempt_id=?").get(attempt.attempt_id)).toEqual({
+      status: "pending", cost_nanos: null,
+    });
+    expect(operationStore(false, shared => shared.prepare(
+      "SELECT amount FROM managed_spend WHERE attempt=?").pluck().get(attempt.attempt_id))).toBe(1_505_000);
+
+    enrollManagedBudget("manager", "other", 2_500_000, 995_000, db);
+    reserveManagedSpend("other", "remaining-manager-headroom", 995_000);
+    expect(() => reserveManagedSpend("other", "past-manager-headroom", 1)).toThrow("Shared Manager allowance exhausted.");
+    expect(() => reserveManagedSpend("manager", "manager-past-headroom", 1)).toThrow("Shared Manager allowance exhausted.");
+    expect(() => reserveManagedSpend("recovery-agent", "peer-past-allocation", 1)).toThrow("Shared Manager allowance exhausted.");
   } finally { db.close(); }
 });
 
