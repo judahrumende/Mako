@@ -254,3 +254,37 @@ it("does not count a partial or unpaid first order as a repeat origin",()=>{
     repeatOrganizations:0,repeatRate:0,acceptedOrders:1,netReceiptsCents:4900,medianTimeToRepeatDays:null,
   }));
 });
+
+it("withholds repeat credit until a partially paid repeat fully settles",()=>{
+  const firstAt=Date.UTC(2026,4,2,12);
+  addOrder("settled-origin",24,firstAt,"owner@example.invalid");
+  addOrder("partial-repeat",24,firstAt+6*86400000,"finance@example.invalid","held");
+  observePayment(1,"partial",1000);
+  evidence.identities["settled-origin"]="buyer-org-partial-repeat";
+  evidence.identities["partial-repeat"]="buyer-org-partial-repeat";
+  addThread("settled-origin","lead-settled-origin","owner@example.invalid",24,"partial-repeat-business");
+  addThread("partial-repeat","lead-partial-repeat","finance@example.invalid",24,"partial-repeat-business");
+
+  reconcileCustomerRepeats();
+  expect(retentionSnapshot(firstAt+40*86400000).links).toContainEqual(expect.objectContaining({
+    reference:"partial-repeat",originalReference:"settled-origin",repeatCents:0,
+  }));
+  expect(retentionSnapshot(firstAt+40*86400000).orderCohorts).toContainEqual(expect.objectContaining({
+    businessId:"partial-repeat-business",currency:"AUD",paidBuyers:1,repeatBuyers:0,
+    deliveredOrders:1,netCents:4900,repeatCents:0,
+  }));
+  expect(retentionSnapshot(firstAt+40*86400000).retentionCohorts).toContainEqual(expect.objectContaining({
+    businessId:"partial-repeat-business",currency:"AUD",eligibleOrganizations:1,repeatOrganizations:0,
+    repeatRate:0,acceptedOrders:1,netReceiptsCents:4900,medianTimeToRepeatDays:null,
+  }));
+
+  observePayment(1,"settled",4900);
+  reconcileCustomerRepeats();
+  expect(retentionSnapshot(firstAt+40*86400000).links).toContainEqual(expect.objectContaining({
+    reference:"partial-repeat",originalReference:"settled-origin",repeatCents:4900,
+  }));
+  expect(retentionSnapshot(firstAt+40*86400000).retentionCohorts).toContainEqual(expect.objectContaining({
+    businessId:"partial-repeat-business",currency:"AUD",eligibleOrganizations:1,repeatOrganizations:1,
+    repeatRate:1,acceptedOrders:2,netReceiptsCents:9800,medianTimeToRepeatDays:6,
+  }));
+});

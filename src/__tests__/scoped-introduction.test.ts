@@ -729,6 +729,12 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     });
     board=await (await fetch(owner+"/api/portfolio-scoreboard")).json();
     expect(board.customer.netCents).toBe(500000);
+    const financePage=await fetch(owner+"/finance/live");
+    expect(financePage.status).toBe(200);
+    expect(await financePage.text()).toContain("Mako • Live portfolio");
+    const financeLive=await (await fetch(owner+"/api/mako-live")).json();
+    expect(financeLive.orders).toHaveLength(2);
+    expect(financeLive.orders.reduce((sum:number,order:{cents:number})=>sum+order.cents,0)).toBe(500000);
     expect((await live()).orders).toHaveLength(2);
     refund=50000;
     await action(services,{action:"reconcile-checkout",reference:repeat.reference,approved:true});
