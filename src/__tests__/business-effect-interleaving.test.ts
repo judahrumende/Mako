@@ -13,7 +13,7 @@ import { pauseFleet } from "../state/fleet-state.js";
 import {
   type BusinessEffectBinding, beginBusinessEffect, businessWorkClaims, completeBusinessWork, confirmBusinessEffect,
   dispatchBusinessWork, offerBusinessWork, reconcileBoundBusinessEffect, reconcileBusinessWork,
-  recoverExpiredBusinessWork, startBusinessWork,
+  recoverExpiredBusinessWork, startBusinessWork, withdrawBusinessWork,
 } from "../commerce/work-claims.js";
 
 const subject = { kind: "thread", id: "same-fixture-thread" };
@@ -323,4 +323,42 @@ it("keeps the original binding private from adapter mutation and rejects a stale
   const inspect = vi.fn(async () => ({ kind: "unknown" as const }));
   await expect(reconcileBoundBusinessEffect("mira", first, now, inspect)).rejects.toThrow(new Error("Claim changed."));
   expect(inspect).not.toHaveBeenCalled();
+});
+
+it("reconciles an uncertain provider effect after work is withdrawn without reopening the work", async () => {
+  const { a } = await setup();
+  const first = claim("mira", 1, 1000);
+  startBusinessWork("mira", first.jobId, 1001);
+  beginBusinessEffect(first, 1002, a);
+  const ledger = join(root, "provider-withdrawn.jsonl");
+  writeFileSync(ledger, JSON.stringify({ effectId: first.effectId, binding: a, receipt: "receipt-a" }) + "\n");
+
+  const now = first.expiresAt! + 1;
+  const [held] = recoverExpiredBusinessWork(first.businessId, now);
+  let finishLookup: ((result: { kind: "confirmed"; binding: BusinessEffectBinding; receipt: string }) => void) | undefined;
+  const inFlight = reconcileBoundBusinessEffect("mira", held, now + 1,
+    () => new Promise(resolve => { finishLookup = resolve; }));
+  expect(finishLookup).toBeDefined();
+  withdrawBusinessWork("mira", held, "Manager withdrew the work after provider dispatch", now + 2);
+  finishLookup!({ kind: "confirmed", binding: a, receipt: "receipt-a" });
+  await expect(inFlight).rejects.toThrow(new Error("Claim changed."));
+  expect(effects()).toMatchObject([{ effectId: first.effectId, state: "unknown", receipt: null }]);
+
+  const [withdrawn] = businessWorkClaims(first.businessId);
+  expect(withdrawn).toMatchObject({ key: first.key, effectId: first.effectId, state: "withdrawn" });
+  const lookup = vi.fn(async (binding: BusinessEffectBinding, effectId: string) => {
+    const [record] = readFileSync(ledger, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    if (record.effectId !== effectId || JSON.stringify(record.binding) !== JSON.stringify(binding)) {
+      return { kind: "unknown" as const };
+    }
+    return { kind: "confirmed" as const, binding, receipt: record.receipt as string };
+  });
+
+  await expect(reconcileBoundBusinessEffect("mira", withdrawn, 1004, lookup)).resolves.toBe(true);
+
+  expect(lookup).toHaveBeenCalledWith(a, first.effectId);
+  expect(effects()).toMatchObject([{ effectId: first.effectId, state: "confirmed", receipt: "receipt-a" }]);
+  expect(businessWorkClaims(first.businessId)).toMatchObject([{ key: first.key, state: "withdrawn" }]);
+  expect(dispatchBusinessWork(first.businessId, "mira", 1005)).toBeUndefined();
+  expect(readFileSync(ledger, "utf8").trim().split("\n")).toHaveLength(1);
 });
