@@ -697,10 +697,22 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
       body:JSON.stringify({token:repeat.token})});
     expect(second.status).toBe(200);
     expect(await second.text()).toContain("Sydney");
+    expect(serviceOrders().find(row=>row.reference===repeat.reference)).toMatchObject({
+      paid:true,accepted:false,recordedAcceptance:false,buyerAcceptance:null,transmittedAt:expect.any(Number),
+    });
+    const {reconcileCustomerRepeats,retentionSnapshot}=await import("../commerce/customer-retention.js");
+    reconcileCustomerRepeats();
+    const beforeBuyerAcceptance=retentionSnapshot();
+    expect(beforeBuyerAcceptance.candidates).not.toContainEqual(expect.objectContaining({reference:repeat.reference}));
+    expect(beforeBuyerAcceptance.links).not.toContainEqual(expect.objectContaining({reference:repeat.reference}));
+    expect(beforeBuyerAcceptance.orderCohorts).toContainEqual(expect.objectContaining({
+      currency:"USD",paidBuyers:1,repeatBuyers:0,deliveredOrders:1,netCents:250000,repeatCents:0}));
+    expect(beforeBuyerAcceptance.retentionCohorts).toContainEqual(expect.objectContaining({
+      currency:"USD",acceptedOrders:1,repeatOrganizations:0,netReceiptsCents:250000,
+    }));
     const acceptedRepeat=await post(buyer,"/order/accept",{token:repeat.token,version:1},"https://buyer.example.invalid");
     expect(acceptedRepeat.status).toBe(200);
     expect((await processSnapshot(repeat.token)).buyer.acceptance).toBe("accepted");
-    const {reconcileCustomerRepeats,retentionSnapshot}=await import("../commerce/customer-retention.js");
     reconcileCustomerRepeats();
     expect(retentionSnapshot().links).toContainEqual(expect.objectContaining({
       reference:repeat.reference,originalReference:reference,repeatCents:250000,currency:"USD"}));

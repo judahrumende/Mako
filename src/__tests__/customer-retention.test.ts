@@ -139,7 +139,7 @@ it("reports a 30-day retention denominator by independent organisation, with obs
   reconcileCustomerRepeats();
   const links=retentionSnapshot(firstAt+40*86400000).links;
   expect(links.find(link=>link.reference==="repeat-a")).toMatchObject({originalReference:"first-a",cohort:"7",repeatCents:2900,currency:"AUD"});
-  expect(links.find(link=>link.reference==="cancelled-a")).toMatchObject({originalReference:"first-a",repeatCents:0});
+  expect(links.some(link=>link.reference==="cancelled-a")).toBe(false);
   expect(links.find(link=>link.reference==="disputed-a")).toMatchObject({originalReference:"first-a",repeatCents:0});
   expect(links.find(link=>link.reference==="reversed-a")).toMatchObject({originalReference:"first-a",repeatCents:0});
   expect(links.find(link=>link.reference==="repeat-after-full-refund")).toMatchObject({
@@ -159,7 +159,7 @@ it("reports a 30-day retention denominator by independent organisation, with obs
     businessId:"fixture-business",cohort:"7",month:"2026-01",currency:"AUD",observationPeriodDays:30,
     observedThrough:"2026-02-11",
     independentOrganizations:3,distinctContacts:5,eligibleOrganizations:3,repeatOrganizations:2,
-    repeatRate:2/3,medianTimeToRepeatDays:13,repeatTimeSamples:2,acceptedOrders:5,netReceiptsCents:17600,
+    repeatRate:2/3,medianTimeToRepeatDays:13,repeatTimeSamples:2,acceptedOrders:6,netReceiptsCents:17600,
     supportOutcomes:1,supportMinutes:42,supportCostCents:375,
     attributedCostCents:null,netContributionCents:null,costEvidenceStatus:"unknown",
     observationWindows:[
@@ -178,14 +178,36 @@ it("reports a 30-day retention denominator by independent organisation, with obs
     observationPeriodDays:30,eligibleOrganizations:0,repeatOrganizations:0,repeatRate:null,
   });
 
-  for(const reference of ["first-a","repeat-a","first-b","first-a-other-business","fully-refunded-first","repeat-after-full-refund"]){
+  for(const reference of ["first-a","repeat-a","first-b","first-a-other-business","reversed-a","fully-refunded-first","repeat-after-full-refund"]){
     evidence.costs.set(reference,1000);
     evidence.components.set(reference,{acquisitionCents:300,feeCents:200,acquisitionRecorded:true,feeRecorded:true});
     evidence.labor.set(reference,{minutes:0,costCents:0});
   }
   expect(retentionSnapshot(firstAt+40*86400000).retentionCohorts).toMatchObject([
-    {businessId:"fixture-business",acceptedOrders:5,netReceiptsCents:17600,supportOutcomes:1,supportMinutes:42,
-      supportCostCents:375,attributedCostCents:7875,netContributionCents:9725,costEvidenceStatus:"complete"},
+    {businessId:"fixture-business",acceptedOrders:6,netReceiptsCents:17600,supportOutcomes:1,supportMinutes:42,
+      supportCostCents:375,attributedCostCents:9375,netContributionCents:8225,costEvidenceStatus:"complete"},
     {businessId:"other-business",acceptedOrders:1,netReceiptsCents:4900,attributedCostCents:1500,netContributionCents:3400,costEvidenceStatus:"complete"},
   ]);
+});
+
+it("keeps a reversed accepted origin in its repeat cohort at zero net receipts",()=>{
+  const firstAt=Date.UTC(2026,1,2,12);
+  addOrder("reversed-origin",21,firstAt,"owner@example.invalid");
+  observePayment(0,"reversed",0);
+  addOrder("settled-repeat",21,firstAt+5*86400000,"finance@example.invalid");
+  evidence.identities["reversed-origin"]="buyer-org-reversed";
+  evidence.identities["settled-repeat"]="buyer-org-reversed";
+  addThread("reversed-origin","lead-reversed-origin","owner@example.invalid",21,"reversed-business");
+  addThread("settled-repeat","lead-settled-repeat","finance@example.invalid",21,"reversed-business");
+
+  reconcileCustomerRepeats();
+  expect(retentionSnapshot(firstAt+40*86400000).links).toContainEqual(expect.objectContaining({
+    reference:"settled-repeat",originalReference:"reversed-origin",repeatCents:4900,
+  }));
+  expect(retentionSnapshot(firstAt+40*86400000).retentionCohorts).toContainEqual(expect.objectContaining({
+    businessId:"reversed-business",currency:"AUD",independentOrganizations:1,eligibleOrganizations:1,
+    repeatOrganizations:1,repeatRate:1,acceptedOrders:2,netReceiptsCents:4900,
+    medianTimeToRepeatDays:5,repeatTimeSamples:1,costEvidenceStatus:"unknown",netContributionCents:null,
+    observationWindows:[{startsAt:firstAt,endsAt:firstAt+30*86400000,eligible:true,repeatAfterDays:5}],
+  }));
 });
