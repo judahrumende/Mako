@@ -225,7 +225,7 @@ it("runs all fifty digital products from storefront enquiry to separate verified
       diagnosticEvent("fetch-get-start",{readId,phase,route,localPort:ownerPort});
       try{
         diagnosticActiveReadId=readId;
-        const response=await fetch(endpoint);
+        const response=await fetch(endpoint,{headers:{connection:"close"}});
         diagnosticEvent("fetch-get-response",{readId,phase,route,status:response.status});
         const body=await response.json();
         diagnosticEvent("fetch-get-body-complete",{readId,phase,route});
