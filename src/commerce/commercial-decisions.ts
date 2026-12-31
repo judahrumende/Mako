@@ -323,7 +323,8 @@ export function runCommercialDecisions(now=Date.now()){
       const previous=db.prepare<[],{report:string}>(
         "SELECT key,report FROM commercial_decisions ORDER BY rowid DESC LIMIT 1").get();
       const priorReport=previous?JSON.parse(previous.report):null;
-      if(!pending.length && JSON.stringify(priorReport?.warnings??[])===JSON.stringify(report.warnings))
+      const experimentChanged=JSON.stringify(priorReport?.experiments??[])!==JSON.stringify(experiments);
+      if(!pending.length && !experimentChanged && JSON.stringify(priorReport?.warnings??[])===JSON.stringify(report.warnings))
         return {...report,experiments};
       const saved={...report,experiments,priorOutcome:experiments.map(e=>({businessId:e.businessId,outcome:e.outcome})),
         previousAt:priorReport?.at??null};
@@ -335,6 +336,8 @@ export function runCommercialDecisions(now=Date.now()){
       // Warnings are recorded immediately when the warning state changes.
       if(JSON.stringify(priorReport?.warnings??[])!==JSON.stringify(report.warnings))
         insert.run(launch+":warning:"+now,now,JSON.stringify(saved));
+      else if(experimentChanged)
+        insert.run(launch+":evidence:"+now,now,JSON.stringify(saved));
       return saved;
     }).immediate();
   });
@@ -368,6 +371,24 @@ export function readCommercialDecisions(){
         "SELECT businessId,day,sourceId,at FROM commercial_channel_trials ORDER BY at DESC LIMIT 100").all():[],
       history:history.map(r=>({...r,...(projectRecordedCheckpoint(r.key)??{}),warnings:JSON.parse(r.warnings)}))};
   });
+}
+
+// Managers consume the durable review record for their own Business. This
+// deliberately does not rerun the policy against a newer live projection.
+export function managerCommercialDecisionContext(businessId:string){
+  if(!businessId.trim() || !existsSync(join(fleetDirectory(),"commercial-operation.db")))return "";
+  try{return operationStore(false,db=>{
+    if(!has(db,"commercial_decisions"))return "";
+    const row=db.prepare<[],{report:string}>("SELECT report FROM commercial_decisions ORDER BY rowid DESC LIMIT 1").get();
+    if(!row)return "";
+    const report=JSON.parse(row.report) as {at?:number;deadline?:number;warnings?:string[];pivots?:Array<Record<string,unknown>&{businessId?:string}>;
+      experiments?:Array<Record<string,unknown>&{businessId?:string}>};
+    const pivots=(report.pivots??[]).filter(p=>p.businessId===businessId);
+    const experiments=(report.experiments??[]).filter(e=>e.businessId===businessId);
+    if(!pivots.length && !experiments.length)return "";
+    return JSON.stringify({at:report.at??null,deadline:report.deadline??null,
+      warnings:report.warnings??[],pivots,experiments,authorizesSpending:false});
+  });}catch{return "";}
 }
 
 export {assertBusinessOfferReview,commercialDraftVariant} from "./commercial-offer-policy.js";

@@ -12,6 +12,8 @@ export type VentureInput = {
   key:string; name:string; brief:string; managerId?:string; startedAt:number;
   exposure:number; netCents:number|null; pending:boolean; completed:boolean;
   priority:number; evidence:string; deliverySummary?:string; orders?:number; minutes?:number; endedAt?:number; automatic?:boolean; recommendation?:string; stopped?:boolean; resolved?:boolean;
+  market?:string; channel?:"introductions"|"partners"|"buyer-requests"|"inbound";
+  offerVersion?:"standard"|"small"|"focused"; costCapMills?:number; timeLimitMinutes?:number;
 };
 export type Venture = Omit<VentureInput,"managerId"|"pending"|"completed"> & {
   id:string; managerId:string; state:"active"|"profitable"|"retired"; reason:string;

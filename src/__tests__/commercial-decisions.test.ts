@@ -44,7 +44,7 @@ import {createConfiguredAgent,setUnattended} from "../local-config.js";
 import {privateWrite} from "../inference/chatgpt-session.js";
 import {withFinance} from "../manual-finance.js";
 import {decideOperation,operationStore} from "../commerce/commercial-mandate.js";
-import {readCommercialDecisions,runCommercialDecisions,preferredDiscoverySource} from "../commerce/commercial-decisions.js";
+import {readCommercialDecisions,runCommercialDecisions,preferredDiscoverySource,managerCommercialDecisionContext} from "../commerce/commercial-decisions.js";
 import {commercialTick} from "../dashboard/commercial-operation.js";
 import {createDashboardServer} from "../dashboard/server.js";
 
@@ -105,12 +105,18 @@ it("records timed reviews through the commercial scheduler and serves the dated 
     });
     const decisions=runCommercialDecisions(now);
     expect(decisions?.experiments.find(e=>e.businessId==="b1")).toMatchObject({costCents:1234,costCurrency:"AUD"});
+    expect(JSON.parse(managerCommercialDecisionContext("b1"))).toMatchObject({authorizesSpending:false,
+      experiments:[expect.objectContaining({businessId:"b1",costCurrency:"AUD"})]});
+    expect(managerCommercialDecisionContext("unknown")).toBe("");
     expect(preferredDiscoverySource("b1",now,["public-buying-requests","licensed-directory"])).toBe("licensed-directory");
     expect(preferredDiscoverySource("b1",now,["public-buying-requests","owner-public-signals"])).toBeNull();
     expect(preferredDiscoverySource("b2",now,["public-buying-requests"])).toBeNull();
     const count=report.history.length;
     runCommercialDecisions(now);
-    expect(readCommercialDecisions().history).toHaveLength(count);
+    expect(readCommercialDecisions().history.length).toBeGreaterThan(count);
+    const persistedCount=readCommercialDecisions().history.length;
+    runCommercialDecisions(now);
+    expect(readCommercialDecisions().history).toHaveLength(persistedCount);
     await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
     const address=server.address();
     if(!address || typeof address==="string")throw Error("No local server");

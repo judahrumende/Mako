@@ -96,6 +96,7 @@ export function ventureEvidence(now: number, growth = growthSnapshot()): Venture
       key: "demand:" + t.id, name: (t.brand || capability?.name || t.focus || t.offerVersion + " audit") + " · " + t.channel + " #" + t.id,
       brief: (t.snapshot?play.offer+" Tone "+play.voice+". ":"")+"Evaluate the " + (capability?.name || t.offerVersion + " audit") + " through " + t.channel + ". "+step+" "+play.preparation[5],
       startedAt: t.startedAt, endedAt:ended, exposure: t.offers, pending, orders:t.orders, minutes:t.minutes, automatic:!!t.automatic,
+      market:t.market,channel:t.channel,offerVersion:t.offerVersion,costCapMills:t.businessCeilingMills,timeLimitMinutes:t.timeLimitMinutes,
       netCents: verified && !pending && Number.isSafeInteger(net) ? net : null,
       completed: stopped && fair, stopped, priority: stopped ? 0 : 1,
       deliverySummary: summary || undefined,

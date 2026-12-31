@@ -7,13 +7,22 @@ it("compares only like-for-like outcomes and abstains on weak or unresolved evid
   const results={reconciled:true,unallocatedCash:0,unallocatedLabor:0,unallocatedPurchases:0,missingTax:[],
     experimentEconomics:[1,2].map(id=>({id,hypothesis:"trial",customers:1,acquisitionCents:0,
       ownerMinutes:60,acquisitionCostPerCustomerCents:0,contributionBeforeSharedCostsCents:id*100}))};
-  expect(judgeTrials(results,trials,now).winner).toBe(2);
+  expect(judgeTrials(results,trials,now)).toMatchObject({winner:2,analysis:{uncertainty:expect.any(String),
+    sensitivity:expect.any(String),cheapestNextTest:expect.any(String)}});
   expect(judgeTrials(results,trials,now-1).winner).toBeNull();
   expect(judgeTrials({...results,reconciled:false},trials,now).winner).toBeNull();
   expect(judgeTrials({...results,unallocatedCash:1},trials,now).winner).toBeNull();
   for(const change of [{minutes:5},{pending:1},{offers:3}]){
     expect(judgeTrials(results,[trials[0],{...trials[1],...change}],now).winner).toBeNull();
   }
+  const versioned=[
+    {...trials[0],market:"AU",channel:"buyer-requests",offerVersion:"standard",businessCeilingMills:1000,timeLimitMinutes:60},
+    {...trials[1],market:"AU",channel:"buyer-requests",offerVersion:"focused",businessCeilingMills:1000,timeLimitMinutes:60}
+  ];
+  expect(judgeTrials(results,versioned,now).winner).toBeNull();
+  expect(judgeTrials(results,[versioned[0],{...versioned[1],offerVersion:"standard"}],now).winner).toBe(2);
+  expect(judgeTrials(results,[versioned[0],{...versioned[1],offerVersion:"standard",businessCeilingMills:2000}],now).winner).toBeNull();
+  expect(judgeTrials(results,[versioned[0],{...versioned[1],offerVersion:"standard",market:"NZ"}],now).winner).toBeNull();
   results.experimentEconomics[1].contributionBeforeSharedCostsCents=100;
   expect(judgeTrials(results,trials,now).winner).toBeNull();
 });
