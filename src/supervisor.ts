@@ -5,9 +5,8 @@ import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, stateFile } from "./local-config.js";
 import { maxConcurrentWorkers, withFleetLock, withWorkerLock } from "./dispatch-lock.js";
-import { JobStore, type Job } from "./state/jobs.js";
+import { fleetPaused, emergencyLockdownActive } from "./state/fleet-state.js";
 import { agentIds } from "./fleet-paths.js";
-import { fleetPaused } from "./state/fleet-state.js";
 import { observeDispatcher } from "./state/dispatcher-observations.js";
 import { approvedModelSpending } from "./inference/approved-model-spending.js";
 import { openAiStatus } from "./inference/openai-session.js";
@@ -26,15 +25,24 @@ function dueWork(ids: string[], openAiOnly = false): { ids: string[]; delayMs: n
       if (openAiOnly && monetary.provider !== "openai") continue;
       const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
       try {
-        const jobs = new JobStore(db, false);
-        if (jobs.running()) {
+        const hasSchedules = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recurring_jobs'").get());
+        const state = db.prepare(`SELECT
+          EXISTS(SELECT 1 FROM agent_jobs WHERE state = 'running') AS running,
+          (SELECT value FROM kv WHERE key = 'archipelago_pause') AS pauseReason,
+          (SELECT due_at FROM agent_jobs WHERE state = 'queued'
+            AND id NOT LIKE 'chief-chat-%' AND id NOT LIKE 'worker-chat-%'
+            ORDER BY due_at, id LIMIT 1) AS nextDueAt,
+          ${hasSchedules ? `(SELECT MIN(next_due_at) FROM recurring_jobs AS schedule WHERE enabled = 1
+            AND NOT EXISTS (SELECT 1 FROM agent_jobs WHERE schedule_id = schedule.id
+              AND state IN ('queued', 'running', 'needs_review')))` : "NULL"} AS nextScheduleAt
+        `).get() as { running: number; pauseReason: string | undefined; nextDueAt: number | null; nextScheduleAt: number | null };
+        if (state.running) {
           due.push({ id, at: -1 });
           continue;
         }
         if (monetary.provider === "openai" && !openAiStatus().connected) continue;
-        if (jobs.pauseReason()) continue;
-        const next: Job | undefined = jobs.next(false);
-        const dueAt = Math.min(next?.dueAt ?? Infinity, jobs.nextSchedule() ?? Infinity);
+        if (state.pauseReason) continue;
+        const dueAt = Math.min(state.nextDueAt ?? Infinity, state.nextScheduleAt ?? Infinity);
         if (dueAt <= now) due.push({ id, at: dueAt });
         else delayMs = Math.min(delayMs, dueAt - now);
       } finally {
@@ -48,7 +56,7 @@ function dueWork(ids: string[], openAiOnly = false): { ids: string[]; delayMs: n
 }
 
 export async function dispatchDashboardWork(active: Set<string>) {
-  if (fleetPaused() || process.env.ARCHIPELAGO_FIXTURE_URL) return;
+  if (fleetPaused() || emergencyLockdownActive() || process.env.ARCHIPELAGO_FIXTURE_URL) return;
   const next = dueWork(agentIds().filter(id => !active.has(id)), true);
   const { work } = await import("./agent/worker.js");
   for (const id of next.ids) {
@@ -130,7 +138,7 @@ export async function supervise(once: boolean): Promise<void> {
           }
         }
         const reports = process.env.ARCHIPELAGO_REPORT_AGENT;
-        if (reports && !fleetPaused() && Date.now() >= nextReportCheck && !controller.signal.aborted) {
+        if (reports && !fleetPaused() && !emergencyLockdownActive() && Date.now() >= nextReportCheck && !controller.signal.aborted) {
           nextReportCheck = Date.now() + 15_000;
           try {
             const { orderOperations } = await import("./order-operations.js");
@@ -139,10 +147,10 @@ export async function supervise(once: boolean): Promise<void> {
             console.error(`Report intake for ${reports} is unavailable.`);
           }
         }
-        const next = fleetPaused() ? { ids: [], delayMs: 15_000 } :
+        const next = fleetPaused() || emergencyLockdownActive() ? { ids: [], delayMs: 15_000 } :
           dueWork([...ids.slice(split), ...ids.slice(0, split)].filter(id => !active.has(id)));
         for (const id of next.ids) {
-          if (active.size >= maxConcurrentWorkers || controller.signal.aborted || fleetPaused()) break;
+          if (active.size >= maxConcurrentWorkers || controller.signal.aborted || fleetPaused() || emergencyLockdownActive()) break;
           if (!await withWorkerLock(agentDirectory(id), async () => true)) continue;
           last = id;
           const running = startWorker(id, controller.signal).catch(error => {
@@ -152,7 +160,7 @@ export async function supervise(once: boolean): Promise<void> {
           active.set(id, running);
         }
         if (!once && !controller.signal.aborted) {
-          await delay(active.size ? Math.min(next.delayMs, 250) : next.delayMs, undefined, { signal: controller.signal });
+          await delay(Math.min(next.delayMs, active.size ? 250 : 1000), undefined, { signal: controller.signal });
         }
       } while (!once && !controller.signal.aborted);
       if (once) await Promise.all(active.values());

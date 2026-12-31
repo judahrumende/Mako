@@ -18,7 +18,7 @@ import { providerOptions } from "./provider.js";
 import { runLocalAutomaton, runTextDraft } from "./local-loop.js";
 import { executionMode, admittedInference, type Dispatch } from "./execution-mode.js";
 import { withProviderKeyAssignment } from "../inference/credentials.js";
-import { fleetPaused } from "../state/fleet-state.js";
+import { emergencyLockdownActive, fleetPaused } from "../state/fleet-state.js";
 import { LearnedSkills } from "./learned-skills.js";
 import { openWorkspace } from "./workspace.js";
 import { activeSharedLearning, recordSharedOutcome, sharedLearningCommand } from "../skills/shared-learning.js";
@@ -81,7 +81,7 @@ export async function work(id: string, unattended = false, dashboardRun?: Dashbo
   const result = await withWorkerLock(directory, async lease => {
     const config = loadAgent(directory);
     const policy = approvedModelSpending(config);
-    if (unattended && (fleetPaused() || !policy.monetary?.automatic)) return { state: "idle" as const };
+    if (emergencyLockdownActive() || unattended && (fleetPaused() || !policy.monetary?.automatic)) return { state: "idle" as const };
     return withExecutionSlot(fleetDirectory(), async () => {
       const selection = dispatch.kind === "chief-chat" ? dispatch.modelSelection : undefined;
       const runWithProvider = (provider = () => providerOptions(config, directory)) =>
@@ -174,7 +174,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           const reason = delegatedPaymentBlock(id, delegatedTask);
           if (reason) throw new InferenceStop("limit", reason);
         }
-        if (abort.signal.aborted || jobs.pauseReason() || ((unattended || supervised) && fleetPaused())) {
+        if (abort.signal.aborted || emergencyLockdownActive() || jobs.pauseReason() || ((unattended || supervised) && fleetPaused())) {
           throw new InferenceStop("limit", "Worker stopped or agent paused.");
         }
       };
