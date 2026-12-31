@@ -1,5 +1,7 @@
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
-import {mkdtempSync,rmSync} from "node:fs";
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
+import {mkdtempSync,rmSync,readFileSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {withFinance} from "../manual-finance.js";
@@ -8,8 +10,12 @@ import {demandStore} from "../sales-demand.js";
 import {selectServices,catalogueRevision} from "../commerce/service-mandate.js";
 import {recordProposalCapacity,initializeProposal,latestProposal,reviseServiceProposal} from "../commerce/service-proposals.js";
 import {serviceQuoteSchema,serviceQuote} from "../commerce/service-quotes.js";
-import {issueServiceOrder} from "../commerce/service-orders.js";
-import {startCustomerCheckout,reconcileCustomerCheckout,activeCustomerSettlement} from "../commerce/customer-checkout.js";
+import {createConfiguredAgent,setUnattended} from "../local-config.js";
+import {privateWrite} from "../inference/chatgpt-session.js";
+import {decideOperation} from "../commerce/commercial-mandate.js";
+import {confirmServicePayment,issueServiceOrder,serviceOrders,serviceInvoice} from "../commerce/service-orders.js";
+import {startCustomerCheckout,reconcileCustomerCheckout,activeCustomerSettlement,customerCheckout} from "../commerce/customer-checkout.js";
+import {readCustomerPaymentLedger} from "../commerce/customer-payment-ledger.js";
 import * as mandate from "../commerce/commercial-mandate.js";
 
 let home:string;
@@ -128,9 +134,17 @@ it("recovers creation with one identity, verifies capture separately and suspend
 });
 
 it("rejects wrong seller and currency and never treats test capture as live settlement",async()=>{
+  withFinance(f=>{
+    f.saveBank({name:"Seller B Fixture",bsb:"082001",accountNumber:"654321"});
+    f.saveBusinessIdentity({name:"Seller B Fixture",abn:"52000000080",
+      contact:"seller-b@example.invalid",gst:"not-registered",approved:true});
+  });
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_ABN","52000000080");
   const f=stripeFixture(),reference=order();
   f.wrong("seller");
   await expect(startCustomerCheckout({reference,provider:"stripe",approved:true})).rejects.toThrow();
+  expect(readCustomerPaymentLedger(Date.now(),reference).payments).toEqual([]);
+  expect(serviceOrders().find(order=>order.reference===reference)).toMatchObject({paid:false,ready:false});
   f.wrong("");
   await startCustomerCheckout({reference,provider:"stripe",approved:true});
   f.state("captured");f.wrong("currency");
@@ -149,7 +163,65 @@ it("binds the bank fallback once and denies a second provider",async()=>{
   expect(activeCustomerSettlement(reference)).toBeNull();
 });
 
+it("routes a synthetic seller B bank receipt only to B’s accepted service order",async()=>{
+  const dir=await createConfiguredAgent({id:"chief-of-staff",name:"Chief",instructions:"Review fixture orders.",openRouterKey:"fixture"});
+  const agentFile=join(dir,"agent.json");
+  writeFileSync(agentFile,JSON.stringify({...JSON.parse(readFileSync(agentFile,"utf8")),
+    providerChain:["chatgpt","openai"],unattended:false}));
+  setUnattended(dir,{monthlyLimitNanos:100000000,maxRequestNanos:2000000});
+  privateWrite("openai-connection.json",JSON.stringify({key:"fixture",checkedAt:Date.now()}));
+  withFinance(f=>{
+    f.saveBank({name:"Seller B Fixture",bsb:"082001",accountNumber:"654321"});
+    f.saveBusinessIdentity({name:"Seller B Fixture",abn:"52000000080",
+      contact:"seller-b@example.invalid",gst:"not-registered",approved:true});
+    f.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200});
+  });
+  decideOperation(true,0,true);
+  const reference=order();
+  const invoice=serviceInvoice(reference);
+  expect(invoice.invoice).toContain("Seller B Fixture\nABN 52000000080");
+  expect(invoice.invoice).toContain("BSB: 082001\nAccount: 654321");
+  const route=await startCustomerCheckout({reference,provider:"bank",approved:true});
+  expect(route).toMatchObject({provider:"bank",mode:"manual",sellerAccount:"52000000080",
+    binding:{reference,seller:{abn:"52000000080"},currency:"AUD",amountCents:4900}});
+
+  const date=new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(Date.now());
+  const wrongAmount={reference,statementId:"SELLER-B-WRONG-AMOUNT",amountAud:"48.99",date,approved:true};
+  expect(()=>confirmServicePayment(wrongAmount)).toThrow();
+  expect(readCustomerPaymentLedger(Date.now(),reference).payments).toEqual([]);
+  expect(serviceOrders().find(order=>order.reference===reference)).toMatchObject({paid:false,ready:false});
+
+  const receipt={reference,statementId:"SELLER-B-EXACT-1",amountAud:"49.00",date,approved:true};
+  const replay=async()=>{
+    const {stdout}=await promisify(execFile)(process.execPath,["--import","tsx",
+      "src/__tests__/fixtures/customer-bank-replay.ts",JSON.stringify(receipt)],{
+      encoding:"utf8",timeout:60000,maxBuffer:4*1024*1024,
+    });
+    const line=stdout.split("\n").find(value=>value.startsWith("BANK_REPLAY "));
+    if(!line)throw Error("No cold-process bank replay result.");
+    return JSON.parse(line.slice("BANK_REPLAY ".length)) as {
+      reference:string;token:string;order:{paid:boolean};checkout:{sellerAccount:string};
+      payments:{reference:string;sellerAbn:string;currency:string;amountCents:number;bankStatementId:string;netCents:number}[];
+    };
+  };
+  const first=await replay();
+  expect(first).toMatchObject({reference,order:{paid:true},checkout:{sellerAccount:"52000000080"},
+    payments:[{reference,sellerAbn:"52000000080",currency:"AUD",amountCents:4900,
+      bankStatementId:"SELLER-B-EXACT-1",netCents:4900}]});
+  const second=await replay();
+  expect(second.token).toBe(first.token);
+  expect(second.payments).toEqual(first.payments);
+  expect(second.reference).toBe(reference);
+  expect(serviceOrders().filter(order=>order.reference===reference)).toHaveLength(1);
+});
+
 it("requires independent USD costs and tax approval and never converts an AUD bank route",async()=>{
+  withFinance(f=>{
+    f.saveBank({name:"Seller B Fixture",bsb:"082001",accountNumber:"654321"});
+    f.saveBusinessIdentity({name:"Seller B Fixture",abn:"52000000080",
+      contact:"seller-b@example.invalid",gst:"not-registered",approved:true});
+  });
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_ABN","52000000080");
   expect(()=>recordProposalCapacity({serviceId:"csv-cleanup",currency:"USD",minutes:20,hourlyCents:6000,
     otherCents:200,availableMinutes:40,turnaroundHours:48,validUntil:Date.now()+86400000,
     evidence:"Measured fixture",approved:true})).toThrow();
@@ -158,6 +230,9 @@ it("requires independent USD costs and tax approval and never converts an AUD ba
     maxPriceCents:300000,taxBps:0,taxEvidence:"Approved tax treatment for USD fixture",evidence:"USD measured cost",approved:true});
   const f=stripeFixture(),reference=order("USD");
   await expect(startCustomerCheckout({reference,provider:"bank",approved:true})).rejects.toThrow();
+  expect(customerCheckout(reference)).toBeNull();
+  expect(readCustomerPaymentLedger(Date.now(),reference).payments).toEqual([]);
+  expect(serviceOrders().find(order=>order.reference===reference)).toMatchObject({paid:false,ready:false});
   const result=await startCustomerCheckout({reference,provider:"stripe",approved:true});
   expect(result.binding).toMatchObject({currency:"USD",amountCents:250000});
   f.state("captured");
@@ -180,8 +255,6 @@ it("rejects expired terms and invalidates previously fresh evidence on provider 
   const clock=vi.spyOn(Date,"now").mockReturnValue(Date.now()+86400001);
   try{expect(activeCustomerSettlement(reference)).toBeNull();}finally{clock.mockRestore();}
 });
-
-import {readCustomerPaymentLedger} from "../commerce/customer-payment-ledger.js";
 
 it("suspends stale receipt proof on broken Stripe links and distinguishes an exact lost dispute",async()=>{
   vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_KEY","sk_live_fixture");
