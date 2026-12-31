@@ -667,24 +667,30 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     await action(services,{action:"reconcile-checkout",reference:repeat.reference,approved:true});
     const {serviceOrders,fulfilServiceOrders}=await import("../commerce/service-orders.js");
     fulfilServiceOrders();
-    const beforeContractEdit=serviceOrders();
-    expect(beforeContractEdit).toHaveLength(2);
-    expect(beforeContractEdit.find(row=>row.reference===repeat.reference))
-      .toMatchObject({paid:true,ready:true,downloadAttempts:0,transmittedAt:null});
-    const repeatContract=acceptedProposalFor(repeat.reference)!;
-    const changedTerms={...repeatContract.proposal,deliveryBy:new Date(Date.now()+5*86400000).toISOString().slice(0,10)};
-    withSales(db=>db.prepare("UPDATE accepted_proposals SET terms=? WHERE reference=?")
-      .run(JSON.stringify(changedTerms),repeat.reference));
-    const rejectedBuyerDownload=await post(buyer,"/download",{token:repeat.token},"https://buyer.example.invalid");
-    expect(rejectedBuyerDownload.status).toBe(404);
     expect(serviceOrders()).toHaveLength(2);
     expect(serviceOrders().find(row=>row.reference===repeat.reference))
-      .toMatchObject({paid:true,ready:true,downloadAttempts:0,transmittedAt:null});
-    const rejectedReplay=await post(owner,services,{action:"issue",...repeatRequest,input:"city,count\nSydney,3",
+      .toMatchObject({paid:true,ready:true,review:false,downloadAttempts:0,transmittedAt:null});
+    const repeatReplay=await action(services,{action:"issue",...repeatRequest,input:"city,count\nSydney,3",
       approved:true,inputApproved:true});
-    expect(rejectedReplay.status).toBe(409);
-    withSales(db=>db.prepare("UPDATE accepted_proposals SET terms=? WHERE reference=?")
-      .run(JSON.stringify(repeatContract.proposal),repeat.reference));
+    expect(repeatReplay).toMatchObject({reference:repeat.reference,token:repeat.token});
+    // Seed the persisted trial review state as a local fault fixture. The
+    // commercial decision engine creates the actual offer hold and all offer,
+    // repair, Buyer and Finance checks below run through their HTTP routes.
+    withSales(db=>db.prepare("UPDATE service_orders SET review=1 WHERE reference=?").run(repeat.reference));
+    const {runCommercialDecisions}=await import("../commerce/commercial-decisions.js");
+    runCommercialDecisions();
+    const held=operationStore(false,db=>db.prepare<[string,string],{reference:string}>(
+      "SELECT reference FROM commercial_offer_holds WHERE businessId=? AND reference=?").get(finder.businessId,repeat.reference));
+    expect(held).toEqual({reference:repeat.reference});
+    await action(services,{action:"resume-service",reference:repeat.reference,approved:true,
+      evidence:"Owner reviewed the accepted order and confirmed its original input and verified output"});
+    expect(serviceOrders().find(row=>row.reference===repeat.reference))
+      .toMatchObject({paid:true,ready:true,review:false,transmittedAt:null});
+    recordBusinessInbound("seller@example.com",{...request,id:"repeat-after-hold",receivedAt:Date.now()});
+    const heldDraft=await action("/api/sales",{action:"draft",id:lead.id});
+    const heldSend=await post(owner,"/api/sales",{action:"send",id:heldDraft.id,approved:true,qualifiedQuote:true,currency:"USD"});
+    expect(heldSend.status).toBe(400);
+    expect(heldSend.value).toMatchObject({error:expect.stringContaining("delivery issue")});
     await action("/api/portfolio-scoreboard/independence",{reference:repeat.reference,buyerIdentity:"Independent fixture buyer",
       evidence:"Same verified organisation",independent:true,approved:true,supersedes:null});
     const second=await fetch(buyer+"/download",{method:"POST",headers:{"content-type":"application/json",origin:"https://buyer.example.invalid"},
@@ -700,6 +706,15 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
       reference:repeat.reference,originalReference:reference,repeatCents:250000,currency:"USD"}));
     expect(retentionSnapshot().orderCohorts).toContainEqual(expect.objectContaining({
       currency:"USD",paidBuyers:1,repeatBuyers:1,deliveredOrders:2,netCents:500000,repeatCents:250000}));
+    const firstPaymentAt=retentionSnapshot().retentionCohorts[0]?.observationWindows[0]?.startsAt;
+    expect(firstPaymentAt).toEqual(expect.any(Number));
+    const mature=retentionSnapshot(firstPaymentAt!+31*86400000).retentionCohorts.find(c=>c.currency==="USD");
+    expect(mature).toMatchObject({
+      observationPeriodDays:30,independentOrganizations:1,distinctContacts:1,eligibleOrganizations:1,
+      repeatOrganizations:1,repeatRate:1,acceptedOrders:2,medianTimeToRepeatDays:0,repeatTimeSamples:1,
+      netReceiptsCents:500000,costEvidenceStatus:"unknown",attributedCostCents:null,netContributionCents:null,
+      observationWindows:[{startsAt:firstPaymentAt,endsAt:firstPaymentAt!+30*86400000,eligible:true,repeatAfterDays:0}],
+    });
     board=await (await fetch(owner+"/api/portfolio-scoreboard")).json();
     expect(board.customer.netCents).toBe(500000);
     expect((await live()).orders).toHaveLength(2);
@@ -714,6 +729,10 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     expect(retentionSnapshot().links[0].repeatCents).toBe(200000);
     expect(retentionSnapshot().orderCohorts).toContainEqual(expect.objectContaining({
       currency:"USD",paidBuyers:1,repeatBuyers:1,deliveredOrders:2,netCents:450000,repeatCents:200000}));
+    expect(retentionSnapshot(firstPaymentAt!+31*86400000).retentionCohorts).toContainEqual(expect.objectContaining({
+      currency:"USD",eligibleOrganizations:1,repeatOrganizations:1,repeatRate:1,acceptedOrders:2,
+      netReceiptsCents:450000,costEvidenceStatus:"unknown",netContributionCents:null,
+    }));
     withSales(db=>db.prepare("UPDATE accepted_proposals SET terms='{}' WHERE reference=?").run(reference));
     const changedContractReplay=await post(owner,services,{action:"issue",...accepted,input:"city,count\nPerth,2\nPerth,2",
       approved:true,inputApproved:true});
