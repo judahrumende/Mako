@@ -173,6 +173,25 @@ export function settleManagedSpend(attempt:string,actual:number){
 export function releaseManagedSpend(attempt:string){
   change(attempt,db=>{db.prepare("DELETE FROM managed_spend WHERE attempt=?").run(attempt);});
 }
+export function releaseUnrecordedManagedSpend(agent:string,attempt:string){
+  if(!isAgentId(agent)||!existsSync(join(fleetDirectory(),"commercial-operation.db")))
+    throw Error("No exact managed reservation is available for no-charge release.");
+  return operationStore(true,db=>{
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='managed_spend'").get())
+      throw Error("No exact managed reservation is available for no-charge release.");
+    schema(db);
+    return db.transaction(()=>{
+      const spend=db.prepare("SELECT agent,manager FROM managed_spend WHERE attempt=?").get(attempt) as
+        {agent:string;manager:string}|undefined;
+      const gate=db.prepare("SELECT agent,manager FROM managed_inflight WHERE attempt=?").get(attempt) as
+        {agent:string;manager:string}|undefined;
+      if(!spend||!gate||spend.agent!==agent||gate.agent!==agent||spend.manager!==gate.manager)
+        throw Error("No exact managed reservation is available for no-charge release.");
+      db.prepare("DELETE FROM managed_spend WHERE attempt=?").run(attempt);
+      db.prepare("DELETE FROM managed_inflight WHERE attempt=?").run(attempt);
+    }).immediate();
+  });
+}
 function change(attempt:string,fn:(db:Database.Database,amount:number)=>void){
   if(!existsSync(join(fleetDirectory(),"commercial-operation.db")))return;
   operationStore(true,db=>{

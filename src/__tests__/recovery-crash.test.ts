@@ -164,6 +164,20 @@ it("keeps an orphaned OpenAI manager reservation held after a pre-attempt proces
     expect(headroom).toBeGreaterThan(0);
     expect(headroom).toBeLessThan(spend!.amount);
     expect(afterRestart.map(entry => entry.kind)).toEqual(["token_count", "token_count"]);
+    await expect(agentOperation("recovery-agent", "release-no-charge", { attemptId: "different-attempt" }))
+      .rejects.toThrow();
+    await withWorkerLock(directory, async () => {
+      await expect(agentOperation("recovery-agent", "release-no-charge", { attemptId: spend!.attempt }))
+        .rejects.toThrow(/worker|lock/i);
+    });
+    expect(operationStore(false, shared => shared.prepare("SELECT 1 FROM managed_inflight WHERE attempt=?")
+      .get(spend!.attempt))).toBeDefined();
+    await agentOperation("recovery-agent", "release-no-charge", { attemptId: spend!.attempt });
+    expect(operationStore(false, shared => shared.prepare("SELECT 1 FROM managed_spend WHERE attempt=?")
+      .get(spend!.attempt))).toBeUndefined();
+    expect(operationStore(false, shared => shared.prepare("SELECT 1 FROM managed_inflight WHERE attempt=?")
+      .get(spend!.attempt))).toBeUndefined();
+    reserveManagedSpend("recovery-agent", "after-no-charge-release", spend!.amount);
   } finally { db.close(); }
 });
 
@@ -254,6 +268,10 @@ it("keeps Manager headroom held after a locked settlement until the Owner confir
     const spend = operationStore(false, shared => shared.prepare(
       "SELECT attempt,agent,manager,amount FROM managed_spend WHERE attempt=?").get(attempt.attempt_id));
     expect(spend).toEqual({ attempt: attempt.attempt_id, agent: "recovery-agent", manager: "manager", amount: 1_029_000 });
+    expect(operationStore(false, shared => shared.prepare(
+      "SELECT attempt FROM managed_inflight WHERE manager=?").pluck().get("manager"))).toBe(attempt.attempt_id);
+    await expect(agentOperation("recovery-agent", "release-no-charge", { attemptId: attempt.attempt_id }))
+      .rejects.toThrow(/provider attempt exists/i);
     expect(operationStore(false, shared => shared.prepare(
       "SELECT attempt FROM managed_inflight WHERE manager=?").pluck().get("manager"))).toBe(attempt.attempt_id);
 
