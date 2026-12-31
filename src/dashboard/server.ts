@@ -11,6 +11,7 @@ import { portfolioRoutes } from "./portfolio-runtime.js";
 import { makoLiveRoutes } from "./mako-live.js";
 import { businessRoutes } from "./businesses.js";
 import { homeEvidenceRoute } from "./home-evidence-route.js";
+import { ventureInventoryRoute } from "./venture-inventory-route.js";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
@@ -38,7 +39,7 @@ export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthorit
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
-  const routes: RouteHandler[] = [homeEvidenceRoute, storefrontDesignRoutes, notificationRoutes, decisionRoutes, context => commandRoutes(context, options?.allocationAuthority),
+  const routes: RouteHandler[] = [ventureInventoryRoute, homeEvidenceRoute, storefrontDesignRoutes, notificationRoutes, decisionRoutes, context => commandRoutes(context, options?.allocationAuthority),
     context => conversationRoutes(context, options?.allocationAuthority), connectionRoutes, jobRoutes, context => commerceRoutes(context, sandbox), agentRoutes];
   async function handleRequest(context: RouteContext) {
     if (restrictForwardedChief(context.pathname, context.request.headers))
