@@ -14,9 +14,11 @@ fs.watch = function watch(directory, options, callback) {
     return Reflect.apply(originalWatch, this, arguments);
   }
   const wrapped = (event, filename) => {
-    if (!dropped && filename?.toString() === ".dispatch-wake") {
-      dropped = true;
-      fs.writeFileSync(logPath, `${event}:${filename.toString()}`, { flag: "wx", mode: 0o600 });
+    if (filename?.toString() === ".dispatch-wake") {
+      if (!dropped) {
+        dropped = true;
+        fs.writeFileSync(logPath, `${event}:${filename.toString()}`, { flag: "wx", mode: 0o600 });
+      }
       return;
     }
     listener(event, filename);
