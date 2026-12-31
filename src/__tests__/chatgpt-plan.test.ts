@@ -267,6 +267,10 @@ it("launches approved Autopilot and falls back only to approved Luna after a def
     const streamingJobId = `chief-chat-${streamingMessageId}`;
     expect((await detail()).jobs.find((job: { id: string }) => job.id === streamingJobId))
       .toMatchObject({ state: "running" });
+    // Finish just after a provisional snapshot, leaving a full automatic
+    // refresh cycle before the final answer can be observed.
+    await page.waitForResponse(response => response.ok() &&
+      /^\/api\/chief\/conversations\/[a-f0-9-]+$/.test(new URL(response.url()).pathname));
     finishStream();
     await expect.poll(async () => {
       const job = (await detail()).jobs.find((candidate: { id: string }) => candidate.id === streamingJobId);

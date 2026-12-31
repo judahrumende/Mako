@@ -3,7 +3,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { withExecutionSlot } from "../dispatch-lock.js";
 import { fleetDirectory } from "../fleet-paths.js";
-import { fleetPaused } from "../state/fleet-state.js";
+import { emergencyLockdownActive, fleetPaused } from "../state/fleet-state.js";
 import { digest, runDarwin } from "./capability-runtime/darwin.js";
 import { nativeSource } from "./capability-runtime/native.js";
 import { fixtures, workbook, type WorkbookFixture } from "./capability-runtime/workbooks.js";
@@ -43,13 +43,13 @@ export async function runIsolatedCapability(input: CapabilityRequest, beforeDisp
     if (!original.isDirectory()) return unavailable;
     const root = realpathSync.native(home);
     if ([home, root].some(path => /\/businesses\/[a-f0-9]{64}(?:\/|$)/i.test(path))) return unavailable;
-    const controls = [join(root, "automation.paused"), join(root, "emergency-lock.json"), root + ".migration-freeze.json"];
+    const controls = [join(root, "automation.paused"), root + ".migration-freeze.json"];
     const allowed = () => {
       try {
         const current = lstatSync(home, { bigint: true });
         return fleetDirectory() === home && realpathSync.native(home) === root && current.isDirectory() &&
           current.dev === original.dev && current.ino === original.ino &&
-          !fleetPaused() && controls.every(absent);
+          !fleetPaused() && !emergencyLockdownActive() && controls.every(absent);
       } catch { return false; }
     };
     if (!allowed()) return unavailable;

@@ -28,6 +28,8 @@ it.each([["small","99.00","100"],["focused","149.00","300"],["standard","299.00"
   expect(html).toContain("AUD currency");
   expect(html).toContain("mailto:info+audit@example.com?subject=");
   expect(html).toContain("reply about this enquiry only");
+  expect(html).not.toMatch(/<form|href=["'][^"']*checkout|buy now/i);
+  expect(html).toContain("No order or payment is made.");
   expect(html).not.toMatch(/Private buyer|<script|<form|http:|https:|127\.0\.0\.1|\/api\/|bank|accountNumber/i);
   vi.useFakeTimers();
   vi.setSystemTime(Date.now()+15*86400000);
