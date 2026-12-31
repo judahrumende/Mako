@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import Database from "better-sqlite3";
 import { createDatabase } from "../../state/database.js";
 import { JobStore } from "../../state/jobs.js";
 import { createOpenRouter } from "../../inference/openrouter.js";
@@ -72,7 +73,8 @@ if (mode === "openai-accept-and-crash" || mode === "openai-restart" || mode === 
   process.exit(0);
 }
 
-if (mode === "worker-crash-before-complete" || mode === "worker-overrun-crash-before-provider-record" || mode === "worker-restart") {
+if (mode === "worker-crash-before-complete" || mode === "worker-overrun-crash-after-manager-settlement" ||
+    mode === "worker-overrun-manager-settlement-locked" || mode === "worker-restart") {
   privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-only-key", checkedAt: Date.now() }));
   globalThis.fetch = (async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
@@ -92,27 +94,47 @@ if (mode === "worker-crash-before-complete" || mode === "worker-overrun-crash-be
       process.kill(process.pid, "SIGKILL");
     };
   }
-  if (mode === "worker-overrun-crash-before-provider-record") {
-    ProviderUsageLedger.prototype.record = function (..._args: Parameters<ProviderUsageLedger["record"]>) {
-      process.kill(process.pid, "SIGKILL");
+  let managerLock: Database.Database | undefined;
+  if (mode === "worker-overrun-crash-after-manager-settlement") {
+    const recordUsage = ProviderUsageLedger.prototype.record;
+    let records = 0;
+    ProviderUsageLedger.prototype.record = function (...args: Parameters<ProviderUsageLedger["record"]>) {
+      if (++records === 2) process.kill(process.pid, "SIGKILL");
+      return recordUsage.call(this, ...args);
     };
+  }
+  try {
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.pathname.endsWith("/responses/input_tokens")) {
         record({ kind: "token_count", payload: String(init?.body) });
         return Response.json({ input_tokens: 40 });
       }
-      record({ kind: "accepted", payload: String(init?.body), providerId: "fixture-openai-overrun-receipt-1" });
-      const response = { id: "fixture-openai-overrun-receipt-1", model: "gpt-6-luna", status: "completed",
-        usage: { input_tokens: 40, output_tokens: 3000 },
-        output: [{ type: "message", content: [{ type: "output_text", text: "Over-reservation fixture answer." }] }] };
+      const overrun = mode === "worker-overrun-crash-after-manager-settlement" ||
+        mode === "worker-overrun-manager-settlement-locked";
+      const providerId = overrun ? "fixture-openai-overrun-receipt-1" : "fixture-openai-receipt-1";
+      record({ kind: "accepted", payload: String(init?.body), providerId });
+      if (mode === "worker-overrun-manager-settlement-locked") {
+        managerLock = new Database(path.join(process.env.ARCHIPELAGO_HOME ?? path.dirname(dbPath), "commercial-operation.db"),
+          { timeout: 0 });
+        managerLock.exec("BEGIN IMMEDIATE");
+      }
+      const response = { id: providerId, model: "gpt-6-luna", status: "completed",
+        usage: { input_tokens: 40, output_tokens: overrun ? 3000 : 12 },
+        output: [{ type: "message", content: [{ type: "output_text",
+          text: overrun ? "Over-reservation fixture answer." : "Fixture response." }] }] };
       return new Response(`data: ${JSON.stringify({ type: "response.completed", response })}\n\n`,
         { headers: { "Content-Type": "text/event-stream" } });
     }) as typeof fetch;
+    const { work } = await import("../../agent/worker.js");
+    const result = await work(effectId);
+    process.stdout.write(`worker:${result.state}${result.error ? `:${result.error}` : ""}\n`);
+  } finally {
+    if (managerLock) {
+      managerLock.exec("ROLLBACK");
+      managerLock.close();
+    }
   }
-  const { work } = await import("../../agent/worker.js");
-  const result = await work(effectId);
-  process.stdout.write(`worker:${result.state}\n`);
   process.exit(0);
 }
 

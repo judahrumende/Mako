@@ -1,9 +1,16 @@
 import {existsSync} from "node:fs";
 import {join} from "node:path";
-import type Database from "better-sqlite3";
-import {fleetDirectory} from "../fleet-paths.js";
+import Database from "better-sqlite3";
+import {agentDirectory,fleetDirectory,isAgentId} from "../fleet-paths.js";
 import {operationStore} from "./commercial-store.js";
 import {readFinanceProjection,withFinanceDatabase} from "../manual-finance.js";
+
+export class ManagedSpendReviewRequired extends Error {
+  constructor(){
+    super("Managed spending requires reconciliation before another paid request.");
+    this.name="ManagedSpendReviewRequired";
+  }
+}
 
 function fundedManager(capital:ReturnType<Parameters<Parameters<typeof withFinanceDatabase>[0]>[1]["cashCapital"]>["capital"],
   manager:string,ceiling:number){
@@ -26,12 +33,44 @@ export function withManagedFunding<T>(manager:string,ceiling:number,now:number,a
 }
 
 function schema(db:Database.Database){
-  db.exec(`CREATE TABLE IF NOT EXISTS managed_budgets(
-    manager TEXT PRIMARY KEY, ceiling INTEGER NOT NULL, baseline INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS managed_allocations(
-    agent TEXT PRIMARY KEY, manager TEXT NOT NULL, ceiling INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS managed_spend(
-    attempt TEXT PRIMARY KEY, agent TEXT NOT NULL, manager TEXT NOT NULL, amount INTEGER NOT NULL);`);
+  db.transaction(()=>{
+    const legacySpend=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='managed_inflight'").get()===undefined;
+    db.exec(`CREATE TABLE IF NOT EXISTS managed_budgets(
+      manager TEXT PRIMARY KEY, ceiling INTEGER NOT NULL, baseline INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS managed_allocations(
+      agent TEXT PRIMARY KEY, manager TEXT NOT NULL, ceiling INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS managed_spend(
+      attempt TEXT PRIMARY KEY, agent TEXT NOT NULL, manager TEXT NOT NULL, amount INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS managed_inflight(
+      attempt TEXT PRIMARY KEY, manager TEXT NOT NULL, agent TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS managed_inflight_manager ON managed_inflight(manager);`);
+    if(legacySpend){
+      const existing=db.prepare("SELECT attempt,agent,manager,amount FROM managed_spend").all() as
+        Array<{attempt:string;agent:string;manager:string;amount:number}>;
+      const gate=db.prepare("INSERT INTO managed_inflight VALUES(?,?,?)");
+      for(const spend of existing){
+        const state=legacyProviderAttempt(spend.agent,spend.attempt);
+        if(state?.status==="actual"&&state.provider==="openai"&&state.cost===spend.amount)continue;
+        if(state?.status==="rejected"&&state.provider==="openai"){
+          db.prepare("DELETE FROM managed_spend WHERE attempt=?").run(spend.attempt);
+          continue;
+        }
+        gate.run(spend.attempt,spend.manager,spend.agent);
+      }
+    }
+  })();
+}
+function legacyProviderAttempt(agent:string,attempt:string):{provider:string;status:string;cost:number|null}|undefined{
+  if(!isAgentId(agent))return;
+  const file=join(agentDirectory(agent),"state.db");
+  if(!existsSync(file))return;
+  let db:Database.Database|undefined;
+  try{
+    db=new Database(file,{readonly:true,timeout:100});
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='provider_usage'").get())return;
+    return db.prepare("SELECT provider,status,cost_nanos AS cost FROM provider_usage WHERE attempt_id=?").get(attempt) as
+      {provider:string;status:string;cost:number|null}|undefined;
+  }catch{return;}finally{db?.close();}
 }
 function positive(n:number){return Number.isSafeInteger(n)&&n>0;}
 function write<T>(fn:(db:Database.Database)=>T){
@@ -83,7 +122,8 @@ export function releaseUnusedManagedAllocationInTransaction(db:Database.Database
   schema(db);
   const prior=db.prepare("SELECT manager FROM managed_allocations WHERE agent=?").pluck().get(agent);
   if(prior===undefined)return;
-  if(prior!==manager||spent(db,agent)!==0)throw Error("Allocation requires reconciliation.");
+  if(prior!==manager||spent(db,agent)!==0||db.prepare("SELECT 1 FROM managed_inflight WHERE agent=?").get(agent))
+    throw Error("Allocation requires reconciliation.");
   db.prepare("DELETE FROM managed_allocations WHERE agent=?").run(agent);
 }
 
@@ -93,7 +133,8 @@ export function settleRetiredManagedAllocationInTransaction(db:Database.Database
   if(!db.inTransaction||!Number.isSafeInteger(confirmedSpend)||confirmedSpend<0)throw Error("Invalid retirement funding.");
   schema(db);
   const prior=db.prepare("SELECT ceiling FROM managed_allocations WHERE agent=?").pluck().get(agent) as number|undefined;
-  if(prior===undefined||confirmedSpend>prior||spent(db,agent)>confirmedSpend)
+  if(prior===undefined||confirmedSpend>prior||spent(db,agent)>confirmedSpend||
+    db.prepare("SELECT 1 FROM managed_inflight WHERE agent=?").get(agent))
     throw Error("Allocation requires reconciliation.");
   db.prepare("UPDATE managed_allocations SET ceiling=? WHERE agent=?").run(confirmedSpend,agent);
 }
@@ -103,6 +144,7 @@ export function reserveManagedSpend(agent:string,attempt:string,amount:number){
   if(!existsSync(join(fleetDirectory(),"commercial-operation.db")))return;
   return operationStore(true,db=>{
     if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='managed_budgets'").get())return;
+    schema(db);
     return db.transaction(()=>{
       const child=db.prepare("SELECT manager,ceiling FROM managed_allocations WHERE agent=?").get(agent) as
         {manager:string;ceiling:number}|undefined;
@@ -110,9 +152,15 @@ export function reserveManagedSpend(agent:string,attempt:string,amount:number){
       const budget=db.prepare("SELECT ceiling,baseline FROM managed_budgets WHERE manager=?").get(manager) as
         {ceiling:number;baseline:number}|undefined;
       if(!budget)return;
+      // Deliberately serialize paid requests per Manager: this trades throughput
+      // for preventing siblings from spending headroom understated by an
+      // unresolved response while its actual charge is reviewed.
+      if(db.prepare("SELECT 1 FROM managed_inflight WHERE manager=?").get(manager))
+        throw new ManagedSpendReviewRequired();
       const limit=child?.ceiling??budget.ceiling-budget.baseline-allocated(db,manager)-overrun(db,manager);
       if(spent(db,agent)+amount>limit)throw Error("Shared Manager allowance exhausted.");
       db.prepare("INSERT INTO managed_spend VALUES(?,?,?,?)").run(attempt,agent,manager,amount);
+      db.prepare("INSERT INTO managed_inflight VALUES(?,?,?)").run(attempt,manager,agent);
     }).immediate();
   });
 }
@@ -129,9 +177,13 @@ function change(attempt:string,fn:(db:Database.Database,amount:number)=>void){
   if(!existsSync(join(fleetDirectory(),"commercial-operation.db")))return;
   operationStore(true,db=>{
     if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='managed_spend'").get())return;
+    schema(db);
     db.transaction(()=>{
       const row=db.prepare("SELECT amount FROM managed_spend WHERE attempt=?").get(attempt) as {amount:number}|undefined;
-      if(row)fn(db,row.amount);
+      if(row){
+        fn(db,row.amount);
+        db.prepare("DELETE FROM managed_inflight WHERE attempt=?").run(attempt);
+      }
     }).immediate();
   });
 }

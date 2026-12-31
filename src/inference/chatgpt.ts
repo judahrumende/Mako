@@ -1,4 +1,4 @@
-import {reserveManagedSpend,settleManagedSpend,releaseManagedSpend} from "../commerce/managed-budget.js";
+import {reserveManagedSpend,settleManagedSpend,releaseManagedSpend,ManagedSpendReviewRequired} from "../commerce/managed-budget.js";
 import { randomUUID } from "node:crypto";
 import type { ChatMessage, InferenceToolCall } from "../types.js";
 import { chatGptAccess, chatGptStatus } from "./chatgpt-session.js";
@@ -174,6 +174,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
             if(typeof agent==="string")reserveManagedSpend(agent,attempt,reserved);
           } catch (error) {
             if (error instanceof InferenceStop && error.kind === "budget") throw new PrimaryUnavailable("budget", error.message);
+            if (error instanceof ManagedSpendReviewRequired) throw new InferenceStop("usage", error.message);
             throw error;
           }
         }
@@ -206,11 +207,19 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
           throw new InferenceStop("usage", "OpenAI API returned an unexpected model.");
         }
         const cost = paid ? inputTokens * inputNanos + output * outputNanos : null;
-        if(paid && cost!==null && reserved!==null)settleManagedSpend(attempt,cost);
-        ledger.record(attempt, { kind: "accounted", requestId: data.id, reportedModel: data.model,
+        const evidence = { requestId: data.id, reportedModel: data.model,
           inputTokens, outputTokens: output, costNanos: cost, totalTokens: inputTokens + output,
           cachedTokens: optionalCount(record(usage.input_tokens_details).cached_tokens),
-          reasoningTokens: optionalCount(record(usage.output_tokens_details).reasoning_tokens) });
+          reasoningTokens: optionalCount(record(usage.output_tokens_details).reasoning_tokens) };
+        if(paid && cost!==null && reserved!==null){
+          // Persist exact response usage before the shared Manager settlement.
+          // If its store is temporarily unavailable, the Manager in-flight gate
+          // prevents a peer from spending against the smaller reservation, and
+          // the Owner can reconcile this exact attempt after the store recovers.
+          ledger.record(attempt,{kind:"partial",...evidence});
+          settleManagedSpend(attempt,cost);
+        }
+        ledger.record(attempt,{kind:"accounted",...evidence});
         if (paid && (cost === null || reserved === null || cost > reserved)) {
           throw new InferenceStop("usage", "OpenAI API exceeded its reservation or returned an unexpected model. Review billing before continuing.");
         }

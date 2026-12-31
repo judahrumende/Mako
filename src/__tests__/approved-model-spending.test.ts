@@ -4,7 +4,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
-import { enrollManagedBudget, reserveManagedSpend } from "../commerce/managed-budget.js";
+import { enrollManagedBudget, reserveManagedSpend, settleManagedSpend } from "../commerce/managed-budget.js";
 import { approvedModelSpending, openAiLimits } from "../inference/approved-model-spending.js";
 import { canRunUnattended, createConfiguredAgent, loadAgent, setUnattended, stateFile } from "../local-config.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
@@ -189,6 +189,7 @@ it("records an over-reservation actual in Manager accounting and keeps the Job f
     expect(()=>enrollManagedBudget("manager", "too-much", 2_500_000, 495_001, db.raw)).toThrow("Insufficient approved Manager allowance.");
     enrollManagedBudget("manager", "other", 2_500_000, 495_000, db.raw);
     reserveManagedSpend("other", "remaining", 495_000);
+    settleManagedSpend("remaining", 495_000);
     expect(()=>reserveManagedSpend("other", "past-remaining", 1)).toThrow("Shared Manager allowance exhausted.");
     expect(()=>reserveManagedSpend("manager", "no-headroom", 1)).toThrow("Shared Manager allowance exhausted.");
   } finally { db.close(); }

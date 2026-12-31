@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { InferenceStop } from "../inference/client.js";
+import { settleManagedSpend } from "../commerce/managed-budget.js";
 
 export function initializeUsage(db: Database.Database): void {
   db.exec(`
@@ -163,6 +164,11 @@ export function reconcileUsage(db: Database.Database, attempt: string, costNanos
     if (db.prepare(`SELECT 1 FROM agent_jobs WHERE state = 'running'`).get()) {
       throw new Error("Wait for the agent worker to stop before reconciling usage.");
     }
+    const prior = db.prepare("SELECT provider,status,cost_nanos AS cost FROM provider_usage WHERE attempt_id = ?")
+      .get(attempt) as {provider:string;status:AttemptStatus;cost:number|null}|undefined;
+    if(!prior||!(prior.status==="pending"||prior.status==="unresolved"||prior.status==="actual"&&prior.cost===null))
+      throw new Error("No unresolved usage with that attempt ID.");
+    if (prior.provider === "openai") settleManagedSpend(attempt, costNanos);
     const changed = db.prepare(`
       UPDATE provider_usage SET status = 'actual', cost_nanos = ?
       WHERE attempt_id = ? AND (status IN ('pending', 'unresolved') OR (status = 'actual' AND cost_nanos IS NULL))
