@@ -92,6 +92,9 @@ export function ventureEvidence(now: number, growth = growthSnapshot()): Venture
       market:saved?.market,audience:saved?.audience,voice:saved?.voice},t.offerVersion);
     const step=pending?"Resolve outstanding obligations first.":net>0?"Protect verified contribution.":stopped?play.plans.D.action:
       play.plans.A.action+" "+play.plans.B.when+" "+play.plans.B.action+" "+play.plans.C.when+" "+play.plans.C.action;
+    // Sales experiment IDs have no verified link to a Business-scoped funnel
+    // permission cohort. Keep Judge identity/exposure unknown until such a
+    // persistent Owner-bound relation exists.
     inputs.push({
       key: "demand:" + t.id, name: (t.brand || capability?.name || t.focus || t.offerVersion + " audit") + " · " + t.channel + " #" + t.id,
       brief: (t.snapshot?play.offer+" Tone "+play.voice+". ":"")+"Evaluate the " + (capability?.name || t.offerVersion + " audit") + " through " + t.channel + ". "+step+" "+play.preparation[5],

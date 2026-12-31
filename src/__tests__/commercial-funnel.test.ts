@@ -2,7 +2,7 @@ import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach,expect,it,vi} from "vitest";
-import {managerCommercialOrderAttributions,commercialDeliveryReferences,commercialAcceptedOrderReferences,readCommercialFunnel,readCommercialFunnelPage,readScopedCommercialFunnel,managerCommercialFunnel} from "../commerce/commercial-funnel.js";
+import {managerCommercialOrderAttributions,commercialDeliveryReferences,commercialAcceptedOrderReferences,readCommercialFunnel,readCommercialFunnelPage,readScopedCommercialFunnel,readScopedCommercialBuyerExposureEvidence,managerCommercialFunnel} from "../commerce/commercial-funnel.js";
 
 afterEach(()=>{vi.unstubAllEnvs();});
 it("reports an unconfigured fleet without inventing evidence and denies unknown Managers",()=>{
@@ -44,37 +44,124 @@ function seed(){
   });
   withSales(db=>{
     db.exec(`CREATE TABLE communication_effects(id TEXT,businessId TEXT,recipient TEXT,spec TEXT,
-      state TEXT,claimedAt INTEGER,receipt TEXT);
+      state TEXT,claimedAt INTEGER,receipt TEXT,evidence TEXT);
       CREATE TABLE communication_inbound(account TEXT,id TEXT,threadId TEXT,"from" TEXT,receivedAt INTEGER);`);
     const spec={businessId:"b1",seller:"seller@example.org",recipient:"one@example.org",offerId:"csv-cleanup",messageClass:"introduction"};
-    db.prepare("INSERT INTO communication_effects VALUES(?,?,?,?,?,?,?)")
-      .run("effect","b1","one@example.org",JSON.stringify(spec),"sent",now-500,JSON.stringify({id:"sent",threadId:"thread"}));
+    const evidence={introduction:{buyerId:"buyer1",permissionRevision:1,permissionExpiresAt:now+60000,sellerBindingRevision:1}};
+    db.prepare("INSERT INTO communication_effects VALUES(?,?,?,?,?,?,?,?)")
+      .run("effect","b1","one@example.org",JSON.stringify(spec),"sent",now-500,JSON.stringify({id:"sent",threadId:"thread"}),JSON.stringify(evidence));
   });
   return {home,now};
 }
-it("measures a permitted no-reply cohort without assigning another Business's contact",()=>{
+it("measures only buyers with a current explicit permission and does not assign another Business's contact",()=>{
   const {home,now}=seed();
   try{
     const a=managerCommercialFunnel("b1","m1",now)[0], b=managerCommercialFunnel("b2","m2",now)[0];
     const count=(c:typeof a,n:string)=>c.stages.find(s=>s.name===n)?.count;
-    expect(count(a,"eligible exposure")).toBe(1);
+    expect(count(a,"eligible exposure")).toBe(0);
     expect(count(a,"engagement")).toBe(0);
-    expect(a.conversionObservedAt).toBe(now-500);
+    expect(a.conversionObservedAt).toBeNull();
     expect(b.conversionObservedAt).toBeNull();
-    expect(a.bottleneck.stage).toBe("engagement");
+    expect(a.bottleneck.stage).toBe("eligible exposure");
     expect(count(b,"eligible exposure")).toBe(0);
     expect(b.bottleneck.stage).toBe("eligible exposure");
     expect(()=>managerCommercialFunnel("b1","m2",now)).toThrow();
   }finally{rmSync(home,{recursive:true,force:true});}
 });
 
+it("returns only current, explicitly permitted, deduplicated buyer exposures from one exact Business cohort",()=>{
+  const {home,now}=seed();
+  try{
+    operationStore(true,db=>{
+      db.exec(`CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,serviceId TEXT,enabled INTEGER,approvedAt INTEGER);
+        CREATE TABLE introduction_sellers(seq INTEGER PRIMARY KEY,businessId TEXT,body TEXT);
+        CREATE TABLE introduction_permissions(seq INTEGER PRIMARY KEY,businessId TEXT,buyerId TEXT,body TEXT);
+        INSERT INTO discovery_trial_bindings VALUES('b1',41,'csv-cleanup',1,${now-2000}),('b2',42,'csv-cleanup',1,${now-2000});`);
+      const seller=(businessId:string,copyId:string,email:string)=>({businessId,copyId,seller:email,offerId:"csv-cleanup",enabled:1,revision:1});
+      db.prepare("INSERT INTO introduction_sellers VALUES(1,'b1',?)").run(JSON.stringify(seller("b1","copy1","seller1@example.org")));
+      db.prepare("INSERT INTO introduction_sellers VALUES(2,'b2',?)").run(JSON.stringify(seller("b2","copy2","seller2@example.org")));
+      const grant=(businessId:string,buyerId:string,recipient:string,expiresAt:number,enabled=1)=>({businessId,buyerId,
+        offerId:"csv-cleanup",recipient,evidence:"Owner recorded recipient permission",expiresAt,revision:1,enabled,sellerRevision:1});
+      db.prepare("INSERT INTO introduction_permissions VALUES(1,'b1','buyer1',?)")
+        .run(JSON.stringify(grant("b1","buyer1","alias@example.org",now+60000)));
+      // A second Business cannot count the first Business's canonical Buyer.
+      db.prepare("INSERT INTO introduction_permissions VALUES(2,'b2','buyer1',?)")
+        .run(JSON.stringify(grant("b2","buyer1","one@example.org",now+60000)));
+      db.prepare("INSERT INTO portfolio_buyers VALUES('buyer3',0,0,'b1')").run();
+      db.prepare("INSERT INTO portfolio_buyer_keys VALUES(?, 'buyer3')").run(hash("email:three@example.org"));
+      db.prepare("INSERT INTO portfolio_buyer_keys VALUES(?, 'buyer1')").run(hash("email:alias@example.org"));
+      const distinct={identity:"three@example.org",source:"request",observedAt:now-800,fit:"Fit",need:"CSV",contact:"allowed",
+        sourceKind:"request",offerId:"csv-cleanup",fitEvidence:"supported"};
+      db.prepare("INSERT INTO acquisition_observations VALUES(?,?,?,?,?,1)")
+        .run(hash(JSON.stringify(["b1","buyer3",distinct.source,distinct.observedAt,null])),"b1","buyer3","requests",now-800);
+      db.prepare("INSERT INTO finder_qualification_sources VALUES(?,?,?,?,?)")
+        .run("b1","buyer3","request",now-800,JSON.stringify(distinct));
+      db.prepare("INSERT INTO introduction_permissions VALUES(4,'b1','buyer3',?)")
+        .run(JSON.stringify(grant("b1","buyer3","three@example.org",now+60000)));
+      db.prepare("INSERT INTO acquisition_observations VALUES(?,?,?,?,?,1)").run("peer","b2","buyer1","requests",now-900);
+      const p={identity:"one@example.org",source:"request",observedAt:now-900,fit:"Fit",need:"CSV",contact:"allowed",
+        sourceKind:"request",offerId:"csv-cleanup",fitEvidence:"supported"};
+      db.prepare("INSERT INTO finder_qualification_sources VALUES(?,?,?,?,?)").run("b2","buyer1","request",now-900,JSON.stringify(p));
+    });
+    withSales(db=>{
+      const effect=(businessId:string,seller:string,recipient:string,buyerId:string)=>({
+        spec:{businessId,seller,recipient,offerId:"csv-cleanup",messageClass:"introduction"},
+        evidence:JSON.stringify({introduction:{buyerId,permissionRevision:1,permissionExpiresAt:now+60000,sellerBindingRevision:1}})});
+      const alias=effect("b1","seller1@example.org","alias@example.org","buyer1");
+      db.prepare("INSERT INTO communication_effects VALUES(?,?,?,?,?,?,?,?)")
+        .run("alias-effect","b1","alias@example.org",JSON.stringify(alias.spec),"sent",now-400,JSON.stringify({id:"alias",threadId:"alias-thread"}),alias.evidence);
+      db.prepare("INSERT INTO communication_effects VALUES(?,?,?,?,?,?,?,?)")
+        .run("alias-replay","b1","alias@example.org",JSON.stringify(alias.spec),"sent",now-300,JSON.stringify({id:"alias-2",threadId:"alias-thread-2"}),alias.evidence);
+      const distinct={businessId:"b1",seller:"seller1@example.org",recipient:"three@example.org",offerId:"csv-cleanup",messageClass:"introduction"};
+      const distinctEvidence=JSON.stringify({introduction:{buyerId:"buyer3",permissionRevision:1,
+        permissionExpiresAt:now+60000,sellerBindingRevision:1}});
+      db.prepare("INSERT INTO communication_effects VALUES(?,?,?,?,?,?,?,?)")
+        .run("distinct-effect","b1","three@example.org",JSON.stringify(distinct),"sent",now-250,JSON.stringify({id:"three",threadId:"three-thread"}),distinctEvidence);
+      const crossBusiness={businessId:"b2",seller:"seller2@example.org",recipient:"one@example.org",offerId:"csv-cleanup",messageClass:"introduction"};
+      const crossEvidence=JSON.stringify({introduction:{buyerId:"buyer1",permissionRevision:1,
+        permissionExpiresAt:now+60000,sellerBindingRevision:1}});
+      db.prepare("INSERT INTO communication_effects VALUES(?,?,?,?,?,?,?,?)")
+        .run("cross-business","b2","one@example.org",JSON.stringify(crossBusiness),"sent",now-200,JSON.stringify({id:"peer",threadId:"peer-thread"}),crossEvidence);
+    });
+    expect(readScopedCommercialBuyerExposureEvidence({businessId:"b1",trialId:41,source:"requests"},now))
+      .toMatchObject({complete:true,count:2,buyerIds:["buyer1","buyer3"]});
+    expect(readScopedCommercialBuyerExposureEvidence({businessId:"b2",trialId:42,source:"requests"},now))
+      .toMatchObject({complete:true,count:0,buyerIds:[]});
+    operationStore(true,db=>db.prepare("UPDATE portfolio_buyers SET suppressed=1 WHERE id='buyer3'").run());
+    expect(readScopedCommercialBuyerExposureEvidence({businessId:"b1",trialId:41,source:"requests"},now))
+      .toMatchObject({complete:true,count:1,buyerIds:["buyer1"]});
+    operationStore(true,db=>db.prepare("INSERT INTO introduction_permissions VALUES(3,'b1','buyer1',?)")
+      .run(JSON.stringify({businessId:"b1",buyerId:"buyer1",offerId:"csv-cleanup",recipient:"alias@example.org",
+        evidence:"Owner recorded recipient permission",expiresAt:now-1,revision:2,enabled:1,sellerRevision:1})));
+    expect(readScopedCommercialBuyerExposureEvidence({businessId:"b1",trialId:41,source:"requests"},now))
+      .toMatchObject({complete:true,count:0,buyerIds:[]});
+    operationStore(true,db=>{
+      db.prepare("INSERT INTO introduction_sellers VALUES(3,'b1',?)")
+        .run(JSON.stringify({businessId:"b1",copyId:"copy1",seller:"seller1@example.org",offerId:"csv-cleanup",enabled:1,revision:2}));
+      db.prepare("INSERT INTO introduction_permissions VALUES(5,'b1','buyer1',?)")
+        .run(JSON.stringify({businessId:"b1",buyerId:"buyer1",offerId:"csv-cleanup",recipient:"alias@example.org",
+          evidence:"Owner recorded recipient permission",expiresAt:now+60000,revision:3,enabled:1,sellerRevision:1}));
+    });
+    expect(readScopedCommercialBuyerExposureEvidence({businessId:"b1",trialId:41,source:"requests"},now))
+      .toMatchObject({complete:true,count:0,buyerIds:[]});
+  }finally{rmSync(home,{recursive:true,force:true});}
+});
+
 it("keeps the latest exposure time while preserving the first exposure for conversion",()=>{
   const {home,now}=seed();
   try{
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE introduction_sellers(seq INTEGER PRIMARY KEY,businessId TEXT,body TEXT); CREATE TABLE introduction_permissions(seq INTEGER PRIMARY KEY,businessId TEXT,buyerId TEXT,body TEXT);");
+      db.prepare("INSERT INTO introduction_sellers VALUES(1,'b1',?)").run(JSON.stringify({businessId:"b1",copyId:"copy",
+        seller:"seller@example.org",offerId:"csv-cleanup",enabled:1,revision:1}));
+      db.prepare("INSERT INTO introduction_permissions VALUES(1,'b1','buyer1',?)").run(JSON.stringify({businessId:"b1",
+        buyerId:"buyer1",offerId:"csv-cleanup",recipient:"one@example.org",evidence:"Permission",expiresAt:now+60000,
+        revision:1,enabled:1,sellerRevision:1}));
+    });
     withSales(db=>{
-      const original=db.prepare("SELECT spec,receipt FROM communication_effects WHERE id='effect'").get() as {spec:string;receipt:string};
-      db.prepare("INSERT INTO communication_effects VALUES(?,?,?,?,?,?,?)")
-        .run("later","b1","one@example.org",original.spec,"sent",now-100,original.receipt);
+      const original=db.prepare("SELECT spec,receipt,evidence FROM communication_effects WHERE id='effect'").get() as {spec:string;receipt:string;evidence:string};
+      db.prepare("INSERT INTO communication_effects VALUES(?,?,?,?,?,?,?,?)")
+        .run("later","b1","one@example.org",original.spec,"sent",now-100,original.receipt,original.evidence);
     });
     const cohort=managerCommercialFunnel("b1","m1",now)[0];
     expect(cohort.conversionObservedAt).toBe(now-100);
@@ -272,6 +359,12 @@ it("separates an accepted unpaid quote from a paid order with failed delivery",a
   vi.setSystemTime(now-200);
   try{
     seedOrder(now);
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE introduction_permissions(seq INTEGER PRIMARY KEY,businessId TEXT,buyerId TEXT,body TEXT)");
+      db.prepare("INSERT INTO introduction_permissions VALUES(1,'b1','buyer1',?)").run(JSON.stringify({businessId:"b1",
+        buyerId:"buyer1",offerId:"csv-cleanup",recipient:"one@example.org",evidence:"Confirmed",expiresAt:now+60000,
+        revision:1,enabled:1,sellerRevision:1}));
+    });
     const count=(name:string)=>managerCommercialFunnel("b1","m1",Date.now())[0].stages.find(s=>s.name===name)?.count;
     expect(count("accepted quote")).toBe(1);
     expect(count("payment")).toBe(0);
@@ -386,9 +479,23 @@ it("uses only scoped accepted USD orders and current owner observations for a pl
       for(const [i,b] of [[1,"b1"],[2,"b2"]] as const)
         db.prepare("INSERT INTO introduction_sellers VALUES(?,?,?)")
           .run(i,b,JSON.stringify({businessId:b,copyId:"copy"+i,seller:"seller"+i,offerId:"csv-cleanup",enabled:1,revision:1}));
+      db.exec("CREATE TABLE introduction_permissions(seq INTEGER PRIMARY KEY,businessId TEXT,buyerId TEXT,body TEXT)");
+      for(const [i,b,buyer,email] of [[1,"b1","buyer1","one@example.org"],[2,"b2","buyer2","two@example.org"]] as const)
+        db.prepare("INSERT INTO introduction_permissions VALUES(?,?,?,?)").run(i,b,buyer,JSON.stringify({businessId:b,buyerId:buyer,
+          offerId:"csv-cleanup",recipient:email,evidence:"Owner permission",expiresAt:now+60000,revision:1,enabled:1,sellerRevision:1}));
       db.prepare("INSERT INTO operation VALUES(1,?,0,1,'fixture',NULL,NULL)").run(now-3600000);
     });
     withSales(db=>seedSalesOrders(db,now,true));
+    withSales(db=>{
+      const original=db.prepare("SELECT spec FROM communication_effects WHERE id='effect'").get() as {spec:string};
+      db.prepare("UPDATE communication_effects SET spec=?,evidence=? WHERE id='effect'").run(
+        JSON.stringify({...JSON.parse(original.spec),seller:"seller1"}),
+        JSON.stringify({introduction:{buyerId:"buyer1",permissionRevision:1,permissionExpiresAt:now+60000,sellerBindingRevision:1}}));
+      const spec={businessId:"b2",seller:"seller2",recipient:"two@example.org",offerId:"csv-cleanup",messageClass:"introduction"};
+      db.prepare("INSERT INTO communication_effects VALUES(?,?,?,?,?,?,?,?)").run("effect-b2","b2","two@example.org",
+        JSON.stringify(spec),"sent",now-500,JSON.stringify({id:"sent-b2",threadId:"thread-b2"}),
+        JSON.stringify({introduction:{buyerId:"buyer2",permissionRevision:1,permissionExpiresAt:now+60000,sellerBindingRevision:1}}));
+    });
     withSales(db=>db.prepare("UPDATE service_orders SET review=0").run());
     expect(commercialAcceptedOrderReferences("b1","m1",now)).toEqual(["order1"]);
     expect(commercialAcceptedOrderReferences("b2","m2",now)).toEqual(["order2"]);
@@ -550,7 +657,7 @@ it("pages identities in one batch and only projects selected buyers and Sales ev
     const sql=prepare.mock.calls.map(([q])=>String(q));
     expect(sql.filter(q=>q.includes("GROUP BY business,cohortTrial,sourceId"))).toHaveLength(1);
     expect(sql.filter(q=>q.includes("SELECT buyer,sourceId,at,evidence"))).toHaveLength(1);
-    expect(sql.filter(q=>q.includes("SELECT recipient,spec,claimedAt,receipt"))).toHaveLength(1);
+    expect(sql.filter(q=>q.includes("SELECT recipient,spec,evidence,claimedAt,receipt"))).toHaveLength(1);
     expect(sales).toHaveBeenCalledTimes(1);
     const next=readCommercialFunnelPage(100,2,now);
     expect(next.cohorts.map(c=>[c.businessId,c.source])).toEqual([["b1","requests"],["b2","requests"]]);

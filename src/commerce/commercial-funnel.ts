@@ -42,6 +42,7 @@ export type FunnelCohort={
   receipts:{currency:"AUD";netCents:number|null};
   bottleneck:{stage:string;reason:string;nextTest:string};
 };
+export type ScopedBuyerExposureEvidence={complete:boolean;count:number;buyerIds:string[]};
 function validate(now:number){
   if(!Number.isSafeInteger(now)||now<=0)throw Error("Invalid funnel time.");
 }
@@ -76,7 +77,7 @@ function disposition(business:string,p:ProspectEvidence,now:number){
   }
   return p.disposition;
 }
-type Effect={recipient:string;spec:string;claimedAt:number;receipt:string};
+type Effect={recipient:string;spec:string;evidence:string;claimedAt:number;receipt:string};
 // Share the read-only Sales snapshot and expensive financial projections for
 // this one synchronous funnel read. Nothing is retained between requests.
 function withFunnelRead<T>(action:(read:FunnelRead)=>T):T{
@@ -94,7 +95,7 @@ function evidence(operations:DB,scope:Scope,now:number,read:FunnelRead){
   const db=read.sales;
   if(db){
     const effects=has(db,"communication_effects")?db.prepare<[string,number],Effect>(`
-      SELECT recipient,spec,claimedAt,receipt FROM communication_effects
+      SELECT recipient,spec,evidence,claimedAt,receipt FROM communication_effects
       WHERE businessId=? AND state='sent' AND receipt IS NOT NULL AND claimedAt<=?`).all(scope.businessId,now):[];
     const inbound=has(db,"communication_inbound")?db.prepare<[number],{
       account:string;threadId:string;from:string;receivedAt:number
@@ -191,13 +192,19 @@ function deliveryAccepted(db:DB,reference:string,transmittedAt:number,bank:boole
     (bank && serviceDeliveryAccepted(reference,now));
 }
 function snapshot(db:DB,scope:Scope,now:number,read:FunnelRead,selected?:readonly Pick<CommercialFunnelScope,"trialId"|"source">[],
-  groups=groupedObservations(db,scope,now)):FunnelCohort[]{
+  groups=groupedObservations(db,scope,now),captureBuyerEvidence?:(source:string|null,trialId:number|null,evidence:ScopedBuyerExposureEvidence)=>void):FunnelCohort[]{
   const selectedGroups=selected?[...groups.values()].filter(g=>selected.some(s=>g.trialId===s.trialId && g.source===s.source)):[...groups.values()];
   if(!selectedGroups.length)return [];
   const ev=evidence(db,scope,now,read);
-  const keyLookup=has(db,"portfolio_buyer_keys")?db.prepare<[string],{buyer:string}>(
-    "SELECT buyer FROM portfolio_buyer_keys WHERE key=?"):null;
-  const buyerFor=(email:string)=>keyLookup?.get(emailKey(email))?.buyer;
+  const keyLookup=has(db,"portfolio_buyer_keys") && has(db,"portfolio_buyers")?db.prepare<[string,string],{
+    buyer:string;owner:string|null;review:number;suppressed:number}>(`SELECT k.buyer,b.owner,b.review,b.suppressed
+      FROM portfolio_buyer_keys k JOIN portfolio_buyers b ON b.id=k.buyer WHERE k.key IN (?,?)`):null;
+  const buyerFor=(email:string)=>{
+    const normalized="email:"+email.trim().toLowerCase();
+    const match=keyLookup?.all(emailKey(email),createHash("sha256").update("email:"+normalized).digest("hex"))??[];
+    const buyer=match[0];
+    return match.length===1 && buyer.review===0 && !buyer.suppressed && buyer.owner===scope.businessId?buyer.buyer:undefined;
+  };
   const costs=read.costs();
   const ledger=ev.orders.length?read.ledger(now):{payments:[],review:[]};
   const attempts=has(db,"discovery_attempts")?db.prepare<[string,number],{
@@ -232,24 +239,33 @@ function snapshot(db:DB,scope:Scope,now:number,read:FunnelRead,selected?:readonl
       SELECT p.buyerId,p.body FROM introduction_permissions p WHERE p.businessId=?
       AND p.seq=(SELECT max(x.seq) FROM introduction_permissions x
         WHERE x.businessId=p.businessId AND x.buyerId=p.buyerId)`).all(scope.businessId):[];
-    const permitted=new Set<string>();
+    const permitted=new Map<string,{recipient:string;revision:number;expiresAt:number;sellerRevision:number}>();
     for(const row of grants){
       const p=JSON.parse(row.body) as {businessId:string;buyerId:string;offerId:string;recipient:string;
-        evidence:string;expiresAt:number;enabled:number;sellerRevision:number};
+        evidence:string;expiresAt:number;revision:number;enabled:number;sellerRevision:number};
       if(seller?.enabled && p.enabled && p.businessId===scope.businessId && p.buyerId===row.buyerId &&
         p.offerId===seller.offerId && p.sellerRevision===seller.revision && p.expiresAt>now &&
         p.evidence && qualifiedBuyers.has(p.buyerId) && !buyers.get(p.buyerId)?.suppressed &&
         (JSON.parse(buyers.get(p.buyerId)?.evidence??"{}") as ProspectEvidence).offerId===p.offerId &&
-        buyerFor(p.recipient)===p.buyerId)permitted.add(p.buyerId);
+        buyerFor(p.recipient)===p.buyerId)permitted.set(p.buyerId,{recipient:p.recipient.toLowerCase(),revision:p.revision,
+          expiresAt:p.expiresAt,sellerRevision:p.sellerRevision});
     }
     counts.permission=permitted.size;
     const exposed=new Set<string>(),engaged=new Set<string>(),exposureAt=new Map<string,number>();
     let latestExposureAt:number|null=null;
     for(const e of ev.effects){
-      const spec=JSON.parse(e.spec) as {businessId:string;seller:string;recipient:string;offerId:string};
-      const receipt=JSON.parse(e.receipt) as {id:string;threadId:string};
+      let spec:{businessId:string;seller:string;recipient:string;offerId:string};
+      let proof:{introduction?:{buyerId?:string;permissionRevision?:number;permissionExpiresAt?:number;sellerBindingRevision?:number}};
+      let receipt:{id:string;threadId:string};
+      try{spec=JSON.parse(e.spec);proof=JSON.parse(e.evidence);receipt=JSON.parse(e.receipt);}catch{continue;}
       const buyer=buyerFor(e.recipient);
+      const permission=buyer?permitted.get(buyer):undefined;
       if(spec.businessId!==scope.businessId || spec.recipient!==e.recipient || !buyer || !buyers.has(buyer) ||
+         spec.seller!==seller?.seller || spec.offerId!==seller?.offerId || !permission ||
+         permission.recipient!==e.recipient.toLowerCase() || proof.introduction?.buyerId!==buyer ||
+         proof.introduction.permissionRevision!==permission.revision ||
+         proof.introduction.permissionExpiresAt!==permission.expiresAt || permission.expiresAt<=now ||
+         proof.introduction.sellerBindingRevision!==seller.revision || permission.sellerRevision!==seller.revision ||
          !receipt.id || !receipt.threadId)continue;
       const prospect=buyers.get(buyer)?.evidence;
       if(!prospect || (JSON.parse(prospect) as ProspectEvidence).offerId!==spec.offerId)continue;
@@ -266,6 +282,10 @@ function snapshot(db:DB,scope:Scope,now:number,read:FunnelRead,selected?:readonl
       if(g.trialId===scope.trialId && buyers.has(q.buyerId))quoted.add(q.buyerId);
     }
     counts["eligible exposure"]=exposed.size;
+    const effectColumns=read.sales && has(read.sales,"communication_effects")
+      ?new Set(read.sales.prepare<[],{name:string}>("PRAGMA table_info(communication_effects)").all().map(c=>c.name)):new Set<string>();
+    captureBuyerEvidence?.(g.source,g.trialId,{complete:!unknown && !!read.sales && effectColumns.has("evidence") && !!seller?.enabled && !!keyLookup &&
+      has(db,"introduction_permissions") && !!observationQuery(db),count:exposed.size,buyerIds:[...exposed].sort()});
     counts.engagement=engaged.size;
     counts.quotes=quoted.size;
     const accepted=new Set<string>(),paid=new Set<string>(),pending=new Set<string>(),delivered=new Set<string>(),refunded=new Set<string>();
@@ -400,6 +420,30 @@ export function readScopedCommercialFunnel(scope:CommercialFunnelScope,now=Date.
       return {availability:"available" as const,cohorts};
     });
   }catch{return {availability:"unavailable",cohorts:[]};}
+}
+
+// Internal join seam for a verified Business/trial/source binding. Buyer IDs
+// are canonical local identifiers and must not be included in prompts or UI.
+export function readScopedCommercialBuyerExposureEvidence(scope:CommercialFunnelScope,now=Date.now()):ScopedBuyerExposureEvidence{
+  validate(now);
+  if(!scope || typeof scope.businessId!=="string" || !scope.businessId ||
+    !Number.isSafeInteger(scope.trialId) || scope.trialId===null ||
+    typeof scope.source!=="string" || !scope.source)
+    return {complete:false,count:0,buyerIds:[]};
+  if(!existsSync(join(fleetDirectory(),"commercial-operation.db")))return {complete:false,count:0,buyerIds:[]};
+  try{return withOperationReadSnapshot(()=>operationStore(false,db=>{
+    const business=scopes(db,scope.businessId).find(s=>s.businessId===scope.businessId && s.trialId===scope.trialId);
+    if(!business)return {complete:false,count:0,buyerIds:[]};
+    let result:ScopedBuyerExposureEvidence={complete:false,count:0,buyerIds:[]};
+    const identities=[{source:scope.source,trialId:scope.trialId,rows:[]}];
+    const groups=groupedObservations(db,business,now,identities,[scope]);
+    return withFunnelRead(read=>{
+      snapshot(db,business,now,read,[scope],groups,(source,trialId,evidence)=>{
+        if(source===scope.source && trialId===scope.trialId)result=evidence;
+      });
+      return result;
+    });
+  }));}catch{return {complete:false,count:0,buyerIds:[]};}
 }
 // Enumerate identities before calculating evidence. Only the requested page
 // receives the expensive per-cohort projection.

@@ -1,5 +1,5 @@
 import {it,expect} from "vitest";
-import {judgeTrials} from "../commerce/commercial-judge.js";
+import {judgeTrials,judgePortfolio} from "../commerce/commercial-judge.js";
 
 it("compares only like-for-like outcomes and abstains on weak or unresolved evidence",()=>{
   const now=48*3600_000;
@@ -47,4 +47,16 @@ it("describes the selected largest comparable cohort rather than the first trial
       {id:2,customers:1,contributionBeforeSharedCostsCents:300},{id:3,customers:1,contributionBeforeSharedCostsCents:100}]};
   expect(judgeTrials(results,trials,now)).toMatchObject({winner:2,analysis:{compared:{market:"AU",channel:"buyer-requests",
     offerVersion:"standard",exposures:2,minutes:60}}});
+});
+
+it("keeps the production portfolio Judge on hold until explicit scoped buyer exposure facts arrive",()=>{
+  const now=48*3600_000;
+  const results={reconciled:true,unallocatedCash:0,unallocatedLabor:0,unallocatedPurchases:0,missingTax:[],
+    experimentEconomics:[1,2].map(id=>({id,customers:1,contributionBeforeSharedCostsCents:id*100}))};
+  const inputs=[1,2].map(id=>({key:"demand:"+id,name:"Trial "+id,brief:"Evidence",startedAt:0,endedAt:now,
+    exposure:2,netCents:id*100,pending:false,completed:true,priority:0,evidence:"Fixture",orders:1,minutes:60,
+    market:"AU",channel:"buyer-requests" as const,offerVersion:"standard" as const,costCapMills:1000,timeLimitMinutes:60}));
+  expect(judgePortfolio(results,inputs,now).winner).toBeNull();
+  const valid=inputs.map(input=>({...input,buyerIdentityComplete:true,uniquePermittedExposures:2}));
+  expect(judgePortfolio(results,valid,now).winner).toBe(2);
 });
