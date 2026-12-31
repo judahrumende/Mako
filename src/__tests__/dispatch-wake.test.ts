@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -403,6 +403,95 @@ it("shuts down on SIGTERM with a durable wake pending and recovers the job exact
     if (resumedSupervisor && resumedSupervisor.exitCode === null && resumedSupervisor.signalCode === null) resumedSupervisor.kill("SIGTERM");
     if (firstSupervisor) await waitForExit(firstSupervisor, 5_000).catch(() => {});
     if (resumedSupervisor) await waitForExit(resumedSupervisor, 5_000).catch(() => {});
+    fixture.closeAllConnections();
+    await new Promise<void>(resolve => fixture.close(() => resolve()));
+  }
+});
+
+it("recovers a durable job through the periodic marker scan after the supervisor misses its watcher event", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "mako-dispatch-wake-missed-event-"));
+  directories.push(home);
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  const requests: string[] = [];
+  const fixture = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+      model: string;
+      messages?: Array<{ role?: string; content?: string }>;
+    };
+    requests.push(payload.messages?.findLast(message => message.role === "user")?.content ?? "");
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      id: `missed-wake-fixture-${requests.length}`,
+      model: payload.model,
+      usage: { prompt_tokens: 32, completion_tokens: 8, cost: 0.000012345 },
+      choices: [{ finish_reason: "stop", message: { role: "assistant", content: "Recovered after a missed wake." } }],
+    }));
+  });
+  const fixtureUrl = await listen(fixture);
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", fixtureUrl);
+  const agentDir = await createConfiguredAgent({
+    id: "missed-wake-agent",
+    name: "Missed wake agent",
+    instructions: "Complete the local fixture job once.",
+    openRouterKey: "fixture",
+  });
+  setUnattended(agentDir, { dailyLimitNanos: 1_000_000, lifetimeLimitNanos: 10_000_000, maxRequestNanos: 100_000 });
+  const db = createDatabase(stateFile(agentDir));
+  const jobs = new JobStore(db.raw);
+  const dropLog = path.join(home, "watch-event-dropped.log");
+  const faultFixture = path.join(process.cwd(), "src/__tests__/fixtures/drop-dispatch-wake-event.cjs");
+  const supervisor = spawn(process.execPath, [path.join(process.cwd(), "dist/index.js"), "supervise"], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      ARCHIPELAGO_HOME: home,
+      ARCHIPELAGO_FIXTURE_URL: fixtureUrl,
+      ARCHIPELAGO_ALLOW_PAID: "0",
+      NODE_OPTIONS: `--require=${faultFixture}`,
+      MAKO_TEST_DROP_WAKE_DIR: agentDir,
+      MAKO_TEST_DROP_WAKE_LOG: dropLog,
+    },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let supervisorError = "";
+  supervisor.stderr?.setEncoding("utf8").on("data", chunk => { supervisorError += chunk; });
+  try {
+    await waitUntil(() => existsSync(path.join(home, "supervisor.observation.json")), 5_000, "supervisor startup observation");
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    const jobId = "missed-wake-recovery";
+    jobs.enqueueOnce(jobId, "Process this job after the periodic marker scan.");
+    const marker = path.join(agentDir, ".dispatch-wake");
+    await waitUntil(() => existsSync(dropLog), 2_000, "the watcher event to be dropped");
+    expect(readFileSync(dropLog, "utf8")).toMatch(/\.dispatch-wake$/u);
+    expect(existsSync(marker)).toBe(true);
+    expect(jobs.get(jobId)?.state).toBe("queued");
+    expect(jobs.get(jobId)?.attempts).toBe(0);
+    expect(requests).toHaveLength(0);
+
+    await waitUntil(() => !existsSync(marker), 17_000, "the periodic supervisor marker scan to consume the durable wake");
+    await waitUntil(() => jobs.get(jobId)?.state === "succeeded", 5_000, "missed-signal job to complete exactly once");
+    supervisor.kill("SIGTERM");
+    await waitForExit(supervisor, 5_000);
+
+    const claimCount = db.raw.prepare("SELECT COUNT(*) AS count FROM job_transitions WHERE job_id=? AND kind='claim'").get(jobId) as { count: number };
+    const completionCount = db.raw.prepare("SELECT COUNT(*) AS count FROM job_transitions WHERE job_id=? AND kind='complete'").get(jobId) as { count: number };
+    const usageRows = db.raw.prepare("SELECT status, COUNT(*) AS count FROM provider_usage WHERE job_id=? GROUP BY status").all(jobId) as Array<{ status: string; count: number }>;
+    expect(supervisor.exitCode).toBe(0);
+    expect(jobs.get(jobId)?.state).toBe("succeeded");
+    expect(jobs.get(jobId)?.attempts).toBe(1);
+    expect(claimCount.count).toBe(1);
+    expect(completionCount.count).toBe(1);
+    expect(usageRows).toEqual([{ status: "actual", count: 1 }]);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toContain("after the periodic marker scan");
+    expect(existsSync(marker)).toBe(false);
+    expect(supervisorError).toBe("");
+  } finally {
+    db.close();
+    if (supervisor.exitCode === null && supervisor.signalCode === null) supervisor.kill("SIGTERM");
+    await waitForExit(supervisor, 5_000).catch(() => {});
     fixture.closeAllConnections();
     await new Promise<void>(resolve => fixture.close(() => resolve()));
   }
