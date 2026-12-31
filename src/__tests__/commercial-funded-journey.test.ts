@@ -258,6 +258,20 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     await salesTick();
     const afterSend=await Promise.all(finders.map((f:{businessId:string})=>actualFetch(origin+"/api/commercial-operation/finders?businessId="+f.businessId).then(r=>r.json())));
     expect(fixture.sends,JSON.stringify(afterSend.map(v=>v.introductions.effects))).toBe(beforeStop+permissions.length);
+    // An opt-out on the other Business is durable before any buyer quote or
+    // checkout. It must suppress later automated contact for that address.
+    const optedOutIntro=afterSend[1].introductions.effects.find((e:{state:string;spec:{recipient:string}})=>
+      e.state==="sent" && e.spec.recipient===permissions[1].recipient);
+    expect(optedOutIntro?.receipt.threadId).toEqual(expect.any(String));
+    fixture.receive({id:"scoped-opt-out",threadId:optedOutIntro.receipt.threadId,from:permissions[1].recipient,
+      subject:"Re: ["+copies[1].brand+"] CSV cleanup",text:"Please stop contacting us.",receivedAt:Date.now()});
+    await sales({action:"check-replies"});
+    const sendsAfterOptOut=fixture.sends;
+    await salesTick();
+    const optedOutSales=await (await actualFetch(origin+"/api/sales")).json();
+    expect(optedOutSales.scopedInboundReviews.find((r:{id:string})=>r.id==="scoped-opt-out")?.reason)
+      .toMatch(/opted out/i);
+    expect(fixture.sends).toBe(sendsAfterOptOut);
     const snapshot=async(token?:string,overrides:NodeJS.ProcessEnv={})=>{
       const counts=[fixture.sends,fixture.checkouts,fixture.providerCalls,fixture.searches];
       const {stdout}=await promisify(execFile)(process.execPath,["--import","tsx",
@@ -419,6 +433,13 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       }
       fixture.setCheckoutState(order.reference,true);
       await restartReconcile(order.reference);
+      const rejectedIndependence=await actualFetch(origin+"/api/portfolio-scoreboard/independence",{method:"POST",
+        headers:{origin,"content-type":"application/json"},body:JSON.stringify({reference:order.reference,
+          buyerIdentity:"Scoped fixture buyer",evidence:"Unapproved fixture identity review",independent:true,
+          approved:false,supersedes:null})});
+      expect(rejectedIndependence.status).toBe(400);
+      expect((await snapshot(order.token)).scoreboard.independenceReview)
+        .toContainEqual(expect.objectContaining({reference:order.reference,previousId:null}));
       await api("/api/portfolio-scoreboard/independence",{reference:order.reference,
         buyerIdentity:"Scoped fixture buyer",evidence:"Verified independent fixture organisation",
         independent:true,approved:true,supersedes:null});
@@ -471,6 +492,9 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     };
     const first=await issue("scoped-accept-0",await quote(true),"city,count\nPerth,2");
     await settle(first,"Perth");
+    const missingCostAcceptance=await actualFetch(origin+servicesPath,{method:"POST",headers:{origin,"content-type":"application/json"},
+      body:JSON.stringify({action:"accept",reference:first.reference,evidence:"Buyer accepted the delivered comparison",approved:true})});
+    expect(missingCostAcceptance.status).toBe(409);
     await api(servicesPath,{action:"cost",reference:first.reference,cents:0,evidence:"Fixture delivery costs confirmed",approved:true});
     await reconcile();
     await commercialTick();
