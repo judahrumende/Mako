@@ -77,7 +77,7 @@ function disposition(business:string,p:ProspectEvidence,now:number){
   }
   return p.disposition;
 }
-type Effect={recipient:string;spec:string;evidence:string;claimedAt:number;receipt:string};
+type Effect={recipient:string;spec:string|null;evidence:string|null;claimedAt:number;receipt:string|null};
 // Share the read-only Sales snapshot and expensive financial projections for
 // this one synchronous funnel read. Nothing is retained between requests.
 function withFunnelRead<T>(action:(read:FunnelRead)=>T):T{
@@ -96,7 +96,7 @@ function evidence(operations:DB,scope:Scope,now:number,read:FunnelRead){
   if(db){
     const effects=has(db,"communication_effects")?db.prepare<[string,number],Effect>(`
       SELECT recipient,spec,evidence,claimedAt,receipt FROM communication_effects
-      WHERE businessId=? AND state='sent' AND receipt IS NOT NULL AND claimedAt<=?`).all(scope.businessId,now):[];
+      WHERE businessId=? AND state='sent' AND claimedAt<=?`).all(scope.businessId,now):[];
     const inbound=has(db,"communication_inbound")?db.prepare<[number],{
       account:string;threadId:string;from:string;receivedAt:number
     }>('SELECT account,threadId,"from",receivedAt FROM communication_inbound WHERE receivedAt<=?').all(now):[];
@@ -252,21 +252,41 @@ function snapshot(db:DB,scope:Scope,now:number,read:FunnelRead,selected?:readonl
     }
     counts.permission=permitted.size;
     const exposed=new Set<string>(),engaged=new Set<string>(),exposureAt=new Map<string,number>();
-    let latestExposureAt:number|null=null;
+    let latestExposureAt:number|null=null,effectsUnknown=false;
     for(const e of ev.effects){
-      let spec:{businessId:string;seller:string;recipient:string;offerId:string};
+      let spec:{businessId?:string;seller?:string;recipient?:string;offerId?:string};
+      try{
+        if(!e.spec)throw Error("Missing effect spec.");
+        spec=JSON.parse(e.spec);
+      }catch{effectsUnknown=true;continue;}
+      if(!spec || typeof spec!=="object" || Array.isArray(spec) || typeof spec.businessId!=="string" ||
+         typeof spec.seller!=="string" || typeof spec.recipient!=="string" || typeof spec.offerId!=="string"){
+        effectsUnknown=true;continue;
+      }
+      if(spec.businessId!==scope.businessId){effectsUnknown=true;continue;}
+      // A well-formed effect for another seller or offer is known to be outside
+      // this cohort. Missing proof for the current seller/offer is unknown.
+      if(spec.seller!==seller?.seller || spec.offerId!==seller?.offerId)continue;
       let proof:{introduction?:{buyerId?:string;permissionRevision?:number;permissionExpiresAt?:number;sellerBindingRevision?:number}};
-      let receipt:{id:string;threadId:string};
-      try{spec=JSON.parse(e.spec);proof=JSON.parse(e.evidence);receipt=JSON.parse(e.receipt);}catch{continue;}
+      let receipt:{id?:string;threadId?:string};
+      try{
+        if(!e.evidence || !e.receipt)throw Error("Missing effect proof or receipt.");
+        proof=JSON.parse(e.evidence);receipt=JSON.parse(e.receipt);
+      }catch{effectsUnknown=true;continue;}
+      const introduction=proof && typeof proof==="object" && !Array.isArray(proof)?proof.introduction:undefined;
+      if(!proof || typeof proof!=="object" || Array.isArray(proof) || !receipt || typeof receipt!=="object" || Array.isArray(receipt) ||
+         !introduction || typeof introduction.buyerId!=="string" || !Number.isSafeInteger(introduction.permissionRevision) ||
+         !Number.isSafeInteger(introduction.permissionExpiresAt) || !Number.isSafeInteger(introduction.sellerBindingRevision) ||
+         typeof receipt.id!=="string" || !receipt.id || typeof receipt.threadId!=="string" || !receipt.threadId){
+        effectsUnknown=true;continue;
+      }
       const buyer=buyerFor(e.recipient);
       const permission=buyer?permitted.get(buyer):undefined;
-      if(spec.businessId!==scope.businessId || spec.recipient!==e.recipient || !buyer || !buyers.has(buyer) ||
-         spec.seller!==seller?.seller || spec.offerId!==seller?.offerId || !permission ||
-         permission.recipient!==e.recipient.toLowerCase() || proof.introduction?.buyerId!==buyer ||
-         proof.introduction.permissionRevision!==permission.revision ||
-         proof.introduction.permissionExpiresAt!==permission.expiresAt || permission.expiresAt<=now ||
-         proof.introduction.sellerBindingRevision!==seller.revision || permission.sellerRevision!==seller.revision ||
-         !receipt.id || !receipt.threadId)continue;
+      if(spec.recipient!==e.recipient || !buyer || !buyers.has(buyer) || !permission ||
+         permission.recipient!==e.recipient.toLowerCase() || introduction.buyerId!==buyer ||
+         introduction.permissionRevision!==permission.revision ||
+         introduction.permissionExpiresAt!==permission.expiresAt || permission.expiresAt<=now ||
+         introduction.sellerBindingRevision!==seller.revision || permission.sellerRevision!==seller.revision)continue;
       const prospect=buyers.get(buyer)?.evidence;
       if(!prospect || (JSON.parse(prospect) as ProspectEvidence).offerId!==spec.offerId)continue;
       exposed.add(buyer);
@@ -284,8 +304,10 @@ function snapshot(db:DB,scope:Scope,now:number,read:FunnelRead,selected?:readonl
     counts["eligible exposure"]=exposed.size;
     const effectColumns=read.sales && has(read.sales,"communication_effects")
       ?new Set(read.sales.prepare<[],{name:string}>("PRAGMA table_info(communication_effects)").all().map(c=>c.name)):new Set<string>();
-    captureBuyerEvidence?.(g.source,g.trialId,{complete:!unknown && !!read.sales && effectColumns.has("evidence") && !!seller?.enabled && !!keyLookup &&
-      has(db,"introduction_permissions") && !!observationQuery(db),count:exposed.size,buyerIds:[...exposed].sort()});
+    const buyerEvidenceComplete=!unknown && !effectsUnknown && !!read.sales && effectColumns.has("evidence") && !!seller?.enabled && !!keyLookup &&
+      has(db,"introduction_permissions") && !!observationQuery(db);
+    captureBuyerEvidence?.(g.source,g.trialId,{complete:buyerEvidenceComplete,
+      count:buyerEvidenceComplete?exposed.size:0,buyerIds:buyerEvidenceComplete?[...exposed].sort():[]});
     counts.engagement=engaged.size;
     counts.quotes=quoted.size;
     const accepted=new Set<string>(),paid=new Set<string>(),pending=new Set<string>(),delivered=new Set<string>(),refunded=new Set<string>();

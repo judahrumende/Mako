@@ -127,6 +127,25 @@ it("returns only current, explicitly permitted, deduplicated buyer exposures fro
       .toMatchObject({complete:true,count:2,buyerIds:["buyer1","buyer3"]});
     expect(readScopedCommercialBuyerExposureEvidence({businessId:"b2",trialId:42,source:"requests"},now))
       .toMatchObject({complete:true,count:0,buyerIds:[]});
+    withSales(db=>{
+      const original=db.prepare("SELECT spec,evidence,receipt FROM communication_effects WHERE id='alias-effect'").get() as
+        {spec:string;evidence:string;receipt:string};
+      db.prepare("UPDATE communication_effects SET spec='{' WHERE id='alias-effect'").run();
+      expect(readScopedCommercialBuyerExposureEvidence({businessId:"b1",trialId:41,source:"requests"},now))
+        .toMatchObject({complete:false,count:0,buyerIds:[]});
+      db.prepare("UPDATE communication_effects SET spec=?,evidence='{}' WHERE id='alias-effect'").run(original.spec);
+      expect(readScopedCommercialBuyerExposureEvidence({businessId:"b1",trialId:41,source:"requests"},now))
+        .toMatchObject({complete:false,count:0,buyerIds:[]});
+      db.prepare("UPDATE communication_effects SET evidence=?,receipt=? WHERE id='alias-effect'")
+        .run(original.evidence,JSON.stringify({id:"no-thread"}));
+      expect(readScopedCommercialBuyerExposureEvidence({businessId:"b1",trialId:41,source:"requests"},now))
+        .toMatchObject({complete:false,count:0,buyerIds:[]});
+      db.prepare("UPDATE communication_effects SET receipt=NULL WHERE id='alias-effect'").run();
+      expect(readScopedCommercialBuyerExposureEvidence({businessId:"b1",trialId:41,source:"requests"},now))
+        .toMatchObject({complete:false,count:0,buyerIds:[]});
+      db.prepare("UPDATE communication_effects SET spec=?,evidence=?,receipt=? WHERE id='alias-effect'")
+        .run(original.spec,original.evidence,original.receipt);
+    });
     operationStore(true,db=>db.prepare("INSERT INTO discovery_trial_bindings VALUES('b1',43,'csv-cleanup',1,?)").run(now-1000));
     expect(readScopedCommercialBuyerExposureEvidence({businessId:"b1",trialId:41,source:"requests"},now))
       .toMatchObject({complete:false,count:0,buyerIds:[]});
