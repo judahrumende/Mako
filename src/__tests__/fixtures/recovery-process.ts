@@ -4,6 +4,7 @@ import { createDatabase } from "../../state/database.js";
 import { JobStore } from "../../state/jobs.js";
 import { createOpenRouter } from "../../inference/openrouter.js";
 import { createOpenAi } from "../../inference/chatgpt.js";
+import { ProviderUsageLedger } from "../../state/provider-usage.js";
 import { privateWrite } from "../../inference/chatgpt-session.js";
 import { withSalesLock } from "../../dispatch-lock.js";
 import { dispatchCommunicationEffect, reconcileCommunicationEffect } from "../../commerce/communication-effects.js";
@@ -37,10 +38,14 @@ if (mode === "provider-accept-and-crash" || mode === "provider-restart") {
   process.exit(0);
 }
 
-if (mode === "openai-accept-and-crash" || mode === "openai-restart") {
+if (mode === "openai-accept-and-crash" || mode === "openai-restart" || mode === "openai-managed-reservation-and-crash") {
   privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-only-key", checkedAt: Date.now() }));
   const db = createDatabase(dbPath).raw;
   try {
+    if (mode === "openai-managed-reservation-and-crash") {
+      // Kill after managed spend commits, immediately before provider_usage inserts.
+      (ProviderUsageLedger.prototype as unknown as { insert: () => never }).insert = () => process.kill(process.pid, "SIGKILL");
+    }
     const transport: typeof fetch = async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.pathname.endsWith("/responses/input_tokens")) {

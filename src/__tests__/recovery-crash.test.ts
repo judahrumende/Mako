@@ -14,6 +14,7 @@ import { JobStore } from "../state/jobs.js";
 import { withWorkerLock } from "../dispatch-lock.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { agentOperation } from "../dashboard/agent-operations.js";
+import { operationStore } from "../commerce/commercial-store.js";
 
 const homes: string[] = [];
 const child = path.join(process.cwd(), "src/__tests__/fixtures/recovery-process.ts");
@@ -114,6 +115,54 @@ it("reserves token-count usage before paid dispatch and retains the reservation 
   } finally {
     await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
   }
+});
+
+it("keeps an orphaned OpenAI manager reservation held after a pre-attempt process crash", async () => {
+  const root = home(), fixtureLedger = path.join(root, "managed-openai-fixture.json");
+  vi.stubEnv("ARCHIPELAGO_HOME", root);
+  privateWrite("chatgpt-session.json", JSON.stringify({ clientId: "fixture", subject: "fixture", email: "fixture@example.com",
+    accessToken: "fixture-session", refreshToken: "fixture-refresh", idToken: "fixture-token", expiresAt: Date.now() + 3_600_000,
+    checkedAt: Date.now(), refreshedAt: Date.now(), model: "gpt-6-luna", scopes: ["chatgpt.tokens.use.direct"] }));
+  privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-only-key", checkedAt: Date.now() }));
+  const directory = await createConfiguredAgent({ id: "recovery-agent", name: "Recovery agent",
+    instructions: "Review local fixture evidence.", provider: "openai" });
+  const dbPath = stateFile(directory);
+  operationStore(true, db => db.exec(`
+    CREATE TABLE managed_budgets(manager TEXT PRIMARY KEY, ceiling INTEGER NOT NULL, baseline INTEGER NOT NULL);
+    CREATE TABLE managed_allocations(agent TEXT PRIMARY KEY, manager TEXT NOT NULL, ceiling INTEGER NOT NULL);
+    CREATE TABLE managed_spend(attempt TEXT PRIMARY KEY, agent TEXT NOT NULL, manager TEXT NOT NULL, amount INTEGER NOT NULL);
+  `));
+  operationStore(true, db => db.prepare("INSERT INTO managed_budgets VALUES(?,?,?)").run("recovery-agent", 2_000_000, 0));
+
+  const crashed = await run("openai-managed-reservation-and-crash", dbPath, fixtureLedger, "manager-crash-job", root);
+  expect(crashed.signal).toBe("SIGKILL");
+  const afterCrash = JSON.parse(fs.readFileSync(fixtureLedger, "utf8")) as Array<{ kind: string }>;
+  expect(afterCrash.map(entry => entry.kind)).toEqual(["token_count"]);
+  let db = createDatabase(dbPath).raw;
+  try {
+    expect(db.prepare("SELECT COUNT(*) FROM provider_usage").pluck().get()).toBe(0);
+    const spend = operationStore(false, shared => shared.prepare(
+      "SELECT attempt,agent,manager,amount FROM managed_spend").get()) as
+      { attempt: string; agent: string; manager: string; amount: number } | undefined;
+    expect(spend).toMatchObject({ agent: "recovery-agent", manager: "recovery-agent", amount: expect.any(Number) });
+    expect(spend?.amount).toBeGreaterThan(0);
+    expect(spend?.amount).toBeLessThanOrEqual(2_000_000);
+
+    const restarted = await run("openai-restart", dbPath, fixtureLedger, "manager-crash-job", root);
+    expect(restarted).toMatchObject({ code: 0, signal: null });
+    expect(restarted.output).toContain("blocked:");
+    const afterRestart = JSON.parse(fs.readFileSync(fixtureLedger, "utf8")) as Array<{ kind: string }>;
+    expect(afterRestart.filter(entry => entry.kind === "accepted")).toHaveLength(0);
+    expect(db.prepare("SELECT COUNT(*) FROM provider_usage").pluck().get()).toBe(0);
+    expect(operationStore(false, shared => shared.prepare("SELECT COUNT(*) FROM managed_spend").pluck().get())).toBe(1);
+    const headroom = operationStore(false, shared => shared.prepare(`SELECT b.ceiling-SUM(s.amount)
+      FROM managed_budgets b JOIN managed_spend s ON s.manager=b.manager WHERE b.manager=?`)
+      .pluck().get("recovery-agent"));
+    expect(headroom).toBe(2_000_000 - spend!.amount);
+    expect(headroom).toBeGreaterThan(0);
+    expect(headroom).toBeLessThan(spend!.amount);
+    expect(afterRestart.map(entry => entry.kind)).toEqual(["token_count", "token_count"]);
+  } finally { db.close(); }
 });
 
 it("holds a Worker job for Owner review after paid usage is recorded and before Job completion", async () => {
