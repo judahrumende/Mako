@@ -3,6 +3,7 @@ import {managedCapacityAllowsAdmission,acceptPendingManagedHandovers} from "./ma
 import {managedAgent} from "./managed-agent.js";
 import {readBusinessStaffingNeed} from "./team-staffing-assessment.js";
 import {businessStackAssignment} from "../skills/business-stack.js";
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { jobResolvedByOwner } from "../state/jobs.js";
@@ -357,28 +358,45 @@ export async function reconcileBoundBusinessEffect(managerId:string,work:Busines
   inspect:(binding:BusinessEffectBinding,effectId:string)=>Promise<
     {kind:"confirmed";binding:BusinessEffectBinding;receipt:string} |
     {kind:"not-dispatched";binding:BusinessEffectBinding;evidence:string} | {kind:"unknown"}>) {
-  time(now); manager(work.businessId,managerId);
-  const binding=read(db=>{
-    const r=row(db,work.key);
-    if (r.businessId!==work.businessId || r.generation!==work.generation ||
+  time(now);
+  const { key, businessId } = work;
+  manager(businessId,managerId);
+  function checkedClaim(db:Database.Database) {
+    const r=row(db,key);
+    if (r.key!==work.key || r.businessId!==businessId || r.businessId!==work.businessId ||
+        r.effectId!==work.effectId || r.generation!==work.generation || r.jobId!==work.jobId ||
+        r.claimant!==work.claimant || r.revision!==work.revision || r.action!==work.action ||
+        r.kind!==work.subject.kind || r.subjectId!==work.subject.id ||
         r.state!=="blocked" && (r.expiresAt??Infinity)>now) throw Error("Claim changed.");
-    const b=db.prepare<[string],BusinessEffectBinding>(
-      "SELECT provider,account,operationId,reservationId FROM business_work_effect_bindings WHERE effectId=?").get(r.effectId);
-    if (!b || !db.prepare("SELECT 1 FROM business_work_effects WHERE effectId=? AND state='unknown'").get(r.effectId))
-      throw Error("Original provider binding required.");
-    return b;
+    return r;
+  }
+  // Recovery may advance the claim generation without starting a new effect.
+  // Pin the original attempt independently of the current claim.
+  function attempt(db:Database.Database,r:Row) {
+    return db.prepare<[string,string],BusinessEffectBinding & {generation:number}>(`
+      SELECT e.generation,b.provider,b.account,b.operationId,b.reservationId
+      FROM business_work_effects e JOIN business_work_effect_bindings b USING(effectId)
+      WHERE e.effectId=? AND e.workKey=? AND e.state='unknown' AND e.receipt IS NULL`).get(r.effectId,r.key);
+  }
+  const original=read(db=>{
+    const claim=checkedClaim(db);
+    const effect=attempt(db,claim);
+    if (!effect) throw Error("Original provider binding required.");
+    return {claim,effect};
   });
-  const result=await inspect(binding,work.effectId);
+  const { generation, ...binding }=original.effect;
+  const result=await inspect({...binding},original.claim.effectId);
   if (result.kind==="unknown") return false;
-  if (JSON.stringify(result.binding)!==JSON.stringify(binding)) throw Error("Provider evidence does not match.");
+  if (!isDeepStrictEqual(result.binding,binding)) throw Error("Provider evidence does not match.");
   const evidence=valid(result.kind==="confirmed"?result.receipt:result.evidence);
   return write(db=>{
-    manager(work.businessId,managerId);
-    const r=row(db,work.key);
-    if (r.businessId!==work.businessId || r.generation!==work.generation ||
-        r.state!=="blocked" && (r.expiresAt??Infinity)>now) throw Error("Claim changed.");
-    const changed=db.prepare("UPDATE business_work_effects SET state=?,receipt=? WHERE effectId=? AND state='unknown'")
-      .run(result.kind,evidence,r.effectId).changes;
+    manager(businessId,managerId);
+    const r=checkedClaim(db);
+    if (!isDeepStrictEqual(r,original.claim)) throw Error("Claim changed.");
+    if (!isDeepStrictEqual(attempt(db,r),original.effect)) throw Error("Effect changed.");
+    const changed=db.prepare(`UPDATE business_work_effects SET state=?,receipt=?
+      WHERE effectId=? AND workKey=? AND generation=? AND state='unknown'`)
+      .run(result.kind,evidence,r.effectId,r.key,generation).changes;
     if (!changed) throw Error("Effect changed.");
     event(db,r,now,"effectReconciled",evidence);
     return true;

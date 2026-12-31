@@ -5,7 +5,7 @@ import {expect,it,vi,beforeEach,afterEach} from "vitest";
 import {createConfiguredAgent,setUnattended} from "../local-config.js";
 import {privateWrite} from "../inference/chatgpt-session.js";
 import {withFinance,readFinanceOverview} from "../manual-finance.js";
-import {decideOperation} from "../commerce/commercial-mandate.js";
+import {decideOperation,operationStore} from "../commerce/commercial-mandate.js";
 import {selectServices,catalogueRevision} from "../commerce/service-mandate.js";
 import {beginEtsy,currentEtsy,etsySession} from "../commerce/etsy-session.js";
 import {setEtsyLive,etsyStatus,etsyTick,requestEtsy,reviewEtsy} from "../commerce/etsy-publisher.js";
@@ -126,6 +126,52 @@ it("never repeats an uncertain write even after reopening records",async()=>{
   expect(etsyStatus()).toMatchObject({phase:"review-required",attempt:"draft"});
   await etsyTick(fetcher);
   expect(writes).toHaveLength(1);
+});
+it.each(["draft","image","file","publish"] as const)("holds the %s phase after the fixture records a write and loses its acknowledgement",async(phase)=>{
+  await request();approve();vi.stubEnv("ARCHIPELAGO_ETSY_LIVE","1");
+  const {fetcher,writes}=mock();
+  let lost=false;
+  const providerEffects:Array<{phase:typeof phase,path:string,method:string|undefined,body:string|undefined}>=[];
+  const isTarget=(url:string,method:string|undefined)=>{
+    const path=new URL(url).pathname;
+    if(phase==="draft")return method==="POST"&&path.endsWith("/listings");
+    if(phase==="image")return method==="POST"&&path.endsWith("/images");
+    if(phase==="file")return method==="POST"&&path.endsWith("/files");
+    return method==="PATCH"&&path.endsWith("/listings/4");
+  };
+  const transport:typeof fetch=async(url,init)=>{
+    const response=await fetcher(url,init);
+    if(!lost&&isTarget(String(url),init?.method)){
+      lost=true;
+      // The fixture records the effect as committed before dropping the ack.
+      const body=init?.body instanceof URLSearchParams?init.body.toString():typeof init?.body==="string"?init.body:undefined;
+      providerEffects.push({phase,path:new URL(String(url)).pathname,method:init?.method,body});
+      throw Error("fixture: recorded the write, then lost the acknowledgement");
+    }
+    return response;
+  };
+  const fingerprint=reviewEtsy(review).fingerprint,purchase="etsy-"+fingerprint;
+  await etsyTick(transport);
+  expect(providerEffects).toHaveLength(1);
+  expect(providerEffects[0]).toMatchObject({phase,method:phase==="publish"?"PATCH":"POST"});
+  expect(providerEffects[0].path).toMatch(phase==="draft"?/\/shops\/2\/listings$/:phase==="image"?/\/shops\/2\/listings\/4\/images$/:phase==="file"?/\/shops\/2\/listings\/4\/files$/:/\/shops\/2\/listings\/4$/);
+  if(phase==="draft")expect(new URLSearchParams(providerEffects[0].body).get("title")).toBe(review.title);
+  const firstWrites=[...writes];
+  expect(etsyStatus()).toMatchObject({phase:"review-required",attempt:phase});
+  const before=operationStore(false,db=>{
+    const row=db.prepare<[string],{record:string}>("SELECT record FROM etsy_campaigns WHERE purchase=?").get(purchase);
+    return row?JSON.parse(row.record):null;
+  });
+  expect(before).toMatchObject({purchase,phase,uncertain:phase,shopId:2,userId:1,listing:{title:review.title}});
+  await etsyTick(transport);
+  expect(writes).toEqual(firstWrites);
+  expect(providerEffects).toHaveLength(1);
+  expect(etsyStatus()).toMatchObject({phase:"review-required",attempt:phase});
+  const after=operationStore(false,db=>{
+    const row=db.prepare<[string],{record:string}>("SELECT record FROM etsy_campaigns WHERE purchase=?").get(purchase);
+    return row?JSON.parse(row.record):null;
+  });
+  expect(after).toEqual(before);
 });
 it("rechecks revocation between remote calls",async()=>{
   await request();approve();vi.stubEnv("ARCHIPELAGO_ETSY_LIVE","1");
