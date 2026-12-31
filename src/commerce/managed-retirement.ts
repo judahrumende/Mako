@@ -230,7 +230,10 @@ function review(db:Database.Database,d:Drain,now:number){
     .all(d.agentId,d.startedAt,now);
   let last=d.startedAt;
   const continuous=checks.length>1 && checks.every(c=>{
-    const observed=JSON.parse(c.body) as Drain;
+    let value:unknown;
+    try{value=JSON.parse(c.body) as unknown;}catch{return false;}
+    if(!validReviewObservation(value,d,c.at))return false;
+    const observed=value;
     if(c.at-last>2*86400000 || observed.snapshot.paused || observed.startedAt!==d.startedAt)return false;
     last=c.at;return true;
   }) && now-last<=2*86400000;
@@ -238,6 +241,21 @@ function review(db:Database.Database,d:Drain,now:number){
     snapshot.obligations.length || snapshot.qualityIssues)
     throw Error("A sustained, settled review without returning demand is required.");
   return snapshot;
+}
+function validReviewObservation(value:unknown,expected:Drain,eventAt:number):value is Drain{
+  if(!value || typeof value!=="object" || Array.isArray(value))return false;
+  const d=value as Partial<Drain>;
+  const s=d.snapshot as Partial<Snapshot>|undefined;
+  const integer=(n:unknown,min=0)=>Number.isSafeInteger(n) && (n as number)>=min;
+  return d.businessId===expected.businessId && d.agentId===expected.agentId && d.managerId===expected.managerId &&
+    ["draining","proposed","retained","authorized","retired"].includes(d.state as string) &&
+    integer(d.startedAt,1) && (d.decision===null || typeof d.decision==="string") &&
+    (d.decidedAt===null || integer(d.decidedAt,1)) && !!s && typeof s==="object" && !Array.isArray(s) &&
+    s.at===eventAt && Number.isSafeInteger(s.from) && integer(s.available) && integer(s.upcoming) && integer(s.completed) &&
+    integer(s.qualityIssues) && integer(s.costNanos) && typeof s.unconfirmedCost==="boolean" &&
+    Array.isArray(s.obligations) && s.obligations.every(reason=>typeof reason==="string") &&
+    typeof s.nextCheck==="string" && integer(s.nextCheckAt,1) && s.owner===expected.managerId &&
+    typeof s.paused==="boolean" && integer(s.commitments);
 }
 export function proposeManagedRetirement(manager:string,business:string,id:string,now:number){
   validTime(now);managerFor(manager,business,id);
@@ -321,9 +339,13 @@ export function reconcileManagedDrains(now:number){
         const live=read(db,d.agentId);
         if(!live || live.state!==d.state)return;
         const snapshot=observe(db,d.businessId,d.agentId,now,d.managerId);
-        if(!snapshot.paused && (live.snapshot.paused || now-live.snapshot.at>2*86400000)){
+        if(!snapshot.paused && (live.snapshot.paused || now-live.snapshot.at>2*86400000 ||
+          live.snapshot.commitments===null && snapshot.commitments!==null)){
           live.state="draining";live.startedAt=now;live.decision=null;live.decidedAt=null;
           live.snapshot=snapshot;save(db,live,now,"draining");
+        }else if(!snapshot.paused && snapshot.commitments===null && live.state!=="draining"){
+          live.state="draining";live.decision=null;live.decidedAt=null;
+          live.snapshot=snapshot;save(db,live,now,"review");
         }else if(!snapshot.paused && demand(db,d.businessId,d.agentId,now)){
           live.state="retained";live.decision="demand-returned";live.decidedAt=now;
           live.basis=basis(db,d.businessId,d.managerId,d.agentId);
@@ -332,6 +354,7 @@ export function reconcileManagedDrains(now:number){
           const prior=live.snapshot;
           live.snapshot=snapshot;
           if(Math.floor(prior.at/86400000)!==Math.floor(now/86400000) || prior.paused!==snapshot.paused ||
+            prior.commitments!==snapshot.commitments ||
             prior.upcoming!==snapshot.upcoming || prior.completed!==snapshot.completed ||
             prior.qualityIssues!==snapshot.qualityIssues || prior.costNanos!==snapshot.costNanos ||
             JSON.stringify(prior.obligations)!==JSON.stringify(snapshot.obligations))save(db,live,now,"review");

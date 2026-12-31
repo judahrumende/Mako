@@ -1,4 +1,6 @@
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
+import {spawn} from "node:child_process";
+import {createServer} from "node:http";
 import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -8,7 +10,7 @@ import {demandStore} from "../sales-demand.js";
 import {selectServices,catalogueRevision} from "../commerce/service-mandate.js";
 import {recordProposalCapacity,initializeProposal,latestProposal,reviseServiceProposal} from "../commerce/service-proposals.js";
 import {serviceQuoteSchema,serviceQuote} from "../commerce/service-quotes.js";
-import {issueServiceOrder} from "../commerce/service-orders.js";
+import {fulfilServiceOrders,issueServiceOrder} from "../commerce/service-orders.js";
 import {startCustomerCheckout,reconcileCustomerCheckout,activeCustomerSettlement} from "../commerce/customer-checkout.js";
 import * as mandate from "../commerce/commercial-mandate.js";
 
@@ -152,4 +154,124 @@ it.each([false,true])("requires an exact live bank receipt (partial=%s) and susp
   withFinance(f=>f.reverse(reference,"chief-of-staff","Fixture reversal"));
   expect(readCustomerPaymentLedger().payments.find(p=>p.reference===reference)).toMatchObject({state:"reversed",netCents:0});
   expect(()=>downloadServiceOrder(token)).toThrow();
+});
+
+it.each([
+  {label:"one exact checkout",matches:1,open:true},
+  {label:"no checkout",matches:0,open:false},
+  {label:"multiple checkouts",matches:2,open:false},
+  {label:"one checkout for another entity",matches:1,open:false,mismatch:"entity"},
+  {label:"one checkout for another order",matches:1,open:false,mismatch:"reference"},
+  {label:"one checkout for another amount",matches:1,open:false,mismatch:"amount"},
+  {label:"one checkout in another currency",matches:1,open:false,mismatch:"currency"},
+])("recovers a simulated lost acknowledgement across a child-process restart and holds $label",async({matches,open,mismatch})=>{
+  const reference=order();
+  const {onlinePay}=await import("../dashboard/onlinepay.js");
+  const id="11111111-1111-1111-1111-111111111111";
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_ONLINEPAY_MODE","test");
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_ONLINEPAY_ABN","51824753556");
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_ONLINEPAY_ENTITY",id);
+  let created:Record<string,unknown>|null=null,creates=0,lookups=0,secondPosts=0,claimAtPost=false;
+  vi.stubGlobal("fetch",vi.fn(async(url:string,options?:RequestInit)=>{
+    const parsed=new URL(url),response=(body:unknown)=>new Response(JSON.stringify(body));
+    if(options?.method==="POST"){
+      creates++;
+      const body=JSON.parse(String(options.body));
+      claimAtPost=withSales(db=>{
+        const claim=db.prepare<[string],{reference:string;claimedAt:number}>(
+          "SELECT reference,claimedAt FROM customer_checkout_creation_claims WHERE reference=?").get(reference);
+        const row=db.prepare<[string],{state:string;bindingHash:string;binding:string;sellerAccount:string}>(
+          "SELECT state,bindingHash,binding,sellerAccount FROM customer_checkouts WHERE reference=?").get(reference);
+        const binding=row?JSON.parse(row.binding):null;
+        return !!claim && claim.reference===reference && claim.claimedAt>0 && row?.state==="creating" &&
+          /^[a-f0-9]{64}$/.test(row.bindingHash) && row.sellerAccount===id &&
+          body.entity_id===id && body.merchant_reference===reference && body.currency_code==="AUD" &&
+          body.amount===binding.amountCents && body.line_items?.[0]?.total_amount===binding.amountCents;
+      });
+      created={...body,id,url:`https://test.vfims.com/v2/checkout/${id}/view`};
+      throw Error("fixture: provider committed, response was lost");
+    }
+    if(parsed.pathname.endsWith("/checkout") && parsed.searchParams.get("search")?.startsWith("entity_id==")){
+      const search=parsed.searchParams.get("search")!;
+      if(search.includes("merchant_reference==AP-"))return response([]); // connection check
+      expect(search).toBe(`entity_id==${id};merchant_reference==${reference}`);
+      expect(parsed.searchParams.get("page_size")).toBe("2");
+      lookups++;
+      const returned=created && mismatch?{
+        ...created,
+        ...(mismatch==="entity"?{entity_id:"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}:{}),
+        ...(mismatch==="reference"?{merchant_reference:"AP-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}:{}),
+        ...(mismatch==="amount"?{amount:Number(created.amount)+1}:{}),
+        ...(mismatch==="currency"?{currency_code:"USD"}:{}),
+      }:created;
+      return response(matches===0?[]:Array.from({length:matches},()=>returned));
+    }
+    throw Error(`Unexpected fixture request ${parsed.pathname}`);
+  }));
+  await onlinePay({action:"connect",mode:"test",userId:id,apiKey:"fixture",entityId:id,contractId:id,threeDsId:id});
+  await expect(startCustomerCheckout({reference,provider:"onlinepay",approved:true})).rejects.toThrow();
+  expect(creates).toBe(1);
+  expect(claimAtPost).toBe(true);
+
+  const server=createServer((req,res)=>{
+    const parsed=new URL(req.url??"/","http://fixture.invalid");
+    if(req.method==="GET" && parsed.pathname.endsWith("/checkout")){
+      const search=parsed.searchParams.get("search");
+      if(search===`entity_id==${id};merchant_reference==${reference}`)lookups++;
+      res.writeHead(200,{"Content-Type":"application/json"});
+      res.end(JSON.stringify(matches===0?[]:Array.from({length:matches},()=>{
+        if(!created || !mismatch)return created;
+        return {...created,
+          ...(mismatch==="entity"?{entity_id:"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}:{}),
+          ...(mismatch==="reference"?{merchant_reference:"AP-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}:{}),
+          ...(mismatch==="amount"?{amount:Number(created.amount)+1}:{}),
+          ...(mismatch==="currency"?{currency_code:"USD"}:{})};
+      })));
+      return;
+    }
+    if(req.method==="POST")secondPosts++;
+    res.writeHead(500,{"Content-Type":"application/json"});
+    res.end(JSON.stringify({error:"Unexpected fixture request"}));
+  });
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  const address=server.address();
+  if(!address || typeof address==="string")throw Error("Fixture server did not bind.");
+  const script=`
+    const nativeFetch=globalThis.fetch;
+    globalThis.fetch=(url,init)=>nativeFetch("http://127.0.0.1:${address.port}"+new URL(String(url)).pathname+new URL(String(url)).search,init);
+    const reference=${JSON.stringify(reference)};
+    const {reconcileCustomerCheckout,customerCheckout,activeCustomerSettlement}=await import("./src/commerce/customer-checkout.ts");
+    const {fulfilServiceOrders}=await import("./src/commerce/service-orders.ts");
+    const {withFinance}=await import("./src/manual-finance.ts");
+    const errors=[];
+    for(let i=0;i<${open?1:2};i++)try{await reconcileCustomerCheckout(reference)}catch(error){errors.push(String(error?.message??error))}
+    const row=customerCheckout(reference);
+    console.log(JSON.stringify({state:row?.state,sessionId:row?.sessionId,settlement:activeCustomerSettlement(reference),
+      receipts:withFinance(finance=>finance.receipts("chief-of-staff")).length,fulfilled:fulfilServiceOrders(),errors}));
+  `;
+  try{
+    const childResult=await new Promise<{code:number|null;stdout:string;stderr:string}>((resolve,reject)=>{
+      const child=spawn(process.execPath,["--import","tsx","--input-type=module","-e",script],
+        {cwd:process.cwd(),env:process.env,stdio:["ignore","pipe","pipe"]});
+      let stdout="",stderr="";
+      const timeout=setTimeout(()=>child.kill("SIGKILL"),15_000);
+      child.stdout.setEncoding("utf8").on("data",chunk=>stdout+=chunk);
+      child.stderr.setEncoding("utf8").on("data",chunk=>stderr+=chunk);
+      child.on("error",error=>{clearTimeout(timeout);reject(error);});
+      child.on("close",code=>{clearTimeout(timeout);resolve({code,stdout,stderr});});
+    });
+    expect(childResult.code,childResult.stderr).toBe(0);
+    const recovered=JSON.parse(childResult.stdout.trim());
+    if(open)expect(recovered).toMatchObject({state:"open",sessionId:id,settlement:null,receipts:0,fulfilled:0,errors:[]});
+    else{
+      expect(recovered).toMatchObject({state:"unverified",sessionId:null,settlement:null,receipts:0,fulfilled:0});
+      const expectedError=mismatch?"OnlinePay checkout does not match the accepted order.":"Checkout creation is unconfirmed. Check OnlinePay before retrying.";
+      expect(recovered.errors).toEqual([expectedError,expectedError]);
+    }
+    expect(creates).toBe(1);
+    expect(lookups).toBe(open?1:2);
+    expect(secondPosts).toBe(0);
+  }finally{
+    await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
+  }
 });
