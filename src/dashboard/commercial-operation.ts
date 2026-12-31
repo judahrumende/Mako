@@ -36,6 +36,7 @@ import { offerDecisionPage } from "../commerce/offer-validation.js";
 import { bindIntroductionSeller, recordIntroductionPermission, revokeIntroductionPermission, introductionReview } from "../commerce/scoped-introductions.js";
 import { withSalesLock } from "../dispatch-lock.js";
 import { fleetDirectory } from "../fleet-paths.js";
+import { sourceUrlForDisplay } from "../commerce/source-url-display.js";
 
 const sessionKey=randomBytes(32);
 function confirmation(binding:string,revision:number){
@@ -148,7 +149,9 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
           if(finder.status!=="active")return sendJson(response,403,{error:"An active Finder is required."});
           return sendJson(response,200,organisationPage(businessId,offset,searchParams.get("q")??"",searchParams.get("country")??"",Date.now(),changes));
         }
-        return sendJson(response,200,{finder,acquisition:managerAcquisition(businessId,finder.managerId),schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},directory:{records:recentDirectoryRows(businessId)},tenders:{records:recentTenderRows(businessId)},signals:{records:recentSignalRows(businessId)},marketplace:{services:approvedServiceIds(),records:marketplaceRows(businessId,0,20,true)},referrals:referralPanelData(businessId),prospects:managerProspects(businessId,finder.managerId,offset),history:managerProspectHistory(businessId,finder.managerId,offset),buyingRequestHistory:managerBuyingRequestHistory(businessId,finder.managerId,undefined,offset),introductions:introductionReview(businessId,offset),deliveryLessons:commercialDeliveryLessons(businessId,finder.managerId)});
+        const prospects=managerProspects(businessId,finder.managerId,offset).map(row=>({...row,displaySource:sourceUrlForDisplay(row.source)}));
+        const history=managerProspectHistory(businessId,finder.managerId,offset).map(row=>({...row,displaySource:sourceUrlForDisplay(row.source)}));
+        return sendJson(response,200,{finder,acquisition:managerAcquisition(businessId,finder.managerId),schedule:discoveryScheduleStatus(businessId,finder.managerId),recordedRequests:recordedRequestChoices(businessId),publicRequests:{services:approvedServiceIds(),records:recentPublicRequests(businessId)},directory:{records:recentDirectoryRows(businessId)},tenders:{records:recentTenderRows(businessId)},signals:{records:recentSignalRows(businessId)},marketplace:{services:approvedServiceIds(),records:marketplaceRows(businessId,0,20,true)},referrals:referralPanelData(businessId),prospects,history,buyingRequestHistory:managerBuyingRequestHistory(businessId,finder.managerId,undefined,offset),introductions:introductionReview(businessId,offset),deliveryLessons:commercialDeliveryLessons(businessId,finder.managerId)});
       }
       const offset=Number(searchParams.get("offset")??0);
       return sendJson(response,200,{...finderStatus(offset),acquisition:portfolioAcquisition()});

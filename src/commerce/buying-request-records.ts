@@ -7,6 +7,7 @@ import type Database from "better-sqlite3";
 import type {ProspectEvidence} from "./prospect-qualification.js";
 import {operationStore} from "./commercial-store.js";
 import {hasSqliteTable} from "./sqlite-table.js";
+import { sourceUrlForDisplay } from "./source-url-display.js";
 
 type Store=Database.Database;
 const digest=(...parts:unknown[])=>createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -114,7 +115,7 @@ export type BuyingRequest={
   requestId:string;buyerId:string;firstDiscoveredAt:number;publishedAt:number|null;observationCount:number;
 };
 export type BuyingRequestObservation={
-  observationId:string;requestId:string|null;buyerId:string|null;sourceId:string;sourceRecordRef:string;
+  observationId:string;requestId:string|null;buyerId:string|null;sourceId:string;
   sourceRevision:number;observedAt:number;role:"origin"|"support"|"possible"|"rejected";
   reasonCode:string;source:string;need:string;demand?:ProspectEvidence["demand"];
 };
@@ -140,7 +141,7 @@ export function buyingRequestHistoryInStore(db:Store,businessId:string,offset:nu
       UNION ALL SELECT NULL,NULL,NULL,'${sourceId}',source,observedAt,observedAt,NULL,NULL,
         source,text,NULL,serviceId,${listingType},seq
       FROM ${table} WHERE businessId=@businessId AND disposition='rejected'` : "";
-  type HistoryRow=BuyingRequestObservation & {assessment:string|null;serviceId:string|null;listingType:string|null;sortKey:string|number};
+  type HistoryRow=BuyingRequestObservation & {sourceRecordRef:string;assessment:string|null;serviceId:string|null;listingType:string|null;sortKey:string|number};
   const rows=db.prepare<[Record<string,string|number>],HistoryRow>(`
     SELECT o.observationId,o.requestId,o.buyerId,o.sourceId,o.sourceRecordRef,o.sourceRevision,
       o.observedAt AS observedAt,o.role,o.reasonCode,o.sourceRecordRef source,
@@ -156,11 +157,12 @@ export function buyingRequestHistoryInStore(db:Store,businessId:string,offset:nu
     ${withheld("marketplace_observations","authorised-marketplace-requests","listingType")}
     ORDER BY observedAt DESC,sortKey,sourceId LIMIT 100 OFFSET @offset`)
     .all({businessId,offset,...(requestId===undefined?{}:{requestId})});
-  return rows.map(({assessment,serviceId,listingType,sortKey,...row})=>{
+  return rows.map(({assessment,serviceId,listingType,sortKey,sourceRecordRef,...row})=>{
     const need=demandExcerpt(row.need);
-    if(serviceId===null)return {...row,need,...(assessment?{demand:JSON.parse(assessment)}:{})};
+    const source=sourceUrlForDisplay(sourceRecordRef);
+    if(serviceId===null)return {...row,source,need,...(assessment?{demand:JSON.parse(assessment)}:{})};
     const demand=assessDemand(need,serviceId,listingType??undefined);
-    return {...row,need,demand,observationId:digest(businessId,row.sourceId,row.source,row.observedAt),
+    return {...row,source,need,demand,observationId:digest(businessId,row.sourceId,sourceRecordRef,row.observedAt),
       role:demand.decision==="watch"?"possible":"rejected",reasonCode:demand.reasonCode};
   });
 }

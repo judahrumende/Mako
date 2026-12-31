@@ -8,6 +8,8 @@ import { managerAcquisition } from "../commerce/acquisition-measures.js";
 import { operationStore } from "../commerce/commercial-store.js";
 import { backfillBuyingRequests } from "../commerce/buying-request-records.js";
 import { importPublicRequest, requestsSource } from "../commerce/discovery-source-requests.js";
+import { recentPublicRequests,publicRequestRows } from "../commerce/public-request-records.js";
+import { sourceUrlForDisplay } from "../commerce/source-url-display.js";
 import { selectServices, catalogueRevision } from "../commerce/service-mandate.js";
 import { buyerCounts, suppressBuyerContact } from "../commerce/portfolio-buyers.js";
 import { mkdtempSync,rmSync,readFileSync,writeFileSync } from "node:fs";
@@ -586,7 +588,7 @@ it.each(["after","before"])("keeps a current-only handoff when another purchase 
     if(timing==="after"){
       expect(backfillBuyingRequests(a.businessId,1)).toEqual({processed:1,complete:true});
       expect(managerBuyingRequestHistory(...scope,original.requestId)).toEqual(history);
-      expect(managerProspectHistory(...scope)).toMatchObject([{source:history[0].source,need:first.text}]);
+      expect(sourceUrlForDisplay(managerProspectHistory(...scope)[0].source)).toBe(history[0].source);
     }
 
     const next={...first,window:"suppliers",observedAt:now-1000,text:"Please quote to clean our CSV file of suppliers."};
@@ -764,7 +766,7 @@ it("shows the Owner scoped, redacted reasons for withheld observations without t
     for(const [i,[category,decision,reasonCode]] of cases.entries()){
       const record=owner.publicRequests.records.find((r:{windowId:string})=>r.windowId===String(i));
       expect(record.demand).toMatchObject({category,decision,reasonCode,confidence:expect.any(String),reasons:[expect.any(String)]});
-      expect(history.find(r=>r.source===record.source)).toMatchObject({buyerId:null,requestId:null,reasonCode,
+      expect(history.find(r=>r.need===record.text)).toMatchObject({buyerId:null,requestId:null,reasonCode,
         demand:record.demand,need:record.text,sourceId:requestsSource.id});
     }
     expect(owner.acquisition).toMatchObject({contactable:0,contacted:0,sourceCostCents:0,distinctRelevant:0});
@@ -871,3 +873,59 @@ it("pages distinct verified requests with identical discovery times independentl
     }
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 },120000);
+
+it("redacts displayed request URLs while preserving owner-scoped source provenance and update identity",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"request-url-redaction-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a,b]}=await fixture();
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    const firstA={...snapshot(a.businessId,now),url:"https://buyer.example/requests/42?access_token=owner-secret-A&view=full"};
+    const firstB={...snapshot(b.businessId,now),url:"https://buyer.example/requests/42?access_token=owner-secret-B&view=full"};
+    importPublicRequest(firstA,now);
+    importPublicRequest(firstB,now);
+    await runDiscoverySchedules(now,[requestsSource]);
+
+    const ownerA=recentPublicRequests(a.businessId)[0];
+    const ownerB=recentPublicRequests(b.businessId)[0];
+    expect(ownerA.source).toContain("owner-secret-A");
+    expect(ownerA.displaySource).toBe("https://buyer.example/requests/42 [query redacted]");
+    expect(ownerB.source).toContain("owner-secret-B");
+    expect(ownerB.displaySource).not.toContain("owner-secret-B");
+    const safeCredentialUrl=sourceUrlForDisplay("https://user:pass@buyer.example/42?token=synthetic-secret#fragment-secret");
+    expect(safeCredentialUrl).toBe("https://buyer.example/42 [query redacted] [credentials redacted]");
+    expect(sourceUrlForDisplay(safeCredentialUrl)).toBe(safeCredentialUrl);
+    const markerCollision=sourceUrlForDisplay("https://buyer.example/42?token=actual-secret [query redacted]");
+    expect(markerCollision).toBe("https://buyer.example/42 [query redacted]");
+    expect(markerCollision).not.toContain("actual-secret");
+    expect(sourceUrlForDisplay("directory:buyer?access_token=synthetic-secret")).toBe("[source reference withheld]");
+    expect(sourceUrlForDisplay("ftp://buyer.example/42?access_token=synthetic-secret")).toBe("[source reference withheld]");
+    expect(sourceUrlForDisplay("directory:buyer")).toBe("directory:buyer");
+
+    const historyA=managerBuyingRequestHistory(a.businessId,a.managerId);
+    const historyB=managerBuyingRequestHistory(b.businessId,b.managerId);
+    expect(historyA).toHaveLength(1);
+    expect(historyB).toHaveLength(1);
+    expect(JSON.stringify(historyA)).not.toContain("owner-secret-A");
+    expect(JSON.stringify(historyA)).not.toContain("owner-secret-B");
+    expect(JSON.stringify(historyB)).not.toContain("owner-secret-A");
+    expect(JSON.stringify(historyB)).not.toContain("owner-secret-B");
+    expect(historyA[0].source).toContain("[query redacted]");
+    expect(historyA[0]).not.toHaveProperty("sourceRecordRef");
+    expect(()=>managerBuyingRequestHistory(a.businessId,b.managerId)).toThrow("Manager scope denied");
+
+    const originalKey=publicRequestRows(a.businessId)[0].requestKey;
+    const updateUrl=ownerA.source.split("#")[0];
+    importPublicRequest({...firstA,url:updateUrl,observedAt:now-500,
+      text:"Please quote to clean our CSV file of inventory. Updated quantity."},now);
+    const aSourceRows=operationStore(false,db=>db.prepare<[string],{requestKey:string;source:string;observedAt:number}>(
+      "SELECT requestKey,source,observedAt FROM public_request_observations WHERE businessId=? ORDER BY seq").all(a.businessId));
+    const bSourceRows=operationStore(false,db=>db.prepare<[string],{requestKey:string;source:string;observedAt:number}>(
+      "SELECT requestKey,source,observedAt FROM public_request_observations WHERE businessId=? ORDER BY seq").all(b.businessId));
+    expect(aSourceRows).toHaveLength(2);
+    expect(new Set(aSourceRows.map(row=>row.requestKey))).toEqual(new Set([originalKey]));
+    expect(aSourceRows[1].source).toContain("owner-secret-A");
+    expect(bSourceRows).toHaveLength(1);
+    expect(bSourceRows[0].source).toContain("owner-secret-B");
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});

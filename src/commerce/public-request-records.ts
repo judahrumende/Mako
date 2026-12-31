@@ -6,6 +6,7 @@ import { publicSource } from "../sales-store.js";
 import { assessDemand, demandExcerpt } from "./buying-request-demand.js";
 import { approvedServiceIds } from "./service-mandate.js";
 import { finderAssignment } from "./customer-finder.js";
+import { sourceUrlForDisplay } from "./source-url-display.js";
 import type Database from "better-sqlite3";
 
 const day=86400000;
@@ -116,6 +117,7 @@ export function recentPublicRequests(businessId:string){
       WHERE o.businessId=? AND NOT EXISTS(SELECT 1 FROM public_request_observations n
         WHERE n.businessId=o.businessId AND n.requestKey=o.requestKey AND n.seq>o.seq)
       ORDER BY o.seq DESC LIMIT 20`).all(businessId).map(r=>({...r,
+        displaySource:sourceUrlForDisplay(r.source),
         text:demandExcerpt(r.text),demand:assessDemand(r.text,r.serviceId),
         recommendation:recommendationRequest(r.text),channelRestrictions:restrictedChannels(db,r),restriction:buyingRequestRestrictionInStore(db,r)}));
   });
