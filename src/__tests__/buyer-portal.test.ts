@@ -1,4 +1,5 @@
 import { afterEach,beforeEach,it,expect,vi } from "vitest";
+import {createHash} from "node:crypto";
 import { mkdtempSync,rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +11,7 @@ import { selectServices,catalogueRevision,recordServiceCost,recordServiceCostCom
 import { issueServiceOrder,serviceInvoice,serviceOrders,confirmServicePayment,reverseServicePayment,
   downloadServiceOrder,previewServiceOrder,fulfilServiceOrders,acceptServiceDelivery } from "../commerce/service-orders.js";
 
-import { acceptBuyerDelivery } from "../commerce/buyer-portal.js";
+import { acceptBuyerDelivery,buyerStatus } from "../commerce/buyer-portal.js";
 import { createDeliveryServer } from "../dashboard/service-delivery.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { salesOrderHistory } from "../sales.js";
@@ -137,6 +138,7 @@ it("reviews a correction once, preserves the original and rechecks Business and 
   const {reference,token}=issueServiceOrder(request);
   const originalInvoice=serviceInvoice(reference);
   confirmServicePayment(settle(reference)); fulfilServiceOrders();
+  const originalGeneration=serviceOrders()[0].generation!;
   const server=createDeliveryServer("https://buyer.example.invalid");
   const ownerServer=createDashboardServer();
   const base=await listen(server),owner=await listen(ownerServer);
@@ -157,11 +159,22 @@ it("reviews a correction once, preserves the original and rechecks Business and 
     expect((await review({...correction,business:3})).status).toBe(409);
     expect((await review({...correction,approved:false})).status).toBe(409);
     expect((await review(correction)).status).toBe(200);
+    const correctedGeneration=serviceOrders()[0].generation!;
+    expect(correctedGeneration.jobId).toBe(originalGeneration.jobId);
+    expect(correctedGeneration).toMatchObject({state:"verified",attemptCount:2,contractHash:originalGeneration.contractHash,
+      acceptedInputHash:originalGeneration.acceptedInputHash,
+      attempts:[{number:1,version:1,state:"verified"},{number:2,version:2,correctionId:id,state:"verified",
+        contractHash:originalGeneration.contractHash,
+        acceptedInputHash:createHash("sha256").update(correction.input).digest("hex"),artifactChecksum:expect.any(String)}]});
+    expect(buyerStatus(token).generation).toMatchObject({jobId:originalGeneration.jobId,state:"verified",
+      contractHash:originalGeneration.contractHash,acceptedInputHash:createHash("sha256").update(correction.input).digest("hex"),
+      artifactChecksum:expect.any(String)});
     expect(serviceInvoice(reference)).toEqual(originalInvoice);
     expect(serviceOrders()).toHaveLength(1);
     expect(serviceOrders()[0]).toMatchObject({reference,serviceId:"csv-cleanup",priceCents:4900,paid:true,reversed:false});
     expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:null,recordedAcceptance:false,accepted:false});
     expect((await review(correction)).status).toBe(200);
+    expect(serviceOrders()[0].generation).toMatchObject({jobId:originalGeneration.jobId,attemptCount:2});
     expect((await buyer("/order/accept",{version:2})).status).toBe(404);
     const interrupted=createDeliveryServer("https://buyer.example.invalid");
     interrupted.once("request",req=>req.once("end",()=>req.socket.destroy()));

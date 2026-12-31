@@ -124,6 +124,15 @@ it("reopens accepted service pins in a fresh process and holds missing or mismat
   expect(fulfilServiceOrders()).toBe(2);
   const original = serviceOrders();
   expect(original).toHaveLength(2);
+  const generationEvidence=original.map(order=>({reference:order.reference,generation:order.generation!}));
+  expect(generationEvidence.map(row=>row.generation)).toEqual(expect.arrayContaining([
+    expect.objectContaining({jobId:expect.any(String),state:"verified",attemptCount:1,
+      contractHash:expect.any(String),acceptedInputHash:expect.any(String),artifactChecksum:expect.any(String),
+      attempts:[expect.objectContaining({number:1,state:"verified",artifactChecksum:expect.any(String)})]}),
+    expect.objectContaining({jobId:expect.any(String),state:"verified",attemptCount:1,
+      contractHash:expect.any(String),acceptedInputHash:expect.any(String),artifactChecksum:expect.any(String),
+      attempts:[expect.objectContaining({number:1,state:"verified",artifactChecksum:expect.any(String)})]}),
+  ]));
   const evidence = withSales(db => db.prepare(`SELECT reference,contractHash,output,checksum FROM service_orders ORDER BY reference`).all() as
     Array<{ reference: string; contractHash: string; output: string; checksum: string }>);
   expect(evidence).toHaveLength(2);
@@ -135,6 +144,25 @@ it("reopens accepted service pins in a fresh process and holds missing or mismat
 
   const first = await startProcess(home);
   try {
+    const ownerStatusResponse=await fetch(first.owner+"/api/commercial-operation/services");
+    expect(ownerStatusResponse.status).toBe(200);
+    const ownerStatus=await ownerStatusResponse.json() as {orders:Array<{reference:string;generation:unknown}>};
+    expect(ownerStatus.orders.map(order=>[order.reference,order.generation]))
+      .toEqual(generationEvidence.map(row=>[row.reference,row.generation]));
+    const buyerStatuses=await Promise.all(evidence.map(async row=>{
+      const response=await fetch(first.delivery+"/order/status",{
+        method:"POST",headers:{"content-type":"application/json",origin:buyerOrigin},
+        body:JSON.stringify({token:serviceInvoice(row.reference).token}),
+      });
+      return {status:response.status,body:await response.json() as {generation:{jobId:string;state:string;contractHash:string;artifactChecksum:string}}};
+    }));
+    expect(buyerStatuses.map(value=>value.status)).toEqual([200,200]);
+    expect(buyerStatuses.map(value=>value.body.generation.jobId).sort())
+      .toEqual(generationEvidence.map(row=>row.generation!.jobId).sort());
+    expect(buyerStatuses.map(value=>value.body.generation.contractHash).sort())
+      .toEqual(generationEvidence.map(row=>row.generation!.contractHash).sort());
+    expect(buyerStatuses.map(value=>value.body.generation.artifactChecksum).sort())
+      .toEqual(generationEvidence.map(row=>row.generation!.artifactChecksum).sort());
     const ownerFiles = await Promise.all(evidence.map(async row => {
       const response = await fetch(first.owner + "/api/commercial-operation/service-file", {
         method: "POST", headers: { "content-type": "application/json", origin: first.owner },
@@ -171,6 +199,8 @@ it("reopens accepted service pins in a fresh process and holds missing or mismat
       Array<{ reference: string; contractHash: string; checksum: string; output: string | null }>);
     expect(readStored.map(row => [row.reference, row.contractHash, row.checksum]))
       .toEqual(evidence.map(row => [row.reference, row.contractHash, row.checksum]));
+    expect(serviceOrders().map(order=>({reference:order.reference,generation:order.generation})))
+      .toEqual(generationEvidence);
     expect(readStored.find(row => row.reference === mismatched.reference)?.output).toBe("{\"corrupt\":true}");
     expect(readStored.find(row => row.reference === missing.reference)?.output).toBeNull();
     for (const row of evidence) {

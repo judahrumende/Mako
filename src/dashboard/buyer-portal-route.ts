@@ -75,6 +75,14 @@ function page(res:ServerResponse){
     for(const [label,value] of [['payment',state.payment],['processing',state.processing],['availability',state.availability],
       ['correctionLabel',state.correction],['acceptance',state.acceptance],['support',state.support]]){
       const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=t()[label];dd.textContent=translateStatus(value);details.append(dt,dd);}
+    if(state.generation){
+      const rows=[['Service Job',state.generation.jobId+' · attempt '+state.generation.attempt+' · '+translateStatus(state.generation.state)],
+        ['Objective',state.generation.objective.serviceId+' · '+state.generation.objective.scope],
+        ['Accepted contract SHA-256',state.generation.contractHash||'Unavailable'],
+        ['Accepted input SHA-256',state.generation.acceptedInputHash||'Unavailable'],
+        ['Artifact check',state.generation.artifactChecksum?'Verified · SHA-256 '+state.generation.artifactChecksum:'Not verified']];
+      for(const [label,value] of rows){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;details.append(dt,dd);}
+    }
     download.disabled=state.availability!=='available';accept.disabled=download.disabled||state.acceptance==='accepted';
     form.querySelector('button').disabled=download.disabled||state.support==='open';
   }

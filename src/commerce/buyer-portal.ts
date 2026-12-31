@@ -3,19 +3,26 @@ import type Database from "better-sqlite3";
 import {readSales} from "../sales-store.js";
 import {allServices,fulfilService,verifyService,validateServiceInput} from "./service-catalog.js";
 import {checkEditionOutput} from "./service-quotes.js";
-import {downloadServiceOrder,paidResult,preflight,serviceOrderReferenceForToken,serviceOrders,verifiedOutput,type RecordRow} from "./service-orders.js";
+import {beginServiceGeneration,downloadServiceOrder,finishServiceGenerationClaim,paidResult,preflight,
+  holdServiceGenerationClaim,serviceOrderReferenceForToken,serviceOrders,verifiedOutput,type RecordRow} from "./service-orders.js";
+import {serviceGenerationForOrder,verifiedServiceGenerationArtifact,type ServiceGenerationClaim} from "./service-generation.js";
 
 const hash=(value:string)=>createHash("sha256").update(value).digest("hex");
 type Correction={id:string;reference:string;requestKey:string;version:number;message:string;requestedAt:number;
-  state:string;input:string|null;output:string|null;checksum:string|null;releasedAt:number|null;transmittedAt:number|null};
+  state:string;input:string|null;output:string|null;checksum:string|null;releasedAt:number|null;transmittedAt:number|null;
+  generationJobId:string|null;generationAttemptId:string|null};
 function schema(db:Database.Database){
   db.exec(`CREATE TABLE IF NOT EXISTS buyer_corrections(
     id TEXT PRIMARY KEY, reference TEXT NOT NULL REFERENCES service_orders(reference),
     requestKey TEXT NOT NULL, version INTEGER NOT NULL, message TEXT NOT NULL, requestedAt INTEGER NOT NULL,
     state TEXT NOT NULL, input TEXT, output TEXT, checksum TEXT, releasedAt INTEGER, transmittedAt INTEGER,
+    generationJobId TEXT,generationAttemptId TEXT,
     UNIQUE(reference,requestKey), UNIQUE(reference,version));
     CREATE TABLE IF NOT EXISTS buyer_delivery_acceptance(
       reference TEXT NOT NULL, version INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(reference,version));`);
+  const columns=db.prepare<[],{name:string}>("PRAGMA table_info(buyer_corrections)").all();
+  if(!columns.some(column=>column.name==="generationJobId"))db.exec("ALTER TABLE buyer_corrections ADD COLUMN generationJobId TEXT");
+  if(!columns.some(column=>column.name==="generationAttemptId"))db.exec("ALTER TABLE buyer_corrections ADD COLUMN generationAttemptId TEXT");
 }
 function exists(db:Database.Database,name:string){
   return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
@@ -44,7 +51,11 @@ function checkExpiry(row:RecordRow){
 export function buyerStatus(token:string){
   const {reference,order}=authenticate(token);
   const correction=readSales(db=>latest(db,reference));
-  const version=readSales(db=>released(db,reference)?.version)??1;
+  const currentCorrection=readSales(db=>released(db,reference));
+  const version=currentCorrection?.version??1;
+  const generation=readSales(db=>serviceGenerationForOrder(db,reference));
+  const currentAttempt=generation?.attempts.filter(attempt=>attempt.version===version &&
+    attempt.correctionId===(version===1?null:currentCorrection?.id)).at(-1);
   const accepted=readSales(db=>exists(db,"buyer_delivery_acceptance") &&
     !!db.prepare("SELECT 1 FROM buyer_delivery_acceptance WHERE reference=? AND version=?").get(reference,version));
   let permitted=false;
@@ -64,6 +75,11 @@ export function buyerStatus(token:string){
     correction:correction?.state??"none",
     acceptance:accepted || order.accepted?"accepted":"pending",
     support:correction?.state==="requested"?"open":"no open request",version,
+    generation:generation?{jobId:generation.jobId,state:currentAttempt?.state??generation.state,
+      attemptId:currentAttempt?.id??null,attempt:currentAttempt?.number??0,contractHash:generation.contractHash,
+      objective:generation.objective,
+      acceptedInputHash:currentAttempt?.acceptedInputHash??generation.acceptedInputHash,
+      artifactChecksum:currentAttempt?.artifactChecksum??null}:null,
     ...(order.milestones ? {hasMilestones:true} : {})
   };
 }
@@ -92,29 +108,58 @@ export function requestBuyerCorrection(token:string,key:unknown,message:unknown)
 export function releaseBuyerCorrection(req:{reference:string;business:number;id:string;approved:boolean;input:string;evidence:string}){
   if(req.approved!==true || typeof req.input!=="string" || Buffer.byteLength(req.input)>65536 ||
     typeof req.evidence!=="string" || !req.evidence.trim() || req.evidence.length>1000)throw Error("Confirm correction rights and verification.");
-  return paidResult(req.reference,(db,row)=>{
+  const prepared=paidResult(req.reference,(db,row)=>{
     if(row.experimentId!==req.business)throw Error("Wrong Business.");
-    const edition=preflight(db,row);
+    preflight(db,row);
     originalAvailable(db,row);
     schema(db);
     const correction=db.prepare<[string,string],Correction>("SELECT * FROM buyer_corrections WHERE reference=? AND id=?").get(req.reference,req.id);
     if(!correction)throw Error("Unknown correction.");
     if(correction.state==="released"){
       if(correction.input!==req.input)throw Error("Correction changed.");
-      return {released:true,version:correction.version};
+      return {released:true as const,version:correction.version};
     }
     if(correction.state!=="requested" || row.review)throw Error("Correction is not eligible.");
     validateServiceInput(row.serviceId,req.input);
-    const output=fulfilService(row.serviceId,req.input);
-    if(!verifyService(row.serviceId,req.input,output))throw Error("Correction failed verification.");
-    if(edition)checkEditionOutput(row.serviceId,edition,output);
-    const json=JSON.stringify(output);
-    db.prepare("UPDATE buyer_corrections SET state='released',input=?,output=?,checksum=?,releasedAt=? WHERE id=? AND state='requested'")
-      .run(req.input,json,hash(json),Date.now(),req.id);
-    db.exec("CREATE TABLE IF NOT EXISTS buyer_correction_reviews(id TEXT PRIMARY KEY,evidence TEXT NOT NULL,at INTEGER NOT NULL)");
-    db.prepare("INSERT INTO buyer_correction_reviews VALUES(?,?,?)").run(req.id,req.evidence.trim(),Date.now());
-    return {released:true,version:correction.version};
+    return {claim:beginServiceGeneration(db,row,{input:req.input,version:correction.version,correctionId:correction.id}) as ServiceGenerationClaim,
+      version:correction.version};
   });
+  if("released" in prepared)return prepared;
+  const claim=prepared.claim;
+  if(claim.status!=="claimed")throw Error("Correction generation is already claimed.");
+  try{
+    const result=paidResult(req.reference,(db,row)=>{
+      try{
+        if(row.experimentId!==req.business)throw Error("Wrong Business.");
+        const edition=preflight(db,row);
+        originalAvailable(db,row);
+        schema(db);
+        const correction=db.prepare<[string,string],Correction>("SELECT * FROM buyer_corrections WHERE reference=? AND id=?").get(req.reference,req.id);
+        if(!correction || correction.version!==prepared.version || correction.state!=="requested" || row.review)
+          throw Error("Correction is not eligible.");
+        validateServiceInput(row.serviceId,req.input);
+        const output=fulfilService(row.serviceId,req.input);
+        if(!verifyService(row.serviceId,req.input,output))throw Error("Correction failed verification.");
+        if(edition)checkEditionOutput(row.serviceId,edition,output);
+        const json=JSON.stringify(output),checksum=hash(json);
+        db.prepare(`UPDATE buyer_corrections SET state='released',input=?,output=?,checksum=?,releasedAt=?,
+          generationJobId=?,generationAttemptId=? WHERE id=? AND state='requested'`)
+          .run(req.input,json,checksum,Date.now(),claim.jobId,claim.attemptId,req.id);
+        db.exec("CREATE TABLE IF NOT EXISTS buyer_correction_reviews(id TEXT PRIMARY KEY,evidence TEXT NOT NULL,at INTEGER NOT NULL)");
+        db.prepare("INSERT INTO buyer_correction_reviews VALUES(?,?,?)").run(req.id,req.evidence.trim(),Date.now());
+        finishServiceGenerationClaim(db,claim,"verified",checksum,null);
+        return {released:true as const,version:correction.version};
+      }catch(error){
+        finishServiceGenerationClaim(db,claim,"needs_review",null,"correction_verification_failed");
+        return {error:error instanceof Error?error.message:"Correction failed."};
+      }
+    });
+    if("error" in result)throw Error(result.error);
+    return result;
+  }catch(error){
+    holdServiceGenerationClaim(claim,"correction_authority_or_settlement_changed");
+    throw error;
+  }
 }
 export function buyerCorrectionQueue(){
   return readSales(db=>!exists(db,"buyer_corrections")?[]:
@@ -126,6 +171,10 @@ export function buyerCorrectionQueue(){
 function correctedFile(db:Database.Database,row:RecordRow,c:Correction){
   const edition=preflight(db,row);
   if(!c.input || !c.output || hash(c.output)!==c.checksum)throw Error("Correction unavailable.");
+  if(c.generationJobId && (!c.generationAttemptId || !verifiedServiceGenerationArtifact(db,{reference:row.reference,
+    jobId:c.generationJobId,version:c.version,correctionId:c.id,contractHash:row.contractHash,
+    acceptedInputHash:hash(c.input),artifactChecksum:c.checksum,attemptId:c.generationAttemptId})))
+    throw Error("Correction generation evidence changed.");
   const file=JSON.parse(c.output) as ReturnType<typeof fulfilService>;
   if(!verifyService(row.serviceId,c.input,file))throw Error("Correction unavailable.");
   if(edition)checkEditionOutput(row.serviceId,edition,file);

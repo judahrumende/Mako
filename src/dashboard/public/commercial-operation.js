@@ -373,7 +373,17 @@ function servicePanel(fleetLaunch){
         note("Production · "+(o.productionState??"Unconfirmed")),
         note("Delivery · "+(o.deliveryState??"Unconfirmed")),
         note("Delivery acceptance · "+(o.deliveryAcceptanceState??"Unconfirmed")),
-        note("Sale · "+(o.saleState==="accepted"?"Accepted":o.saleState==="pending"?"Pending":"Unconfirmed")));
+        note("Sale · "+(o.saleState==="accepted"?"Accepted":o.saleState==="pending"?"Pending":"Unconfirmed")),
+        ...(o.generation?[note("Service Job · "+o.generation.jobId+" · "+({running:"Processing",verified:"Verified",held:"On hold",needs_review:"Under review"}[o.generation.state]??o.generation.state)),
+          note("Objective · "+o.generation.objective.serviceId+" · "+o.generation.objective.scope),
+          note("Accepted contract SHA-256 · "+(o.generation.contractHash??"Unavailable")),
+          note("Accepted input SHA-256 · "+o.generation.acceptedInputHash),
+          ...o.generation.attempts.slice(-5).map(a=>note("Attempt "+a.number+" · "+a.id+" · "+({running:"Processing",verified:"Verified",held:"On hold",failed:"Under review",abandoned:"Retrying"}[a.state]??a.state)+
+            " · version "+a.version+" · service decision "+a.serviceDecisionVersion+
+            (a.commercialRevision==null?"":" · commercial revision "+a.commercialRevision)+
+            (a.artifactChecksum?" · artifact SHA-256 "+a.artifactChecksum:"" )+
+            (a.failureCode?" · "+a.failureCode:"")))]
+          :[note(o.ready?"Legacy service generation lineage unavailable.":"No service generation Job has been claimed yet.")]));
       if(fleetLaunch!=null)journey.lastElementChild.append(note("Historical fleet launch · "+new Date(fleetLaunch).toLocaleString()));
       if(o.transmittedAt)journey.lastElementChild.append(note("Transmission · "+new Date(o.transmittedAt).toLocaleString()));
       if(o.buyerAcceptance)journey.lastElementChild.append(note("Buyer acceptance · Version "+o.buyerAcceptance.version+

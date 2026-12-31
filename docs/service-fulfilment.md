@@ -11,6 +11,26 @@ cannot release work.
 
 `fulfilServiceOrders` checks current service permission, the approved input,
 capacity and the pinned edition before generating and verifying the output.
+After an active settlement check, each single-deliverable order has one stable
+local service-generation Job ID. Its durable claim attempts record the accepted
+contract and source-input hashes, the observed input hash, service-decision and
+commercial-mandate revisions, result state and artifact checksum. An expired
+claim can be retried under the same Job ID with the next attempt number; a stale
+claim cannot publish over the current attempt. A verified artifact is releasable
+only when its stored checksum and accepted contract match a verified attempt.
+The local generator does not dispatch an agent or reserve provider spend.
+The Job binds the exact accepted quote, reply, Business, service, scope and
+input identity. When accepted terms contain an explicit delivery date or
+turnaround, those terms remain covered by the contract hash; legacy quotes
+without a delivery promise do not acquire an inferred deadline.
+
+The Owner's Services and orders view shows this Job and its recent attempts.
+The authenticated Buyer order status shows the accepted contract/input hashes
+and verified artifact checksum for the current delivered version. A Buyer
+correction reuses the same order Job and records its own version, input hash,
+Owner approval path and result checksum. It does not change the original quote,
+invoice, settlement or accepted service scope.
+
 Retrieval and transport completion recheck the same evidence and settlement.
 The first completed transmission is retained; an interrupted transfer or retry
 does not create a second delivery. A transmission does not prove buyer

@@ -8,7 +8,8 @@ import { demandStore } from "../sales-demand.js";
 import { serviceQuoteSchema, serviceQuote } from "../commerce/service-quotes.js";
 import { selectServices,catalogueRevision } from "../commerce/service-mandate.js";
 import { issueServiceOrder,serviceInvoice,serviceOrders,confirmServicePayment,reverseServicePayment,
-  downloadServiceOrder,previewServiceOrder,fulfilServiceOrders,acceptServiceDelivery } from "../commerce/service-orders.js";
+  downloadServiceOrder,previewServiceOrder,fulfilServiceOrders,acceptServiceDelivery,resumeServiceOrder,
+  beginServiceGeneration,finishServiceGenerationClaim,paidResult } from "../commerce/service-orders.js";
 
 import * as mandate from "../commerce/commercial-mandate.js";
 const state={enabled:true};
@@ -82,6 +83,95 @@ it("replays one invoice, fulfils only exact bank payment, distinguishes preview 
   expect(()=>downloadServiceOrder(token)).toThrow();
   expect(()=>previewServiceOrder(token)).toThrow();
   expect(()=>confirmServicePayment(bank)).toThrow();
+});
+
+it("records one stable funded generation Job and verified attempt for an idempotent service order",()=>{
+  const order=issueServiceOrder(request);
+  expect(confirmServicePayment(settle(order.reference))).toMatchObject({paid:true,ready:false});
+  expect(fulfilServiceOrders()).toBe(1);
+
+  const generated=serviceOrders()[0].generation;
+  expect(generated).toMatchObject({
+    jobId:expect.any(String),state:"verified",contractHash:expect.any(String),intentHash:expect.any(String),
+    acceptedInputHash:expect.any(String),artifactChecksum:expect.any(String),attemptCount:1,
+    attempts:[{id:expect.any(String),number:1,state:"verified",contractHash:expect.any(String),
+      acceptedInputHash:expect.any(String),artifactChecksum:expect.any(String)}],
+  });
+  const jobId=generated!.jobId;
+  const artifactChecksum=generated!.artifactChecksum;
+  const invoice=serviceInvoice(order.reference);
+
+  expect(issueServiceOrder(request)).toEqual(invoice);
+  expect(fulfilServiceOrders()).toBe(0);
+  expect(serviceOrders()[0].generation).toMatchObject({jobId,state:"verified",attemptCount:1,artifactChecksum,
+    attempts:[{number:1,state:"verified",artifactChecksum}]});
+});
+
+it("adds lineage when an older paid order first enters the generation path",()=>{
+  const order=issueServiceOrder(request);
+  confirmServicePayment(settle(order.reference));
+  withSales(db=>db.exec("ALTER TABLE service_orders DROP COLUMN generationJobId"));
+  expect(serviceOrders()[0].generation).toBeUndefined();
+
+  expect(fulfilServiceOrders()).toBe(1);
+  expect(serviceOrders()[0].generation).toMatchObject({jobId:expect.any(String),state:"verified",attemptCount:1,
+    contractHash:expect.any(String),acceptedInputHash:expect.any(String),artifactChecksum:expect.any(String)});
+});
+
+it("records hostile accepted-input drift as a failed attempt without publishing an artifact",()=>{
+  const order=issueServiceOrder(request);
+  confirmServicePayment(settle(order.reference));
+  withSales(db=>db.prepare("UPDATE service_orders SET input='city,count\\nPerth,not-a-number' WHERE reference=?").run(order.reference));
+
+  expect(fulfilServiceOrders()).toBe(0);
+  expect(serviceOrders()[0]).toMatchObject({review:true,ready:false,generation:{state:"needs_review",attemptCount:1,
+    acceptedInputHash:expect.any(String),artifactChecksum:null,
+    attempts:[{number:1,state:"failed",failureCode:"input_mismatch",artifactChecksum:null,
+      acceptedInputHash:expect.any(String),observedInputHash:expect.any(String)}]}});
+  const generation=serviceOrders()[0].generation!;
+  expect(generation.attempts[0].observedInputHash).not.toBe(generation.attempts[0].acceptedInputHash);
+  expect(()=>downloadServiceOrder(order.token)).toThrow();
+});
+
+it("reuses the order Job when an Owner revalidates the unchanged accepted output",()=>{
+  const order=issueServiceOrder(request);
+  confirmServicePayment(settle(order.reference));
+  expect(fulfilServiceOrders()).toBe(1);
+  const first=serviceOrders()[0].generation!;
+  withSales(db=>db.prepare("UPDATE service_orders SET review=1 WHERE reference=?").run(order.reference));
+
+  expect(resumeServiceOrder(order.reference,true,"Owner rechecked the original accepted input and output")).toBeUndefined();
+  const retried=serviceOrders()[0].generation!;
+  expect(retried.jobId).toBe(first.jobId);
+  expect(retried).toMatchObject({state:"verified",attemptCount:2,contractHash:first.contractHash,
+    acceptedInputHash:first.acceptedInputHash,artifactChecksum:first.artifactChecksum,
+    attempts:[{number:1,state:"verified"},{number:2,state:"verified",contractHash:first.contractHash,
+      acceptedInputHash:first.acceptedInputHash,artifactChecksum:first.artifactChecksum}]});
+  expect(withSales(db=>db.prepare<[string],{generationJobId:string;generationAttemptId:string}>(
+    "SELECT generationJobId,generationAttemptId FROM service_repairs WHERE reference=? ORDER BY id DESC LIMIT 1").get(order.reference)))
+    .toEqual({generationJobId:first.jobId,generationAttemptId:retried.attempts[1].id});
+  expect(previewServiceOrder(order.token).content).toContain("Perth");
+});
+
+it("recovers an expired durable claim with a new monotonic attempt on the same order Job",()=>{
+  const order=issueServiceOrder(request);
+  confirmServicePayment(settle(order.reference));
+  const firstClaim=paidResult(order.reference,(db,row)=>beginServiceGeneration(db,row));
+  expect(firstClaim).toMatchObject({status:"claimed",jobId:expect.any(String),number:1});
+  withSales(db=>db.prepare("UPDATE service_generation_jobs SET leaseUntil=0 WHERE jobId=?").run(firstClaim.jobId));
+
+  const secondClaim=paidResult(order.reference,(db,row)=>beginServiceGeneration(db,row));
+  expect(secondClaim).toMatchObject({status:"claimed",jobId:firstClaim.jobId,number:2});
+  expect(()=>paidResult(order.reference,db=>finishServiceGenerationClaim(db,firstClaim,"verified","stale-output-hash",null)))
+    .toThrow("Service generation claim lost.");
+  expect(serviceOrders()[0]).toMatchObject({ready:false,generation:{state:"running",attemptCount:2}});
+  withSales(db=>db.prepare("UPDATE service_generation_jobs SET leaseUntil=0 WHERE jobId=?").run(secondClaim.jobId));
+
+  expect(fulfilServiceOrders()).toBe(1);
+  expect(serviceOrders()[0].generation).toMatchObject({jobId:firstClaim.jobId,state:"verified",attemptCount:3,
+    attempts:[{number:1,state:"abandoned",failureCode:"claim_expired"},
+      {number:2,state:"abandoned",failureCode:"claim_expired"},
+      {number:3,state:"verified",artifactChecksum:expect.any(String)}]});
 });
 
 it("holds an existing order without an accepted-contract pin after schema upgrade",()=>{
