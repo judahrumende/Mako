@@ -107,6 +107,7 @@ it("records timed reviews through the commercial scheduler and serves the dated 
     expect(decisions?.experiments.find(e=>e.businessId==="b1")).toMatchObject({costCents:1234,costCurrency:"AUD"});
     expect(JSON.parse(managerCommercialDecisionContext("b1"))).toMatchObject({authorizesSpending:false,
       experiments:[expect.objectContaining({businessId:"b1",costCurrency:"AUD"})]});
+    expect(JSON.parse(managerCommercialDecisionContext("b1"))).not.toHaveProperty("warnings");
     expect(managerCommercialDecisionContext("unknown")).toBe("");
     expect(preferredDiscoverySource("b1",now,["public-buying-requests","licensed-directory"])).toBe("licensed-directory");
     expect(preferredDiscoverySource("b1",now,["public-buying-requests","owner-public-signals"])).toBeNull();
@@ -149,6 +150,15 @@ it("records timed reviews through the commercial scheduler and serves the dated 
     expect(next?.experiments.find(e=>e.businessId==="b1")?.outcome).toMatchObject({
       from:first?.day,previousVariable:first?.variable,before:first?.baseline
     });
+    operationStore(true,db=>db.prepare("INSERT INTO commercial_decisions VALUES(?,?,?)").run("peer-scope-fixture",now+2,
+      JSON.stringify({at:now+2,deadline:now+3,warnings:["B2-only private constraint"],
+        pivots:[{businessId:"b1",action:"own evidence"},{businessId:"b2",action:"peer evidence"}],
+        experiments:[{businessId:"b1",test:"own test"},{businessId:"b2",test:"peer test"}]})));
+    const ownDecision=managerCommercialDecisionContext("b1");
+    expect(ownDecision).toContain("own evidence");
+    expect(ownDecision).not.toContain("B2-only private constraint");
+    expect(ownDecision).not.toContain("peer evidence");
+    expect(ownDecision).not.toContain("peer test");
     decideOperation(false,1,true);
     expect(runCommercialDecisions(now+hour)).toBeNull();
   }finally{

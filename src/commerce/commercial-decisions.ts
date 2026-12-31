@@ -381,13 +381,13 @@ export function managerCommercialDecisionContext(businessId:string){
     if(!has(db,"commercial_decisions"))return "";
     const row=db.prepare<[],{report:string}>("SELECT report FROM commercial_decisions ORDER BY rowid DESC LIMIT 1").get();
     if(!row)return "";
-    const report=JSON.parse(row.report) as {at?:number;deadline?:number;warnings?:string[];pivots?:Array<Record<string,unknown>&{businessId?:string}>;
+    const report=JSON.parse(row.report) as {at?:number;deadline?:number;pivots?:Array<Record<string,unknown>&{businessId?:string}>;
       experiments?:Array<Record<string,unknown>&{businessId?:string}>};
     const pivots=(report.pivots??[]).filter(p=>p.businessId===businessId);
     const experiments=(report.experiments??[]).filter(e=>e.businessId===businessId);
     if(!pivots.length && !experiments.length)return "";
     return JSON.stringify({at:report.at??null,deadline:report.deadline??null,
-      warnings:report.warnings??[],pivots,experiments,authorizesSpending:false});
+      pivots,experiments,authorizesSpending:false});
   });}catch{return "";}
 }
 
