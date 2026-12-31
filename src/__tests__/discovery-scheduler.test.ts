@@ -7,6 +7,8 @@ import { withFinanceDatabase } from "../manual-finance.js";
 import { operationStore } from "../commerce/commercial-mandate.js";
 import { reconcileVentures } from "../commerce/ventures.js";
 import { reconcileCustomerFinders, managerProspects, pauseCustomerFinder } from "../commerce/customer-finder.js";
+import { finderContributions } from "../commerce/finder-grants.js";
+import * as customerFinder from "../commerce/customer-finder.js";
 import { runDiscoverySchedules, discoveryScheduleStatus, type DiscoverySource } from "../commerce/discovery-scheduler.js";
 
 vi.mock("../commerce/commercial-launch-clock.js",async original=>({...await original<typeof import("../commerce/commercial-launch-clock.js")>(),startCommercialClockIfReady:()=>{}}));
@@ -71,27 +73,40 @@ it("holds uncertain paid requests until reconciled and preserves the reservation
   vi.stubEnv("ARCHIPELAGO_HOME",home);
   try{
     const {now,finders}=await fixture();
-    let reads=0, reconciled=false;
+    const readIds:string[]=[], reconciledIds:string[]=[];
+    let reconciled=false;
     const source:DiscoverySource={
       id:"paid",kind:"signals",
       inventory:()=>({key:"approved",permission:"Approved search",dailyPages:1,dailyCostCents:2,pageCostCents:2,intervalMs:1000}),
-      async read(){reads++;throw Error("Timeout after dispatch");},
-      async reconcile({businessId}){
+      async read({requestId}){readIds.push(requestId);throw Error("Timeout after dispatch");},
+      async reconcile({businessId,requestId}){
+        reconciledIds.push(requestId);
         if(!reconciled)throw Error("Provider unavailable");
         return {nextCursor:null,costCents:2,prospects:[{identity:businessId,source:"search",observedAt:now-1,
           fit:"Matches",need:"Request",contact:"unknown"}]};
       }
     };
     await runDiscoverySchedules(now,[source]);
-    expect(reads).toBe(2);
+    expect(readIds).toHaveLength(2);
     await runDiscoverySchedules(now+86400000,[source]);
-    expect(reads).toBe(2);
+    expect(readIds).toHaveLength(2);
+    expect(reconciledIds).toEqual(expect.arrayContaining(readIds));
     expect(discoveryScheduleStatus(finders[0].businessId,finders[0].managerId,now,[source]).sources[0])
       .toMatchObject({state:"review",pagesToday:1,costTodayCents:2});
     reconciled=true;
     await runDiscoverySchedules(now+86430001,[source]);
     expect(managerProspects(finders[0].businessId,finders[0].managerId)).toHaveLength(1);
-    expect(reads).toBe(2);
+    expect(readIds).toHaveLength(2);
+    expect(reconciledIds).toHaveLength(4);
+    expect(reconciledIds).toEqual(expect.arrayContaining(readIds));
+    expect(operationStore(false,db=>finderContributions(db,finders[0].businessId))).toHaveLength(1);
+    await runDiscoverySchedules(now+86430002,[source]);
+    expect(readIds).toHaveLength(2);
+    expect(reconciledIds).toHaveLength(4);
+    expect(discoveryScheduleStatus(finders[0].businessId,finders[0].managerId,now+86430002,[source]).sources[0])
+      .toMatchObject({state:"ready",pagesToday:0,costTodayCents:0,completedPages:1});
+    expect(operationStore(false,db=>db.prepare("SELECT cost,state FROM discovery_attempts WHERE id=?")
+      .get(readIds[0]) as {cost:number;state:string})).toEqual({cost:2,state:"complete"});
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
 
@@ -165,7 +180,109 @@ it("retries a paid attempt only after reconciliation conclusively confirms no di
     expect(operationStore(false,db=>db.prepare("SELECT state,cost FROM discovery_attempts WHERE id=?")
       .get(readIds[1]) as {state:string;cost:number})).toEqual({state:"complete",cost:2});
     expect(managerProspects(businessId,managerId)).toHaveLength(1);
+    expect(operationStore(false,db=>finderContributions(db,businessId))).toHaveLength(1);
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("replays a persisted paid page handoff after an interrupted scheduler run without a second source call or duplicate contribution",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"discovery-paid-receipt-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  let handoffCalls=0;
+  const original=customerFinder.handoffProspects;
+  const handoff=vi.spyOn(customerFinder,"handoffProspects");
+  try{
+    const {now,finders}=await fixture();
+    const businessId=finders[0].businessId, managerId=finders[0].managerId;
+    let reads=0;
+    const source:DiscoverySource={
+      id:"paid-receipt",kind:"signals",candidates:()=>[businessId],
+      inventory:()=>({key:"approved-v1",permission:"Approved paid search",dailyPages:1,dailyCostCents:2,pageCostCents:2,intervalMs:1000}),
+      async read(){reads++;return {nextCursor:"paid-page-2",costCents:2,prospects:[{identity:"buyer-receipt",source:"paid-search",observedAt:now-100,
+        fit:"Matches offer",need:"Recorded request",contact:"unknown"}]};}
+    };
+    handoff.mockImplementation((...args)=>{
+      const result=original(...args);
+      handoffCalls++;
+      if(handoffCalls===1)throw Error("fixture: process stopped after durable handoff");
+      return result;
+    });
+
+    await runDiscoverySchedules(now,[source]);
+    expect(reads).toBe(1);
+    const receipt=operationStore(false,db=>{
+      const job=db.prepare("SELECT requestId,scopeKey,cursor,state FROM discovery_jobs WHERE businessId=? AND sourceId=?")
+        .get(businessId,source.id) as {requestId:string;scopeKey:string;cursor:string|null;state:string};
+      const attempt=db.prepare("SELECT id,scopeKey,cursor,resultCursor,cost,state FROM discovery_attempts WHERE id=?")
+        .get(job.requestId) as {id:string;scopeKey:string;cursor:string|null;resultCursor:string|null;cost:number;state:string};
+      const grant=db.prepare("SELECT requestId,scopeKey,cursor FROM finder_peer_grants WHERE requestId=? AND active=1")
+        .get(job.requestId) as {requestId:string;scopeKey:string;cursor:string|null};
+      return {job,attempt,grant};
+    });
+    expect(receipt).toMatchObject({
+      job:{requestId:expect.any(String),scopeKey:"approved-v1",cursor:null,state:"received"},
+      attempt:{id:expect.any(String),scopeKey:"approved-v1",cursor:null,resultCursor:"paid-page-2",cost:2,state:"received"},
+      grant:{requestId:expect.any(String),scopeKey:"approved-v1",cursor:null},
+    });
+    expect(receipt.job.requestId).toBe(receipt.attempt.id);
+    expect(receipt.grant.requestId).toBe(receipt.attempt.id);
+    expect(discoveryScheduleStatus(businessId,managerId,now,[source]).sources[0])
+      .toMatchObject({state:"received",pagesToday:1,costTodayCents:2,cursor:null});
+    expect(managerProspects(businessId,managerId)).toHaveLength(1);
+    expect(operationStore(false,db=>finderContributions(db,businessId))).toHaveLength(1);
+
+    handoff.mockImplementation(original);
+    await runDiscoverySchedules(now+1,[source]);
+    expect(reads).toBe(1);
+    expect(discoveryScheduleStatus(businessId,managerId,now+1,[source]).sources[0])
+      .toMatchObject({state:"ready",pagesToday:1,costTodayCents:2,cursor:"paid-page-2",completedPages:1});
+    expect(managerProspects(businessId,managerId)).toHaveLength(1);
+    expect(operationStore(false,db=>finderContributions(db,businessId))).toHaveLength(1);
+  }finally{handoff.mockRestore();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("retains a received paid page and its cost while a changed scope blocks admission",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"discovery-paid-scope-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  let handoffCalls=0;
+  const original=customerFinder.handoffProspects;
+  const handoff=vi.spyOn(customerFinder,"handoffProspects");
+  try{
+    const {now,finders}=await fixture();
+    const businessId=finders[0].businessId, managerId=finders[0].managerId;
+    let key="approved-v1",reads=0;
+    const source:DiscoverySource={
+      id:"paid-scope",kind:"signals",candidates:()=>[businessId],
+      inventory:()=>({key,permission:"Approved paid search",dailyPages:1,dailyCostCents:2,pageCostCents:2,intervalMs:1000}),
+      async read(){reads++;return {nextCursor:"paid-page-2",costCents:2,prospects:[{identity:"buyer-scope",source:"paid-search",observedAt:now-100,
+        fit:"Matches offer",need:"Recorded request",contact:"unknown"}]};}
+    };
+    handoff.mockImplementation((...args)=>{
+      handoffCalls++;
+      if(handoffCalls===1)throw Error("fixture: stop after page receipt before handoff");
+      return original(...args);
+    });
+
+    await runDiscoverySchedules(now,[source]);
+    expect(reads).toBe(1);
+    expect(discoveryScheduleStatus(businessId,managerId,now,[source]).sources[0])
+      .toMatchObject({state:"received",pagesToday:1,costTodayCents:2,cursor:null});
+    key="changed-v2";
+    await runDiscoverySchedules(now+1,[source]);
+    expect(reads).toBe(1);
+    expect(handoffCalls).toBe(1);
+    expect(discoveryScheduleStatus(businessId,managerId,now+1,[source]).sources[0])
+      .toMatchObject({state:"blocked",pagesToday:1,costTodayCents:2,cursor:null});
+    expect(managerProspects(businessId,managerId)).toHaveLength(0);
+
+    key="approved-v1";
+    handoff.mockImplementation(original);
+    await runDiscoverySchedules(now+2,[source]);
+    expect(reads).toBe(1);
+    expect(discoveryScheduleStatus(businessId,managerId,now+2,[source]).sources[0])
+      .toMatchObject({state:"ready",pagesToday:1,costTodayCents:2,cursor:"paid-page-2",completedPages:1});
+    expect(managerProspects(businessId,managerId)).toHaveLength(1);
+    expect(operationStore(false,db=>finderContributions(db,businessId))).toHaveLength(1);
+  }finally{handoff.mockRestore();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
 
 it("retains an uncertain paid identity and reservation while its authorized scope is changed",async()=>{
