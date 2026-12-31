@@ -339,6 +339,10 @@ describe.sequential("approved provider fallback and saved model selection", () =
     });
     await page.getByRole("button", { name: "Jump to latest" }).waitFor();
     const sourceTop = await source.evaluate(node => node.getBoundingClientRect().top);
+    // Finish just after a provisional snapshot, leaving a full automatic
+    // refresh cycle before the final answer can be observed.
+    await page.waitForResponse(response => response.ok() &&
+      /^\/api\/chief\/conversations\/[a-f0-9-]+$/.test(new URL(response.url()).pathname));
     finishStream();
     await expect.poll(() => answer.textContent()).toContain("The Luna fixture plan");
     expect(await page.locator(".chief-provisional-label").isVisible()).toBe(false);

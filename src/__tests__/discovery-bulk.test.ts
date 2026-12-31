@@ -38,6 +38,7 @@ it("drains local pages fairly while preserving standard source intervals and dai
   vi.stubEnv("ARCHIPELAGO_HOME",home);
   try{
     const {now,finders:[a,b]}=await fixture();
+    const fairOrder=[a,b].sort((left,right)=>left.businessId.localeCompare(right.businessId));
     const calls:string[]=[];
     const scope={key:"bulk",permission:"Synthetic local",dailyPages:10,dailyCostCents:0,pageCostCents:0,intervalMs:1000};
     const source:DiscoverySource={id:"bulk",kind:"signals",localBulk:true,inventory:()=>scope,
@@ -64,6 +65,37 @@ it("drains local pages fairly while preserving standard source intervals and dai
     expect(calls).toHaveLength(2);
     await runDiscoverySchedules(now+1000,[standard]);
     expect(calls).toHaveLength(4);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},30000);
+
+it("stops a nonexhausting local bulk source at each Business daily cap and retains both cursors",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"finder-bulk-daily-cap-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a,b]}=await fixture();
+    const fairOrder=[a,b].sort((left,right)=>left.businessId.localeCompare(right.businessId));
+    const calls:string[]=[];
+    const source:DiscoverySource={id:"bounded-local",kind:"signals",localBulk:true,
+      inventory:()=>({key:"two-pages",permission:"Synthetic local fixture",dailyPages:2,
+        dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      async read({businessId,cursor}){
+        calls.push(`${businessId}:${cursor??"null"}`);
+        const next=String(Number(cursor??0)+1);
+        return {nextCursor:next,exhausted:false,costCents:0,prospects:[]};
+      }};
+    await runDiscoverySchedules(now,[source],"bulk");
+    expect(calls).toEqual([
+      `${fairOrder[0].businessId}:null`,`${fairOrder[1].businessId}:null`,
+      `${fairOrder[0].businessId}:1`,`${fairOrder[1].businessId}:1`
+    ]);
+    const first=discoveryScheduleStatus(a.businessId,a.managerId,now,[source]).sources[0];
+    const second=discoveryScheduleStatus(b.businessId,b.managerId,now,[source]).sources[0];
+    expect(first).toMatchObject({cursor:"2",completedPages:2});
+    expect(second).toMatchObject({cursor:"2",completedPages:2});
+    await runDiscoverySchedules(now,[source],"bulk");
+    expect(calls).toHaveLength(4);
+    expect(discoveryScheduleStatus(a.businessId,a.managerId,now,[source]).sources[0]).toMatchObject({cursor:"2",completedPages:2});
+    expect(discoveryScheduleStatus(b.businessId,b.managerId,now,[source]).sources[0]).toMatchObject({cursor:"2",completedPages:2});
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 },30000);
 

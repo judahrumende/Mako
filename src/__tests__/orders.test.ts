@@ -5,6 +5,8 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createOrderStore, type OrderJobs, type ReportDelivery } from "../orders.js";
 import { withFinance } from "../manual-finance.js";
+import { compareOrderExports } from "../skills/supplier-export.js";
+import { catalogCurrency } from "../skills/catalog-report.js";
 
 const terms = {
   id: "report-001", optedIn: true, recipient: "fixture-customer", amountAud: "12.50",
@@ -67,6 +69,101 @@ it("pins invoice terms and payment instructions and requires payment before queu
   expect(jobRows.size).toBe(0);
 });
 
+it("binds the exact accepted supplier inputs to a stable order identity", () => {
+  const acceptedFiles = {
+    before: "sku,unit_price\nSKU-1,1.00\n",
+    after: "sku,unit_price\nSKU-1,1.25\n",
+  };
+  const contract = { version: 2 as const, supplier: "Fixture supplier", unit: "each", currency: "USD" as const,
+    before: { sku: "sku", price: "unit_price" }, after: { sku: "sku", price: "unit_price" }, rowLimit: 5 };
+  const normalized = compareOrderExports(acceptedFiles, "USD", contract);
+  const catalogInput = { ...terms, catalog: {
+    before: normalized.before, after: normalized.after, maxDirectCostAud: "8", currency: "USD" as const,
+    contract, acceptedInputs: acceptedFiles,
+  } };
+  const accepted = orders.create(catalogInput);
+  expect(orders.create(catalogInput)).toEqual(accepted);
+  expect(accepted).toMatchObject({ catalog: { inputFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) } });
+  expect(accepted.catalog?.inputFingerprint).toBe(normalized.fingerprint);
+  expect(accepted.catalog?.acceptedInputHash).toBe(normalized.acceptedInputHash);
+  expect(accepted.catalog?.contract).toEqual(contract);
+  expect(() => orders.create({ ...catalogInput, catalog: { ...catalogInput.catalog,
+    contract: { ...contract, unit: "case" } } })).toThrow("different terms");
+  reopen();
+  expect(orders.create(catalogInput)).toEqual(accepted);
+
+  // Whitespace does not change the normalized catalog or report, but it is a
+  // different accepted file and cannot silently replace the original intent.
+  const editedFiles = { ...acceptedFiles, before: "sku,unit_price\nSKU-1,1.00\n\n" };
+  const edited = compareOrderExports(editedFiles, "USD", contract);
+  expect(edited.before).toEqual(normalized.before);
+  expect(edited.fingerprint).toBe(normalized.fingerprint);
+  expect(edited.acceptedInputHash).not.toBe(normalized.acceptedInputHash);
+  expect(() => orders.create({ ...catalogInput, catalog: {
+    ...catalogInput.catalog, acceptedInputs: editedFiles,
+  } })).toThrow("different terms");
+});
+
+it("keeps missing or malformed comparison contracts explicitly unavailable in durable artifact evidence", () => {
+  const noContract = orders.create({ ...terms, id: "report-no-contract", catalog: {
+    before: '{"SKU-1":100}', after: '{"SKU-1":125}', maxDirectCostAud: "8", currency: "USD",
+  } });
+  expect(noContract.catalogEvidence).toMatchObject({ contractStatus: "unavailable", objective: null,
+    artifactStatus: "pending", expectedArtifactSha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  db.prepare("UPDATE bank_report_orders SET catalogArtifact=? WHERE id=?").run("{malformed", "report-no-contract");
+  expect(() => orders.get("report-no-contract")).not.toThrow();
+  expect(orders.get("report-no-contract")?.catalogEvidence).toMatchObject({
+    contractStatus: "unavailable", objective: null, artifactStatus: "unavailable", expectedChangeCount: null,
+  });
+
+  const acceptedFiles = { before: "sku,unit_price\nSKU-1,1.00\n", after: "sku,unit_price\nSKU-1,1.25\n" };
+  const contract = { version: 2 as const, supplier: "Fixture supplier", unit: "each", currency: "USD" as const,
+    before: { sku: "sku", price: "unit_price" }, after: { sku: "sku", price: "unit_price" }, rowLimit: 5 };
+  const normalized = compareOrderExports(acceptedFiles, "USD", contract);
+  orders.create({ ...terms, id: "report-malformed-contract", catalog: {
+    before: normalized.before, after: normalized.after, maxDirectCostAud: "8", currency: "USD", contract,
+  } });
+  db.prepare("UPDATE bank_report_orders SET catalogContract=? WHERE id=?").run("{malformed", "report-malformed-contract");
+  expect(() => orders.get("report-malformed-contract")).not.toThrow();
+  expect(orders.get("report-malformed-contract")?.catalogEvidence).toMatchObject({
+    contractStatus: "mismatch", objective: null, artifactStatus: "unavailable",
+  });
+});
+
+it("replays a legacy semantic match without claiming an unavailable raw-input hash", () => {
+  const acceptedFiles = { before: "sku,unit_price\nSKU-1,1.00\n", after: "sku,unit_price\nSKU-1,1.25\n" };
+  const normalized = compareOrderExports(acceptedFiles, "USD");
+  const accepted = orders.create({ ...terms, catalog: { before: normalized.before, after: normalized.after,
+    maxDirectCostAud: "8", currency: "USD", acceptedInputs: acceptedFiles } });
+  db.exec("ALTER TABLE bank_report_orders DROP COLUMN catalogInputHash");
+  reopen();
+
+  const equivalentFiles = { ...acceptedFiles, before: "sku,unit_price\nSKU-1,1.00\n\n" };
+  const equivalent = compareOrderExports(equivalentFiles, "USD");
+  const replay = orders.create({ ...terms, catalog: { before: equivalent.before, after: equivalent.after,
+    maxDirectCostAud: "8", currency: "USD", acceptedInputs: equivalentFiles } });
+  expect(replay.id).toBe(accepted.id);
+  expect(replay.catalog?.inputFingerprint).toBe(accepted.catalog?.inputFingerprint);
+  expect(replay.catalog?.acceptedInputHash).toBeNull();
+});
+
+it("rejects empty, oversized, formula-like, mixed-unit and duplicate supplier input", () => {
+  const after = "sku,unit_price\nSKU-1,1.25\n";
+  expect(() => compareOrderExports({ before: "", after }, "USD")).toThrow("item rows");
+  expect(() => compareOrderExports({ before: "sku,unit_price\n", after }, "USD")).toThrow("item rows");
+  expect(() => compareOrderExports({ before: `sku,unit_price\n${"X".repeat(256 * 1024)}\n`, after }, "USD"))
+    .toThrow("256 KB");
+  expect(() => compareOrderExports({ before: 'sku,unit_price\n=HYPERLINK("https://bad.example",1),1.00\n', after }, "USD"))
+    .toThrow("invalid SKU");
+  expect(() => compareOrderExports({ before: "sku,unit_price\nSKU-1,=1+1\n", after }, "USD"))
+    .toThrow("unit price");
+  expect(() => compareOrderExports({ before: "sku,unit_price\nSKU-1,1.00 kg\n", after }, "USD"))
+    .toThrow("unit price");
+  expect(() => compareOrderExports({ before: "sku,unit_price\nSKU-1,1.00\nSKU-1,1.25\n", after }, "USD"))
+    .toThrow("duplicate SKU");
+  expect(() => catalogCurrency("EUR")).toThrow("Choose USD or AUD");
+});
+
 it("survives a lost enqueue reply and rejects a duplicate bank receipt across agents", () => {
   orders.create(terms);
   lostEnqueueReply = true;
@@ -113,6 +210,8 @@ it("blocks delivery without a successful valid artifact and recovers a lost rece
   expect(job.state).toEqual({ state: "succeeded", output: catalogArtifact });
   job.state = { state: "failed", output: "some partial text" };
   await expect(orders.deliver(terms.id, connector)).rejects.toThrow("successful");
+  job.state = { state: "succeeded", output: null };
+  await expect(orders.deliver(terms.id, connector)).rejects.toThrow("verified catalog report");
   job.state = { state: "succeeded", output: " \n " };
   await expect(orders.deliver(terms.id, connector)).rejects.toThrow("verified catalog report");
   job.state = { state: "succeeded", output: "Plausible but incorrect" };
@@ -141,6 +240,118 @@ it("blocks delivery without a successful valid artifact and recovers a lost rece
   const attemptsBeforeReplay = attempts.length;
   expect(await orders.deliver(terms.id, connector)).toEqual(duplicates[0]);
   expect(attempts).toHaveLength(attemptsBeforeReplay);
+});
+
+it("holds supplier delivery when the accepted comparison contract changes across restart", async () => {
+  const acceptedFiles = { before: "sku,unit_price\nSKU-1,1.00\n", after: "sku,unit_price\nSKU-1,1.25\n" };
+  const contract = { version: 2 as const, supplier: "Fixture supplier", unit: "each", currency: "USD" as const,
+    before: { sku: "sku", price: "unit_price" }, after: { sku: "sku", price: "unit_price" }, rowLimit: 5 };
+  const normalized = compareOrderExports(acceptedFiles, "USD", contract);
+  const input = { ...terms, catalog: { before: normalized.before, after: normalized.after, maxDirectCostAud: "8",
+    currency: "USD" as const, contract, acceptedInputs: acceptedFiles } };
+  const accepted = orders.create(input);
+  const queued = orders.settle(accepted.id, payment);
+  if (queued.state !== "queued") throw new Error("Expected the paid supplier report to queue.");
+
+  db.prepare("UPDATE bank_report_orders SET catalogContract=? WHERE id=?")
+    .run(JSON.stringify({ ...contract, unit: "case" }), accepted.id);
+  reopen();
+
+  const attempts: string[] = [];
+  await expect(orders.deliver(accepted.id, {
+    id: "contract-integrity-check", mode: "idempotent", async deliver({ artifact }) {
+      attempts.push(artifact);
+      return { receipt: "fixture-receipt-contract-integrity" };
+    },
+  })).rejects.toThrow(/contract/i);
+  expect(attempts).toEqual([]);
+  expect(orders.get(accepted.id)?.state).toBe("queued");
+  expect(orders.get(accepted.id)?.catalogEvidence).toMatchObject({ contractStatus: "mismatch", artifactStatus: "unavailable" });
+});
+
+it("holds a contracted supplier order when its stored contract and checksum are both removed", async () => {
+  const acceptedFiles = { before: "sku,unit_price\nSKU-1,1.00\n", after: "sku,unit_price\nSKU-1,1.25\n" };
+  const contract = { version: 2 as const, supplier: "Fixture supplier", unit: "each", currency: "USD" as const,
+    before: { sku: "sku", price: "unit_price" }, after: { sku: "sku", price: "unit_price" }, rowLimit: 5 };
+  const normalized = compareOrderExports(acceptedFiles, "USD", contract);
+  const accepted = orders.create({ ...terms, id: "report-contract-cleared", catalog: {
+    before: normalized.before, after: normalized.after, maxDirectCostAud: "8", currency: "USD", contract, acceptedInputs: acceptedFiles,
+  } });
+  db.prepare("UPDATE bank_report_orders SET catalogContract=NULL, catalogContractSha256=NULL WHERE id=?").run(accepted.id);
+  reopen();
+
+  expect(() => orders.settle(accepted.id, payment)).toThrow(/contract/i);
+  expect(jobRows.size).toBe(0);
+  const attempts: string[] = [];
+  await expect(orders.deliver(accepted.id, {
+    id: "contract-cleared-check", mode: "idempotent", async deliver({ artifact }) {
+      attempts.push(artifact);
+      return { receipt: "fixture-contract-cleared-receipt" };
+    },
+  })).rejects.toThrow(/contract/i);
+  expect(attempts).toEqual([]);
+  expect(orders.get(accepted.id)?.catalogEvidence).toMatchObject({
+    contractStatus: "mismatch", objective: null, artifactStatus: "unavailable",
+  });
+});
+
+it("does not enqueue a supplier artifact whose accepted checksum changed across restart", () => {
+  orders.create({ ...terms, id: "report-artifact-integrity", catalog });
+  db.prepare("UPDATE bank_report_orders SET catalogArtifact=? WHERE id=?").run("[]", "report-artifact-integrity");
+  reopen();
+
+  expect(() => orders.settle("report-artifact-integrity", payment)).toThrow(/artifact.*checksum/i);
+  expect(jobRows.size).toBe(0);
+  expect(orders.get("report-artifact-integrity")?.state).toBe("paid");
+  expect(orders.get("report-artifact-integrity")?.catalogEvidence).toMatchObject({
+    artifactStatus: "unavailable", expectedChangeCount: 0,
+  });
+});
+
+it("does not re-pin changed supplier bytes when an accepted checksum is cleared before restart", () => {
+  orders.create({ ...terms, id: "report-cleared-checksum", catalog });
+  db.prepare("UPDATE bank_report_orders SET catalogArtifact=?, catalogArtifactSha256=NULL WHERE id=?")
+    .run("[]", "report-cleared-checksum");
+  reopen();
+
+  expect(() => orders.settle("report-cleared-checksum", payment)).toThrow(/artifact.*checksum/i);
+  expect(jobRows.size).toBe(0);
+  expect(orders.get("report-cleared-checksum")?.catalogEvidence).toMatchObject({
+    expectedArtifactSha256: null, artifactStatus: "unavailable", expectedChangeCount: 0,
+  });
+});
+
+it("holds tampered legacy supplier records on their first checksum schema upgrade", () => {
+  const acceptedFiles = { before: "sku,unit_price\nSKU-1,1.00\n", after: "sku,unit_price\nSKU-1,1.25\n" };
+  const contract = { version: 2 as const, supplier: "Fixture supplier", unit: "each", currency: "USD" as const,
+    before: { sku: "sku", price: "unit_price" }, after: { sku: "sku", price: "unit_price" }, rowLimit: 5 };
+  const normalized = compareOrderExports(acceptedFiles, "USD", contract);
+  const accepted = orders.create({ ...terms, id: "report-legacy-unpinned", catalog: {
+    before: normalized.before, after: normalized.after, maxDirectCostAud: "8", currency: "USD", contract, acceptedInputs: acceptedFiles,
+  } });
+  db.exec("ALTER TABLE bank_report_orders DROP COLUMN catalogArtifactSha256");
+  db.exec("ALTER TABLE bank_report_orders DROP COLUMN catalogContractSha256");
+  db.prepare("UPDATE bank_report_orders SET catalogArtifact=? WHERE id=?").run("[]", accepted.id);
+  reopen();
+
+  expect(() => orders.settle(accepted.id, payment)).toThrow(/artifact.*checksum/i);
+  expect(jobRows.size).toBe(0);
+  expect(orders.get(accepted.id)?.catalogEvidence).toMatchObject({
+    expectedArtifactSha256: null, contractStatus: "mismatch", artifactStatus: "unavailable", expectedChangeCount: 0,
+  });
+});
+
+it("keeps legacy contractless supplier evidence unavailable after the checksum schema upgrade", () => {
+  orders.create({ ...terms, id: "report-legacy-no-contract", catalog });
+  db.exec("ALTER TABLE bank_report_orders DROP COLUMN catalogArtifactSha256");
+  db.exec("ALTER TABLE bank_report_orders DROP COLUMN catalogContractSha256");
+  reopen();
+
+  expect(() => orders.settle("report-legacy-no-contract", payment)).toThrow(/artifact.*checksum/i);
+  expect(jobRows.size).toBe(0);
+  expect(orders.get("report-legacy-no-contract")?.catalogEvidence).toMatchObject({
+    expectedArtifactSha256: null, contractStatus: "mismatch", artifactStatus: "unavailable",
+  });
 });
 
 it("preserves the report reserved for manual delivery and excludes it from automatic delivery", async () => {
