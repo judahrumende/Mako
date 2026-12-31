@@ -43,6 +43,8 @@ function schema(db:Database.Database){
       attempt TEXT PRIMARY KEY, agent TEXT NOT NULL, manager TEXT NOT NULL, amount INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS managed_inflight(
       attempt TEXT PRIMARY KEY, manager TEXT NOT NULL, agent TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS managed_no_charge_releases(
+      attempt TEXT PRIMARY KEY, manager TEXT NOT NULL, agent TEXT NOT NULL, released_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS managed_inflight_manager ON managed_inflight(manager);`);
     if(legacySpend){
       const existing=db.prepare("SELECT attempt,agent,manager,amount FROM managed_spend").all() as
@@ -187,6 +189,8 @@ export function releaseUnrecordedManagedSpend(agent:string,attempt:string){
         {agent:string;manager:string}|undefined;
       if(!spend||!gate||spend.agent!==agent||gate.agent!==agent||spend.manager!==gate.manager)
         throw Error("No exact managed reservation is available for no-charge release.");
+      db.prepare("INSERT INTO managed_no_charge_releases VALUES(?,?,?,?)")
+        .run(attempt,spend.manager,agent,new Date().toISOString());
       db.prepare("DELETE FROM managed_spend WHERE attempt=?").run(attempt);
       db.prepare("DELETE FROM managed_inflight WHERE attempt=?").run(attempt);
     }).immediate();

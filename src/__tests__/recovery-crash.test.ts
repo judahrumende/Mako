@@ -15,6 +15,7 @@ import { JobStore } from "../state/jobs.js";
 import { withWorkerLock } from "../dispatch-lock.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { agentOperation } from "../dashboard/agent-operations.js";
+import { getAgentDetail } from "../dashboard/agent-service.js";
 import { operationStore } from "../commerce/commercial-store.js";
 import { enrollManagedBudget, reserveManagedSpend, settleManagedSpend } from "../commerce/managed-budget.js";
 
@@ -164,6 +165,9 @@ it("keeps an orphaned OpenAI manager reservation held after a pre-attempt proces
     expect(headroom).toBeGreaterThan(0);
     expect(headroom).toBeLessThan(spend!.amount);
     expect(afterRestart.map(entry => entry.kind)).toEqual(["token_count", "token_count"]);
+    expect(await getAgentDetail("recovery-agent")).toMatchObject({
+      noChargeReviews: [{ attemptId: spend!.attempt, amountNanos: spend!.amount }],
+    });
     await expect(agentOperation("recovery-agent", "release-no-charge", { attemptId: "different-attempt" }))
       .rejects.toThrow();
     await withWorkerLock(directory, async () => {
@@ -177,6 +181,9 @@ it("keeps an orphaned OpenAI manager reservation held after a pre-attempt proces
       .get(spend!.attempt))).toBeUndefined();
     expect(operationStore(false, shared => shared.prepare("SELECT 1 FROM managed_inflight WHERE attempt=?")
       .get(spend!.attempt))).toBeUndefined();
+    expect(operationStore(false, shared => shared.prepare(
+      "SELECT attempt,manager,agent FROM managed_no_charge_releases WHERE attempt=?").get(spend!.attempt)))
+      .toEqual({ attempt: spend!.attempt, manager: "recovery-agent", agent: "recovery-agent" });
     reserveManagedSpend("recovery-agent", "after-no-charge-release", spend!.amount);
   } finally { db.close(); }
 });
