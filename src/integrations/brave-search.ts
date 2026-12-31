@@ -1,6 +1,6 @@
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
-import { finishResearch, identifySource, reserveResearch, type DiscoveredSource } from "../state/conversation-research.js";
+import { finishResearch, identifySource, reserveResearch, unknownResearchOutcome, type DiscoveredSource } from "../state/conversation-research.js";
 import { publicSourceUrl } from "./public-page.js";
 import type { FileWorkScope } from "../state/conversation-files.js";
 
@@ -102,30 +102,49 @@ export function saveBraveDiscoverySettings(input: { key: unknown; market: string
 
 async function requestSearch(key: string, query: string, count: number): Promise<unknown[]> {
   const params = new URLSearchParams({ q: query, count: String(count), safesearch: "strict", text_decorations: "false" });
-  const response = await fetch(`https://api.search.brave.com/res/v1/web/search?${params}`, {
-    headers: { "X-Subscription-Token": key, Accept: "application/json" },
-    redirect: "error", signal: AbortSignal.timeout(15_000),
-  });
+  let response: Response;
+  try {
+    response = await fetch(`https://api.search.brave.com/res/v1/web/search?${params}`, {
+      headers: { "X-Subscription-Token": key, Accept: "application/json" },
+      redirect: "error", signal: AbortSignal.timeout(15_000),
+    });
+  } catch { throw new SearchOutcomeUnknown(); }
   if (!response.ok) {
-    await response.body?.cancel();
-    throw new SearchRejected(response.status);
+    if (response.status === 429) {
+      let body: unknown;
+      try { body = await response.json(); } catch { throw new SearchOutcomeUnknown(); }
+      if (!record(body) || !record(body.error) || (body.error.code !== "RATE_LIMITED" && body.error.code !== "QUOTA_LIMITED")) {
+        throw new SearchOutcomeUnknown();
+      }
+      const resets = response.headers.get("X-RateLimit-Reset")?.split(",").map(value => Number(value.trim()));
+      const seconds = resets?.[body.error.code === "RATE_LIMITED" ? 0 : 1];
+      if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) throw new SearchOutcomeUnknown();
+      throw new SearchRejected(response.status, Date.now() + Math.ceil(seconds * 1000));
+    }
+    try { await response.body?.cancel(); } catch {}
+    if ([401, 402, 403, 422].includes(response.status)) throw new SearchRejected(response.status);
+    throw new SearchOutcomeUnknown();
   }
-  const data: unknown = await response.json();
+  let data: unknown;
+  try { data = await response.json(); }
+  catch { throw new SearchOutcomeUnknown(); }
   if (record(data)) {
     if (record(data.web) && Array.isArray(data.web.results)) return data.web.results.slice(0, count);
     if (data.type === "search") return [];
   }
-  throw new Error("Invalid search response.");
+  throw new SearchOutcomeUnknown();
 }
 
 class SearchRejected extends Error {
-  constructor(readonly status: number) { super("Brave Search rejected the request."); }
+  constructor(readonly status: number, readonly retryAfterAt?: number) { super("Brave Search rejected the request."); }
 }
+
+class SearchOutcomeUnknown extends Error {}
 
 function evidence(operation: SearchEvidence["operation"], error?: unknown): SearchEvidence {
   const common = { operation, checkedAt: Date.now() };
   if (error === undefined) return { ...common, result: "accepted" };
-  const result = error instanceof SearchRejected && [401, 403, 422].includes(error.status) ? "rejected"
+  const result = error instanceof SearchRejected && [401, 402, 403, 422].includes(error.status) ? "rejected"
     : error instanceof SearchRejected && error.status === 429 ? "rate-limited" : "unavailable";
   return { ...common, result };
 }
@@ -195,15 +214,23 @@ export async function searchBraveForResearch(scope: FileWorkScope, query: string
   try {
     beforeRequest();
   } catch (error) {
-    finishResearch(reservation.id, { status: "failed", detail: "Work stopped before the search could be dispatched." });
+    finishResearch(reservation.id, { status: "failed", detail: "Work stopped before the search could be dispatched.", outcome: "not-dispatched" });
     throw error;
   }
   let sources: DiscoveredSource[];
   try {
     sources = (await requestSearch(settings.key, query, 5)).flatMap(discoveredSource);
   } catch (error) {
-    const detail = evidenceView(evidence("connection check", error ?? new Error())).detail;
-    finishResearch(reservation.id, { status: "failed", detail });
+    // Brave documents failed requests as non-billable; a rate-limited request may be retried after its window.
+    // Transport/parse ambiguity has no confirmed response and stays locked for this exact work/query.
+    const detail = error instanceof SearchRejected
+      ? evidenceView(evidence("connection check", error)).detail
+      : `${unknownResearchOutcome} The request or response could not be confirmed. Review this search before repeating it.`;
+    finishResearch(reservation.id, {
+      status: "failed", detail,
+      ...(error instanceof SearchOutcomeUnknown ? { outcome: "unknown" as const } : {}),
+      ...(error instanceof SearchRejected && error.retryAfterAt !== undefined ? { retryAfterAt: error.retryAfterAt } : {}),
+    });
     return JSON.stringify({ status: "failed", searchId, detail });
   }
   finishResearch(reservation.id, { status: "succeeded", sources });
