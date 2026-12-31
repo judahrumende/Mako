@@ -31,7 +31,7 @@ it("prices the floor from evidenced delivery time, all-in costs and GST",()=>{
 import * as mandate from "../commerce/commercial-mandate.js";
 import {serviceQuoteSchema,serviceQuote} from "../commerce/service-quotes.js";
 import {initializeProposal,latestProposal,reviseServiceProposal,acceptedProposalFor,checkProposal} from "../commerce/service-proposals.js";
-import {issueServiceOrder} from "../commerce/service-orders.js";
+import {issueServiceOrder,serviceInvoice} from "../commerce/service-orders.js";
 import {offerReviewContext,recordOfferReviewEvidence} from "../commerce/offer-validation.js";
 import {saveOfferReviewEvidence} from "../commerce/offer-review-evidence.js";
 
@@ -166,6 +166,47 @@ it("revises within the floor, records exceptions and accepts only the exact sent
   expect(issueServiceOrder(req)).toEqual(order);
   expect(acceptedProposalFor(order.reference)).toMatchObject({replyId:"reply",proposal:{revision:2,currency:"AUD",priceCents:3000,seller:{name:"Fixture"}}});
   expect(()=>issueServiceOrder({...req,input:"city,total\nSydney,20"})).toThrow();
+});
+it("binds an owner-entered delivery date to the exact quote and accepted proposal",()=>{
+  draft();
+  const deliveryBy=new Date(Date.now()+7*86400000).toISOString().slice(0,10);
+  const result=reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:72,deliveryBy,approved:true});
+  if(result.blocked)throw Error(result.reason);
+  const p=result.proposal;
+  expect(p.deliveryBy).toBe(deliveryBy);
+  expect(p.body).toContain(`Delivery by ${deliveryBy} (UTC).`);
+  expect(p.acceptance).toContain("proposal 2");
+  withSales(db=>{
+    checkProposal(db,"draft",p.body,2,"csv-cleanup");
+    db.prepare("UPDATE sales_messages SET state='sent',sentAt=? WHERE id='draft'").run(Date.now()-3000);
+    db.prepare("INSERT INTO sales_replies VALUES ('reply','buyer','buyer@example.invalid',?,?)").run(p.acceptance,Date.now()-1000);
+  });
+  const order=issueServiceOrder({leadId:"buyer",replyId:"reply",experimentId:2,serviceId:"csv-cleanup",
+    approved:true,inputApproved:true,input:"city,total\nPerth,10"});
+  expect(acceptedProposalFor(order.reference)?.proposal).toMatchObject({deliveryBy,acceptance:p.acceptance});
+  expect(serviceInvoice(order.reference).invoice).toContain(`Delivery by ${deliveryBy} (UTC).`);
+});
+it("makes a changed delivery date a new acceptance and rejects impossible or expired dates",()=>{
+  draft();
+  const firstDate=new Date(Date.now()+7*86400000).toISOString().slice(0,10);
+  const secondDate=new Date(Date.now()+8*86400000).toISOString().slice(0,10);
+  const first=reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:72,deliveryBy:firstDate,approved:true});
+  const second=reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:72,deliveryBy:secondDate,approved:true});
+  if(first.blocked || second.blocked)throw Error("Expected supported dated revisions.");
+  expect(second.proposal.revision).toBe(first.proposal.revision+1);
+  expect(second.proposal.acceptance).not.toBe(first.proposal.acceptance);
+  expect(second.proposal.body).toContain(`Delivery by ${secondDate} (UTC).`);
+  expect(reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:72,deliveryBy:"2027-02-30",approved:true})).toMatchObject({blocked:true});
+  expect(reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:72,
+    deliveryBy:new Date(Date.now()-2*86400000).toISOString().slice(0,10),approved:true})).toMatchObject({blocked:true});
+  expect(reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:72,
+    deliveryBy:new Date(Date.now()+2*86400000).toISOString().slice(0,10),approved:true})).toMatchObject({blocked:true});
+  withSales(db=>{
+    db.prepare("UPDATE sales_messages SET state='sent',sentAt=? WHERE id='draft'").run(Date.now()-3000);
+    db.prepare("INSERT INTO sales_replies VALUES ('old-date-reply','buyer','buyer@example.invalid',?,?)").run(first.proposal.acceptance,Date.now()-1000);
+  });
+  expect(()=>issueServiceOrder({leadId:"buyer",replyId:"old-date-reply",experimentId:2,serviceId:"csv-cleanup",
+    approved:true,inputApproved:true,input:"city,total\nPerth,10"})).toThrow(/exact sent quote/);
 });
 it("rejects superseded and expired acceptance and changed capacity",()=>{
   draft();
