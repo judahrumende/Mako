@@ -2,7 +2,9 @@ import {mkdtempSync,readFileSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {expect,it,vi} from "vitest";
+import {createHash} from "node:crypto";
 import {createConfiguredAgent} from "../local-config.js";
+import {operationStore} from "../commerce/commercial-mandate.js";
 
 import {withFinanceDatabase} from "../manual-finance.js";
 import {growthAccounting} from "../growth-accounting.js";
@@ -168,6 +170,56 @@ it("retains an interrupted page and admits it once under the replacement grant",
     expect(managerAcquisition(business,"retail",Date.now(),[source]).sourceCostCents).toBe(10);
     await runDiscoverySchedules(Date.now()+2000,[source]);
     expect(calls).toHaveLength(1);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},30000);
+
+it("preserves another Business's canonical Buyer owner and opt-out across a delayed Finder replacement",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"finder-canonical-owner-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  vi.stubEnv("ARCHIPELAGO_ALLOW_PAID","1");
+  const now=Date.now();
+  try{
+    const {finders}=await fleet(now,true,true);
+    const [target,owner]=finders;
+    const buyer={identity:"canonical-shared-buyer",source:"owner-business-request",observedAt:now-2000,
+      fit:"Synthetic request",need:"Synthetic need",contact:"unknown" as const};
+    handoffProspects(owner.businessId,owner.id,[buyer]);
+    expect(claimBuyerContact(owner.businessId,buyer.identity)).toBe("allowed");
+    expect(claimBuyerContact(target.businessId,buyer.identity)).toBe("denied");
+    const canonicalId=createHash("sha256").update(`id:${buyer.identity}`).digest("hex");
+    const ownerBefore=operationStore(false,db=>db.prepare<[string],{owner:string|null}>(
+      "SELECT owner FROM portfolio_buyers WHERE id=?").get(canonicalId)?.owner);
+    expect(ownerBefore).toBe(owner.businessId);
+    suppressBuyerContact(buyer.identity,now);
+    expect(claimBuyerContact(owner.businessId,buyer.identity)).toBe("suppressed");
+
+    let started!:()=>void,release!:()=>void;
+    const ready=new Promise<void>(r=>{started=r;}),hold=new Promise<void>(r=>{release=r;});
+    let calls=0;
+    const source:DiscoverySource={id:"delayed-owner-replacement",kind:"requests",candidates:()=>[target.businessId],
+      inventory:()=>({key:"owner-scope-v1",permission:"Synthetic public request",dailyPages:3,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      async read(){calls++;started();await hold;return {nextCursor:"saved-owner-page",costCents:0,prospects:[buyer]};}};
+    const running=runDiscoverySchedules(now,[source]);
+    await ready;
+    pauseCustomerFinder(target.businessId,true);
+    const replacement=replaceCustomerFinder(target.businessId);
+    pauseCustomerFinder(target.businessId,false);
+    expect(replacement.id).not.toBe(target.id);
+    release();
+    await running;
+    expect(managerProspects(target.businessId,target.managerId)).toHaveLength(0);
+    expect(()=>handoffProspects(target.businessId,target.id,[buyer])).toThrow();
+    await runDiscoverySchedules(now+1000,[source]);
+    expect(calls).toBe(1);
+    expect(discoveryScheduleStatus(target.businessId,target.managerId,now+1000,[source]).contributions)
+      .toMatchObject([{finderId:replacement.id,sourceId:source.id,observations:1}]);
+    expect(managerProspects(target.businessId,target.managerId).map(p=>p.identity)).toEqual([buyer.identity]);
+    const ownerAfter=operationStore(false,db=>db.prepare<[string],{owner:string|null}>(
+      "SELECT owner FROM portfolio_buyers WHERE id=?").get(canonicalId)?.owner);
+    expect(ownerAfter).toBe(ownerBefore);
+    expect(ownerAfter).toBe(owner.businessId);
+    expect(claimBuyerContact(owner.businessId,buyer.identity)).toBe("suppressed");
+    expect(claimBuyerContact(target.businessId,buyer.identity)).toBe("suppressed");
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 },30000);
 

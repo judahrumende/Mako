@@ -13,7 +13,7 @@ import { demandStore } from "../sales-demand.js";
 import { commercialEnabled,commercialMandate,commercialTermActive,commercialTermAllowsDeliveredOrder,
   commercialTermAuthorizesOrder } from "./commercial-mandate.js";
 import { allServices as services, fulfilService, validateServiceInput, verifyService } from "./service-catalog.js";
-import { approvedServiceIds, serviceCosts } from "./service-mandate.js";
+import { approvedServiceIds, serviceCosts, serviceCostComponents, serviceLabor } from "./service-mandate.js";
 import { brandForTrial } from "./business-copies.js";
 import { acceptanceLine, checkEditionOutput, quotedEdition, serviceQuoteSchema } from "./service-quotes.js";
 import { acceptedProposal, acceptedProposals, checkOrderCapacity, checkProposal, latestProposal, type Proposal } from "./service-proposals.js";
@@ -38,7 +38,7 @@ type MilestoneStatus={reference:string;ordinal:number;label:string;amountCents:n
   paid:boolean;reversed:boolean;released:boolean;eligible:boolean;correctionPending:boolean;netCents:number;outstandingCents:number};
 export type RecordRow = Order & {
   input:string; fingerprint:string; invoice:string; output:string|null; checksum:string|null;
-  scope:string; messageId:string; review:number; transmittedAt?:number|null;
+  scope:string; messageId:string; review:number; transmittedAt?:number|null; contractHash:string|null;
   commercialRunId?:string|null;commercialTermVersion?:number|null;commercialTermStartedAt?:number|null;commercialTermExpiresAt?:number|null;
 };
 export type ServiceRequest = {
@@ -55,15 +55,19 @@ function schema(db:Database.Database){
     messageId TEXT UNIQUE NOT NULL REFERENCES sales_messages(id), serviceId TEXT NOT NULL,
     priceCents INTEGER NOT NULL, issuedAt INTEGER NOT NULL, gstCents INTEGER NOT NULL,
     scope TEXT NOT NULL, input TEXT NOT NULL, fingerprint TEXT NOT NULL,
-    invoice TEXT NOT NULL, output TEXT, checksum TEXT, downloadedAt INTEGER, downloadAttempts INTEGER NOT NULL DEFAULT 0, transmittedAt INTEGER, review INTEGER NOT NULL DEFAULT 0,
+    invoice TEXT NOT NULL, output TEXT, checksum TEXT, contractHash TEXT, downloadedAt INTEGER, downloadAttempts INTEGER NOT NULL DEFAULT 0, transmittedAt INTEGER, review INTEGER NOT NULL DEFAULT 0,
     commercialRunId TEXT,commercialTermVersion INTEGER,commercialTermStartedAt INTEGER,commercialTermExpiresAt INTEGER
   )`);
   const columns=new Set((db.pragma("table_info(service_orders)") as {name:string}[]).map(column=>column.name));
+  if(!columns.has("contractHash"))db.exec("ALTER TABLE service_orders ADD COLUMN contractHash TEXT");
   if(!columns.has("commercialRunId"))db.exec("ALTER TABLE service_orders ADD COLUMN commercialRunId TEXT");
   if(!columns.has("commercialTermVersion"))db.exec("ALTER TABLE service_orders ADD COLUMN commercialTermVersion INTEGER");
   if(!columns.has("commercialTermStartedAt"))db.exec("ALTER TABLE service_orders ADD COLUMN commercialTermStartedAt INTEGER");
   if(!columns.has("commercialTermExpiresAt"))db.exec("ALTER TABLE service_orders ADD COLUMN commercialTermExpiresAt INTEGER");
 }
+
+const NO_ACCEPTED_PROPOSAL_HASH=digest("mako:service-order:accepted-proposal:none:v1");
+function acceptedProposalHash(terms:string|undefined){return terms===undefined?NO_ACCEPTED_PROPOSAL_HASH:digest(terms);}
 
 function secret(create:boolean){
   let key = privateRead(keyFile);
@@ -116,6 +120,7 @@ export function issueServiceOrder(req:ServiceRequest){
       const fingerprint=digest(edition&&req.input===""?edition.input:req.input);
       if(saved.leadId!==req.leadId || saved.serviceId!==req.serviceId ||
          saved.experimentId!==req.experimentId || saved.fingerprint!==fingerprint)throw Error("Accepted terms or files changed.");
+      acceptedTerms(db,saved);
       return ticket(saved,true);
     }
     const lead=requireLead(db,req.leadId);
@@ -166,18 +171,20 @@ export function issueServiceOrder(req:ServiceRequest){
       (taxable?"Tax invoice ":"Invoice ")+reference,...(brand?[brand]:[]),identity.name,"ABN "+identity.abn,identity.contact,
       "Issued "+new Date(issuedAt).toISOString().slice(0,10),"To "+lead.email,"",service.name,service.scope,
       ...(edition?[edition.title,edition.summary,line]:[]),
-      ...(proposal?["Proposal "+proposal.revision,proposal.exclusions,"Delivery within "+proposal.turnaroundHours+" hours after confirmed payment and approved input.",line]:[]),
+      ...(proposal?["Proposal "+proposal.revision,proposal.exclusions,
+        proposal.deliveryBy?"Delivery by "+proposal.deliveryBy+" (UTC).":"Delivery within "+proposal.turnaroundHours+" hours after confirmed payment and approved input.",line]:[]),
       "Total "+currency+" $"+(amount/100).toFixed(2),
       ...(currency==="USD"?["Tax included USD $"+(gstCents/100).toFixed(2),"Payment by approved hosted checkout."]:
         [taxable?"GST included "+price(gstCents):"No GST charged.","","Bank: Westpac","Account name: "+bank.name,
           "BSB: "+bank.bsb,"Account: "+bank.accountNumber]),"Reference: "+reference,
     ].join("\n");
     db.prepare(`INSERT INTO service_orders(reference,leadId,replyId,experimentId,messageId,serviceId,
-      priceCents,issuedAt,gstCents,scope,input,fingerprint,invoice,commercialRunId,commercialTermVersion,
-      commercialTermStartedAt,commercialTermExpiresAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      priceCents,issuedAt,gstCents,scope,input,fingerprint,invoice,contractHash,commercialRunId,commercialTermVersion,
+      commercialTermStartedAt,commercialTermExpiresAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(reference,lead.id,req.replyId,req.experimentId,match.messageId,service.id,amount,
-        issuedAt,gstCents,service.scope,input,fingerprint,invoice,term!.term_run_id,term!.term_version,
-        term!.term_started_at,term!.expires_at);
+        issuedAt,gstCents,service.scope,input,fingerprint,invoice,
+        acceptedProposalHash(proposal?JSON.stringify(proposal):undefined),
+        term!.term_run_id,term!.term_version,term!.term_started_at,term!.expires_at);
     if(proposal){
       if(proposal.milestones && (edition || input!==proposal.milestones[0].input))throw Error("The accepted milestone input changed.");
       acceptedProposal(db,match.messageId,req.replyId,reference,proposal,issuedAt);
@@ -294,9 +301,11 @@ export function paidResult<T>(reference:string,action:(db:Database.Database,row:
 // Use the exact accepted revision. Later catalogue or proposal edits cannot
 // change the agreed input, price, scope or acceptance line.
 function acceptedTerms(db:Database.Database,row:RecordRow):Proposal|undefined{
-  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='accepted_proposals'").get())return;
-  const saved=db.prepare<[string],{messageId:string;revision:number;replyId:string;terms:string}>(
-    "SELECT messageId,revision,replyId,terms FROM accepted_proposals WHERE reference=?").get(row.reference);
+  const proposalTable=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='accepted_proposals'").get();
+  const saved=proposalTable?db.prepare<[string],{messageId:string;revision:number;replyId:string;terms:string}>(
+    "SELECT messageId,revision,replyId,terms FROM accepted_proposals WHERE reference=?").get(row.reference):undefined;
+  if(typeof row.contractHash!=="string" || row.contractHash!==acceptedProposalHash(saved?.terms))
+    throw Error("Accepted service contract changed or is unavailable.");
   if(!saved)return;
   const p=JSON.parse(saved.terms) as Proposal;
   if(saved.messageId!==row.messageId || saved.replyId!==row.replyId || p.messageId!==row.messageId ||
@@ -372,6 +381,12 @@ export function acceptServiceDelivery(req:{reference:string;evidence:string;appr
     const quote=db.prepare<[string],{text:string}>("SELECT text FROM sales_replies WHERE id=?").get(row.replyId);
     if(evidence===row.replyId || evidence===quote?.text.trim() || evidence==="I accept "+row.serviceId+" "+price(row.priceCents))
       throw Error("Record separate evidence for delivery acceptance.");
+    const cashCost=serviceCosts().get(row.reference);
+    const components=serviceCostComponents().get(row.reference);
+    const ownerLabor=serviceLabor().get(row.reference);
+    if(cashCost===undefined || !Number.isSafeInteger(cashCost) || cashCost<0 || !components ||
+       !components.acquisitionRecorded || !components.feeRecorded || !ownerLabor)
+      throw Error("Record delivery costs, acquisition and fees, and actual Owner time or explicit zero attestations before acceptance.");
     if(["stripe","paypal","onlinepay"].includes(customerCheckout(row.reference)?.provider??"")){
       // Stripe settlement is not a bank receipt. Keep delivery acceptance
       // separately until the attribution layer reconciles the payment.
@@ -381,12 +396,9 @@ export function acceptServiceDelivery(req:{reference:string;evidence:string;appr
       if(prior && prior.evidence!==evidence)throw Error("Different delivery acceptance already recorded.");
       db.prepare("INSERT OR IGNORE INTO service_delivery_acceptances VALUES(?,?,?)").run(row.reference,evidence,now);
     }else {
-      const deliveryCostCents=serviceCosts().get(row.reference);
-      if(deliveryCostCents===undefined || !Number.isSafeInteger(deliveryCostCents) || deliveryCostCents<0)
-        throw Error("Confirm actual delivery costs first.");
       growthAccounting(financeDb).accept({
       reference:row.reference,customerId:demandStore(db).organization(row.leadId),
-      kind:"product",period:null,evidence,deliveryCostCents,acceptedAt:now,gstCents:row.gstCents
+      kind:"product",period:null,evidence,deliveryCostCents:cashCost+components.acquisitionCents+components.feeCents+ownerLabor.costCents,acceptedAt:now,gstCents:row.gstCents
       },now);
     }
   });

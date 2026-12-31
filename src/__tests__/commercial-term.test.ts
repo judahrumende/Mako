@@ -17,6 +17,8 @@ it("uses an immutable 30-day fixed term and fails closed at expiry",()=>{
   expect(commercialTermActive(term,expiresAt-1)).toBe(true);
   expect(commercialTermActive(term,expiresAt)).toBe(false);
   expect(commercialTermActive({...term,expires_at:null},started)).toBe(false);
+  expect(commercialTermActive({...term,launch:started-90*DAY},started)).toBe(true);
+  expect(commercialTermActive({...term,launch:started+1},started+DAY)).toBe(false);
   expect(commercialTermActive({...term,expires_at:expiresAt+1},started)).toBe(false);
 });
 
@@ -26,7 +28,7 @@ it("keeps the same paused run on resume and requires a new run after expiry",()=
   const resumed=commercialTermForActivation({...first,enabled:0,revision:2,binding:"x",lastCheck:null,report:null},started+DAY,"00000000-0000-4000-8000-000000000013");
   expect(resumed).toEqual(first);
   const afterExpiry=commercialTermForActivation({...first,enabled:0,revision:4,binding:"x",lastCheck:null,report:null},first.expires_at,"00000000-0000-4000-8000-000000000014");
-  expect(afterExpiry).toEqual({launch:first.expires_at,term_run_id:"00000000-0000-4000-8000-000000000014",term_version:1,
+  expect(afterExpiry).toEqual({launch:started,term_run_id:"00000000-0000-4000-8000-000000000014",term_version:1,
     term_started_at:first.expires_at,expires_at:first.expires_at+30*DAY});
 });
 

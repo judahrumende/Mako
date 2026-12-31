@@ -55,7 +55,7 @@ function businesses(summary){
           return disclosure(o.reference+" · "+o.serviceId+" · "+amount(o.priceCents),
             ...(p?[note("Accepted proposal "+p.revision+" · "+p.currency+" · "+p.seller.name),
               note(p.scope),note("Inputs · "+p.inputs),note("Exclusions · "+p.exclusions),
-              note("Delivery within "+p.turnaroundHours+" hours after confirmed payment and approved input."),
+              note(p.deliveryBy?"Delivery by "+p.deliveryBy+" (UTC).":"Delivery within "+p.turnaroundHours+" hours after confirmed payment and approved input."),
               note("Acceptance · "+p.acceptance)]:[note("Legacy order. Review the original invoice.")]));
         })));
         parts.push(disclosure("Support outcomes",...(data.notes||[]).map(n=>note(n.kind+" · "+n.reference+" · "+new Date(n.at).toLocaleString()))));
@@ -321,11 +321,13 @@ function servicePanel(fleetLaunch){
       const currency=field("Currency",{options:["AUD","USD"],value:p?.currency??"AUD"});
       const price=number("Price in selected currency",(p?.priceCents??s.priceCents)/100);
       const hours=number("Delivery hours",p?.turnaroundHours??48);
+      const deliveryBy=field("Exact delivery date (UTC, optional)",{type:"date",value:p?.deliveryBy??""});
       proposals.lastElementChild.append(disclosure("Draft · "+s.name+" · "+(p?"revision "+p.revision:"Needs review"),
         ...(p?[note("Viable floor "+(p.currency==="USD"?"USD $"+(p.floorCents/100).toFixed(2):amount(p.floorCents))),note(p.body)]:[note("Record capacity, then prepare the proposal.")]),
-        currency,price,hours,stages,approval("I checked these exact terms.","Save revision",()=>({
+        currency,price,hours,deliveryBy,stages,approval("I checked these exact terms.","Save revision",()=>({
           action:"revise",messageId:d.messageId,currency:value(currency),priceCents:Math.round(Number(value(price))*100),
-          turnaroundHours:Number(value(hours)),approved:true,...(value(stages).trim()?{milestones:JSON.parse(value(stages))}:{}),
+          turnaroundHours:Number(value(hours)),approved:true,...(value(deliveryBy)?{deliveryBy:value(deliveryBy)}:{}),
+          ...(value(stages).trim()?{milestones:JSON.parse(value(stages))}:{}),
         }))));
     }
     for(const e of data.proposals.exceptions)
@@ -362,7 +364,7 @@ function servicePanel(fleetLaunch){
         const p=o.acceptedProposal;
         details.append(disclosure("Accepted proposal "+p.revision,note(p.seller.name+" · "+p.currency),
           note(p.scope),note("Inputs · "+p.inputs),note("Exclusions · "+p.exclusions),
-          note("Delivery within "+p.turnaroundHours+" hours after confirmed payment and approved input."),
+          note(p.deliveryBy?"Delivery by "+p.deliveryBy+" (UTC).":"Delivery within "+p.turnaroundHours+" hours after confirmed payment and approved input."),
           note(p.acceptance)));
       }
       const journey=disclosure("Buyer journey evidence",
@@ -502,20 +504,48 @@ function servicePanel(fleetLaunch){
           }))));
       }
       if(o.paid && o.transmittedAt && !o.reversed && !o.review){
-        const total=field("Total verified costs (AUD)"),evidence=field("Supporting reference");
-        if(!(o.recordedAcceptance && o.costCents!=null))details.append(disclosure("Record costs",total,evidence,approval("I checked the full cost, including fees and labour.","Save costs",()=>{
+        if(o.costComponents?.entries?.length)details.append(disclosure("Acquisition and payment fee evidence",
+          ...o.costComponents.entries.map(entry=>note(entry.category+" · "+amount(entry.cents)+" · "+entry.sourceId+" · "+entry.evidence))));
+        if(o.ownerLabor?.length)details.append(disclosure("Owner time evidence",
+          ...o.ownerLabor.map(entry=>note(entry.minutes+" min · "+amount(entry.costCents)+" labor cost · "+entry.sourceId+" · "+entry.evidence))));
+        if(!(o.recordedAcceptance && o.costCents!=null)){
+          if(o.costCents==null){
+            const total=field("Delivery cash cost (AUD)"),evidence=field("Delivery cost evidence reference");
+            details.append(disclosure("Record delivery cash cost",total,evidence,approval("I verified the direct delivery cash cost only. Acquisition, payment fees and Owner labor are recorded separately.","Save delivery cost",()=>{
           const dollars=value(total).trim();
           return {action:"cost",reference,cents:/^\d+(\.\d{1,2})?$/.test(dollars)?Math.round(Number(dollars)*100):NaN,
             evidence:value(evidence).trim(),approved:true};
-        })));
-        if(o.costCents!=null && !o.accepted && !o.buyerAcceptance && !o.recordedAcceptance){
+            })));
+          }
+          for(const category of ["acquisition","fee"]){
+            if(o.costComponents?.[category+"Recorded"])continue;
+            const cents=field(category==="fee"?"Payment fee (AUD)":"Acquisition cost (AUD)"),source=field(category+" evidence source ID"),proof=field(category+" evidence");
+            details.append(disclosure(category==="fee"?"Record payment fee":"Record acquisition cost",cents,source,proof,
+              approval("I checked the source and exact "+category+" amount. Enter 0 only when the source confirms no cost.","Save "+category+" evidence",()=>{
+                const dollars=value(cents).trim();
+                return {action:"cost-component",reference,category,cents:/^\d+(\.\d{1,2})?$/.test(dollars)?Math.round(Number(dollars)*100):NaN,
+                  sourceId:value(source).trim(),evidence:value(proof).trim(),approved:true};
+              })));
+          }
+          if(!o.ownerLabor?.length){
+            const minutes=field("Owner labor minutes"),hourly=field("Owner labor rate (AUD per hour)"),source=field("Owner labor evidence source ID"),proof=field("Owner labor evidence");
+            details.append(disclosure("Record Owner labor",minutes,hourly,source,proof,
+              approval("I recorded actual Owner time and its agreed rate. Enter 0 for both only when no Owner time was used.","Save Owner labor",()=>{
+                const rate=value(hourly).trim();
+                return {action:"owner-labor",reference,minutes:/^\d+$/.test(value(minutes).trim())?Number(value(minutes).trim()):NaN,
+                  hourlyCents:/^\d+(\.\d{1,2})?$/.test(rate)?Math.round(Number(rate)*100):NaN,
+                  sourceId:value(source).trim(),evidence:value(proof).trim(),approved:true};
+              })));
+          }
+        }
+        if(o.costCents!=null && o.costComponents?.acquisitionRecorded && o.costComponents?.feeRecorded && o.ownerLabor?.length && !o.accepted && !o.buyerAcceptance && !o.recordedAcceptance){
           const proof=field("Buyer confirmation reference");
           details.append(disclosure("Confirm acceptance",proof,
             approval("The buyer confirmed the delivered work meets the agreed scope.","Record acceptance",()=>({
               action:"accept",reference,evidence:value(proof).trim(),approved:true,
             }))));
         }
-      }else if(o.paid && !o.reversed && !o.review) details.append(note("Record costs after delivery transmission is confirmed."));
+      }else if(o.paid && !o.reversed && !o.review) details.append(note("Record delivery cash cost, acquisition, payment fee and Owner labor after delivery transmission is confirmed."));
       orders.lastElementChild.append(item);
     }
     body.append(requests,orders);

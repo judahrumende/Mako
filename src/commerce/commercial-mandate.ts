@@ -7,7 +7,7 @@ import { agentDirectory, fleetDirectory } from "../fleet-paths.js";
 import { loadAgent } from "../local-config.js";
 import { providerCapabilities } from "../inference/provider-capabilities.js";
 import { readFinanceOverview } from "../manual-finance.js";
-import { fleetPaused } from "../state/fleet-state.js";
+import { emergencyLockdownActive, fleetPaused } from "../state/fleet-state.js";
 import { startCommercialClockIfReady } from "./commercial-launch-clock.js";
 
 type Mandate = { launch:number; enabled:number; revision:number; binding:string; lastCheck:number|null; report:string|null;
@@ -27,7 +27,7 @@ export function commercialTermExpiresAt(startedAt:number){
 export function commercialTermActive(term:{launch?:number;term_run_id?:string|null;term_version?:number|null;term_started_at?:number|null;expires_at?:number|null},now=Date.now()){
   return Number.isSafeInteger(now)&&now>=0&&typeof term.term_run_id==="string"&&
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(term.term_run_id)&&
-    term.term_version===commercialTermVersion&&Number.isSafeInteger(term.term_started_at)&&term.term_started_at!>=1&&now>=term.term_started_at!&&term.launch===term.term_started_at&&
+    term.term_version===commercialTermVersion&&Number.isSafeInteger(term.term_started_at)&&term.term_started_at!>=1&&now>=term.term_started_at!&&Number.isSafeInteger(term.launch)&&term.launch!<=term.term_started_at!&&
     term.term_started_at!<=Number.MAX_SAFE_INTEGER-commercialTermDays*day&&
     term.expires_at===term.term_started_at!+commercialTermDays*day&&now<term.expires_at;
 }
@@ -35,7 +35,7 @@ export function commercialTermForActivation(prior:Mandate|undefined,now:number,r
   if(commercialTermActive(prior??{},now))return {launch:prior!.launch,term_run_id:prior!.term_run_id!,
     term_version:prior!.term_version!,term_started_at:prior!.term_started_at!,expires_at:prior!.expires_at!};
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(runId))throw Error("Invalid commercial run identity.");
-  return {launch:now,term_run_id:runId,term_version:commercialTermVersion,term_started_at:now,expires_at:commercialTermExpiresAt(now)};
+  return {launch:prior?.launch??now,term_run_id:runId,term_version:commercialTermVersion,term_started_at:now,expires_at:commercialTermExpiresAt(now)};
 }
 export function commercialTermAllowsDeliveredOrder(order:{commercialRunId?:string|null;commercialTermVersion?:number|null;
   commercialTermStartedAt?:number|null;commercialTermExpiresAt?:number|null;issuedAt:number;transmittedAt?:number|null},now=Date.now()){
@@ -65,6 +65,7 @@ export function commercialChecks(){
   const blockers:string[]=[];
   if(process.env.ARCHIPELAGO_FIXTURE_URL || process.env.ARCHIPELAGO_PORTFOLIO_ORIGIN) blockers.push("Use the main local workspace.");
   if(fleetPaused()) blockers.push("Resume fleet automation.");
+  if(emergencyLockdownActive()) blockers.push("Emergency lockdown is active.");
   const {bank,budget}=readFinanceOverview(null);
   if(!bank) blockers.push("Save the approved receiving account in Finance.");
   if(!budget.configured || budget.reserveCents<1000 || budget.reserveShortfallCents!==0)

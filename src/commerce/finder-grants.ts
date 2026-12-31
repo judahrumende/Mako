@@ -57,13 +57,13 @@ export function issueFinderGrant(db:Store,input:Omit<Grant,"id"|"agentId"|"activ
     VALUES(@id,@businessId,@finderId,@agentId,@sourceId,@scopeKey,@cursor,@requestId,@active,@at)`).run(grant);
   return grant;
 }
-export function currentFinderGrant(db:Store,id:string,businessId:string,finderId:string){
+export function currentFinderGrant(db:Store,id:string,businessId:string,finderId:string,state:"running"|"received"="received"){
   if(!has(db,"finder_peer_grants"))return;
-  const g=db.prepare<[string,string,string],Grant>(`SELECT g.* FROM finder_peer_grants g
+  const g=db.prepare<[string,string,string,string],Grant>(`SELECT g.* FROM finder_peer_grants g
     JOIN discovery_jobs j ON j.businessId=g.businessId AND j.sourceId=g.sourceId
       AND j.requestId=g.requestId AND j.scopeKey=g.scopeKey AND j.cursor IS g.cursor
     WHERE g.id=? AND g.businessId=? AND g.finderId=? AND g.active=1
-      AND j.state='received'`).get(id,businessId,finderId);
+      AND j.state=?`).get(id,businessId,finderId,state);
   if(!g || g.agentId!==finderId && !peerAllowed(businessId,managedAgents().find(a=>a.id===g.agentId)))return;
   return g;
 }

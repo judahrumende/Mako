@@ -2,7 +2,7 @@ import { afterEach,beforeEach,it,expect,vi } from "vitest";
 import { mkdtempSync,rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { withFinance } from "../manual-finance.js";
+import { readFinancePayments, withFinance } from "../manual-finance.js";
 import { withSales } from "../sales-store.js";
 import { demandStore } from "../sales-demand.js";
 import { serviceQuoteSchema, serviceQuote } from "../commerce/service-quotes.js";
@@ -88,6 +88,25 @@ it("replays one invoice, fulfils only exact bank payment, distinguishes preview 
   expect(()=>confirmServicePayment(bank)).toThrow();
 });
 
+it("holds an existing order without an accepted-contract pin after schema upgrade",()=>{
+  const {reference,token}=issueServiceOrder(request);
+  const bank=settle(reference);
+  expect(confirmServicePayment(bank)).toMatchObject({paid:true,ready:false});
+  expect(fulfilServiceOrders()).toBe(1);
+  const paymentsBefore=readFinancePayments(finance=>finance.orderPayments("chief-of-staff")
+    .filter(payment=>payment.reference===reference));
+  expect(paymentsBefore).toHaveLength(1);
+
+  // Model a pre-upgrade service_orders row. The next write migrates it by
+  // adding a NULL contractHash, which cannot prove the accepted contract.
+  withSales(db=>db.exec("ALTER TABLE service_orders DROP COLUMN contractHash"));
+  expect(()=>issueServiceOrder(request)).toThrow("Accepted service contract changed or is unavailable.");
+  expect(()=>previewServiceOrder(token)).toThrow("Accepted service contract changed or is unavailable.");
+  expect(serviceOrders()).toMatchObject([{reference,paid:true,ready:true,downloadAttempts:0,transmittedAt:null}]);
+  expect(readFinancePayments(finance=>finance.orderPayments("chief-of-staff")
+    .filter(payment=>payment.reference===reference))).toEqual(paymentsBefore);
+});
+
 it("withholds completion and retry access when settlement reverses during transmission",()=>{
   const {reference,token}=issueServiceOrder(request);
   confirmServicePayment(settle(reference));
@@ -97,6 +116,19 @@ it("withholds completion and retry access when settlement reverses during transm
   expect(()=>transfer.complete()).toThrow("Active service payment required.");
   expect(()=>downloadServiceOrder(token)).toThrow("Active service payment required.");
   expect(serviceOrders()[0]).toMatchObject({downloadAttempts:1,downloadedAt:null,accepted:false,reversed:true});
+});
+
+it("blocks buyer release when a cleared fixture settlement reverses before transmission",()=>{
+  const {reference,token}=issueServiceOrder(request);
+  const bank=settle(reference);
+  expect(confirmServicePayment(bank)).toMatchObject({paid:true,ready:false});
+  expect(serviceOrders()[0]).toMatchObject({transmittedAt:null,downloadAttempts:0,accepted:false,reversed:false});
+  expect(reverseServicePayment({reference,approved:true,reason:"Fixture reversal before buyer release"}))
+    .toMatchObject({paid:false,ready:false,reversed:true});
+  expect(serviceOrders()[0]).toMatchObject({transmittedAt:null,downloadAttempts:0,accepted:false,reversed:true});
+  expect(()=>previewServiceOrder(token)).toThrow();
+  expect(()=>downloadServiceOrder(token)).toThrow();
+  expect(()=>confirmServicePayment(bank)).toThrow();
 });
 
 it("rejects mismatched approvals, input, sender, amount and scope",()=>{
