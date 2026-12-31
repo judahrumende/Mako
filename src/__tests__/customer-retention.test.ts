@@ -288,3 +288,34 @@ it("withholds repeat credit until a partially paid repeat fully settles",()=>{
     repeatRate:1,acceptedOrders:2,netReceiptsCents:9800,medianTimeToRepeatDays:6,
   }));
 });
+
+it("withholds settled repeat credit during review and restores it after review clears",()=>{
+  const firstAt=Date.UTC(2026,5,2,12);
+  addOrder("review-origin",25,firstAt,"owner@example.invalid");
+  addOrder("review-repeat",25,firstAt+9*86400000,"finance@example.invalid");
+  evidence.identities["review-origin"]="buyer-org-review";
+  evidence.identities["review-repeat"]="buyer-org-review";
+  evidence.orders[1].review=true;
+  addThread("review-origin","lead-review-origin","owner@example.invalid",25,"review-business");
+  addThread("review-repeat","lead-review-repeat","finance@example.invalid",25,"review-business");
+
+  reconcileCustomerRepeats();
+  const held=retentionSnapshot(firstAt+40*86400000);
+  expect(held.links).toContainEqual(expect.objectContaining({
+    reference:"review-repeat",originalReference:"review-origin",repeatCents:0,
+  }));
+  expect(held.retentionCohorts).toContainEqual(expect.objectContaining({
+    businessId:"review-business",currency:"AUD",eligibleOrganizations:1,repeatOrganizations:0,
+    repeatRate:0,acceptedOrders:1,netReceiptsCents:4900,
+  }));
+
+  evidence.orders[1].review=false;
+  const cleared=retentionSnapshot(firstAt+40*86400000);
+  expect(cleared.links).toContainEqual(expect.objectContaining({
+    reference:"review-repeat",originalReference:"review-origin",repeatCents:4900,
+  }));
+  expect(cleared.retentionCohorts).toContainEqual(expect.objectContaining({
+    businessId:"review-business",currency:"AUD",eligibleOrganizations:1,repeatOrganizations:1,
+    repeatRate:1,acceptedOrders:2,netReceiptsCents:9800,
+  }));
+});

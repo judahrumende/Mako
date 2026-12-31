@@ -114,7 +114,8 @@ export function retentionSnapshot(now=Date.now()){
   return {candidates,orderCohorts:[...orderGroups.values()],retentionCohorts:repeatRetentionCohorts(rows,now),links:links.map(link=>{
     const row=rows.find(r=>r.order.reference===link.reference);
     const payment=row?.payment;
-    const repeatCents=row?.settled && hasDeliveryAcceptance(row.order) && payment && payment.independentAt!==null ? payment.netCents : 0;
+    const repeatCents=row?.settled && hasDeliveryAcceptance(row.order) && !row.order.review && payment && payment.independentAt!==null
+      ? payment.netCents : 0;
     return {...link,repeatCents,currency:row?.order.currency??null};
   })};
 }
