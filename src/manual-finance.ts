@@ -198,6 +198,11 @@ export function financeProjection(db: Database.Database) {
     growth,
     cardAdjustmentHistory:()=>db.prepare<[],{reference:string;refundCents:number}>(
       schema.sql("SELECT reference,refundCents FROM bank_card_adjustments ORDER BY receivedAt")).all(),
+    onlinePayAdjustmentHistory:()=>db.prepare<[],Pick<CardAdjustment,"reference"|"statementId"|"refundCents"|"feeCents"|"batchReference">>(
+      schema.sql("SELECT reference,statementId,refundCents,feeCents,batchReference FROM bank_card_adjustments ORDER BY receivedAt,statementId")).all(),
+    hasOnlinePayCardEvidence:()=>Boolean(
+      db.prepare(schema.sql("SELECT 1 FROM bank_card_routes LIMIT 1")).get() ||
+      db.prepare(schema.sql("SELECT 1 FROM bank_card_adjustments LIMIT 1")).get()),
     cardFeeHistory:()=>db.prepare<[],{reference:string;feeCents:number}>(schema.sql(`
       SELECT reference,SUM(feeCents) AS feeCents FROM (
         SELECT reference,feeCents FROM bank_card_allocations UNION ALL
@@ -215,6 +220,128 @@ export function readFinanceProjection<T>(action:(db:Database.Database,finance:Re
     financeStore(empty);
     return empty.transaction(()=>action(empty,financeProjection(empty)))();
   } finally { empty.close(); }
+}
+
+export function readFinanceProjectionEvidence<T>(
+  action:(db:Database.Database,finance:ReturnType<typeof financeProjection>)=>T,
+):{available:true;value:T;paymentEvidenceAvailable:boolean}|{available:false;reason:"missing"|"unavailable"} {
+  try {
+    const result=readFinanceDatabase(db=>({
+      value:action(db,financeProjection(db)),
+      paymentEvidenceAvailable:financeReadSchema(db).paymentEvidenceAvailable,
+    }));
+    return result===undefined ? {available:false,reason:"missing"} : {
+      available:true,value:result.value,paymentEvidenceAvailable:result.paymentEvidenceAvailable,
+    };
+  } catch {
+    return {available:false,reason:"unavailable"};
+  }
+}
+
+export function markExistingFinanceCardPayment(
+  orderReference:string, merchantReference:string, agent:string, amountCents:number, active:boolean, transactionId?: string | null, verified = Date.now(),
+):boolean {
+  const file=financeFile();
+  try {
+    checkFinanceFile(file, 0);
+    const db = new Database(file, { fileMustExist: true, timeout: 100 });
+    try {
+      const routeMatches = () => Boolean(db.prepare(
+        "SELECT 1 FROM bank_card_routes WHERE reference=? AND merchantReference=? AND agent=? AND amountCents=?"
+      ).get(orderReference, merchantReference, agent, amountCents));
+      const allocation = db.prepare<[string], { active: number; verifiedAt: number; grossCents: number; transactionId: string }>(
+        "SELECT active,verifiedAt,grossCents,transactionId FROM bank_card_allocations WHERE reference=?");
+      return db.transaction(() => {
+        if (!financeReadSchema(db).paymentEvidenceAvailable || !routeMatches()) return false;
+        const prior = allocation.get(orderReference);
+        // Before the first bank settlement the route exists without an allocation.
+        if (!prior) return true;
+        if (active && prior.transactionId !== transactionId) return false;
+        const verifiedAt = active ? verified : prior.verifiedAt;
+        const result = db.prepare("UPDATE bank_card_allocations SET active=?,verifiedAt=? WHERE reference=?")
+          .run(Number(active), verifiedAt, orderReference);
+        const saved = allocation.get(orderReference);
+        if (result.changes !== 1 || !routeMatches() || saved?.active !== Number(active) ||
+            saved.verifiedAt !== verifiedAt || saved.grossCents !== amountCents || saved.transactionId !== prior.transactionId) {
+          throw new Error("Finance did not persist the payment check.");
+        }
+        return true;
+      }).immediate();
+    } finally { db.close(); }
+  } catch {
+    return false;
+  }
+}
+
+type FinanceRouteBinding = { reference:string; merchantReference:string; agent:string; amountCents:number };
+type CardBatchInput = Parameters<ReturnType<typeof financeStore>["settleCardBatch"]>[0];
+
+function hasCurrentFinanceWriterSchema(db:Database.Database):boolean {
+  const required:Record<string,string[]>={
+    bank_details:["id","name","bsb","accountNumber"],
+    business_identity:["id","name","abn","contact","gst"],
+    purchase_budget:["id","seedCents","reserveCents","reinvestPercent","minimumReturnPercent"],
+    purchase_payments:["id","at"],
+    bank_receipts:["reference","agent","statementId","amountCents","receivedAt","confirmedAt"],
+    bank_reversals:["reference","reason","reversedAt"],
+    purchase_requests:["id","agent","merchant","checkout","reason","amountCents","expectedRevenueCents","status","createdAt","actualCents"],
+    capital_changes:["id","at","amountCents","priorCosts"],
+    bank_card_routes:["reference","agent","merchantReference","amountCents"],
+    bank_card_allocations:["reference","batchReference","transactionId","grossCents","feeCents","active","verifiedAt"],
+    bank_card_adjustments:["statementId","reference","refundCents","feeCents","receivedAt","evidence","batchReference"],
+    card_adjustment_times:["statementId","at"],
+    growth_acceptances:["reference","customerId","kind","period","evidence","acceptedAt","deliveryCostCents"],
+    growth_card_acceptances:["reference","customerId","kind","period","evidence","acceptedAt","deliveryCostCents"],
+    growth_reconciliation:["id","evidence","cashExpensesCents","laborCents","holdsCents","otherCommitmentsCents","reconciledAt","sourceFingerprint","usdRateCents"],
+    growth_worker_commitments:["jobId","agentId","reference","amountCents","actualCents","evidence","closedAt"],
+    worker_cost_changes:["jobId","totalCents","deltaCents","at"],
+    growth_worker_releases:["jobId","agentId","reference","amountCents","releasedAt"],
+    growth_cost_allocations:["sourceId","target","category","amountCents","evidence","purpose"],
+    growth_sale_tax:["reference","gstCents","evidence"],
+  };
+  for(const [table,requiredColumns] of Object.entries(required)) {
+    const columns=new Set(db.prepare<[string],{name:string}>(
+      "SELECT name FROM pragma_table_info(?)").all(table).map(row=>row.name));
+    if(requiredColumns.some(column=>!columns.has(column)))return false;
+  }
+  return true;
+}
+
+function verifySavedBatch(db: Database.Database, batch: string, input: CardBatchInput) {
+  const receipt = db.prepare(`SELECT 1 FROM bank_receipts WHERE reference=? AND agent='chief-of-staff'
+    AND statementId=? AND amountCents=? AND receivedAt=?`).get(batch, input.statementId.trim().toUpperCase(),
+      input.amountCents, input.receivedAt);
+  const sale = db.prepare(`SELECT 1 FROM bank_card_allocations a JOIN bank_card_routes r USING(reference)
+    WHERE a.reference=? AND a.batchReference=? AND a.transactionId=? AND a.grossCents=? AND a.feeCents=?
+    AND a.active=1 AND a.verifiedAt=? AND r.agent='chief-of-staff' AND r.merchantReference=? AND r.amountCents=a.grossCents`);
+  const debit = db.prepare(`SELECT 1 FROM bank_card_adjustments WHERE reference=? AND batchReference=?
+    AND statementId=? AND refundCents=? AND feeCents=? AND receivedAt=? AND evidence=?`);
+  if (!receipt || input.rows.some(row => !sale.get(row.reference, batch, row.transactionId, row.grossCents,
+      row.feeCents, row.verifiedAt, row.merchantReference)) ||
+      input.adjustments?.some(row => !debit.get(row.reference, batch, row.statementId.trim().toUpperCase(),
+        row.refundCents, row.feeCents, input.receivedAt, row.evidence.trim()))) {
+    throw new Error("Finance did not persist the verified settlement.");
+  }
+}
+
+export function settleExistingFinanceCardBatch(input: CardBatchInput): string | undefined {
+  const file = financeFile();
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })) return undefined;
+  checkFinanceFile(file, 0);
+  const db = new Database(file, { fileMustExist: true, timeout: 100 });
+  try {
+    const batch = db.transaction(() => {
+      if (!financeReadSchema(db).paymentEvidenceAvailable || !hasCurrentFinanceWriterSchema(db)) return undefined;
+      const saved = financeStore(db, checkRevenueExpansion, true).settleCardBatch(input);
+      verifySavedBatch(db, saved, input);
+      return saved;
+    }).immediate();
+    if (!batch) return undefined;
+    return readFinanceDatabase(current => {
+      verifySavedBatch(current, batch, input);
+      return batch;
+    });
+  } finally { db.close(); }
 }
 
 export function readFinanceOverview(agent: string | null) {
@@ -312,7 +439,13 @@ export function financeStore(db: Database.Database, beforeApproval?: () => void,
     releaseFailedCardRoute: db.transaction((reference: string, merchantReference: string) => cards.releaseFailed(reference, merchantReference)).immediate,
     markCardPayment: (merchantReference: string, active: boolean) => cards.mark(merchantReference, active),
     settleCardBatch: db.transaction((input: { batchId: string; statementId: string; amountCents: number; receivedAt: number; rows: CardAllocation[];
+      routeBindings?: FinanceRouteBinding[];
       adjustments?: Omit<CardAdjustment, "batchReference" | "receivedAt">[] }): string => {
+      for (const binding of input.routeBindings ?? []) {
+        const route = cards.route(binding.reference);
+        if (!route || route.merchantReference !== binding.merchantReference || route.agent !== binding.agent ||
+            route.amountCents !== binding.amountCents) throw new Error("Finance card route changed before settlement.");
+      }
       const reference = cards.batchReference(text(input.batchId, "merchant settlement batch ID", 128));
       finance.confirm({ reference, agent: "chief-of-staff", statementId: input.statementId, amountCents: input.amountCents, receivedAt: input.receivedAt });
       for (const adjustment of input.adjustments ?? []) {
