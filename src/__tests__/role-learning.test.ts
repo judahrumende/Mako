@@ -12,7 +12,7 @@ import { workspaceJob } from "../jobs/workspace-reads.js";
 import { OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { roleLearningReview, roleLearningList } from "../skills/role-learning.js";
 
-it("reviews a correction from verified Job evidence and pins it on a later Job after restart", async () => {
+it("[AQ-01] reviews a correction from verified Job evidence and pins it on a later Job after restart", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "mako-role-learning-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID", "1");

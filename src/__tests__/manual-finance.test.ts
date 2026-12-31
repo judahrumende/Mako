@@ -40,7 +40,7 @@ it("reserves approvals across agents, keeps operating cash, and applies the rein
   }
 });
 
-it("records one net merchant deposit for two exact allocations and retains actual debit evidence", () => {
+it("[AQ-06] records one net merchant deposit for two exact allocations and retains actual debit evidence", () => {
   const db = new Database(":memory:");
   try {
     const finance = financeStore(db);
@@ -88,7 +88,7 @@ it("records one net merchant deposit for two exact allocations and retains actua
   } finally { db.close(); }
 });
 
-it("uses the same active card evidence for exact order matching and growth acceptance", () => {
+it("[AQ-10] uses the same active card evidence for exact order matching and growth acceptance", () => {
   const db = new Database(":memory:");
   try {
     const finance = financeStore(db);

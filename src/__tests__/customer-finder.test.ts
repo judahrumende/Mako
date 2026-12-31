@@ -16,7 +16,7 @@ vi.mock("../commerce/commercial-mandate.js", async original => ({
   ...await original<typeof import("../commerce/commercial-mandate.js")>(), commercialEnabled: () => true,
 }));
 
-it("assigns one scoped finder per operating Business and preserves handoffs on replacement", async () => {
+it("[AQ-03] assigns one scoped finder per operating Business and preserves handoffs on replacement", async () => {
   const home = mkdtempSync(join(tmpdir(), "finder-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   try {

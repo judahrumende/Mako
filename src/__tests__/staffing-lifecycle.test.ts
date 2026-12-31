@@ -39,7 +39,7 @@ it("records one decision per need and preserves the evidence of withdrawn recomm
   });
 });
 
-it("keeps repeated observations stable and rejects unapproved Manager writes",async()=>{
+it("[AQ-08] keeps repeated observations stable and rejects unapproved Manager writes",async()=>{
   const {recordAuthorizedStaffingEvidence}=await import("../commerce/authorized-staffing-evidence.js");
   const id=business();
   const facts={offer:{revision:"o1",description:"Stocked offer",fulfilment:"stock" as const},
