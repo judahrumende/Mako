@@ -66,8 +66,13 @@ it("shows saved service scope separately from commercial readiness and offer evi
       db.prepare("INSERT INTO demand_experiments(id,hypothesis,market,channel,startedAt,timeLimitMinutes,serviceId,automatic) VALUES (42,'CSV cleanup','Operations','buyer-requests',?,60,'csv-cleanup',1)").run(assessedAt - 1_000);
       db.prepare("INSERT INTO demand_observations(id,experimentId,kind,sourceUrl,evidence,recordedAt,details) VALUES ('business-home-offer',42,'buyer-request','https://example.invalid/csv','Need CSV cleanup this week',?,?)")
         .run(assessedAt - 500, JSON.stringify({ fit: "supported", responseRoute: "Reply to the request" }));
+      db.prepare("INSERT INTO demand_experiments(id,hypothesis,market,channel,startedAt,timeLimitMinutes,serviceId,automatic) VALUES (43,'CSV cleanup','Operations','buyer-requests',?,60,'csv-cleanup',1)").run(assessedAt - 1_000);
+      db.prepare("INSERT INTO demand_observations(id,experimentId,kind,sourceUrl,evidence,recordedAt,details) VALUES ('business-home-stale-offer',43,'buyer-request','https://example.invalid/csv','Need CSV cleanup this week',?,?)")
+        .run(assessedAt - 500, JSON.stringify({ fit: "supported", responseRoute: "Reply to the request" }));
     });
     refreshOfferDecisions(assessedAt);
+    const withdrawnAt = Date.now();
+    withSales(db => db.prepare("INSERT INTO demand_observations(id,experimentId,kind,sourceUrl,evidence,recordedAt) VALUES ('business-home-offer-withdrawn',43,'loss','https://example.invalid/csv','Buyer withdrew request',?)").run(withdrawnAt));
     const commercial = await (await fetch(origin + "/api/commercial-operation")).json() as {
       enabled: boolean; running: boolean;
       readiness: { items: Array<{ id: string; status: string; scope: string }> };
@@ -75,10 +80,13 @@ it("shows saved service scope separately from commercial readiness and offer evi
     };
     expect(commercial).toMatchObject({ enabled: false, running: false });
     expect(commercial.readiness.items.find(item => item.id === "delivery")).toMatchObject({ status: "configured", scope: "Services · csv-cleanup" });
-    expect(commercial.offerDecisions.total).toBe(1);
-    const offer = commercial.offerDecisions.items[0];
-    expect(offer).toMatchObject({ experimentId: 42, decision: "test", current: true, checkedAt: assessedAt, commitmentAuthorized: false });
-    expect(offer.nextStep).toBeTruthy();
+    expect(commercial.offerDecisions.total).toBe(2);
+    const currentOffer = commercial.offerDecisions.items.find(item => item.experimentId === 42);
+    const staleOffer = commercial.offerDecisions.items.find(item => item.experimentId === 43);
+    expect(currentOffer).toMatchObject({ experimentId: 42, decision: "test", current: true, checkedAt: assessedAt, commitmentAuthorized: false });
+    expect(staleOffer).toMatchObject({ experimentId: 43, decision: "test", current: false, checkedAt: assessedAt, commitmentAuthorized: false });
+    expect(currentOffer?.nextStep).toBeTruthy();
+    expect(staleOffer?.nextStep).toBeTruthy();
 
     for (const engine of [chromium, webkit]) {
       const browser = await engine.launch();
@@ -100,11 +108,16 @@ it("shows saved service scope separately from commercial readiness and offer evi
           await visible(evidence.getByText("Delivery scope", { exact: true }));
           await visible(evidence.getByText("Configured", { exact: true }));
           await visible(evidence.getByText("Private offer research", { exact: true }));
-          await visible(evidence.getByText("Offer assessment · test", { exact: true }));
-          await visible(evidence.getByText("Private research", { exact: true }));
-          await visible(evidence.getByText(offer.nextStep));
-          await visible(evidence.getByText("Research only · commitment not authorized"));
-          expect(await evidence.innerText()).toMatch(new RegExp(`Assessed [\\s\\S]*${new Date(offer.checkedAt).getFullYear()}`));
+          const offerRows = evidence.getByRole("listitem").filter({ hasText: "Offer assessment · test" });
+          expect(await offerRows.count()).toBe(2);
+          const currentOfferRow = offerRows.filter({ hasText: "Private research" });
+          const staleOfferRow = offerRows.filter({ hasText: "Not current · expired, withdrawn or superseded" });
+          await visible(currentOfferRow);
+          await visible(staleOfferRow);
+          await visible(currentOfferRow.getByText(currentOffer!.nextStep));
+          await visible(staleOfferRow.getByText(staleOffer!.nextStep));
+          expect(await evidence.getByText("Research only · commitment not authorized").count()).toBe(2);
+          expect(await evidence.innerText()).toMatch(new RegExp(`Assessed [\\s\\S]*${new Date(currentOffer!.checkedAt).getFullYear()}`));
           expect(await evidence.innerText()).not.toMatch(/(?:^|\n)null(?:\n|$)/);
           const recentOrders = page.getByRole("table", { name: "Recent orders" });
           await visible(recentOrders);
@@ -122,7 +135,11 @@ it("shows saved service scope separately from commercial readiness and offer evi
           await page.keyboard.press("Tab");
           expect(await page.evaluate(() => document.activeElement !== document.body)).toBe(true);
           await page.reload({ waitUntil: "domcontentloaded" });
-          await visible(evidence.getByText("Private research", { exact: true }));
+          await visible(evidence.getByRole("listitem").filter({ hasText: "Private research" }));
+          const staleAfterReload = evidence.getByRole("listitem").filter({ hasText: "Not current · expired, withdrawn or superseded" });
+          await visible(staleAfterReload);
+          await visible(staleAfterReload.getByText(staleOffer!.nextStep));
+          expect(await staleAfterReload.innerText()).toMatch(new RegExp(`Assessed [\\s\\S]*${new Date(staleOffer!.checkedAt).getFullYear()}`));
           await visible(recentOrders.getByRole("row").filter({ hasText: buyer }));
           await page.route("**/api/commercial-operation", route => route.fulfill({ status: 503, contentType: "application/json", body: "{}" }));
           const failedRefresh = page.waitForResponse(response => response.url().includes("/api/commercial-operation") && response.status() === 503);
