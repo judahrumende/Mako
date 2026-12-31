@@ -272,6 +272,7 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
       get email() { return email; },
       get signedId() { return signedId; },
       get inboxExpiry() { return inboxExpiry; },
+      get sentMessages() { return messages.filter(message => (message.labels as string[]).includes("sent")); },
       set replacementCharge(value: string | null) { replacementCharge = value; },
       set received(value: boolean) { received = value; },
       set uncertain(value: boolean) { uncertain = value; },

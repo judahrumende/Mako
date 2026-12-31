@@ -149,7 +149,20 @@ it("runs an offline sample and a manually paid audit with a linked repeat throug
       expect((await record({ kind: "acceptance", ref: "too-early", accepted: true })).status).toBe(400);
       await page.getByLabel("Buyer approval reference").fill("fixture-approved-correction");
       await chooseFiles(page, after.replace("12.50", "12.60"));
+      const reviseResponse = page.waitForResponse(response => {
+        if (response.request().method() !== "POST" || !response.url().endsWith("/api/work")) return false;
+        try {
+          const body = response.request().postDataJSON() as { kind?: string; id?: string };
+          return body.kind === "revise" && body.id === id;
+        } catch {
+          return false;
+        }
+      });
+      const correctionNavigation = page.waitForNavigation({ waitUntil: "domcontentloaded" });
       await page.getByRole("button", { name: "Prepare correction" }).click();
+      expect((await reviseResponse).ok()).toBe(true);
+      await correctionNavigation;
+      expect(new URL(page.url()).searchParams.get("order")).toBe(id);
       await page.getByRole("button", { name: "Open verified report" }).click();
       await page.getByLabel("Sent message or submission reference").fill("fixture-corrected-delivery");
       await submit("Record corrected delivery");
