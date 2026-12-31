@@ -25,10 +25,15 @@ it("persists exact reply lineage idempotently and leaves legacy replies unbound"
   const reply={id:"bound-reply",from:"buyer@buyer.example",text:"Please proceed",receivedAt:Date.now()};
   expect(recordSalesReply(lead.id,reply,{account:"sales@example.org",threadId:"proposal-thread"})).toBe(true);
   expect(recordSalesReply(lead.id,reply,{account:"sales@example.org",threadId:"proposal-thread"})).toBe(false);
+  expect(withSales(db=>db.prepare("SELECT count(*) count FROM sales_replies WHERE id=?").get(reply.id)))
+    .toEqual({count:1});
   expect(withSales(db=>db.prepare("SELECT account,threadId FROM sales_reply_lineage WHERE replyId=?").get(reply.id)))
     .toEqual({account:"sales@example.org",threadId:"proposal-thread"});
   const old={id:"unbound-reply",from:"buyer@buyer.example",text:"Old caller",receivedAt:Date.now()};
   expect(recordSalesReply(lead.id,old)).toBe(true);
+  expect(withSales(db=>db.prepare("SELECT 1 FROM sales_reply_lineage WHERE replyId=?").get(old.id))).toBeUndefined();
+  expect(recordSalesReply(lead.id,{...old,text:"Conflicting replay",receivedAt:old.receivedAt+1},
+    {account:"sales@example.org",threadId:"other-thread"})).toBe(false);
   expect(withSales(db=>db.prepare("SELECT 1 FROM sales_reply_lineage WHERE replyId=?").get(old.id))).toBeUndefined();
   expect(salesLead(lead.id).replies).not.toContainEqual(expect.objectContaining({threadId:"proposal-thread"}));
   withSales(db=>{

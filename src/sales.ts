@@ -353,9 +353,19 @@ export function recordSalesReply(leadId: string, reply: Omit<Reply, "leadId">,
     const inserted = db.prepare(`INSERT OR IGNORE INTO sales_replies (id,leadId,"from",text,receivedAt) VALUES (?,?,?,?,?)`)
       .run(reply.id, leadId, reply.from, content, reply.receivedAt).changes;
     if (lineage && typeof lineage.account === "string" && lineage.account.trim() &&
-      typeof lineage.threadId === "string" && lineage.threadId.trim())
-      db.prepare("INSERT OR IGNORE INTO sales_reply_lineage(replyId,account,threadId) VALUES(?,?,?)")
-        .run(reply.id, lineage.account, lineage.threadId);
+      typeof lineage.threadId === "string" && lineage.threadId.trim()) {
+      const alreadyExact=db.prepare<[string,string,string],unknown>(
+        "SELECT 1 FROM sales_reply_lineage WHERE replyId=? AND account=? AND threadId=?")
+        .get(reply.id,lineage.account,lineage.threadId);
+      const exactInbound=!inserted && !!db.prepare<[string,string,string,string,number,string,string],unknown>(`
+        SELECT 1 FROM sales_replies r JOIN sales_inbound i ON i.id=r.id AND i.leadId=r.leadId
+        WHERE r.id=? AND r.leadId=? AND r."from"=? AND r.text=? AND r.receivedAt=?
+          AND i.account=? AND i.threadId=? AND i."from"=r."from" AND i.receivedAt=r.receivedAt`)
+        .get(reply.id,leadId,reply.from,content,reply.receivedAt,lineage.account,lineage.threadId);
+      if(inserted || alreadyExact || exactInbound)
+        db.prepare("INSERT OR IGNORE INTO sales_reply_lineage(replyId,account,threadId) VALUES(?,?,?)")
+          .run(reply.id,lineage.account,lineage.threadId);
+    }
     // A clear opt-out closes the contact immediately. No automated sends follow.
     if (inserted && /\b(unsubscribe|stop (?:emailing|contacting)|do not contact|not interested)\b/i.test(content)) {
       db.prepare("INSERT OR IGNORE INTO sales_suppressed VALUES (?,?)").run(lead.email, reply.receivedAt);
