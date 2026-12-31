@@ -157,6 +157,7 @@ export function businessCard(b,index,team=false){
  const here=b.origin==="";
  const dest=b.origin===undefined?null:b.origin+(!b.chief?"/agents/new/chief-of-staff":team?"/agents?bot=chief-of-staff&view=overview":here?"/workspace?business=1":"/workspace");
  const tile=dest?link("",dest,"coast-tile"):el("div","coast-tile");
+ if(b.id)tile.dataset.businessId=b.id;
  if(team)tile.classList.add("coast-team");
  const folder=el("span","coast-folder");
  // Only bundled SVG geometry and numeric ids enter this markup.

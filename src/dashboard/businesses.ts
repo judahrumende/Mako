@@ -1,6 +1,6 @@
 import { fork, type ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,15 +14,48 @@ const current = process.env.ARCHIPELAGO_BUSINESS_NAME || "Main business";
 type Summary = Pick<Awaited<ReturnType<typeof getFleetOverview>>, "agents" | "finances">;
 
 async function summary(name: string, origin: string, overview: Promise<Summary>) {
+  const id = selectionId(name);
   try {
     const { agents, finances } = await overview;
     const chief = agents.find(a => a.id === "chief-of-staff");
-    return { name, origin, chief: chief?.name ?? null, avatar: chief?.avatar, workers: agents.length - Number(!!chief),
+    return { id, name, origin, chief: chief?.name ?? null, avatar: chief?.avatar, workers: agents.length - Number(!!chief),
       working: agents.filter(a => a.execution === "fresh").length,
       unconfirmed: agents.filter(a => a.execution === "unconfirmed").length,
       attention: agents.filter(a => a.attentionCount > 0).length,
       grossCents: finances.grossCents, partial: agents.some(a => a.state === "unavailable") };
-  } catch { return { name, origin, partial: true }; }
+  } catch { return { id, name, origin, partial: true }; }
+}
+
+// Selection tokens are random, durable UI identities. They reveal no Business
+// label and confer no authority; every view still resolves through this API.
+function selectionId(name: string): string {
+  const fleet = fleetDirectory();
+  const directory = !parent && name === current ? fleet : join(fleet, "businesses", key(name));
+  const file = name === current && !parent ? "business-selection-id" : "selection-id";
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const path = join(directory, file);
+  const readToken = () => {
+    if (!lstatSync(path).isFile()) throw new Error("Invalid Business selection token");
+    const id = readFileSync(path, "utf8").trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) throw new Error("Invalid Business selection token");
+    return id;
+  };
+  try {
+    return readToken();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const id = randomUUID();
+  const temporary = join(directory, `.selection-id-${randomUUID()}.tmp`);
+  writeFileSync(temporary, id, { mode: 0o600, flag: "wx" });
+  try { linkSync(temporary, path); }
+  catch (error) {
+    unlinkSync(temporary);
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    return readToken();
+  }
+  unlinkSync(temporary);
+  return id;
 }
 
 // Each business owns a complete fleet. Keep the fixed Chief identity and all

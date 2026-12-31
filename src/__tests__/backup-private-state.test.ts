@@ -39,6 +39,8 @@ it("omits private account and connector state while restoring selected fleet rec
       "business-sales.json": '{"apiKey":"fixture-business-sales-secret"}',
       "sales-search.json": '{"key":"fixture-sales-search-secret"}',
       "sales-mail-session.json": '{"refreshToken":"fixture-mail-refresh"}',
+      "owner-receipt-selection.key": "fixture-owner-receipt-selection-key",
+      ".owner-receipt-selection-123-abcdef": "fixture-owner-receipt-selection-orphan",
     };
     for (const [name, contents] of Object.entries(privateFiles)) {
       writeFileSync(join(source, name), contents, { mode: 0o600 });
@@ -86,6 +88,8 @@ it("omits private account and connector state while restoring selected fleet rec
       "fixture-openai-secret", "fixture-chatgpt-access", "fixture-chatgpt-refresh", "fixture-host-identity",
       "fixture-sign-in-state", "fixture-business-mcp-secret", "fixture-business-sales-secret",
       "fixture-sales-search-secret", "fixture-mail-refresh", "fixture-onlinepay-secret",
+      "fixture-owner-receipt-selection-key",
+      "fixture-owner-receipt-selection-orphan",
       "fixture-per-agent-provider-key", "fixture-browser-cookie-state",
     ];
     for (const marker of markers) expect(hasMarker(backup, marker)).toBe(false);

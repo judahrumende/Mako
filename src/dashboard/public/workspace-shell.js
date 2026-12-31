@@ -501,7 +501,7 @@ function mountTabs(initial) {
     const previous = active;
     active.top = document.body.scrollTop;
     active.title = document.title;
-    if (push) history.pushState({workspaceTab:next.key}, "", next.url ?? next.key);
+    if (push) history.pushState({...history.state, workspaceTab:next.key}, "", next.url ?? next.key);
     const chat = next.key === "/chief";
     if (chat) {
       toolbar.classList.add("ws-chief-toolbar");
