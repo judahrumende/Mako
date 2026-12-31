@@ -12,7 +12,13 @@ function schema(db:DB) {
     copyId TEXT PRIMARY KEY REFERENCES business_copies(id), account TEXT NOT NULL, boundAt INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS business_support(
       id TEXT PRIMARY KEY, copyId TEXT NOT NULL REFERENCES business_copies(id),
-      reference TEXT NOT NULL, kind TEXT NOT NULL, evidence TEXT NOT NULL, at INTEGER NOT NULL);`);
+      reference TEXT NOT NULL, kind TEXT NOT NULL, evidence TEXT NOT NULL, at INTEGER NOT NULL,
+      minutes INTEGER, costCents INTEGER, costEvidence TEXT, currency TEXT CHECK(currency IN ('AUD','USD')));`);
+  const columns=db.prepare<[],{name:string}>("PRAGMA table_info(business_support)").all();
+  if(!columns.some(column=>column.name==="minutes"))db.exec("ALTER TABLE business_support ADD COLUMN minutes INTEGER");
+  if(!columns.some(column=>column.name==="costCents"))db.exec("ALTER TABLE business_support ADD COLUMN costCents INTEGER");
+  if(!columns.some(column=>column.name==="costEvidence"))db.exec("ALTER TABLE business_support ADD COLUMN costEvidence TEXT");
+  if(!columns.some(column=>column.name==="currency"))db.exec("ALTER TABLE business_support ADD COLUMN currency TEXT CHECK(currency IN ('AUD','USD'))");
 }
 function copy(db:DB,id:string) {
   if (!exists(db,"business_copies")) return;
@@ -87,7 +93,10 @@ function project(db:DB,row:Copy) {
     ?new Map(db.prepare<[number|null],{reference:string;terms:string}>(`
       SELECT a.reference,a.terms FROM accepted_proposals a JOIN service_orders o ON o.reference=a.reference
       WHERE o.experimentId=?`).all(row.experimentId).map(p=>[p.reference,JSON.parse(p.terms)])):new Map<string,unknown>();
-  const handoffs=orders.map(order=>({...order,acceptedProposal:contracts.get(order.reference)??null}));
+  const handoffs=orders.map(order=>{
+    const terms=contracts.get(order.reference) as {currency?:string}|undefined;
+    return {...order,currency:terms?.currency??"AUD",acceptedProposal:terms??null};
+  });
   const notes=exists(db,"business_support")?db.prepare<[string],{id:string;reference:string;kind:string;evidence:string;at:number}>(
     "SELECT id,reference,kind,evidence,at FROM business_support WHERE copyId=? ORDER BY at,id").all(row.id):[];
   return {seller,support,orders:handoffs,notes};
@@ -114,20 +123,34 @@ export function businessSellerView(copyId:string,actor:string) {
 
 // Record a support outcome only against an order from the same original
 // Business. This records evidence and grants no send, refund or payment rights.
-export function recordBusinessSupport(copyId:string,reference:string,kind:string,evidence:string,requestId:string,approved:boolean) {
+export function recordBusinessSupport(copyId:string,reference:string,kind:string,evidence:string,minutes:number,costCents:number,
+  currency:string,costEvidence:string,requestId:string,approved:boolean) {
   if (approved!==true || !["feedback","correction","resolved"].includes(kind) ||
       typeof evidence!=="string" || !evidence.trim() || evidence.length>1200 ||
+      !Number.isSafeInteger(minutes) || minutes<0 || minutes>24*60 ||
+      !Number.isSafeInteger(costCents) || costCents<0 || costCents>100_000_000 ||
+      (currency!=="AUD" && currency!=="USD") ||
+      typeof costEvidence!=="string" || !costEvidence.trim() || costEvidence.length>500 ||
       typeof requestId!=="string" || !/^[a-zA-Z0-9._-]{1,100}$/.test(requestId)) throw Error("Confirm the support outcome.");
   return withSales(db=>db.transaction(()=>{
     const row=copy(db,copyId);
-    if (!row || row.experimentId===null || !exists(db,"service_orders") ||
-      !db.prepare("SELECT 1 FROM service_orders WHERE reference=? AND experimentId=?").get(reference,row.experimentId))
+    const order=row && row.experimentId!==null && exists(db,"service_orders")
+      ?db.prepare<[string,number],{reference:string}>("SELECT reference FROM service_orders WHERE reference=? AND experimentId=?").get(reference,row.experimentId)
+      :undefined;
+    let orderCurrency="AUD";
+    if(order && exists(db,"accepted_proposals")){
+      const terms=db.prepare<[string],{terms:string}>("SELECT terms FROM accepted_proposals WHERE reference=?").get(reference)?.terms;
+      if(terms){try{orderCurrency=(JSON.parse(terms) as {currency?:string}).currency??"AUD";}catch{throw Error("Order currency evidence is unavailable.");}}
+    }
+    if (!row || !order || orderCurrency!==currency)
       throw Error("Order belongs to a different Business or is unavailable.");
     schema(db);
     const id=createHash("sha256").update(JSON.stringify([copyId,requestId])).digest("hex");
-    db.prepare("INSERT OR IGNORE INTO business_support VALUES(?,?,?,?,?,?)").run(id,copyId,reference,kind,evidence.trim(),Date.now());
-    const saved=db.prepare<[string],{reference:string;kind:string;evidence:string}>("SELECT * FROM business_support WHERE id=?").get(id)!;
-    if (saved.reference!==reference || saved.kind!==kind || saved.evidence!==evidence.trim()) throw Error("Support record changed.");
+    db.prepare(`INSERT OR IGNORE INTO business_support(id,copyId,reference,kind,evidence,at,minutes,costCents,costEvidence,currency)
+      VALUES(?,?,?,?,?,?,?,?,?,?)`).run(id,copyId,reference,kind,evidence.trim(),Date.now(),minutes,costCents,costEvidence.trim(),currency);
+    const saved=db.prepare<[string],{reference:string;kind:string;evidence:string;minutes:number|null;costCents:number|null;costEvidence:string|null;currency:string|null}>("SELECT * FROM business_support WHERE id=?").get(id)!;
+    if (saved.reference!==reference || saved.kind!==kind || saved.evidence!==evidence.trim() || saved.minutes!==minutes ||
+        saved.costCents!==costCents || saved.costEvidence!==costEvidence.trim() || saved.currency!==currency) throw Error("Support record changed.");
     return id;
   }).immediate());
 }

@@ -61,18 +61,31 @@ function businesses(summary){
         parts.push(disclosure("Support outcomes",...(data.notes||[]).map(n=>note(n.kind+" · "+n.reference+" · "+new Date(n.at).toLocaleString()))));
         if(data.orders?.length){
           const form=document.createElement("form");
-          const order=document.createElement("select"), kind=document.createElement("select"), evidence=document.createElement("textarea");
-          order.setAttribute("aria-label","Order");kind.setAttribute("aria-label","Support outcome");
-          for(const o of data.orders)order.add(new Option(o.reference,o.reference));
-          for(const k of ["feedback","correction","resolved"])kind.add(new Option(k,k));
-          evidence.required=true;evidence.maxLength=1200;evidence.placeholder="Actual customer outcome";
-          evidence.setAttribute("aria-label","Customer outcome evidence");
+          const orderField=field("Order",{options:data.orders.map(o=>o.reference)}),
+            kindField=field("Support outcome",{options:["feedback","correction","resolved"]}),
+            evidenceField=field("Buyer feedback or correction evidence",{type:"textarea",hint:"Record what the buyer reported."}),
+            minutesField=field("Actual support minutes",{type:"number",value:"0"}),
+            costField=field("Attributed support cost",{type:"number",value:"0"}),
+            costEvidenceField=field("Support cost evidence",{type:"textarea",hint:"Name the cost source or confirm zero cost."});
+          const order=orderField.querySelector("select"),kind=kindField.querySelector("select"),
+            evidence=evidenceField.querySelector("textarea"),minutes=minutesField.querySelector("input"),
+            costCents=costField.querySelector("input"),costEvidence=costEvidenceField.querySelector("textarea");
+          order.replaceChildren(...data.orders.map(o=>{const option=new Option(o.reference,o.reference);option.dataset.currency=o.currency;return option;}));
+          evidence.required=true;evidence.maxLength=1200;
+          minutes.min="0";minutes.max="1440";minutes.step="1";minutes.required=true;
+          costCents.min="0";costCents.max="100000000";costCents.step="1";costCents.required=true;
+          const currencyLabel=()=>"Attributed support cost in "+(order.selectedOptions[0]?.dataset.currency||"order currency")+" cents";
+          costField.firstElementChild.textContent=currencyLabel();
+          order.addEventListener("change",()=>costField.firstElementChild.textContent=currencyLabel());
+          costEvidence.required=true;costEvidence.maxLength=500;
           const confirm=document.createElement("input");confirm.type="checkbox";confirm.required=true;
           const label=document.createElement("label");label.append(confirm," Confirm this is the actual customer outcome");
           const submit=document.createElement("button");submit.type="submit";submit.textContent="Record support outcome";
-          form.append(order,kind,evidence,label,submit);
+          form.append(orderField,kindField,evidenceField,minutesField,costField,costEvidenceField,label,submit);
           form.addEventListener("submit",e=>{e.preventDefault();void load({action:"support",reference:order.value,
-            kind:kind.value,evidence:evidence.value,confirmed:confirm.checked,requestId:crypto.randomUUID()});});
+            kind:kind.value,evidence:evidence.value,minutes:Number(minutes.value),costCents:Number(costCents.value),
+            currency:order.selectedOptions[0]?.dataset.currency,
+            costEvidence:costEvidence.value,confirmed:confirm.checked,requestId:crypto.randomUUID()});});
           parts.push(disclosure("Record support outcome",form));
         }
         content.replaceChildren(...parts);
@@ -268,6 +281,23 @@ function servicePanel(fleetLaunch){
     const ranks=disclosure("Chief’s ranking",...data.ranks.map((r,i)=>stack(
       el("strong","",(i+1)+". "+names(r.serviceId)),note(r.reason))));
     if(!data.ranks.length)ranks.lastElementChild.append(note("Waiting for evidence."));
+    const retentionMetrics=(data.retention?.retentionCohorts||[]).map(c=>{
+      const windows=c.observationWindows.map(w=>note("Eligible window · "+new Date(w.startsAt).toISOString()+" to "+
+        new Date(w.endsAt).toISOString()+" · "+(w.eligible?"mature":"still observing")+
+        (w.repeatAfterDays===null?"":" · repeated after "+w.repeatAfterDays+" days")));
+      return stack(
+        el("strong","",c.month+" · "+c.businessId+" · "+c.currency+" · "+c.observationPeriodDays+"-day observed window"),
+        note(c.repeatOrganizations+" of "+c.eligibleOrganizations+" eligible independent organisations repeated"+
+          (c.repeatRate===null?" · rate pending":" · "+(c.repeatRate*100).toFixed(1)+"%")),
+        note("Observed through "+c.observedThrough+" · "+c.repeatTimeSamples+" repeat times · median "+
+          (c.medianTimeToRepeatDays===null?"unknown":c.medianTimeToRepeatDays+" days")),
+        note("Accepted orders "+c.acceptedOrders+" · support "+c.supportOutcomes+" outcomes · "+
+          (c.supportMinutes===null?"support time unknown":c.supportMinutes+" support minutes")+" · support cost "+
+          (c.supportCostCents===null?"unknown":c.currency+" "+(c.supportCostCents/100).toFixed(2))),
+        stack(note("Net receipts "+c.currency+" "+(c.netReceiptsCents/100).toFixed(2)+" · costs "+
+          (c.costEvidenceStatus==="complete"?c.currency+" "+(c.attributedCostCents/100).toFixed(2):"unknown")+" · contribution "+
+          (c.netContributionCents===null?"unknown":c.currency+" "+(c.netContributionCents/100).toFixed(2))),...windows));
+    });
     const retention=disclosure("Customer repeat offers",
       ...(data.retention?.candidates||[]).map(c=>stack(
         el("strong","",c.offer+" · "+c.reference),note(c.scope),note(c.rationale),
@@ -276,8 +306,10 @@ function servicePanel(fleetLaunch){
         " · Verified repeat revenue "+(r.currency||"")+" "+(r.repeatCents/100).toFixed(2))),
       ...(data.retention?.orderCohorts||[]).map(c=>note(c.month+" · "+c.businessId+" · "+c.currency+
         " · "+c.repeatBuyers+" repeat buyers · "+c.deliveredOrders+" accepted deliveries · "+
-        (c.repeatCents/100).toFixed(2)+" repeat revenue")));
-    if(!data.retention?.candidates?.length && !data.retention?.links?.length && !data.retention?.orderCohorts?.length)
+        (c.repeatCents/100).toFixed(2)+" repeat revenue")),
+      ...retentionMetrics);
+    if(!data.retention?.candidates?.length && !data.retention?.links?.length && !data.retention?.orderCohorts?.length &&
+       !data.retention?.retentionCohorts?.length)
       retention.lastElementChild.append(note("No eligible repeat offers or verified repeat orders."));
     const body=stack(choices,ranks,retention);
     const proposals=disclosure("Proposal capacity and revisions");

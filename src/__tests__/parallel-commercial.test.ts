@@ -222,9 +222,14 @@ it("isolates two brands from qualification through settlement, delivery and reve
     expect(()=>issueServiceOrder({...req,experimentId:states[1-i].trial})).toThrow();
     return issueServiceOrder({...req,experimentId:states[i].trial});
   });
-  const supportId=recordBusinessSupport(copies[0].id,tickets[0].reference,"correction","Buyer requested a correction","fixture",true);
-  expect(recordBusinessSupport(copies[0].id,tickets[0].reference,"correction","Buyer requested a correction","fixture",true)).toBe(supportId);
-  expect(()=>recordBusinessSupport(copies[1].id,tickets[0].reference,"resolved","Wrong order","fixture",true)).toThrow("different Business");
+  const supportInput=[copies[0].id,tickets[0].reference,"correction","Buyer requested a correction",35,425,"AUD",
+    "Verified correction work and expense","fixture",true] as const;
+  const supportId=recordBusinessSupport(...supportInput);
+  expect(recordBusinessSupport(...supportInput)).toBe(supportId);
+  expect(()=>recordBusinessSupport(copies[0].id,tickets[0].reference,"correction","Buyer requested a correction",35,425,
+    "USD","Fixture cost in the wrong order currency","wrong-currency",true)).toThrow("different Business or is unavailable");
+  expect(()=>recordBusinessSupport(copies[1].id,tickets[0].reference,"resolved","Wrong order",0,0,"AUD","No support cost",
+    "fixture",true)).toThrow("different Business");
   expect(businessSellerView(copies[1].id,"chief-of-staff").notes).toEqual([]);
   const pay=(i:number,n:number)=>confirmServicePayment({reference:tickets[i].reference,approved:true,statementId:"stmt-"+n,amountAud:"49.00",date:new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(Date.now())});
   pay(0,1);
