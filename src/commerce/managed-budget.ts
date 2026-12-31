@@ -42,6 +42,11 @@ function total(db:Database.Database,sql:string,id:string){
 }
 const allocated=(db:Database.Database,id:string)=>total(db,"SELECT SUM(ceiling) FROM managed_allocations WHERE manager=?",id);
 const spent=(db:Database.Database,id:string)=>total(db,"SELECT SUM(amount) FROM managed_spend WHERE agent=?",id);
+const overrun=(db:Database.Database,id:string)=>(db.prepare(`SELECT COALESCE(SUM(
+  CASE WHEN COALESCE(s.amount,0)>a.ceiling THEN COALESCE(s.amount,0)-a.ceiling ELSE 0 END),0)
+  FROM managed_allocations a LEFT JOIN (
+    SELECT agent,SUM(amount) AS amount FROM managed_spend WHERE manager=? GROUP BY agent
+  ) s ON s.agent=a.agent WHERE a.manager=?`).pluck().get(id,id) as number|null)??0;
 
 // The original approved lifetime allowance funds every peer. Existing usage is
 // included before any allocation can be made.
@@ -64,7 +69,7 @@ export function enrollManagedBudgetInTransaction(db:Database.Database,manager:st
     {ceiling:number;baseline:number}|undefined;
   if(existing && existing.ceiling!==ceiling)throw Error("Manager allowance changed. Review funding.");
   const initial=existing?.baseline??baseline;
-  const available=Math.max(0,ceiling-initial-spent(db,manager)-allocated(db,manager));
+  const available=Math.max(0,ceiling-initial-spent(db,manager)-allocated(db,manager)-overrun(db,manager));
   if(amount>available)throw Error("Insufficient approved Manager allowance. Required "+amount+
     " nanos; available "+available+" nanos; remaining need "+(amount-available)+" nanos.");
   db.prepare("INSERT OR IGNORE INTO managed_budgets VALUES(?,?,?)").run(manager,ceiling,initial);
@@ -105,7 +110,7 @@ export function reserveManagedSpend(agent:string,attempt:string,amount:number){
       const budget=db.prepare("SELECT ceiling,baseline FROM managed_budgets WHERE manager=?").get(manager) as
         {ceiling:number;baseline:number}|undefined;
       if(!budget)return;
-      const limit=child?.ceiling??budget.ceiling-budget.baseline-allocated(db,manager);
+      const limit=child?.ceiling??budget.ceiling-budget.baseline-allocated(db,manager)-overrun(db,manager);
       if(spent(db,agent)+amount>limit)throw Error("Shared Manager allowance exhausted.");
       db.prepare("INSERT INTO managed_spend VALUES(?,?,?,?)").run(attempt,agent,manager,amount);
     }).immediate();
@@ -113,8 +118,8 @@ export function reserveManagedSpend(agent:string,attempt:string,amount:number){
 }
 export function settleManagedSpend(attempt:string,actual:number){
   if(!Number.isSafeInteger(actual)||actual<0)return;
-  change(attempt,(db,amount)=>{
-    if(actual<=amount)db.prepare("UPDATE managed_spend SET amount=? WHERE attempt=?").run(actual,attempt);
+  change(attempt,(db,_amount)=>{
+    db.prepare("UPDATE managed_spend SET amount=? WHERE attempt=?").run(actual,attempt);
   });
 }
 export function releaseManagedSpend(attempt:string){
@@ -149,7 +154,7 @@ export function managedBudgetHeadroom(db:Database.Database,manager:string,origin
   const own=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='managed_agents'").get()
     ? db.prepare(`SELECT a.ceiling FROM managed_allocations a JOIN managed_agents m ON m.id=a.agent
       WHERE a.manager=? AND m.origin=?`).pluck().get(manager,origin) as number|undefined : undefined;
-  return Math.max(0,budget.ceiling-budget.baseline-spent(db,manager)-allocated(db,manager)+(own??0));
+  return Math.max(0,budget.ceiling-budget.baseline-spent(db,manager)-allocated(db,manager)-overrun(db,manager)+(own??0));
 }
 
 export function managedOriginAllocated(db:Database.Database,origin:string){
