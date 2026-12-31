@@ -316,6 +316,96 @@ it("releases a waiting supervisor promptly when shutdown closes the wake", async
   expect(performance.now() - started).toBeLessThan(100);
 });
 
+it("shuts down on SIGTERM with a durable wake pending and recovers the job exactly once after restart", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "mako-dispatch-wake-signal-restart-"));
+  directories.push(home);
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  const requests: string[] = [];
+  const fixture = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+      model: string;
+      messages?: Array<{ role?: string; content?: string }>;
+    };
+    requests.push(payload.messages?.findLast(message => message.role === "user")?.content ?? "");
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      id: `shutdown-fixture-${requests.length}`,
+      model: payload.model,
+      usage: { prompt_tokens: 32, completion_tokens: 8, cost: 0.000012345 },
+      choices: [{ finish_reason: "stop", message: { role: "assistant", content: "Recovered after supervisor restart." } }],
+    }));
+  });
+  const fixtureUrl = await listen(fixture);
+  vi.stubEnv("ARCHIPELAGO_FIXTURE_URL", fixtureUrl);
+
+  const agentDir = await createConfiguredAgent({
+    id: "shutdown-agent",
+    name: "Shutdown agent",
+    instructions: "Complete the local fixture job once.",
+    openRouterKey: "fixture",
+  });
+  setUnattended(agentDir, { dailyLimitNanos: 1_000_000, lifetimeLimitNanos: 10_000_000, maxRequestNanos: 100_000 });
+  const db = createDatabase(stateFile(agentDir));
+  const jobs = new JobStore(db.raw);
+  jobs.pause("Hold until the supervisor is restarted.");
+
+  const spawnSupervisor = () => spawn(process.execPath, [path.join(process.cwd(), "dist/index.js"), "supervise"], {
+    cwd: process.cwd(),
+    env: { ...process.env, ARCHIPELAGO_HOME: home, ARCHIPELAGO_FIXTURE_URL: fixtureUrl, ARCHIPELAGO_ALLOW_PAID: "0" },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let firstSupervisor: ChildProcess | undefined;
+  let resumedSupervisor: ChildProcess | undefined;
+  let supervisorError = "";
+  try {
+    firstSupervisor = spawnSupervisor();
+    firstSupervisor.stderr?.setEncoding("utf8").on("data", chunk => { supervisorError += chunk; });
+    await waitUntil(() => existsSync(path.join(home, "supervisor.observation.json")), 5_000, "first supervisor startup observation");
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    const jobId = "shutdown-recovery";
+    jobs.enqueueOnce(jobId, "Process this queued fixture job after restart.");
+    const marker = path.join(agentDir, ".dispatch-wake");
+    expect(existsSync(marker)).toBe(true);
+    const shutdownStarted = performance.now();
+    firstSupervisor.kill("SIGTERM");
+    await waitForExit(firstSupervisor, 5_000);
+    const shutdownMs = performance.now() - shutdownStarted;
+
+    expect(firstSupervisor.exitCode).toBe(0);
+    expect(shutdownMs).toBeLessThan(2_000);
+    expect(jobs.get(jobId)?.state).toBe("queued");
+    expect(jobs.get(jobId)?.attempts).toBe(0);
+    expect(requests).toHaveLength(0);
+
+    jobs.resume();
+    resumedSupervisor = spawnSupervisor();
+    resumedSupervisor.stderr?.setEncoding("utf8").on("data", chunk => { supervisorError += chunk; });
+    await waitUntil(() => jobs.get(jobId)?.state === "succeeded", 5_000, "queued job to complete after restart");
+    resumedSupervisor.kill("SIGINT");
+    await waitForExit(resumedSupervisor, 5_000);
+
+    const claimCount = db.raw.prepare("SELECT COUNT(*) AS count FROM job_transitions WHERE job_id=? AND kind='claim'").get(jobId) as { count: number };
+    expect(resumedSupervisor.exitCode).toBe(0);
+    expect(jobs.get(jobId)?.state).toBe("succeeded");
+    expect(jobs.get(jobId)?.attempts).toBe(1);
+    expect(claimCount.count).toBe(1);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toContain("queued fixture job after restart");
+    expect(supervisorError).toBe("");
+    console.info("Supervisor signal recovery:", { shutdownMs: Number(shutdownMs.toFixed(1)), claims: claimCount.count, completions: 1, fixtureRequests: requests.length });
+  } finally {
+    db.close();
+    if (firstSupervisor && firstSupervisor.exitCode === null && firstSupervisor.signalCode === null) firstSupervisor.kill("SIGTERM");
+    if (resumedSupervisor && resumedSupervisor.exitCode === null && resumedSupervisor.signalCode === null) resumedSupervisor.kill("SIGTERM");
+    if (firstSupervisor) await waitForExit(firstSupervisor, 5_000).catch(() => {});
+    if (resumedSupervisor) await waitForExit(resumedSupervisor, 5_000).catch(() => {});
+    fixture.closeAllConnections();
+    await new Promise<void>(resolve => fixture.close(() => resolve()));
+  }
+});
+
 it("wakes for a burst of admissions without waiting between them", async () => {
   const directory = mkdtempSync(path.join(tmpdir(), "mako-dispatch-wake-burst-"));
   directories.push(directory);
