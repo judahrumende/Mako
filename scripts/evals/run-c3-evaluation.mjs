@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { performance } from "node:perf_hooks";
 import { join, resolve } from "node:path";
+import { classifyMappedAssertions } from "./c3-eval-classifier.mjs";
 
 const root = process.cwd();
 const parentPath = resolve(root, "scripts/evals/revenue-reliability-c3-v1.json");
@@ -124,12 +125,15 @@ function runVitestGroup(items, repeat) {
     if (!matches.length) return { id: item.id, repeat, status: "incomplete", condition: item.condition, critical: item.critical,
       suite: item.suite, test: item.test, elapsedMs, failureCategory: "mapped_test_not_executed",
       detail: "The named corpus test did not appear in Vitest's executed test results." };
-    if (matches.some(test => test.status === "failed")) return { id: item.id, repeat, status: "failed", condition: item.condition,
-      critical: item.critical, suite: item.suite, test: item.test, elapsedMs, failureCategory: "behavioral_contract_failed",
+    const classification = classifyMappedAssertions(matches.map(test => test.status), Boolean(result.error || result.status !== 0));
+    if (classification.status === "failed") return { id: item.id, repeat, status: "failed", condition: item.condition,
+      critical: item.critical, suite: item.suite, test: item.test, elapsedMs, failureCategory: classification.failureCategory,
       detail: null };
-    if (matches.some(test => test.status !== "passed")) return { id: item.id, repeat, status: "incomplete", condition: item.condition,
-      critical: item.critical, suite: item.suite, test: item.test, elapsedMs, failureCategory: "mapped_test_not_completed",
-      detail: "The named corpus test was skipped or did not reach a passing result." };
+    if (classification.status === "incomplete") return { id: item.id, repeat, status: "incomplete", condition: item.condition,
+      critical: item.critical, suite: item.suite, test: item.test, elapsedMs, failureCategory: classification.failureCategory,
+      detail: classification.failureCategory === "evaluation_process_failed"
+        ? "Vitest exited unsuccessfully despite a passing mapped assertion."
+        : "The named corpus test was skipped or did not reach a passing result." };
     return { id: item.id, repeat, status: "passed", condition: item.condition, critical: item.critical,
       suite: item.suite, test: item.test, elapsedMs, failureCategory: null, detail: null };
   });
@@ -171,6 +175,7 @@ function main() {
       command: { executable: process.execPath, args: process.argv.slice(1) },
     },
     corpus: { id: corpus.id, version: corpus.version, sha256: corpusSha256, parentSha256, sourceRevision: corpus.sourceRevision },
+    rubricVersion: manifest.rubricVersion,
     selection: requested,
     evaluation: {
       revision: process.env.GITHUB_SHA ?? (revisionResult.stdout.trim() || "unknown"),
