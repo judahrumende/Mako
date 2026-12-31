@@ -113,6 +113,8 @@ test("populated Business asset research stays legible, local and keyboard reacha
           await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, colorScheme);
           for (const viewport of dimensions) {
             await page.setViewportSize({ width: viewport.width, height: viewport.height });
+            // The shell reconciles the docked sidebar from an asynchronous media-query change event.
+            await page.waitForFunction(() => document.body.classList.contains("ws-sidebar-docked") === matchMedia("(min-width: 68.75em)").matches);
             const layout = await page.evaluate(() => ({
               width: window.innerWidth,
               scrollWidth: document.documentElement.scrollWidth,
