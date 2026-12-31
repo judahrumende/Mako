@@ -18,6 +18,7 @@ import { issueServiceOrder } from "../commerce/service-orders.js";
 import * as checkouts from "../commerce/customer-checkout.js";
 import { operationStore } from "../commerce/commercial-mandate.js";
 import * as mandate from "../commerce/commercial-mandate.js";
+import { activeCommercialTerm } from "./fixtures/commercial-term-fixture.js";
 import { storefrontDesignRoutes } from "../dashboard/storefront-design-routes.js";
 import type { RouteContext } from "../dashboard/dashboard-http.js";
 
@@ -64,6 +65,7 @@ beforeEach(() => {
     finance.saveBusinessIdentity({ name: "Fixture Seller", abn: "51824753556", contact: "seller@example.invalid", gst: "not-registered", approved: true });
   });
   vi.spyOn(mandate, "commercialEnabled").mockReturnValue(true);
+  vi.spyOn(mandate, "commercialMandate").mockReturnValue(activeCommercialTerm());
   selectServices(["csv-cleanup"], 0, catalogueRevision, true);
   recordProposalCapacity({ serviceId: "csv-cleanup", minutes: 20, hourlyCents: 6000, otherCents: 200,
     availableMinutes: 40, turnaroundHours: 48, validUntil: Date.now() + 86_400_000, evidence: "Synthetic fixture capacity", approved: true });

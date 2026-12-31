@@ -10,7 +10,8 @@ import { readFinanceDatabase, readFinancePayments, withFinanceDatabase } from ".
 import { bankPayment } from "../order-operations.js";
 import { readSales, requireLead, withSales } from "../sales-store.js";
 import { demandStore } from "../sales-demand.js";
-import { commercialEnabled } from "./commercial-mandate.js";
+import { commercialEnabled,commercialMandate,commercialTermActive,commercialTermAllowsDeliveredOrder,
+  commercialTermAuthorizesOrder } from "./commercial-mandate.js";
 import { allServices as services, fulfilService, validateServiceInput, verifyService } from "./service-catalog.js";
 import { approvedServiceIds, serviceCosts, serviceCostComponents, serviceLabor } from "./service-mandate.js";
 import { brandForTrial } from "./business-copies.js";
@@ -38,6 +39,7 @@ type MilestoneStatus={reference:string;ordinal:number;label:string;amountCents:n
 export type RecordRow = Order & {
   input:string; fingerprint:string; invoice:string; output:string|null; checksum:string|null;
   scope:string; messageId:string; review:number; transmittedAt?:number|null; contractHash:string|null;
+  commercialRunId?:string|null;commercialTermVersion?:number|null;commercialTermStartedAt?:number|null;commercialTermExpiresAt?:number|null;
 };
 export type ServiceRequest = {
   leadId:string; replyId:string; experimentId:number; serviceId:string;
@@ -53,10 +55,15 @@ function schema(db:Database.Database){
     messageId TEXT UNIQUE NOT NULL REFERENCES sales_messages(id), serviceId TEXT NOT NULL,
     priceCents INTEGER NOT NULL, issuedAt INTEGER NOT NULL, gstCents INTEGER NOT NULL,
     scope TEXT NOT NULL, input TEXT NOT NULL, fingerprint TEXT NOT NULL,
-    invoice TEXT NOT NULL, output TEXT, checksum TEXT, contractHash TEXT, downloadedAt INTEGER, downloadAttempts INTEGER NOT NULL DEFAULT 0, transmittedAt INTEGER, review INTEGER NOT NULL DEFAULT 0
+    invoice TEXT NOT NULL, output TEXT, checksum TEXT, contractHash TEXT, downloadedAt INTEGER, downloadAttempts INTEGER NOT NULL DEFAULT 0, transmittedAt INTEGER, review INTEGER NOT NULL DEFAULT 0,
+    commercialRunId TEXT,commercialTermVersion INTEGER,commercialTermStartedAt INTEGER,commercialTermExpiresAt INTEGER
   )`);
-  const columns=db.prepare<[],{name:string}>("PRAGMA table_info(service_orders)").all();
-  if(!columns.some(column=>column.name==="contractHash"))db.exec("ALTER TABLE service_orders ADD COLUMN contractHash TEXT");
+  const columns=new Set((db.pragma("table_info(service_orders)") as {name:string}[]).map(column=>column.name));
+  if(!columns.has("contractHash"))db.exec("ALTER TABLE service_orders ADD COLUMN contractHash TEXT");
+  if(!columns.has("commercialRunId"))db.exec("ALTER TABLE service_orders ADD COLUMN commercialRunId TEXT");
+  if(!columns.has("commercialTermVersion"))db.exec("ALTER TABLE service_orders ADD COLUMN commercialTermVersion INTEGER");
+  if(!columns.has("commercialTermStartedAt"))db.exec("ALTER TABLE service_orders ADD COLUMN commercialTermStartedAt INTEGER");
+  if(!columns.has("commercialTermExpiresAt"))db.exec("ALTER TABLE service_orders ADD COLUMN commercialTermExpiresAt INTEGER");
 }
 
 const NO_ACCEPTED_PROPOSAL_HASH=digest("mako:service-order:accepted-proposal:none:v1");
@@ -100,7 +107,8 @@ export function serviceInvoice(reference:string){
 }
 
 export function issueServiceOrder(req:ServiceRequest){
-  if(!commercialEnabled() || req.approved!==true || req.inputApproved!==true ||
+  const issuedAt=Date.now(),term=commercialMandate();
+  if(!commercialEnabled(issuedAt) || !commercialTermActive(term??{},issuedAt) || req.approved!==true || req.inputApproved!==true ||
       !Number.isSafeInteger(req.experimentId) || typeof req.input!=="string" || Buffer.byteLength(req.input)>65536)
     throw Error("Confirm the exact accepted terms and authorised input.");
 
@@ -120,7 +128,6 @@ export function issueServiceOrder(req:ServiceRequest){
     const service=services.find(s=>s.id===req.serviceId);
     const identity=f.businessIdentity(), bank=f.bank();
     if(!identity || !bank || !service || !approvedServiceIds().includes(service.id))throw Error("Check seller, bank and service.");
-    const issuedAt=Date.now();
     const match=db.prepare<[string,string,number,string,number],{
       messageId:string; body:string; text:string; from:string; receivedAt:number; sentAt:number; expiresAt:number; priceCents:number;
     }>(`SELECT q.messageId,m.body,r.text,r."from",r.receivedAt,m.sentAt,q.expiresAt,q.priceCents
@@ -172,10 +179,12 @@ export function issueServiceOrder(req:ServiceRequest){
           "BSB: "+bank.bsb,"Account: "+bank.accountNumber]),"Reference: "+reference,
     ].join("\n");
     db.prepare(`INSERT INTO service_orders(reference,leadId,replyId,experimentId,messageId,serviceId,
-      priceCents,issuedAt,gstCents,scope,input,fingerprint,invoice,contractHash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      priceCents,issuedAt,gstCents,scope,input,fingerprint,invoice,contractHash,commercialRunId,commercialTermVersion,
+      commercialTermStartedAt,commercialTermExpiresAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(reference,lead.id,req.replyId,req.experimentId,match.messageId,service.id,amount,
         issuedAt,gstCents,service.scope,input,fingerprint,invoice,
-        acceptedProposalHash(proposal?JSON.stringify(proposal):undefined));
+        acceptedProposalHash(proposal?JSON.stringify(proposal):undefined),
+        term!.term_run_id,term!.term_version,term!.term_started_at,term!.expires_at);
     if(proposal){
       if(proposal.milestones && (edition || input!==proposal.milestones[0].input))throw Error("The accepted milestone input changed.");
       acceptedProposal(db,match.messageId,req.replyId,reference,proposal,issuedAt);
@@ -305,10 +314,13 @@ function acceptedTerms(db:Database.Database,row:RecordRow):Proposal|undefined{
     !row.invoice.split("\n").includes(p.acceptance))throw Error("Accepted service terms changed.");
   return p;
 }
-export function preflight(db:Database.Database,row:RecordRow,reviewRepair=false){
+export function preflight(db:Database.Database,row:RecordRow,reviewRepair=false,allowDeliveredContinuation=false){
   if(!reviewRepair)assertServiceAvailable(db,row.serviceId);
   const p=acceptedTerms(db,row);
-  if(!commercialEnabled() || !approvedServiceIds().includes(row.serviceId) ||
+  const now=Date.now();
+  const activeRun=commercialEnabled(now)&&commercialTermAuthorizesOrder(commercialMandate(),row,now);
+  const priorDelivery=allowDeliveredContinuation&&commercialTermAllowsDeliveredOrder(row,now);
+  if((!activeRun&&!priorDelivery) || !approvedServiceIds().includes(row.serviceId) ||
     digest(row.input)!==row.fingerprint)throw Error("Service permission or input requires review.");
   const service=services.find(s=>s.id===row.serviceId);
   if(!service || (!p && service.scope!==row.scope))throw Error("Changed scope.");
@@ -346,8 +358,8 @@ export function resumeServiceOrder(reference:string,approved:boolean,evidence:st
     db.prepare("UPDATE service_orders SET review=0 WHERE reference=?").run(reference);
   });
 }
-export function verifiedOutput(db:Database.Database,row:RecordRow){
-  const edition=preflight(db,row);
+export function verifiedOutput(db:Database.Database,row:RecordRow,allowDeliveredContinuation=false){
+  const edition=preflight(db,row,false,allowDeliveredContinuation);
   if(!row.output || digest(row.output)!==row.checksum || row.review)throw Error("Verified service output unavailable.");
   const file=JSON.parse(row.output) as ReturnType<typeof fulfilService>;
   if(!verifyService(row.serviceId,row.input,file))throw Error("Output verification failed.");
@@ -417,7 +429,7 @@ export function fulfilServiceOrders(limit=20){
   }
   return count;
 }
-function release(token:string,buyer:boolean){
+function release(token:string,buyer:boolean,allowDeliveredContinuation=false){
   if(typeof token!=="string" || !/^SV[0-9A-F]{14}\.[a-zA-Z0-9_-]{43}$/.test(token))throw Error("Invalid delivery token.");
   const reference=token.slice(0,16);
   const candidate=readSales(db=>lookup(db,reference));
@@ -426,7 +438,7 @@ function release(token:string,buyer:boolean){
   return paidResult(reference,(db,row)=>{
     if((buyer && Date.now()>=row.issuedAt+90*86400000) || ticket(row,false).token!==token)
       throw Error("Verified service output unavailable.");
-    const file=verifiedOutput(db,row);
+    const file=verifiedOutput(db,row,allowDeliveredContinuation);
     if(buyer){
       if(!("downloadAttempts" in row))
         db.exec("ALTER TABLE service_orders ADD COLUMN downloadAttempts INTEGER NOT NULL DEFAULT 0");
@@ -453,6 +465,20 @@ export function downloadServiceOrder(token:string,ordinal?:number){
       if(Date.now()>=row.issuedAt+90*86400000 || row.review || !row.output || digest(row.output)!==checksum || row.checksum!==checksum || ticket(row,false).token!==token)
         throw Error("Verified service output unavailable.");
       verifiedOutput(db,row);
+      const now=Date.now();
+      db.prepare("UPDATE service_orders SET downloadedAt=COALESCE(downloadedAt,?),transmittedAt=COALESCE(transmittedAt,?) WHERE reference=?").run(now,now,reference);
+    });
+  }
+  return {file,complete};
+}
+
+export function downloadExistingBuyerOrder(token:string){
+  const {file,checksum,reference}=release(token,true,true);
+  function complete(){
+    paidResult(reference,(db,row)=>{
+      if(Date.now()>=row.issuedAt+90*86400000 || row.review || !row.output || digest(row.output)!==checksum || row.checksum!==checksum || ticket(row,false).token!==token)
+        throw Error("Verified service output unavailable.");
+      verifiedOutput(db,row,true);
       const now=Date.now();
       db.prepare("UPDATE service_orders SET downloadedAt=COALESCE(downloadedAt,?),transmittedAt=COALESCE(transmittedAt,?) WHERE reference=?").run(now,now,reference);
     });
@@ -536,7 +562,7 @@ export function buyerMilestoneStatus(token:string){
 // Keep the Finance lock until the stage's current payment and all earlier
 // releases have been checked. The transport completion takes the same lock.
 function paidMilestone<T>(token:string,ordinal:number,buyer:boolean,
-  action:(db:Database.Database,row:RecordRow,p:Proposal,stage:MilestoneStatus)=>T):T{
+  action:(db:Database.Database,row:RecordRow,p:Proposal,stage:MilestoneStatus)=>T,allowDeliveredContinuation=false):T{
   const candidate=authenticatedOrder(token);
   if(!Number.isSafeInteger(ordinal) || ordinal<0)throw Error("Choose an agreed milestone.");
   return withFinanceDatabase(fd=>fd.transaction(()=>withSales(db=>db.transaction(()=>{
@@ -547,20 +573,26 @@ function paidMilestone<T>(token:string,ordinal:number,buyer:boolean,
     if(!p?.milestones || !p.milestones[ordinal])throw Error("Choose an agreed milestone.");
     const stage=serviceMilestoneStatus(row.reference,p.currency)[ordinal];
     if(!stage?.eligible)throw Error("Active milestone payment and earlier releases required.");
-    if(row.review || !commercialEnabled() || !approvedServiceIds().includes(row.serviceId))
+    const now=Date.now();
+    const priorStage=milestoneRows(db,row.reference).find(item=>item.ordinal===ordinal);
+    const priorDelivery=allowDeliveredContinuation&&buyer&&stage.paid&&stage.released&&
+      commercialTermAllowsDeliveredOrder({...row,transmittedAt:priorStage?.transmittedAt},now);
+    const activeRun=commercialEnabled(now)&&commercialTermAuthorizesOrder(commercialMandate(),row,now);
+    if(row.review || (!activeRun&&!priorDelivery) ||
+      !approvedServiceIds().includes(row.serviceId))
       throw Error("Milestone requires review.");
     return action(db,row,p,stage);
   }).immediate())).immediate());
 }
 function releaseMilestone(token:string,ordinal:number,buyer:boolean){
-  const file=paidMilestone(token,ordinal,buyer,(_db,row,p)=>checkedMilestone(row.serviceId,p.milestones![ordinal]));
+  const file=paidMilestone(token,ordinal,buyer,(_db,row,p)=>checkedMilestone(row.serviceId,p.milestones![ordinal]),buyer);
   return {file,complete:()=>{
     if(!buyer)return;
     paidMilestone(token,ordinal,true,(db,row,p,stage)=>{
       checkedMilestone(row.serviceId,p.milestones![ordinal]);
       db.prepare("UPDATE service_milestones SET transmittedAt=COALESCE(transmittedAt,?) WHERE reference=?")
         .run(Date.now(),stage.reference);
-    });
+    },true);
   }};
 }
 export function requestMilestoneCorrection(token:string,ordinal:number,evidence:string){
@@ -586,8 +618,13 @@ export function acceptMilestoneDelivery(reference:string,evidence:string,approve
     throw Error("Confirm the customer's acceptance of the delivered stages.");
   withFinanceDatabase(fd=>fd.transaction(()=>withSales(db=>db.transaction(()=>{
     const order=lookup(db,reference),p=acceptedTerms(db,order);
-    if(!p?.milestones || !serviceMilestoneStatus(reference,p.currency).every(s=>s.paid && s.released && !s.correctionPending) ||
-      serviceMilestoneStatus(reference,p.currency).length!==p.milestones.length)
+    const stages=serviceMilestoneStatus(reference,p?.currency??"AUD");
+    const sent=milestoneRows(db,reference);
+    const now=Date.now();
+    const transmissionsValid=sent.length===stages.length&&sent.length>0&&sent.every(stage=>
+      commercialTermAllowsDeliveredOrder({...order,transmittedAt:stage.transmittedAt},now));
+    if(!p?.milestones || !stages.every(s=>s.paid && s.released && !s.correctionPending) ||
+      stages.length!==p.milestones.length || !transmissionsValid)
       throw Error("All agreed stages must be paid and released.");
     const quote=db.prepare<[string],{text:string}>("SELECT text FROM sales_replies WHERE id=?").get(order.replyId);
     if(evidence.trim()===order.replyId || evidence.trim()===quote?.text.trim() || evidence.trim()===p.acceptance)

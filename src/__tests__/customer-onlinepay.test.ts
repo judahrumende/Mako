@@ -13,6 +13,7 @@ import {serviceQuoteSchema,serviceQuote} from "../commerce/service-quotes.js";
 import {fulfilServiceOrders,issueServiceOrder} from "../commerce/service-orders.js";
 import {startCustomerCheckout,reconcileCustomerCheckout,activeCustomerSettlement} from "../commerce/customer-checkout.js";
 import * as mandate from "../commerce/commercial-mandate.js";
+import {activeCommercialTerm} from "./fixtures/commercial-term-fixture.js";
 
 let home:string;
 beforeEach(()=>{
@@ -23,6 +24,7 @@ beforeEach(()=>{
   vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_ACCOUNT","acct_fixture");
   vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_ABN","51824753556");
   vi.spyOn(mandate,"commercialEnabled").mockReturnValue(true);
+  vi.spyOn(mandate,"commercialMandate").mockReturnValue(activeCommercialTerm());
   selectServices(["csv-cleanup"],0,catalogueRevision,true);
   withFinance(f=>{
     f.saveBank({name:"Fixture",bsb:"032001",accountNumber:"123456"});

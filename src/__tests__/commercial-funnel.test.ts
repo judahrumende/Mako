@@ -386,7 +386,7 @@ it("uses only scoped accepted USD orders and current owner observations for a pl
       for(const [i,b] of [[1,"b1"],[2,"b2"]] as const)
         db.prepare("INSERT INTO introduction_sellers VALUES(?,?,?)")
           .run(i,b,JSON.stringify({businessId:b,copyId:"copy"+i,seller:"seller"+i,offerId:"csv-cleanup",enabled:1,revision:1}));
-      db.prepare("INSERT INTO operation VALUES(1,?,0,1,'fixture',NULL,NULL)").run(now-3600000);
+      db.prepare("INSERT INTO operation(id,launch,enabled,revision,binding,lastCheck,report) VALUES(1,?,0,1,'fixture',NULL,NULL)").run(now-3600000);
     });
     withSales(db=>seedSalesOrders(db,now,true));
     withSales(db=>db.prepare("UPDATE service_orders SET review=0").run());

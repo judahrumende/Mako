@@ -12,6 +12,7 @@ import {issueServiceOrder,serviceInvoice,fulfilServiceOrders,downloadServiceOrde
 import {checkServiceQuote} from "../commerce/service-quotes.js";
 import {startCustomerCheckout,reconcileCustomerCheckout,refreshDueCustomerCheckouts} from "../commerce/customer-checkout.js";
 import * as mandate from "../commerce/commercial-mandate.js";
+import {activeCommercialTerm} from "./fixtures/commercial-term-fixture.js";
 import {matchCustomerBankEvidence,readCustomerPaymentLedger} from "../commerce/customer-payment-ledger.js";
 
 let home:string;
@@ -23,6 +24,7 @@ beforeEach(()=>{
   vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_ACCOUNT","acct_fixture");
   vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_ABN","51824753556");
   vi.spyOn(mandate,"commercialEnabled").mockReturnValue(true);
+  vi.spyOn(mandate,"commercialMandate").mockReturnValue(activeCommercialTerm());
   selectServices(["csv-cleanup"],0,catalogueRevision,true);
   withFinance(f=>{
     f.saveBank({name:"Fixture",bsb:"032001",accountNumber:"123456"});

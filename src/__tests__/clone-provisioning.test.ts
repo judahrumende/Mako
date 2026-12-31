@@ -210,7 +210,7 @@ it("rechecks the Owner mandate revision at the normal publication boundary",asyn
       db.exec(`CREATE TABLE IF NOT EXISTS operation(
         id INTEGER PRIMARY KEY,launch INTEGER NOT NULL,enabled INTEGER NOT NULL,revision INTEGER NOT NULL,
         binding TEXT NOT NULL,lastCheck INTEGER,report TEXT)`);
-      db.prepare(`INSERT INTO operation VALUES(1,?,?,1,'fixture-binding',NULL,NULL)
+      db.prepare(`INSERT INTO operation(id,launch,enabled,revision,binding,lastCheck,report) VALUES(1,?,?,1,'fixture-binding',NULL,NULL)
         ON CONFLICT(id) DO UPDATE SET launch=excluded.launch,enabled=excluded.enabled,
         revision=excluded.revision,binding=excluded.binding`).run(now,1);
     });

@@ -11,6 +11,7 @@ import { acceptServiceDelivery,issueServiceOrder,confirmServicePayment,reverseSe
   downloadServiceOrder,fulfilServiceOrders } from "../commerce/service-orders.js";
 
 import * as mandate from "../commerce/commercial-mandate.js";
+import {activeCommercialTerm} from "./fixtures/commercial-term-fixture.js";
 const state={enabled:true};
 let home:string;
 const request={serviceId:"csv-cleanup",experimentId:2,leadId:"buyer",replyId:"reply",approved:true,
@@ -21,6 +22,7 @@ const settle=(reference:string)=>({reference,statementId:"stmt-1",amountAud:"49.
 beforeEach(()=>{
   state.enabled=true;
   vi.spyOn(mandate,"commercialEnabled").mockImplementation(()=>state.enabled);
+  vi.spyOn(mandate,"commercialMandate").mockReturnValue(activeCommercialTerm());
   home=mkdtempSync(join(tmpdir(),"service-order-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);
   selectServices([request.serviceId],0,catalogueRevision,true);

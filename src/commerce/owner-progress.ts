@@ -69,11 +69,23 @@ export function projectOwnerProgress(db: Database.Database, launch: number | nul
 }
 
 export function ownerProgress(launch: number | null, now = Date.now()) {
-  const fallback = { clock: ownerClock(launch,now,[]), revenueCents:null, profitCents:null, payableCents:0 };
-  const profitDeadline = launch === null ? null : launchDeadline(launch,3);
+  // Persisted mandate data can be malformed or outside JavaScript's date range.
+  // Keep read-only dashboard status available while treating that launch as absent.
+  let safeLaunch = Number.isSafeInteger(launch) && launch! >= 0 && Number.isFinite(new Date(launch!).getTime())
+    ? launch : null;
+  const clockDeadlines=[0,1,3,6,12];
+  const representable=safeLaunch===null || clockDeadlines.every(months=>{
+    const deadline=launchDeadline(safeLaunch!,months);
+    return Number.isSafeInteger(deadline) && Number.isFinite(new Date(deadline).getTime());
+  });
+  if(!representable){
+    safeLaunch=null;
+  }
+  const profitDeadline = safeLaunch === null ? null : launchDeadline(safeLaunch,3);
+  const fallback = { clock: ownerClock(safeLaunch,now,[]), revenueCents:null, profitCents:null, payableCents:0 };
   function read() {
     try {
-      const state = readFinanceDatabase(db => projectOwnerProgress(db,launch,now));
+      const state = readFinanceDatabase(db => projectOwnerProgress(db,safeLaunch,now));
       if (state) return state;
     } catch { /* Unavailable financial records cannot justify spending or recovery. */ }
   }

@@ -11,6 +11,7 @@ import {recordProposalCapacity,proposalFloor} from "../commerce/service-proposal
 let home:string;
 beforeEach(()=>{
   vi.spyOn(mandate,"commercialEnabled").mockReturnValue(true);
+  vi.spyOn(mandate,"commercialMandate").mockReturnValue(activeCommercialTerm());
   home=mkdtempSync(join(tmpdir(),"proposal-test-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);
   selectServices(["csv-cleanup"],0,catalogueRevision,true);
@@ -29,6 +30,7 @@ it("prices the floor from evidenced delivery time, all-in costs and GST",()=>{
 });
 
 import * as mandate from "../commerce/commercial-mandate.js";
+import {activeCommercialTerm} from "./fixtures/commercial-term-fixture.js";
 import {serviceQuoteSchema,serviceQuote} from "../commerce/service-quotes.js";
 import {initializeProposal,latestProposal,reviseServiceProposal,acceptedProposalFor,checkProposal} from "../commerce/service-proposals.js";
 import {issueServiceOrder,serviceInvoice} from "../commerce/service-orders.js";

@@ -108,7 +108,7 @@ it("dates stale evidence and shows a changed budget separately without refreshin
 it("keeps the A$420 report and discloses the A$320 correction from an independent reversal", async () => {
   const launch = now - 86_400_000;
   operationStore(true, db => {
-    db.prepare("INSERT INTO operation VALUES(1,?,0,1,'fixture',NULL,NULL)").run(launch);
+    db.prepare("INSERT INTO operation(id,launch,enabled,revision,binding,lastCheck,report) VALUES(1,?,0,1,'fixture',NULL,NULL)").run(launch);
     db.exec("CREATE TABLE commercial_launch(id INTEGER PRIMARY KEY, at INTEGER, revision INTEGER)");
     db.prepare("INSERT INTO commercial_launch VALUES(1,?,1)").run(launch);
   });

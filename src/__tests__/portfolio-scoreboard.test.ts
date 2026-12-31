@@ -15,7 +15,7 @@ it("shows cumulative original and corrected USD receipts without mixing bank bal
   vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN",undefined);
   const launch=Date.now()-8*day;
   operationStore(true,db=>{
-    db.prepare("INSERT INTO operation VALUES(1,?,0,1,'fixture',NULL,NULL)").run(launch);
+    db.prepare("INSERT INTO operation(id,launch,enabled,revision,binding,lastCheck,report) VALUES(1,?,0,1,'fixture',NULL,NULL)").run(launch);
     db.exec("CREATE TABLE commercial_launch(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,revision INTEGER NOT NULL)");
     db.prepare("INSERT INTO commercial_launch VALUES(1,?,1)").run(launch);
   });
@@ -53,7 +53,7 @@ it("preserves the cutoff after a refund and requires reconciled owner bank evide
   const launch=Date.UTC(2025,0,1,12);
   vi.setSystemTime(launch+day);
   operationStore(true,db=>{
-    db.prepare("INSERT INTO operation VALUES(1,?,0,1,'fixture',NULL,NULL)").run(launch);
+    db.prepare("INSERT INTO operation(id,launch,enabled,revision,binding,lastCheck,report) VALUES(1,?,0,1,'fixture',NULL,NULL)").run(launch);
     db.exec("CREATE TABLE commercial_launch(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,revision INTEGER NOT NULL)");
     db.prepare("INSERT INTO commercial_launch VALUES(1,?,1)").run(launch);
   });
@@ -108,7 +108,7 @@ it("checks all five inclusive cutoffs and flags a date-only boundary",async()=>{
   vi.stubEnv("ARCHIPELAGO_PORTFOLIO_ORIGIN",undefined);
   const launch=Date.UTC(2024,0,1,12);
   operationStore(true,db=>{
-    db.prepare("INSERT INTO operation VALUES(1,?,0,1,'fixture',NULL,NULL)").run(launch);
+    db.prepare("INSERT INTO operation(id,launch,enabled,revision,binding,lastCheck,report) VALUES(1,?,0,1,'fixture',NULL,NULL)").run(launch);
     db.exec("CREATE TABLE commercial_launch(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,revision INTEGER NOT NULL)");
     db.prepare("INSERT INTO commercial_launch VALUES(1,?,1)").run(launch);
   });

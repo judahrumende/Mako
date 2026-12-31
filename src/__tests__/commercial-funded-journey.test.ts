@@ -587,6 +587,10 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     }finally{rmSync(controlHome,{recursive:true,force:true});}
     const finalOperation=await (await actualFetch(origin+"/api/commercial-operation")).json();
     expect(finalOperation.commercialClock.launch).toBe(running.commercialClock.launch);
+    expect(finalOperation.running).toBe(false);
+    expect(finalOperation.term).toMatchObject({runId:running.term.runId,startedAt:running.term.startedAt,
+      expiresAt:running.term.expiresAt,active:false});
+    expect(finalOperation.term.expiresAt-finalOperation.term.startedAt).toBe(30*86400000);
     expect(managerDeliveryLearningContext(finders[0].businessId,target)).toBe("");
     expect(fixture.sends).toBe(sendsAtEnd);
     expect(fixture.checkouts).toBe(checkoutsAtEnd);

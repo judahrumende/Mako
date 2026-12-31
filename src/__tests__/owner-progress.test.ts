@@ -81,12 +81,22 @@ it("excludes pre-launch receipts and does not silently reset progress after an e
   expect(ownerProgress(launch,launch+8*86400000)).toMatchObject({available:false,recovery:false,payableCents:0});
 });
 
+it("keeps dashboard progress usable when a persisted launch has no representable deadline",()=>{
+  const progress=ownerProgress(8_640_000_000_000_000);
+  expect(progress).toMatchObject({available:false,profitDeadline:null,recovery:false,payableCents:0});
+  expect(progress.clock.status).toBe("setup");
+  const nearEdge=8_640_000_000_000_000-120*86_400_000;
+  const edgeProgress=ownerProgress(nearEdge,nearEdge);
+  expect(edgeProgress).toMatchObject({available:false,profitDeadline:null,recovery:false,payableCents:0});
+  expect(edgeProgress.clock.status).toBe("setup");
+});
+
 it("protects the verified payout minimum before exposing saved growth authority", async()=>{
   const { operationStore } = await import("../commerce/commercial-store.js");
   const { growthAccountingReads } = await import("../growth-accounting.js");
   settle();
   reconcile();
-  operationStore(true,db=>db.prepare("INSERT INTO operation VALUES(1,?,1,1,'test',NULL,NULL)").run(launch));
+  operationStore(true,db=>db.prepare("INSERT INTO operation(id,launch,enabled,revision,binding,lastCheck,report) VALUES(1,?,1,1,'test',NULL,NULL)").run(launch));
   const growth=()=>withFinanceDatabase((db,finance)=>growthAccountingReads(db).capital(finance.budget(),growthCostFingerprint(),Date.now()));
   expect(growth().growthAvailableCents).toBe(0);
   recordOwnerReceipt(launch,claim);
@@ -103,7 +113,7 @@ it("uses the saved share only after payout, protects zero, and closes growth on 
       acceptedAt:Date.now(),deliveryCostCents:0,gstCents:0});
   });
   reconcile();
-  operationStore(true,db=>db.prepare("INSERT INTO operation VALUES(1,?,1,1,'test',NULL,NULL)").run(launch));
+  operationStore(true,db=>db.prepare("INSERT INTO operation(id,launch,enabled,revision,binding,lastCheck,report) VALUES(1,?,1,1,'test',NULL,NULL)").run(launch));
   const growth=()=>withFinanceDatabase((db,finance)=>growthAccountingReads(db).capital(finance.budget(),growthCostFingerprint(),Date.now()));
   expect(growth().growthAllocationCents).toBe(0);
   recordOwnerReceipt(launch,{reference:"BIG",statementId:"PAYOUT-BIG",cents:100000,confirmed:true});
