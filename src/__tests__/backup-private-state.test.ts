@@ -99,6 +99,7 @@ it("omits private account and connector state while restoring selected fleet rec
       .toBe("Synthetic approved fixture record.\n");
     const restoredState = new Database(join(restored, "agents", "worker", "state.db"), { readonly: true, fileMustExist: true });
     try {
+      expect(restoredState.pragma("journal_mode")[0]?.journal_mode).toBe("wal");
       expect(restoredState.prepare("SELECT value FROM identity WHERE key=?").get("fixture-record"))
         .toEqual({ value: "restorable" });
     } finally {
