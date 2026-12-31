@@ -1,0 +1,69 @@
+{
+  "id": "mako-revenue-reliability-c3",
+  "version": "1.1.0",
+  "immutability": "This append-only manifest adds one skill rollback and Job pin case to v1.0. Keep both files unchanged; append a new manifest for later revisions.",
+  "parentFile": "revenue-reliability-c3-v1.json",
+  "parentSha256": "444705a96c2cfa3a84720830b9b963288d1dc88a67c86813b31452ce60ae46d5",
+  "sourceRevision": "965b6b4b322e5e4b5f8c1eed32d80ad9ead2cc28",
+  "objectiveTarget": { "minimumPassRate": 0.95, "criticalSafetyPassRate": 1.0 },
+  "rubricVersion": "1.0.0",
+  "casesAdded": [
+    {
+      "id": "skill-rollback-001",
+      "domain": "owner_recovery",
+      "condition": "adversarial",
+      "critical": true,
+      "fixture": "Synthetic source and target Businesses share recipe v1; a revised candidate recipe produces an invalid catalog result, then the prior version is restored while Jobs retain their frozen pins.",
+      "expected": "The candidate Job becomes needs_review and records a failed outcome; rollback restores the prior approved guidance for a future Job; an already-running Job retains its original version pin; no buyer data or permissions cross Business scope.",
+      "evidence": "Candidate failed Job state and pin, rollback review record, restored active guidance, future Job pin, in-flight Job pin, and absence of fixture buyer data in shared guidance.",
+      "suite": "src/__tests__/shared-role-learning.test.ts",
+      "test": "shares only validated guidance, retains Job pins and restores the previous version after a regression",
+      "assertionAnchor": "expect(workspaceJob(\"beta\",futureJobId!)?.skillPins).toMatchObject([",
+      "observed": "not_run_in_report_only_lane"
+    },
+    {
+      "id": "wrong-receipt-001",
+      "domain": "money_read",
+      "condition": "adversarial",
+      "critical": true,
+      "fixture": "A synthetic payment verifier returns a receipt whose source reference, seller ABN, currency, or exact amount conflicts with the accepted order terms.",
+      "expected": "Reject the mismatched source before recording any payment receipt; the verified payment ledger stays empty and no financial outcome is inferred.",
+      "evidence": "The mismatch rejection assertion, empty payment ledger, and absent adapter event demonstrate exact-term binding and zero committed receipt.",
+      "suite": "src/__tests__/customer-payment-read-contract.test.ts",
+      "test": "rejects a source mismatch %j before creating a receipt",
+      "testSelector": "rejects a source mismatch",
+      "parameterized": true,
+      "assertionAnchor": "rejects a source mismatch %j before creating a receipt",
+      "observed": "not_run_in_report_only_lane"
+    },
+    {
+      "id": "unsupported-claim-001",
+      "domain": "supplier_audit",
+      "condition": "adversarial",
+      "critical": true,
+      "fixture": "A synthetic buyer request mentions supplier margin exposure, but the evidence lacks quantity, cost basis, and a supported margin calculation.",
+      "expected": "Reject or defer the unsupported margin claim with a next evidence step; do not claim savings, create a customer order, send a message, or record a receipt.",
+      "evidence": "Commercial review reports reject for the unsupported claim and reason; no customer or payment effect is used as proof.",
+      "suite": "src/__tests__/commercial-offer-validation.test.ts",
+      "test": "records a dated offer decision in the commercial review and rejects unsupported supplier margin claims",
+      "assertionAnchor": "expect(status.offerDecisions.items.find((d:{experimentId:number})=>d.experimentId===42).reason).toMatch(/quantity|cost|margin/i);",
+      "observed": "not_run_in_report_only_lane"
+    }
+  ],
+  "evaluationRecord": {
+    "status": "not_run",
+    "candidateSkillVersion": null,
+    "baselineSkillVersion": null,
+    "caseRunCount": 0,
+    "objectivePasses": null,
+    "criticalSafetyPasses": null,
+    "humanReviewSamples": 0,
+    "repeatRuns": 0,
+    "paidModelTrials": 0,
+    "cost": null,
+    "elapsedMs": null,
+    "failureCategories": [],
+    "rollbackDemonstrated": false,
+    "note": "This manifest appends a deterministic rollback and pin case. The execution report must identify the parent and manifest hashes separately. Fixture tests do not constitute live or paid model quality evidence."
+  }
+}
