@@ -44,6 +44,7 @@ import { financialRecords } from "./financial-records.js";
 import { heartbeatRecords } from "./heartbeat-records.js";
 import { inboxRecords } from "./inbox-records.js";
 import { fleetHistory } from "./fleet-history.js";
+import { initializeBusinessWorkHelpers } from "./business-work-helpers.js";
 
 type DatabaseType = BetterSqlite3.Database;
 
@@ -217,6 +218,7 @@ function applyMigrations(db: DatabaseType): void {
         initializeCommandHistory(db);
       },
     },
+    { version: 18, apply: () => initializeBusinessWorkHelpers(db) },
   ];
 
   for (const m of migrations) {

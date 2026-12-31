@@ -12,8 +12,12 @@ export function recordBusinessWorkQualityFailure(managerId:string,work:BusinessW
       !["completed","blocked"].includes(current.state))throw Error("Current reviewed work required.");
     const prior=db.prepare("SELECT 1 FROM business_work_events WHERE workKey=? AND generation=? AND event='qualityFailed' AND evidence=?")
       .get(work.key,work.generation,evidence);
-    if(!prior)db.prepare("INSERT INTO business_work_events(workKey,generation,at,event,evidence) VALUES(?,?,?,'qualityFailed',?)")
-      .run(work.key,work.generation,now,evidence);
+    if(!prior){
+      db.prepare("INSERT INTO business_work_events(workKey,generation,at,event,evidence) VALUES(?,?,?,'qualityFailed',?)")
+        .run(work.key,work.generation,now,evidence);
+    }
+    db.prepare("UPDATE business_work SET state='blocked',expiresAt=NULL,progress='Manager quality review required' WHERE key=? AND generation=? AND state='completed'")
+      .run(work.key,work.generation);
   }).immediate());
 }
 

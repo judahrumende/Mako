@@ -201,17 +201,31 @@ export function hasNonRejectedUsage(db: Database.Database, jobId: string): boole
   return Boolean(db.prepare("SELECT 1 FROM provider_usage WHERE job_id=? AND status <> 'rejected'").get(jobId));
 }
 
+export type CheckpointWatermark="response"|"collected-helpers"|{kind:"collected-business-helpers";helperIds:string[]};
 export function accountedCheckpointRow(db: Database.Database, jobId: string, requestId: string,
-  watermark: "response" | "collected-helpers"): number {
-  const childRequest = watermark === "collected-helpers" ? db.prepare<[string, string], { requestId: string | null }>(
-    `SELECT request_id AS requestId FROM provider_usage
-     WHERE job_id=? AND purpose LIKE 'subagent:%' AND status='actual' AND answered=1
-     AND rowid > (SELECT rowid FROM provider_usage WHERE request_id=?)
-     ORDER BY rowid DESC LIMIT 1`,
-  ).get(jobId, requestId)?.requestId : undefined;
-  const row = db.prepare(`
-    SELECT rowid FROM provider_usage WHERE job_id = ? AND request_id = ? AND status = 'actual'
-  `).pluck().get(jobId, childRequest ?? requestId);
+  watermark: CheckpointWatermark): number {
+  let childRequest:string|undefined;
+  if(watermark==="collected-helpers")childRequest=db.prepare<[string,string],{requestId:string|null}>(
+    `SELECT request_id AS requestId FROM provider_usage WHERE job_id=? AND purpose LIKE 'subagent:%'
+     AND status='actual' AND answered=1 AND rowid>(SELECT rowid FROM provider_usage WHERE request_id=?)
+     ORDER BY rowid DESC LIMIT 1`).get(jobId,requestId)?.requestId??undefined;
+  if(typeof watermark==="object"){
+    const ids=[...new Set(watermark.helperIds)];
+    const parentRow=db.prepare<[string,string],number>("SELECT rowid FROM provider_usage WHERE job_id=? AND request_id=? AND status='actual' AND answered=1")
+      .pluck().get(jobId,requestId);
+    if(typeof parentRow!=="number")throw new Error("Business helper checkpoint requires its parent response to be accounted.");
+    let latestRow=parentRow;
+    for(const helperId of ids){
+      if(!/^business-helper-[a-f0-9]+$/.test(helperId))throw new Error("Invalid Business helper checkpoint identity.");
+      const helperRow=db.prepare<[string,string],{requestId:string|null;rowid:number}>(`SELECT request_id AS requestId,rowid FROM provider_usage
+        WHERE job_id=? AND purpose LIKE ? AND status='actual' AND answered=1 ORDER BY rowid DESC LIMIT 1`)
+        .get(jobId,`business-helper:${helperId}:%`);
+      if(!helperRow?.requestId)throw new Error("Business helper checkpoint requires every listed helper response to be accounted.");
+      if(helperRow.rowid>latestRow){latestRow=helperRow.rowid;childRequest=helperRow.requestId;}
+    }
+  }
+  const row = db.prepare(`SELECT rowid FROM provider_usage WHERE job_id = ? AND request_id = ? AND status = 'actual' AND answered=1`)
+    .pluck().get(jobId, childRequest ?? requestId);
   if (typeof row !== "number") throw new Error("Checkpoint requires an accounted response.");
   return row;
 }

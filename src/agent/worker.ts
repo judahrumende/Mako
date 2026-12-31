@@ -1,21 +1,23 @@
 import { checkReview, reviewPrefix, type ReviewAuthority } from "../conversations/command-execution.js";
 import { minimiseEvidence } from "../conversations/command-evidence.js";
 import { managedAgent } from "../commerce/managed-agent.js";
-import { commercialJobAllowed } from "../commerce/team-dispatch.js";
+import { commercialJobAllowed, dispatchTeams } from "../commerce/team-dispatch.js";
 import {partitionJobPolicy,partitionJobAllowed} from "../commerce/business-partitions.js";
-import { businessWorkAllowed, startBusinessWork, renewBusinessWork, completeBusinessWork, type WorkClaim } from "../commerce/work-claims.js";
+import { businessWorkAllowed, startBusinessWork, renewBusinessWork, completeBusinessWork, recordBusinessWorkArtifact, type WorkClaim } from "../commerce/work-claims.js";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory, loadAgent, stateFile } from "../local-config.js";
 import { withExecutionSlot, withProviderAccount, withWorkerLock, type WorkerLease } from "../dispatch-lock.js";
 import { createDatabase } from "../state/database.js";
 import { JobStore, type JobState } from "../state/jobs.js";
-import { InferenceStop } from "../inference/client.js";
+import { InferenceStop, type ProviderChatOptions, type ProviderClient } from "../inference/client.js";
+import type { ChatMessage } from "../types.js";
 import { approvedModelSpending, type ApprovedModelSpending } from "../inference/approved-model-spending.js";
 import { openAiStatus } from "../inference/openai-session.js";
 import { type ChiefModelSelection } from "../inference/chief-models.js";
 import { providerOptions } from "./provider.js";
 import { runLocalAutomaton, runTextDraft } from "./local-loop.js";
+import { runBusinessWorkWithHelpers } from "./business-work-execution.js";
 import { executionMode, admittedInference, type Dispatch } from "./execution-mode.js";
 import { withProviderKeyAssignment } from "../inference/credentials.js";
 import { fleetPaused } from "../state/fleet-state.js";
@@ -113,6 +115,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       jobs.recover(lease, config.maxJobRetries);
       if (interrupted) db.setAgentState("sleeping");
       if (unattended && policy.monetary?.provider === "openai" && !openAiStatus().connected) return { state: "idle" as const };
+      const queued = dispatch.kind === "queue" ? jobs.next(false) : undefined;
+      if (queued?.id.startsWith("commercial-team-")) dispatchTeams(Date.now());
       const next = dispatch.kind === "queue" ? jobs.next(false) : undefined;
       if (id === "chief-of-staff" && next?.id.startsWith("growth-review-") &&
           (fleetPaused() || jobs.reviews().length)) return { state: "idle" as const };
@@ -124,7 +128,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       if (claim.kind === "blocked") return claim.reason === "owner-review"
         ? { state: "idle", error: "Resolve reviews and unpause before running a job." } : { state: "idle" };
       if (claim.kind === "replay") return { state: claim.job.state, jobId: claim.job.id };
-      const { job } = claim;
+      let { job } = claim;
       const venture = job.id.startsWith("commercial-venture-");
       const businessWork = job.id.startsWith("commercial-work-");
       const scopedCase=hasCaseJob(job.id);
@@ -163,6 +167,11 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         }
         try { assertBusinessStackPins(stackAssignment); } catch {
           throw new InferenceStop("auth", "The approved Business Stack revision was revoked.");
+        }
+        if(commercial&&job.id.startsWith("commercial-team-")){
+          dispatchTeams(Date.now());
+          const current=jobs.get(job.id);
+          if(current?.claim===job.claim)job=current;
         }
         if (commercial && !commercialJobAllowed(id, job.id)) throw new InferenceStop("limit", "Commercial authority is inactive or has changed.");
         if (Date.now() >= deadline) throw new InferenceStop("limit", "Job chain active time limit reached.");
@@ -235,8 +244,32 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         if (review && mode.kind !== "review") throw new InferenceStop("auth", "Review requires a capped draft.");
         const instructions = dispatch.kind === "chief-chat" ? minimiseEvidence(config.instructions) : config.instructions;
         const jobActivity = activity = new JobActivity(db.raw, job.id);
+        let providerInputPrompt:string|undefined;
         const { inference, providerId } = admittedInference({ id, directory, config, policy, mode, unattended, openRouterProvider, active,
-          request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget, onText: review ? undefined : jobActivity.textStream(supervised), beforeReserve: review ? active : undefined } });
+          request: { db: db.raw, ...config, jobId: job.id, signal: abort.signal, jobBudget, onText: review ? undefined : jobActivity.textStream(supervised),
+            beforeReserve: review ? active : undefined,
+            beforeDispatch: businessWork ? active : commercial&&job.id.startsWith("commercial-team-") ? () => {
+              active();
+              if(providerInputPrompt!==undefined&&job.prompt!==providerInputPrompt)
+                throw new InferenceStop("limit","Manager notice changed before provider dispatch.");
+            } : undefined } });
+        const promptAtRunner=job.prompt;
+        const promptAwareInference:ProviderClient=commercial&&job.id.startsWith("commercial-team-")?{
+          ...inference,
+          chat:async(messages:ChatMessage[],options?:ProviderChatOptions)=>{
+            active();
+            const current=jobs.get(job.id);
+            if(current?.claim!==job.claim)throw new InferenceStop("limit","Manager notice Job claim changed before provider dispatch.");
+            providerInputPrompt=current.prompt;
+            if(current.prompt===promptAtRunner)return inference.chat(messages,options);
+            const marker=`[creator] ${promptAtRunner}`;
+            const index=messages.findIndex(message=>message.role==="user"&&message.content===marker);
+            if(index<0)throw new InferenceStop("auth","Manager notice prompt changed without a refreshable creator message.");
+            const refreshed=[...messages];
+            refreshed[index]={...refreshed[index]!,content:`[creator] ${current.prompt}`};
+            return inference.chat(refreshed,options);
+          },
+        }:inference;
         if (mode.kind === "conversation") {
           const output = await runConversationTools({
             db: db.raw, jobId: job.id, scope: mode.scope, name: config.name,
@@ -261,6 +294,24 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         const task = report && assignment ? `verified-report:${assignment.business}:${assignment.role}:${schedule}` : schedule;
         const skills = task ? new LearnedSkills(db.raw, false) : undefined;
         const skillTask = task && skills ? { task, skill: skills.pin(job.id, task) } : undefined;
+        if(businessWork&&workClaim?.contract?.helperTasks?.length){
+          const priorCheckpoint=jobs.checkpoint(job.id);
+          const completed=await runBusinessWorkWithHelpers({db:db.raw,claim:workClaim,prompt:job.prompt,workspace,inference,
+            active,beforeEffect:()=>{active();jobs.markEffect(job);},activity:jobActivity.record,
+            checkpoint:(requestId,data,helperIds)=>jobs.saveCheckpoint(job,requestId,{...data,businessHelperRequestId:requestId,
+              collectedBusinessHelperIds:helperIds??[]},
+              helperIds?.length?{kind:"collected-business-helpers",helperIds}:"response"),
+            messages:priorCheckpoint?.messages,checkpointRequestId:priorCheckpoint?.businessHelperRequestId,
+            collectedHelperIds:priorCheckpoint?.collectedBusinessHelperIds});
+          active();
+          if(workClaim.contract.final&&workClaim.contract.artifactPath){
+            jobs.markEffect(job);
+            recordBusinessWorkArtifact(workClaim,workClaim.contract.artifactPath,completed.output,Date.now());
+          }
+          jobs.complete(job,completed.output);
+          completeBusinessWork(workClaim,completed.output,Date.now());
+          return {state:"succeeded" as const,jobId:job.id};
+        }
         // Keep bounded queue inference. Managers draft privately without any tools.
         const execute = businessWork || venture || mode.kind === "text" || mode.kind === "review" ? runTextDraft : runLocalAutomaton;
         let invalidReport = false;
@@ -273,7 +324,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
               id === "chief-of-staff" ? chiefPlaybookInstructions(policy.monetary?.provider ?? policy.preferred) : "",
               config.businessAssignment ? formatBusinessAssignment(config.businessAssignment, policy.monetary?.provider ?? policy.preferred) : "",
             ].filter(Boolean).join("\n\n"),
-          db, inference, prompt: job.prompt, workspace, skillTask,
+          db, inference:promptAwareInference, prompt: job.prompt, workspace, skillTask,
           chiefLearning: mode.kind === "queue" && id === "chief-of-staff" ? command => sharedLearningCommand(id, command) : undefined,
           managerLearning: mode.kind === "queue" && assignment?.role === "manager" ? {
             targets: () => roleLearningTargets(id),
@@ -302,12 +353,16 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
                 progress.catalogPrepared ?? false, verified, progress.skillDraft?.procedure);
               if (report && !verified) { invalidReport = true; return; }
               if (task && !unsafeLearnedDraft(progress.skillDraft?.procedure)) skills?.finish(job.id, task, progress.skillDraft, verified, report?.fingerprint);
-              if (workClaim) completeBusinessWork(workClaim,progress.output,Date.now());
+              if(workClaim?.contract?.final&&workClaim.contract.artifactPath) {
+                jobs.markEffect(job);
+                recordBusinessWorkArtifact(workClaim,workClaim.contract.artifactPath,progress.output,Date.now());
+              }
               if (review) db.raw.transaction(() => {
                 active();
                 jobs.complete(job, progress.output);
               }).immediate();
               else jobs.complete(job, progress.output, task || supervised || commercial ? undefined : progress.continuation);
+              if (workClaim) completeBusinessWork(workClaim,progress.output,Date.now());
             } else {
               const { kind, requestId, ...checkpoint } = progress;
               jobs.saveCheckpoint(job, requestId, checkpoint);
@@ -317,6 +372,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
         if (invalidReport) throw new InferenceStop("limit", "The supplier report did not match the approved catalog inputs.");
         return { state: "succeeded" as const, jobId: job.id };
       } catch (error) {
+        if(error instanceof InferenceStop&&error.message==="Manager notice changed before provider dispatch."&&job.claim&&jobs.requeueClaimedPrompt(job.id,job.claim))
+          return {state:"queued" as const,jobId:job.id};
         const kind = error instanceof InferenceStop ? error.kind : "internal";
         const description = error instanceof InferenceStop ? error.message : "Worker stopped on a local error.";
         const fleetStop = unattended && fleetPaused();

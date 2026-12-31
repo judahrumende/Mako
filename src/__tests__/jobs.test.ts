@@ -90,8 +90,8 @@ it("resumes from a settled turn checkpoint but quarantines later effects", () =>
   queue.enqueue("Follow the checkpoint", now);
   const job = queue.claim(now, now + 5000)!;
   db.raw.prepare(`
-    INSERT INTO provider_usage (attempt_id, started_at, job_id, purpose, model, status, request_id)
-    VALUES ('attempt', '', ?, 'agent_turn', 'fixture', 'actual', 'req')
+    INSERT INTO provider_usage (attempt_id, started_at, job_id, purpose, model, status, request_id, answered)
+    VALUES ('attempt', '', ?, 'agent_turn', 'fixture', 'actual', 'req', 1)
   `).run(job.id);
   const messages = [{ role: "assistant" as const, content: "Done with the first step" }];
   queue.markEffect(job);
@@ -248,6 +248,22 @@ it("checkpoints the latest answered and accounted helper without clearing later 
     ON provider_usage.rowid=job_checkpoints.usage_row WHERE job_checkpoints.job_id=?`).pluck().get(id)).toBe("child-req");
   expect(queue.get(id)?.effectStarted).toBe(0);
   expect(queue.interrupt(job, { description: "Worker stopped after a partial result.", kind: "usage" }, "fail")).toBe("needs_review");
+});
+
+it("requires every exact Business helper response to be actual and answered before checkpointing", () => {
+  for (const [status, answered] of [["pending", 0], ["unresolved", 0], ["actual", 0]] as const) {
+    const id = queue.enqueue("Run the accepted Business helper.");
+    const job = queue.claim(Date.now(), Date.now() + 5000)!;
+    const insert = db.raw.prepare(`INSERT INTO provider_usage
+      (attempt_id, started_at, job_id, purpose, model, status, request_id, answered)
+      VALUES (?, '', ?, ?, 'fixture', ?, ?, ?)`);
+    insert.run(`parent-${id}`, id, "business-unit:merge:1:0", "actual", `parent-${id}`, 1);
+    insert.run(`helper-${id}`, id, "business-helper-business-helper-a1b2:0", status, `helper-${id}`, answered);
+    expect(() => queue.saveCheckpoint(job, `parent-${id}`, { messages: [] }, {
+      kind: "collected-business-helpers", helperIds: ["business-helper-a1b2"],
+    })).toThrow("Business helper checkpoint requires every listed helper response to be accounted.");
+    queue.complete(job, "Held for review.");
+  }
 });
 
 

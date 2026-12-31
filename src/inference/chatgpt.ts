@@ -150,6 +150,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
         estimatedInput = count(record(await estimate.json()).input_tokens);
         if (estimatedInput > 120_000) throw new InferenceStop("limit", "OpenAI input exceeds the local token limit.");
       }
+      options.beforeDispatch?.();
       const attempt = randomUUID();
       if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
       const { outputLimit, reserved } = ledger.reserve(() => {

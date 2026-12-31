@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { ChatMessage } from "../types.js";
-import { initializeUsage, readUsage, jobChainUsage, accountedCheckpointRow, hasUncheckpointedUsage, hasNonRejectedUsage } from "./provider-usage.js";
+import { initializeUsage, readUsage, jobChainUsage, accountedCheckpointRow, hasUncheckpointedUsage, hasNonRejectedUsage, type CheckpointWatermark } from "./provider-usage.js";
 import type { InferenceStop } from "../inference/client.js";
 import { assertWorkerLease, type WorkerLease } from "../dispatch-lock.js";
 import { markInboxFailed, markInboxProcessed } from "./inbox-records.js";
@@ -20,6 +20,8 @@ export interface Continuation {
 
 export interface JobCheckpoint {
   messages: ChatMessage[];
+  businessHelperRequestId?: string;
+  collectedBusinessHelperIds?: string[];
   continuation?: Continuation;
   writtenFiles?: string[];
   catalogPrepared?: boolean;
@@ -216,6 +218,44 @@ export class JobStore {
     }).immediate();
   }
 
+  refreshQueuedPrompt(id: string, prompt: string): boolean {
+    if (!prompt.trim()) throw new Error("Job prompt is required.");
+    return this.db.transaction(() => {
+      const now = Date.now();
+      const changed = this.db.prepare(`UPDATE agent_jobs SET prompt=?, transition_at=?
+        WHERE id=? AND state='queued' AND attempts<=1 AND effect_started=0
+          AND NOT EXISTS (SELECT 1 FROM provider_usage WHERE job_id=agent_jobs.id)`).run(prompt, now, id).changes;
+      if (changed) this.recordTransition(id, null, "promptUpdated", "queued", now);
+      return changed === 1;
+    }).immediate();
+  }
+
+  refreshClaimedPrompt(id: string, claim: string, prompt: string): boolean {
+    if (!prompt.trim()) throw new Error("Job prompt is required.");
+    return this.db.transaction(() => {
+      const now = Date.now();
+      const changed = this.db.prepare(`UPDATE agent_jobs SET prompt=?, transition_at=?
+        WHERE id=? AND state='running' AND attempts BETWEEN 1 AND 2 AND effect_started=0 AND claim=?
+          AND NOT EXISTS (SELECT 1 FROM provider_usage WHERE job_id=agent_jobs.id)`)
+        .run(prompt, now, id, claim).changes;
+      if (changed) this.recordTransition(id, claim, "promptUpdated", "running", now);
+      return changed === 1;
+    }).immediate();
+  }
+
+  requeueClaimedPrompt(id: string, claim: string): boolean {
+    return this.db.transaction(() => {
+      const now = Date.now();
+      const changed = this.db.prepare(`UPDATE agent_jobs SET state='queued',claim=NULL,lease_until=NULL,
+        claim_started_at=NULL,started_at=NULL,finished_at=NULL,transition_at=?,observed_at=NULL,error=NULL,failure_kind=NULL
+        WHERE id=? AND state='running' AND attempts=1 AND effect_started=0 AND claim=?
+          AND NOT EXISTS (SELECT 1 FROM provider_usage WHERE job_id=agent_jobs.id)`)
+        .run(now, id, claim).changes;
+      if (changed) this.recordTransition(id, null, "promptRefreshQueued", "queued", now);
+      return changed === 1;
+    }).immediate();
+  }
+
   get(id: string): Job | undefined {
     return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE id = ?`).get(id) as Job | undefined;
   }
@@ -408,7 +448,8 @@ export class JobStore {
     return typeof row === "string" ? JSON.parse(row) : undefined;
   }
 
-  saveCheckpoint(job: Job, requestId: string, data: JobCheckpoint, watermark: "response" | "collected-helpers" = "response"): void {
+  saveCheckpoint(job: Job, requestId: string, data: JobCheckpoint,
+    watermark: CheckpointWatermark = "response"): void {
     this.db.transaction(() => {
       const usage = accountedCheckpointRow(this.db, job.id, requestId, watermark);
       const result = this.db.prepare(`

@@ -10,6 +10,7 @@ import { growthAccounting } from "../growth-accounting.js";
 import { createGrowthPilotStore } from "../growth-pilots.js";
 import { commercialChecks, decideOperation, operationStore } from "../commerce/commercial-mandate.js";
 import { pauseFleet } from "../state/fleet-state.js";
+import { withCommercialJobs } from "../commerce/team-dispatch.js";
 import {
   type BusinessEffectBinding, beginBusinessEffect, businessWorkClaims, completeBusinessWork, confirmBusinessEffect,
   dispatchBusinessWork, offerBusinessWork, reconcileBoundBusinessEffect, reconcileBusinessWork,
@@ -148,6 +149,11 @@ it("holds a crashed Business through peer completion and fences receipt replay o
   expect(() => beginBusinessEffect(peer, now + 2, b))
     .toThrow(new Error("Effect already attempted. Reconcile its original identity."));
   confirmBusinessEffect(peer, "receipt-b", now + 3);
+  withCommercialJobs("nora", jobs => {
+    const at = Date.now() + 1000, job = jobs.claim(at, at + 300000, true, peer.jobId);
+    expect(job).toBeTruthy();
+    jobs.complete(job!, "private-nora");
+  });
   completeBusinessWork(peer, "private-nora", now + 4);
   const before = effects();
   expect(before).toEqual([
@@ -155,7 +161,8 @@ it("holds a crashed Business through peer completion and fences receipt replay o
     { ...b, workKey: peer.key, generation: peer.generation, effectId: peer.effectId, state: "confirmed", receipt: "receipt-b" },
   ]);
   expect(businessWorkClaims(first.businessId)).toEqual([held]);
-  expect(businessWorkClaims(peer.businessId)).toEqual([{ ...peer, state: "completed", progress: "Completed", output: "private-nora" }]);
+  expect(businessWorkClaims(peer.businessId)).toEqual([{ ...peer, state: "completed", progress: "Completed", expiresAt: null, output: "private-nora",
+    outputSha256: "436d71950cba25339fb2271d2fa40d2b4ac04c5c4f213ce0d50cee3cb444ad0f" }]);
   expect(() => startBusinessWork("mira", peer.jobId, now + 5)).toThrow("does not belong to this Agent");
   const inspect = vi.fn(async () => ({ kind: "unknown" as const }));
   await expect(reconcileBoundBusinessEffect("nora", held, now + 5, inspect)).rejects.toThrow("Current Business Manager required");
@@ -177,6 +184,11 @@ it("holds a crashed Business through peer completion and fences receipt replay o
   const race = await Promise.allSettled([1, 2].map(() => reconcileBoundBusinessEffect("mira", held, now + 9, lookup)));
   expect(race.filter(r => r.status === "fulfilled")).toEqual([{ status: "fulfilled", value: true }]);
   expect(race.filter(r => r.status === "rejected")).toEqual([{ status: "rejected", reason: new Error("Effect changed.") }]);
+  withCommercialJobs("mira", jobs => {
+    const at = Date.now() + 1000, job = jobs.claim(at, at + 300000, true, first.jobId);
+    expect(job).toBeTruthy();
+    jobs.complete(job!, "private-mira");
+  });
   reconcileBusinessWork("mira", held, { kind: "completed", evidence: "verified", output: "private-mira", receipt: "receipt-a" }, now + 10);
   expect(startBusinessWork("mira", first.jobId, now + 11)).toEqual({ kind: "completed", output: "private-mira" });
   expect(startBusinessWork("nora", peer.jobId, now + 11)).toEqual({ kind: "completed", output: "private-nora" });
