@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { compareCatalogs, compareOrderCatalog, type CatalogCurrency, type SupplierContract, type SupplierMapping } from "./catalog-report.js";
 
 export function checkSupplierExportBounds(before: string, after: string) {
@@ -49,11 +50,20 @@ export function compareSupplierExports(before: string, after: string) {
   };
 }
 
+export function acceptedSupplierInputHash(before: string, after: string, currency: CatalogCurrency,
+  contract: SupplierContract | undefined, comparisonFingerprint: string) {
+  return createHash("sha256").update(JSON.stringify([
+    "accepted-supplier-input-v1", before, after, currency, contract ?? null, comparisonFingerprint,
+  ])).digest("hex");
+}
+
 export function compareOrderExports(files: { before: string; after: string }, currency: CatalogCurrency, contract?: SupplierContract) {
   if (!contract) checkSupplierExportBounds(files.before, files.after);
   const before = contract ? normalizeMappedExport(files.before, "Old file", currency, contract.before, contract.rowLimit)
     : normalizeExport(files.before, "Old file", currency);
   const after = contract ? normalizeMappedExport(files.after, "New file", currency, contract.after, contract.rowLimit)
     : normalizeExport(files.after, "New file", currency);
-  return { before, after, ...compareOrderCatalog(before, after, currency, contract) };
+  const comparison = compareOrderCatalog(before, after, currency, contract);
+  return { before, after, ...comparison,
+    acceptedInputHash: acceptedSupplierInputHash(files.before, files.after, currency, contract, comparison.fingerprint) };
 }
