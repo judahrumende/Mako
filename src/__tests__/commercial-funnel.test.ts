@@ -127,7 +127,15 @@ it("returns only current, explicitly permitted, deduplicated buyer exposures fro
       .toMatchObject({complete:true,count:2,buyerIds:["buyer1","buyer3"]});
     expect(readScopedCommercialBuyerExposureEvidence({businessId:"b2",trialId:42,source:"requests"},now))
       .toMatchObject({complete:true,count:0,buyerIds:[]});
-    operationStore(true,db=>db.prepare("UPDATE portfolio_buyers SET suppressed=1 WHERE id='buyer3'").run());
+    operationStore(true,db=>db.prepare("INSERT INTO discovery_trial_bindings VALUES('b1',43,'csv-cleanup',1,?)").run(now-1000));
+    expect(readScopedCommercialBuyerExposureEvidence({businessId:"b1",trialId:41,source:"requests"},now))
+      .toMatchObject({complete:false,count:0,buyerIds:[]});
+    expect(readScopedCommercialBuyerExposureEvidence({businessId:"b1",trialId:43,source:"requests"},now))
+      .toMatchObject({complete:false,count:0,buyerIds:[]});
+    operationStore(true,db=>{
+      db.prepare("DELETE FROM discovery_trial_bindings WHERE businessId='b1' AND trialId=43").run();
+      db.prepare("UPDATE portfolio_buyers SET suppressed=1 WHERE id='buyer3'").run();
+    });
     expect(readScopedCommercialBuyerExposureEvidence({businessId:"b1",trialId:41,source:"requests"},now))
       .toMatchObject({complete:true,count:1,buyerIds:["buyer1"]});
     operationStore(true,db=>db.prepare("INSERT INTO introduction_permissions VALUES(3,'b1','buyer1',?)")

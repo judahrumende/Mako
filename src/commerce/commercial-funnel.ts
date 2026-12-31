@@ -426,16 +426,27 @@ export function readScopedCommercialFunnel(scope:CommercialFunnelScope,now=Date.
 // are canonical local identifiers and must not be included in prompts or UI.
 export function readScopedCommercialBuyerExposureEvidence(scope:CommercialFunnelScope,now=Date.now()):ScopedBuyerExposureEvidence{
   validate(now);
+  const trialId=scope?.trialId;
   if(!scope || typeof scope.businessId!=="string" || !scope.businessId ||
-    !Number.isSafeInteger(scope.trialId) || scope.trialId===null ||
+    typeof trialId!=="number" || !Number.isSafeInteger(trialId) ||
     typeof scope.source!=="string" || !scope.source)
     return {complete:false,count:0,buyerIds:[]};
   if(!existsSync(join(fleetDirectory(),"commercial-operation.db")))return {complete:false,count:0,buyerIds:[]};
   try{return withOperationReadSnapshot(()=>operationStore(false,db=>{
-    const business=scopes(db,scope.businessId).find(s=>s.businessId===scope.businessId && s.trialId===scope.trialId);
+    if(!has(db,"discovery_trial_bindings"))return {complete:false,count:0,buyerIds:[]};
+    const bindings=db.prepare<[string,number],{trialId:number;serviceId:string}>(`
+      SELECT trialId,serviceId FROM discovery_trial_bindings
+      WHERE businessId=? AND trialId=? AND enabled=1`).all(scope.businessId,trialId);
+    // Sent-effect evidence has no durable trial/source ID. If this Business
+    // has multiple enabled trials, no effect can be attributed safely to one.
+    const competingBindings=db.prepare<[string,number],{count:number}>(`
+      SELECT count(*) count FROM discovery_trial_bindings
+      WHERE businessId=? AND enabled=1 AND trialId<>?`).get(scope.businessId,trialId)?.count??0;
+    if(bindings.length!==1 || competingBindings>0)return {complete:false,count:0,buyerIds:[]};
+    const business=scopes(db,scope.businessId).find(s=>s.businessId===scope.businessId && s.trialId===trialId);
     if(!business)return {complete:false,count:0,buyerIds:[]};
     let result:ScopedBuyerExposureEvidence={complete:false,count:0,buyerIds:[]};
-    const identities=[{source:scope.source,trialId:scope.trialId,rows:[]}];
+    const identities=[{source:scope.source,trialId,rows:[]}];
     const groups=groupedObservations(db,business,now,identities,[scope]);
     return withFunnelRead(read=>{
       snapshot(db,business,now,read,[scope],groups,(source,trialId,evidence)=>{
