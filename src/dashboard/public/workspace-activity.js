@@ -137,9 +137,9 @@ export function observeWorking(listener) {
 if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) clearTimeout(timer);
-    else if (overviewConsumers.size) void refreshChiefOverview();
+    else if (overviewConsumers.size) void refreshChiefOverview({ afterCurrent: true });
   });
-  window.addEventListener("focus", () => { if (!document.hidden && overviewConsumers.size) void refreshChiefOverview(); });
+  window.addEventListener("focus", () => { if (!document.hidden && overviewConsumers.size) void refreshChiefOverview({ afterCurrent: true }); });
   window.addEventListener("pagehide", () => { suspended = true; clearTimeout(timer); });
   window.addEventListener("pageshow", event => {
     suspended = false;
