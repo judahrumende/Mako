@@ -16,10 +16,20 @@ function page(res:ServerResponse){
     "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"});
   res.end(`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Your order · Mako</title><style nonce="${nonce}">
-  :root{color-scheme:light dark;font:16px system-ui}body{margin:0}main{max-width:38rem;margin:8vh auto;padding:1.5rem}
-  h1{letter-spacing:-.04em}dl{display:grid;grid-template-columns:1fr 1fr;gap:.7rem}dd{margin:0}
-  button,textarea,select{font:inherit}button,select{padding:.65rem 1.2rem;border-radius:2rem;cursor:pointer}
-  textarea{display:block;width:95%;min-height:5rem;margin:1rem 0}section{margin:1.5rem 0}
+  :root{color-scheme:light dark;font:16px system-ui}body{margin:0}
+  main{width:100%;max-width:38rem;box-sizing:border-box;margin:clamp(1rem,8vh,4rem) auto;padding:1rem}
+  h1{letter-spacing:-.04em;min-width:0;max-width:100%;overflow-wrap:anywhere}
+  h2,p,label{min-width:0;max-width:100%;overflow-wrap:anywhere}
+  .buyer-language-choice{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;min-width:0}
+  .buyer-language-choice select{box-sizing:border-box;min-width:0;width:min(100%,18rem)}
+  dl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.7fr);gap:.7rem}
+  dt,dd{min-width:0}dd{margin:0;overflow-wrap:anywhere;word-break:break-word}
+  button,textarea,select{font:inherit}button,select{box-sizing:border-box;min-height:44px;max-width:100%;padding:.65rem 1rem;border-radius:2rem;cursor:pointer}
+  button:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid Highlight;outline-offset:3px}
+  textarea{display:block;box-sizing:border-box;width:100%;max-width:100%;min-width:0;min-height:5rem;margin:1rem 0}
+  section{margin:1.5rem 0}#standard:not([hidden]){display:flex;flex-wrap:wrap;gap:.5rem}
+  @media(max-width:40rem){dl{grid-template-columns:minmax(0,1fr);gap:.3rem}dd{margin-block-end:.5rem}}
+  @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
   </style><main>${buyerLanguageSelector}<h1 data-copy="title">Your order</h1><p id="service"></p><dl id="details"></dl>
   <section id="standard"><button id="download" data-copy="download" disabled>Download file</button> <button id="accept" data-copy="accept" disabled>Accept delivery</button></section>
   <section id="standard-correction"><h2 data-copy="correction">Request a correction</h2><form id="form"><label for="message" data-copy="defect">Describe the defect in the agreed deliverable</label>
@@ -76,11 +86,18 @@ function page(res:ServerResponse){
       ['correctionLabel',state.correction],['acceptance',state.acceptance],['support',state.support]]){
       const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=t()[label];dd.textContent=translateStatus(value);details.append(dt,dd);}
     if(state.generation){
-      const rows=[['Service Job',state.generation.jobId+' · attempt '+state.generation.attempt+' · '+translateStatus(state.generation.state)],
-        ['Objective',state.generation.objective.serviceId+' · '+state.generation.objective.scope],
-        ['Accepted contract SHA-256',state.generation.contractHash||'Unavailable'],
-        ['Accepted input SHA-256',state.generation.acceptedInputHash||'Unavailable'],
-        ['Artifact check',state.generation.artifactChecksum?'Verified · SHA-256 '+state.generation.artifactChecksum:'Not verified']];
+      const deadline=state.generation.deadline;
+      const deadlineValue=deadline?[
+        deadline.deliveryBy||'',deadline.turnaroundHours?t().turnaround+' '+deadline.turnaroundHours+' '+t().afterPaymentAndInput:''
+      ].filter(Boolean).join(' · '):t().noAgreedDeadline;
+      const required=state.generation.requiredOutput?.requiredFields?.join(', ')||t().notVerified;
+      const rows=[[t().serviceJob,state.generation.jobId+' · '+t().attempt+' '+state.generation.attempt+' · '+translateStatus(state.generation.state)],
+        [t().objective,state.generation.objective.serviceId+' · '+state.generation.objective.scope],
+        [t().contractHash,state.generation.contractHash||t().notVerified],
+        [t().inputHash,state.generation.acceptedInputHash||t().notVerified],
+        [t().requiredOutput,required],
+        [t().deliveryDeadline,deadlineValue],
+        [t().artifactCheck,state.generation.artifactChecksum?t().verifiedArtifact+' '+state.generation.artifactChecksum:t().notVerified]];
       for(const [label,value] of rows){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;details.append(dt,dd);}
     }
     download.disabled=state.availability!=='available';accept.disabled=download.disabled||state.acceptance==='accepted';

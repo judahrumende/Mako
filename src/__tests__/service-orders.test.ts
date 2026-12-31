@@ -97,6 +97,12 @@ it("records one stable funded generation Job and verified attempt for an idempot
     attempts:[{id:expect.any(String),number:1,state:"verified",contractHash:expect.any(String),
       acceptedInputHash:expect.any(String),artifactChecksum:expect.any(String)}],
   });
+  expect(generated?.contract).toMatchObject({serviceId:"csv-cleanup",scope:expect.any(String),
+    output:{schema:"service-delivery-v1",requiredFields:["filename","mime","content"],verifiedBy:"verifyService"},
+    deadline:null,limits:{acceptedPriceCents:4900,maxDeliverables:1,maxInputBytes:65536,maxOutputBytes:262144,
+      providerSpendReservedCents:0},executor:{kind:"local-service-catalog",serviceId:"csv-cleanup"}});
+  expect(generated?.attempts[0].approval).toMatchObject({serviceApproved:true,commercialEnabled:true,
+    serviceDecisionVersion:expect.any(Number),commercialRevision:null,providerDispatch:"none",providerSpendReservedCents:0});
   const jobId=generated!.jobId;
   const artifactChecksum=generated!.artifactChecksum;
   const invoice=serviceInvoice(order.reference);
@@ -105,6 +111,18 @@ it("records one stable funded generation Job and verified attempt for an idempot
   expect(fulfilServiceOrders()).toBe(0);
   expect(serviceOrders()[0].generation).toMatchObject({jobId,state:"verified",attemptCount:1,artifactChecksum,
     attempts:[{number:1,state:"verified",artifactChecksum}]});
+});
+
+it("rejects changed scope for the same deterministic Job without changing the accepted order or artifact",()=>{
+  const order=issueServiceOrder(request);
+  confirmServicePayment(settle(order.reference));
+  expect(fulfilServiceOrders()).toBe(1);
+  const before=serviceOrders()[0],invoice=serviceInvoice(order.reference),artifact=previewServiceOrder(order.token);
+  expect(()=>paidResult(order.reference,(db,row)=>beginServiceGeneration(db,{...row,scope:row.scope+" Add data enrichment."})))
+    .toThrow("Service generation contract lineage changed.");
+  expect(serviceOrders()).toEqual([before]);
+  expect(serviceInvoice(order.reference)).toEqual(invoice);
+  expect(previewServiceOrder(order.token)).toEqual(artifact);
 });
 
 it("adds lineage when an older paid order first enters the generation path",()=>{

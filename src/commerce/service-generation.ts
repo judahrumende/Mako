@@ -15,6 +15,8 @@ export type ServiceGenerationContext={
   observedInputHash:string;
   serviceDecisionVersion:number;
   commercialRevision:number|null;
+  contractEvidence:ServiceGenerationContractEvidence;
+  approvalEvidence:ServiceGenerationApprovalEvidence;
 };
 export type ServiceGenerationClaim={
   status:"claimed"|"busy"|"verified";
@@ -25,15 +27,34 @@ export type ServiceGenerationClaim={
 };
 export type ServiceGenerationState="running"|"verified"|"held"|"needs_review";
 export type ServiceGenerationAttemptState="running"|"verified"|"held"|"failed"|"abandoned";
+export type ServiceGenerationDeadline={
+  deliveryBy?:string;
+  turnaroundHours:number;
+  startsAfter:"confirmed_payment_and_approved_input";
+};
+export type ServiceGenerationContractEvidence={
+  serviceId:string;scope:string;
+  output:{schema:"service-delivery-v1";requiredFields:["filename","mime","content"];verifiedBy:"verifyService"};
+  deadline:ServiceGenerationDeadline|null;
+  limits:{currency:"AUD"|"USD";acceptedPriceCents:number;maxDeliverables:1;maxInputBytes:number;maxOutputBytes:number;
+    proposalCapacityRevision:number|null;proposalMinutes:number|null;providerSpendReservedCents:0};
+  executor:{kind:"local-service-catalog";serviceId:string;catalogueRevision:string};
+};
+export type ServiceGenerationApprovalEvidence={
+  serviceApproved:boolean|null;serviceDecisionVersion:number;commercialEnabled:boolean|null;commercialRevision:number|null;
+  providerDispatch:"none";providerSpendReservedCents:0;
+};
 export type ServiceGenerationAttemptEvidence={
   id:string;number:number;version:number;correctionId:string|null;state:ServiceGenerationAttemptState;
   contractHash:string|null;intentHash:string;acceptedInputHash:string;sourceInputHash:string;observedInputHash:string;
   serviceDecisionVersion:number;commercialRevision:number|null;startedAt:number;finishedAt:number|null;
-  artifactChecksum:string|null;failureCode:string|null;
+  serviceApproved:boolean|null;approval:ServiceGenerationApprovalEvidence;artifactChecksum:string|null;failureCode:string|null;
+  failureReason:string|null;
 };
 export type ServiceGenerationEvidence={
   jobId:string;reference:string;state:ServiceGenerationState;contractHash:string|null;intentHash:string;
   acceptedInputHash:string;attemptCount:number;artifactChecksum:string|null;objective:{serviceId:string;scope:string};
+  contract:ServiceGenerationContractEvidence|null;failureReason:string|null;
   attempts:ServiceGenerationAttemptEvidence[];
 };
 
@@ -46,7 +67,8 @@ export function ensureServiceGenerationSchema(db:Database.Database){
     contractHash TEXT,intentHash TEXT NOT NULL,acceptedInputHash TEXT NOT NULL,
     state TEXT NOT NULL CHECK(state IN ('running','verified','held','needs_review')),
     attemptCount INTEGER NOT NULL DEFAULT 0,claim TEXT,leaseUntil INTEGER,version INTEGER NOT NULL DEFAULT 1,
-    artifactChecksum TEXT,failureCode TEXT,createdAt INTEGER NOT NULL,updatedAt INTEGER NOT NULL,
+    artifactChecksum TEXT,failureCode TEXT,failureReason TEXT,contractEvidenceJson TEXT,
+    createdAt INTEGER NOT NULL,updatedAt INTEGER NOT NULL,
     CHECK((state='running')=(claim IS NOT NULL AND leaseUntil IS NOT NULL)))`);
   db.exec(`CREATE TABLE IF NOT EXISTS service_generation_attempts(
     id TEXT PRIMARY KEY,jobId TEXT NOT NULL REFERENCES service_generation_jobs(jobId),number INTEGER NOT NULL,
@@ -54,8 +76,16 @@ export function ensureServiceGenerationSchema(db:Database.Database){
     contractHash TEXT,intentHash TEXT NOT NULL,acceptedInputHash TEXT NOT NULL,sourceInputHash TEXT NOT NULL,
     observedInputHash TEXT NOT NULL,serviceDecisionVersion INTEGER NOT NULL,commercialRevision INTEGER,
     state TEXT NOT NULL CHECK(state IN ('running','verified','held','failed','abandoned')),
-    startedAt INTEGER NOT NULL,finishedAt INTEGER,artifactChecksum TEXT,failureCode TEXT,
+    serviceApproved INTEGER NOT NULL DEFAULT 0,approvalEvidenceJson TEXT,
+    startedAt INTEGER NOT NULL,finishedAt INTEGER,artifactChecksum TEXT,failureCode TEXT,failureReason TEXT,
     UNIQUE(jobId,number))`);
+  const jobColumns=db.prepare<[],{name:string}>("PRAGMA table_info(service_generation_jobs)").all();
+  if(!jobColumns.some(column=>column.name==="failureReason"))db.exec("ALTER TABLE service_generation_jobs ADD COLUMN failureReason TEXT");
+  if(!jobColumns.some(column=>column.name==="contractEvidenceJson"))db.exec("ALTER TABLE service_generation_jobs ADD COLUMN contractEvidenceJson TEXT");
+  const attemptColumns=db.prepare<[],{name:string}>("PRAGMA table_info(service_generation_attempts)").all();
+  if(!attemptColumns.some(column=>column.name==="serviceApproved"))db.exec("ALTER TABLE service_generation_attempts ADD COLUMN serviceApproved INTEGER NOT NULL DEFAULT 0");
+  if(!attemptColumns.some(column=>column.name==="approvalEvidenceJson"))db.exec("ALTER TABLE service_generation_attempts ADD COLUMN approvalEvidenceJson TEXT");
+  if(!attemptColumns.some(column=>column.name==="failureReason"))db.exec("ALTER TABLE service_generation_attempts ADD COLUMN failureReason TEXT");
 }
 
 const jobIdFor=(reference:string)=>"SJ"+hash(JSON.stringify(["service-generation-v1",reference])).slice(0,24).toUpperCase();
@@ -66,9 +96,13 @@ export function claimServiceGeneration(db:Database.Database,context:ServiceGener
   const existing=db.prepare<[string],{
     jobId:string;reference:string;contractHash:string|null;intentHash:string;acceptedInputHash:string;
     state:ServiceGenerationState;attemptCount:number;claim:string|null;leaseUntil:number|null;version:number;
+    contractEvidenceJson:string|null;
   }>("SELECT * FROM service_generation_jobs WHERE reference=?").get(context.reference);
+  const contractEvidenceJson=JSON.stringify(context.contractEvidence);
   if(existing && (existing.contractHash!==context.contractHash || existing.intentHash!==context.intentHash ||
     existing.acceptedInputHash!==context.sourceInputHash))throw Error("Service generation contract lineage changed.");
+  if(existing?.contractEvidenceJson && existing.contractEvidenceJson!==contractEvidenceJson)
+    throw Error("Service generation accepted contract evidence changed.");
   if(existing?.state==="running" && (existing.leaseUntil??0)>now)return {status:"busy",jobId:existing.jobId};
   if(existing?.state==="verified" && !allowVerifiedRetry && context.version===existing.version)
     return {status:"verified",jobId:existing.jobId};
@@ -78,17 +112,17 @@ export function claimServiceGeneration(db:Database.Database,context:ServiceGener
   }
   const number=(existing?.attemptCount??0)+1;
   const claim=randomUUID();
-  const attemptId=existing?.jobId??jobId;
-  const id=attemptId+"-attempt-"+number;
   const deadline=now+leaseMs;
   if(existing){
     db.prepare(`UPDATE service_generation_jobs SET state='running',attemptCount=?,claim=?,leaseUntil=?,version=?,
-      artifactChecksum=NULL,failureCode=NULL,updatedAt=? WHERE jobId=?`).run(number,claim,deadline,context.version,now,existing.jobId);
+      artifactChecksum=NULL,failureCode=NULL,failureReason=NULL,contractEvidenceJson=COALESCE(contractEvidenceJson,?),updatedAt=? WHERE jobId=?`)
+      .run(number,claim,deadline,context.version,contractEvidenceJson,now,existing.jobId);
   }else{
     db.prepare(`INSERT INTO service_generation_jobs(jobId,reference,contractHash,intentHash,acceptedInputHash,
-      state,attemptCount,claim,leaseUntil,version,createdAt,updatedAt) VALUES(?,?,?,?,?,'running',1,?,?,?,?,?)`)
+      state,attemptCount,claim,leaseUntil,version,contractEvidenceJson,createdAt,updatedAt)
+      VALUES(?,?,?,?,?,'running',1,?,?,?,?,?,?)`)
       .run(jobId,context.reference,context.contractHash,context.intentHash,context.sourceInputHash,claim,deadline,
-        context.version,now,now);
+        context.version,contractEvidenceJson,now,now);
   }
   const activeJobId=existing?.jobId??jobId;
   const orderLink=db.prepare<[string],{generationJobId:string|null}>(
@@ -102,22 +136,25 @@ export function claimServiceGeneration(db:Database.Database,context:ServiceGener
   }
   const activeAttemptId=activeJobId+"-attempt-"+number;
   db.prepare(`INSERT INTO service_generation_attempts(id,jobId,number,version,correctionId,claim,contractHash,intentHash,
-    acceptedInputHash,sourceInputHash,observedInputHash,serviceDecisionVersion,commercialRevision,state,startedAt)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'running',?)`)
+    acceptedInputHash,sourceInputHash,observedInputHash,serviceDecisionVersion,commercialRevision,serviceApproved,
+    approvalEvidenceJson,state,startedAt)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'running',?)`)
     .run(activeAttemptId,activeJobId,number,context.version,context.correctionId,claim,context.contractHash,
       context.intentHash,context.acceptedInputHash,context.sourceInputHash,context.observedInputHash,
-      context.serviceDecisionVersion,context.commercialRevision,now);
+      context.serviceDecisionVersion,context.commercialRevision,context.approvalEvidence.serviceApproved===true?1:0,
+      JSON.stringify(context.approvalEvidence),now);
   return {status:"claimed",jobId:activeJobId,claim,attemptId:activeAttemptId,number};
 }
 
 export function finishServiceGeneration(db:Database.Database,jobId:string,claim:string,
-  state:Exclude<ServiceGenerationState,"running">,artifactChecksum:string|null,failureCode:string|null,now=Date.now(),
+  state:Exclude<ServiceGenerationState,"running">,artifactChecksum:string|null,failureCode:string|null,
+  failureReason:string|null=null,now=Date.now(),
   attemptStateOverride?:Exclude<ServiceGenerationAttemptState,"running">){
   const attemptState=attemptStateOverride??(state==="needs_review"?"failed":state);
-  const attempt=db.prepare("UPDATE service_generation_attempts SET state=?,finishedAt=?,artifactChecksum=?,failureCode=? WHERE jobId=? AND claim=? AND state='running'")
-    .run(attemptState,now,artifactChecksum,failureCode,jobId,claim);
-  const job=db.prepare("UPDATE service_generation_jobs SET state=?,claim=NULL,leaseUntil=NULL,artifactChecksum=?,failureCode=?,updatedAt=? WHERE jobId=? AND claim=? AND state='running'")
-    .run(state,artifactChecksum,failureCode,now,jobId,claim);
+  const attempt=db.prepare("UPDATE service_generation_attempts SET state=?,finishedAt=?,artifactChecksum=?,failureCode=?,failureReason=? WHERE jobId=? AND claim=? AND state='running'")
+    .run(attemptState,now,artifactChecksum,failureCode,failureReason,jobId,claim);
+  const job=db.prepare("UPDATE service_generation_jobs SET state=?,claim=NULL,leaseUntil=NULL,artifactChecksum=?,failureCode=?,failureReason=?,updatedAt=? WHERE jobId=? AND claim=? AND state='running'")
+    .run(state,artifactChecksum,failureCode,failureReason,now,jobId,claim);
   if(attempt.changes!==1 || job.changes!==1)throw Error("Service generation claim lost.");
 }
 
@@ -127,15 +164,25 @@ export function serviceGenerationForOrder(db:Database.Database,reference:string)
   const job=db.prepare<[string],{
     jobId:string;reference:string;contractHash:string|null;intentHash:string;acceptedInputHash:string;
     state:ServiceGenerationState;attemptCount:number;artifactChecksum:string|null;serviceId:string;scope:string;
+    failureReason:string|null;contractEvidenceJson:string|null;
   }>(`SELECT g.jobId,g.reference,g.contractHash,g.intentHash,g.acceptedInputHash,g.state,g.attemptCount,g.artifactChecksum,
+    g.failureReason,g.contractEvidenceJson,
     o.serviceId,o.scope FROM service_generation_jobs g JOIN service_orders o ON o.reference=g.reference WHERE g.reference=?`).get(reference);
   if(!job)return;
-  const attempts=db.prepare<[string],ServiceGenerationAttemptEvidence>(`SELECT id,number,version,correctionId,state,
+  const attempts=db.prepare<[string],Omit<ServiceGenerationAttemptEvidence,"serviceApproved"|"approval"> &
+    {serviceApproved:number;approvalEvidenceJson:string|null}>(`SELECT id,number,version,correctionId,state,
     contractHash,intentHash,acceptedInputHash,sourceInputHash,observedInputHash,serviceDecisionVersion,
-    commercialRevision,startedAt,finishedAt,artifactChecksum,failureCode
+    commercialRevision,serviceApproved,approvalEvidenceJson,startedAt,finishedAt,artifactChecksum,failureCode,failureReason
     FROM service_generation_attempts WHERE jobId=? ORDER BY number DESC LIMIT 60`).all(job.jobId).reverse();
   const {serviceId,scope,...evidence}=job;
-  return {...evidence,objective:{serviceId,scope},attempts};
+  return {...evidence,contract:job.contractEvidenceJson?JSON.parse(job.contractEvidenceJson) as ServiceGenerationContractEvidence:null,
+    objective:{serviceId,scope},attempts:attempts.map(attempt=>({
+      ...attempt,serviceApproved:attempt.approvalEvidenceJson?!!attempt.serviceApproved:null,
+      approval:attempt.approvalEvidenceJson?JSON.parse(attempt.approvalEvidenceJson) as ServiceGenerationApprovalEvidence:{
+        serviceApproved:null,serviceDecisionVersion:attempt.serviceDecisionVersion,
+        commercialEnabled:null,commercialRevision:attempt.commercialRevision,providerDispatch:"none",providerSpendReservedCents:0,
+      },
+    }))};
 }
 
 export function verifiedServiceGenerationArtifact(db:Database.Database,input:{

@@ -11,6 +11,9 @@ export type Service = {
   keywords: readonly string[];
 };
 
+export const MAX_SERVICE_INPUT_BYTES=65536;
+export const MAX_SERVICE_OUTPUT_BYTES=262144;
+
 // Proposed fixed quotes and effort estimates, never observations of market demand.
 export const services: readonly Service[] = [
   {
@@ -218,7 +221,7 @@ const handlers=new Map<string,(source:string)=>Delivery>([
 ]);
 
 function sourceText(input:string) {
-  requireValid(typeof input==="string" && Buffer.byteLength(input)<=65536 && input.trim() &&
+  requireValid(typeof input==="string" && Buffer.byteLength(input)<=MAX_SERVICE_INPUT_BYTES && input.trim() &&
     !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\uD800-\uDFFF]/u.test(input),
     "Provide non-empty UTF-8 text up to 64 KiB without control characters.");
   return input.replace(/^\uFEFF/,"").replace(/\r\n?/g,"\n");
@@ -227,7 +230,7 @@ export function fulfilService(serviceId:string,input:string):Delivery {
   const handler=handlers.get(serviceId)??products.get(serviceId)?.build;
   requireValid(handler,"Unsupported service.");
   const delivery=handler(sourceText(input));
-  requireValid(Buffer.byteLength(delivery.content)<=262144,"Output exceeds 256 KiB. Use a smaller input.");
+  requireValid(Buffer.byteLength(delivery.content)<=MAX_SERVICE_OUTPUT_BYTES,"Output exceeds 256 KiB. Use a smaller input.");
   requireValid(/^[a-z0-9.-]+$/i.test(delivery.filename) && /^[a-z]+\/[a-z0-9.+-]+$/i.test(delivery.mime) && delivery.content.trim(),"Invalid artifact.");
   return delivery;
 }

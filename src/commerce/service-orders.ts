@@ -11,8 +11,9 @@ import { bankPayment } from "../order-operations.js";
 import { readSales, requireLead, withSales } from "../sales-store.js";
 import { demandStore } from "../sales-demand.js";
 import { commercialEnabled, commercialMandate } from "./commercial-mandate.js";
-import { allServices as services, fulfilService, validateServiceInput, verifyService } from "./service-catalog.js";
-import { approvedServiceIds, serviceMandate, serviceCosts, serviceCostComponents, serviceLabor } from "./service-mandate.js";
+import { allServices as services, fulfilService, validateServiceInput, verifyService,
+  MAX_SERVICE_INPUT_BYTES,MAX_SERVICE_OUTPUT_BYTES } from "./service-catalog.js";
+import { approvedServiceIds, catalogueRevision, serviceMandate, serviceCosts, serviceCostComponents, serviceLabor } from "./service-mandate.js";
 import { brandForTrial } from "./business-copies.js";
 import { acceptanceLine, checkEditionOutput, quotedEdition, serviceQuoteSchema } from "./service-quotes.js";
 import { acceptedProposal, acceptedProposals, checkOrderCapacity, checkProposal, latestProposal, type Proposal } from "./service-proposals.js";
@@ -74,18 +75,68 @@ export function beginServiceGeneration(db:Database.Database,row:RecordRow,
     serviceId:row.serviceId,priceCents:row.priceCents,scope:row.scope,contractHash:row.contractHash,
     acceptedInputHash:row.fingerprint,invoiceHash:digest(row.invoice),
   }));
+  const proposal=acceptedTerms(db,row);
+  const service=services.find(item=>item.id===row.serviceId);
+  if(!service)throw Error("Accepted service is unavailable.");
+  const decision=serviceMandate();
+  const contractEvidence={serviceId:row.serviceId,scope:row.scope,
+    output:{schema:"service-delivery-v1" as const,requiredFields:["filename","mime","content"] as ["filename","mime","content"],
+      verifiedBy:"verifyService" as const},
+    deadline:proposal?{...(proposal.deliveryBy?{deliveryBy:proposal.deliveryBy}:{}),turnaroundHours:proposal.turnaroundHours,
+      startsAfter:"confirmed_payment_and_approved_input" as const}:null,
+    limits:{currency:proposal?.currency??"AUD",acceptedPriceCents:row.priceCents,maxDeliverables:1 as const,
+      maxInputBytes:MAX_SERVICE_INPUT_BYTES,maxOutputBytes:MAX_SERVICE_OUTPUT_BYTES,
+      proposalCapacityRevision:proposal?.capacityRevision??null,proposalMinutes:proposal?.minutes??null,
+      providerSpendReservedCents:0 as const},
+    executor:{kind:"local-service-catalog" as const,serviceId:row.serviceId,catalogueRevision}};
+  const approvalEvidence={serviceApproved:decision.ids.includes(row.serviceId),serviceDecisionVersion:decision.version,
+    commercialEnabled:commercialEnabled(),commercialRevision:commercialMandate()?.revision??null,
+    providerDispatch:"none" as const,providerSpendReservedCents:0 as const};
   const context:ServiceGenerationContext={reference:row.reference,version,correctionId:options.correctionId??null,
     contractHash:row.contractHash,intentHash,acceptedInputHash,sourceInputHash:row.fingerprint,
-    observedInputHash:digest(input),serviceDecisionVersion:serviceMandate().version,
-    commercialRevision:commercialMandate()?.revision??null};
+    observedInputHash:digest(input),serviceDecisionVersion:decision.version,
+    commercialRevision:approvalEvidence.commercialRevision,contractEvidence,approvalEvidence};
   return claimServiceGeneration(db,context,options.retryVerified===true);
 }
 
 export function finishServiceGenerationClaim(db:Database.Database,claim:ServiceGenerationClaim,
   state:"verified"|"held"|"needs_review",artifactChecksum:string|null,failureCode:string|null,
-  attemptState?:Exclude<ServiceGenerationAttemptState,"running">){
+  attemptState?:Exclude<ServiceGenerationAttemptState,"running">,failureReason:string|null=null){
   if(claim.status!=="claimed" || !claim.claim)throw Error("Service generation claim is unavailable.");
-  finishServiceGeneration(db,claim.jobId,claim.claim,state,artifactChecksum,failureCode,Date.now(),attemptState);
+  finishServiceGeneration(db,claim.jobId,claim.claim,state,artifactChecksum,failureCode,failureReason,Date.now(),attemptState);
+}
+
+const safeGenerationReasons=new Set([
+  "Provide non-empty UTF-8 text up to 64 KiB without control characters.",
+  "Input does not match the service specification.",
+  "Provide a complete CSV with header and data row.",
+  "Use unique headers and consistent column counts.",
+  "Expected headers rating,feedback.",
+  "Expected headers title,start,end,location.",
+  "Each response needs an integer rating from 1 to 5 and feedback.",
+  "Unexpected CSV quote.",
+  "Unexpected text after a quoted field.",
+  "Expected ordered plain-text SRT captions and positive durations.",
+  "Expected a valid UTC date and time.",
+  "Expected HTTPS page URLs.",
+  "Expected one HTTPS host without credentials.",
+  "Expected Markdown headings and closed code fences.",
+  "Unsupported service.",
+  "Output exceeds 256 KiB. Use a smaller input.",
+  "Invalid artifact.",
+  "The service could not verify this input.",
+  "Accepted service contract changed or is unavailable.",
+  "Service permission or input requires review.",
+  "Changed scope.",
+  "Delivery capacity requires review.",
+  "Edition mismatch.",
+  "Edition changed. Review before proceeding.",
+  "Resolve the original service quarantine first.",
+  "Existing output requires separate review.",
+]);
+export function safeGenerationFailureReason(error:unknown){
+  const message=error instanceof Error?error.message:"";
+  return safeGenerationReasons.has(message)?message:"Generation held for current authorization or validation review.";
 }
 
 function generationFailureCode(error:unknown){
@@ -98,12 +149,12 @@ function generationFailureCode(error:unknown){
   return "generation_failed";
 }
 
-export function holdServiceGenerationClaim(claim:ServiceGenerationClaim,failureCode:string){
+export function holdServiceGenerationClaim(claim:ServiceGenerationClaim,failureCode:string,failureReason:string|null=null){
   if(claim.status!=="claimed" || !claim.claim)return;
   withSales(db=>db.transaction(()=>{
     const active=db.prepare<[string,string],{jobId:string}>(
       "SELECT jobId FROM service_generation_jobs WHERE jobId=? AND claim=? AND state='running'").get(claim.jobId,claim.claim!);
-    if(active)finishServiceGeneration(db,claim.jobId,claim.claim!,"held",null,failureCode);
+    if(active)finishServiceGeneration(db,claim.jobId,claim.claim!,"held",null,failureCode,failureReason);
   }).immediate());
 }
 
@@ -418,7 +469,7 @@ export function resumeServiceOrder(reference:string,approved:boolean,evidence:st
         const code=generationFailureCode(error);
         if(error instanceof Error && (error.message==="Edition changed. Review before proceeding." || error.message==="Verification failed."))
           quarantineService(db,row.serviceId,row.reference,error.message);
-        finishServiceGenerationClaim(db,claim,"needs_review",null,code);
+        finishServiceGenerationClaim(db,claim,"needs_review",null,code,undefined,safeGenerationFailureReason(error));
         db.prepare("UPDATE service_orders SET review=1 WHERE reference=?").run(reference);
         return {ok:false as const,message:error instanceof Error?error.message:"Service repair failed."};
       }
@@ -511,7 +562,7 @@ export function fulfilServiceOrders(limit=20){
           if(error instanceof Error && (error.message==="Edition changed. Review before proceeding." || error.message==="Verification failed."))
             quarantineService(db,row.serviceId,row.reference,error.message);
           db.prepare("UPDATE service_orders SET review=1 WHERE reference=?").run(row.reference);
-          finishServiceGenerationClaim(db,claim,"needs_review",null,generationFailureCode(error));
+        finishServiceGenerationClaim(db,claim,"needs_review",null,generationFailureCode(error),undefined,safeGenerationFailureReason(error));
           return 0;
         }
       });

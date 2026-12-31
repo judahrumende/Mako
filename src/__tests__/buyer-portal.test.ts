@@ -139,6 +139,11 @@ it("reviews a correction once, preserves the original and rechecks Business and 
   const originalInvoice=serviceInvoice(reference);
   confirmServicePayment(settle(reference)); fulfilServiceOrders();
   const originalGeneration=serviceOrders()[0].generation!;
+  expect(originalGeneration.contract).toMatchObject({serviceId:"csv-cleanup",output:{schema:"service-delivery-v1",
+    requiredFields:["filename","mime","content"],verifiedBy:"verifyService"},deadline:null,
+    limits:{currency:"AUD",acceptedPriceCents:4900,maxDeliverables:1,maxInputBytes:65536,maxOutputBytes:262144,
+      proposalCapacityRevision:null,proposalMinutes:null,providerSpendReservedCents:0},
+    executor:{kind:"local-service-catalog",serviceId:"csv-cleanup",catalogueRevision:expect.any(String)}});
   const server=createDeliveryServer("https://buyer.example.invalid");
   const ownerServer=createDashboardServer();
   const base=await listen(server),owner=await listen(ownerServer);
@@ -158,12 +163,26 @@ it("reviews a correction once, preserves the original and rechecks Business and 
     const correction={reference,business:2,id,approved:true,input:"city,total\nPerth,10\nSydney,9",evidence:"Verified buyer-authorised correction against agreed CSV scope"};
     expect((await review({...correction,business:3})).status).toBe(409);
     expect((await review({...correction,approved:false})).status).toBe(409);
+    const invalid={...correction,input:"city,total\nPerth"};
+    expect((await review(invalid)).status).toBe(409);
+    const heldGeneration=serviceOrders()[0].generation!;
+    expect(heldGeneration).toMatchObject({jobId:originalGeneration.jobId,state:"needs_review",attemptCount:2,
+      contractHash:originalGeneration.contractHash,
+      attempts:[{number:1,state:"verified"},{number:2,version:2,correctionId:id,state:"failed",
+        failureCode:"correction_verification_failed",failureReason:"Use unique headers and consistent column counts."}]});
+    const heldStatus=buyerStatus(token);
+    expect(heldStatus).toMatchObject({processing:"review",generation:{jobId:originalGeneration.jobId,state:"needs_review",
+      contractHash:originalGeneration.contractHash,acceptedInputHash:originalGeneration.acceptedInputHash,
+      artifactChecksum:originalGeneration.artifactChecksum}});
+    expect(JSON.stringify(heldStatus)).not.toContain("Use unique headers");
+    expect(JSON.stringify(heldStatus)).not.toContain("Perth");
     expect((await review(correction)).status).toBe(200);
     const correctedGeneration=serviceOrders()[0].generation!;
     expect(correctedGeneration.jobId).toBe(originalGeneration.jobId);
-    expect(correctedGeneration).toMatchObject({state:"verified",attemptCount:2,contractHash:originalGeneration.contractHash,
+    expect(correctedGeneration).toMatchObject({state:"verified",attemptCount:3,contractHash:originalGeneration.contractHash,
       acceptedInputHash:originalGeneration.acceptedInputHash,
-      attempts:[{number:1,version:1,state:"verified"},{number:2,version:2,correctionId:id,state:"verified",
+      attempts:[{number:1,version:1,state:"verified"},{number:2,version:2,correctionId:id,state:"failed"},
+        {number:3,version:2,correctionId:id,state:"verified",
         contractHash:originalGeneration.contractHash,
         acceptedInputHash:createHash("sha256").update(correction.input).digest("hex"),artifactChecksum:expect.any(String)}]});
     expect(buyerStatus(token).generation).toMatchObject({jobId:originalGeneration.jobId,state:"verified",
@@ -174,7 +193,7 @@ it("reviews a correction once, preserves the original and rechecks Business and 
     expect(serviceOrders()[0]).toMatchObject({reference,serviceId:"csv-cleanup",priceCents:4900,paid:true,reversed:false});
     expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:null,recordedAcceptance:false,accepted:false});
     expect((await review(correction)).status).toBe(200);
-    expect(serviceOrders()[0].generation).toMatchObject({jobId:originalGeneration.jobId,attemptCount:2});
+    expect(serviceOrders()[0].generation).toMatchObject({jobId:originalGeneration.jobId,attemptCount:3});
     expect((await buyer("/order/accept",{version:2})).status).toBe(404);
     const interrupted=createDeliveryServer("https://buyer.example.invalid");
     interrupted.once("request",req=>req.once("end",()=>req.socket.destroy()));

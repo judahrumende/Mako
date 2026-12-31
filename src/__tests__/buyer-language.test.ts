@@ -77,6 +77,87 @@ it.runIf(process.env.MAKO_BROWSER==="1")("switches buyer languages while retaini
   }finally{await close();}
 },120000);
 
+it.runIf(process.env.MAKO_BROWSER==="1")("keeps generation evidence readable and keyboard accessible at 200 percent in every buyer language",async()=>{
+  const {base,close}=await listener();
+  try{
+    const generation={jobId:"SJ"+"A".repeat(24),state:"verified",attempt:3,contractHash:"c".repeat(64),
+      acceptedInputHash:"i".repeat(64),artifactChecksum:"a".repeat(64),
+      objective:{serviceId:"csv-cleanup",scope:"Trim field edges, remove empty rows and exact duplicate rows, and escape formula-like cells in one CSV."},
+      requiredOutput:{schema:"service-delivery-v1",requiredFields:["filename","mime","content"]},
+      deadline:{deliveryBy:"2027-06-30",turnaroundHours:48}};
+    const labels={
+      en:["Service Job","Objective","Accepted contract SHA-256","Accepted input SHA-256","Required output","Delivery deadline","Artifact check"],
+      es:["Trabajo del servicio","Objetivo","SHA-256 del contrato aceptado","SHA-256 de la entrada aceptada","Salida requerida","Plazo de entrega","Verificación del archivo"],
+      fr:["Tâche du service","Objectif","SHA-256 du contrat accepté","SHA-256 de l’entrée acceptée","Sortie requise","Délai de livraison","Vérification du fichier"],
+      pt:["Tarefa do serviço","Objetivo","SHA-256 do contrato aceite","SHA-256 da entrada aceite","Saída necessária","Prazo de entrega","Verificação do ficheiro"],
+    } as const;
+    for(const engine of [chromium,webkit]){
+      const browser=await engine.launch();
+      try{
+        const page=await browser.newPage();
+        await page.route("**/order/status",route=>route.fulfill({json:{service:"CSV cleanup",payment:"settled",
+          processing:"verified",availability:"available",correction:"none",acceptance:"pending",support:"no open request",version:1,generation}}));
+        await page.emulateMedia({reducedMotion:"reduce"});
+        for(const theme of ["light","dark"] as const){
+          await page.emulateMedia({colorScheme:theme,reducedMotion:"reduce"});
+          for(const width of [320,390,1280]){
+            await page.setViewportSize({width,height:900});
+            await page.goto(base+"/order#buyer-token");
+            await page.evaluate(()=>{
+              const existing=document.querySelector("style[nonce]");
+              const style=document.createElement("style");style.nonce=existing?.nonce??"";
+              style.textContent="html{font-size:200%!important}";document.head.append(style);
+            });
+            expect(await page.evaluate(value=>matchMedia(`(prefers-color-scheme: ${value})`).matches,theme)).toBe(true);
+            expect(await page.evaluate(()=>matchMedia("(prefers-reduced-motion: reduce)").matches)).toBe(true);
+            expect(await page.locator("#details").evaluate(node=>node.tagName)).toBe("DL");
+            expect(await page.locator("#details").evaluate(node=>[...node.children].map(child=>child.tagName)))
+              .toEqual(Array.from({length:13},()=>["DT","DD"]).flat());
+            for(const language of ["en","es","fr","pt"] as const){
+              await page.selectOption("#buyer-language",language);
+              for(const label of labels[language])
+                expect(await page.locator("#details dt").filter({hasText:label}).count()).toBe(1);
+              const dimensions=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,width:innerWidth,
+                hash:document.querySelectorAll("#details dd")[8]?.getBoundingClientRect().width,
+                transition:getComputedStyle(document.querySelector("#details dd")!).transitionDuration,
+                overflow:[...document.querySelectorAll("body *")].filter(node=>node.scrollWidth>node.clientWidth+1)
+                  .map(node=>({tag:node.tagName,id:(node as HTMLElement).id,classes:(node as HTMLElement).className,
+                    scroll:node.scrollWidth,client:node.clientWidth,text:node.textContent?.slice(0,80)}))}));
+              expect(dimensions.scroll,JSON.stringify({theme,width,language,overflow:dimensions.overflow})).toBeLessThanOrEqual(dimensions.width);
+              expect(dimensions.hash).toBeGreaterThan(0);
+              expect(dimensions.transition).toBe("0s");
+              expect(await page.locator("#download").isEnabled()).toBe(true);
+              expect(await page.locator("#accept").isEnabled()).toBe(true);
+            }
+            if(engine.name()==="chromium" && theme==="light" && width===320){
+              await page.keyboard.press("Tab");
+              expect(await page.evaluate(()=>document.activeElement?.id)).toBe("buyer-language");
+              await page.keyboard.press("Tab");
+              expect(await page.evaluate(()=>document.activeElement?.id)).toBe("download");
+              expect(await page.locator("#download").evaluate(node=>getComputedStyle(node).outlineStyle)).toBe("solid");
+              await page.keyboard.press("Tab");
+              expect(await page.evaluate(()=>document.activeElement?.id)).toBe("accept");
+              await page.keyboard.press("Tab");
+              expect(await page.evaluate(()=>document.activeElement?.id)).toBe("message");
+            }
+            if(engine.name()==="webkit" && theme==="light" && width===320){
+              await page.keyboard.press("Tab");
+              expect(await page.evaluate(()=>document.activeElement?.id)).toBe("buyer-language");
+              await page.keyboard.press("Alt+Tab");
+              expect(await page.evaluate(()=>document.activeElement?.id)).toBe("download");
+              await page.keyboard.press("Alt+Tab");
+              expect(await page.evaluate(()=>document.activeElement?.id)).toBe("accept");
+              await page.keyboard.press("Alt+Tab");
+              expect(await page.evaluate(()=>document.activeElement?.id)).toBe("message");
+            }
+            console.log(engine.name(),theme,width,"buyer generation evidence passed");
+          }
+        }
+      }finally{await browser.close();}
+    }
+  }finally{await close();}
+},120000);
+
 it.runIf(process.env.MAKO_BROWSER==="1")("renders translated milestone actions using the existing stage endpoints",async()=>{
   const {base,close}=await listener();
   try{

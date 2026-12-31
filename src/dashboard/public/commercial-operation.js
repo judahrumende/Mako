@@ -10,6 +10,7 @@ import {commercialProofPanels} from "./commercial-proof.js";
 const api="/api/commercial-operation";
 const amount=value=>value==null?"Unreconciled":aud(value);
 const note=text=>el("p","ws-meta",text);
+const generationNote=text=>{const item=note(text);item.classList.add("service-generation-evidence");return item;};
 
 function businesses(summary){
   if(!summary)return note("Business records unavailable.");
@@ -374,15 +375,28 @@ function servicePanel(fleetLaunch){
         note("Delivery · "+(o.deliveryState??"Unconfirmed")),
         note("Delivery acceptance · "+(o.deliveryAcceptanceState??"Unconfirmed")),
         note("Sale · "+(o.saleState==="accepted"?"Accepted":o.saleState==="pending"?"Pending":"Unconfirmed")),
-        ...(o.generation?[note("Service Job · "+o.generation.jobId+" · "+({running:"Processing",verified:"Verified",held:"On hold",needs_review:"Under review"}[o.generation.state]??o.generation.state)),
-          note("Objective · "+o.generation.objective.serviceId+" · "+o.generation.objective.scope),
-          note("Accepted contract SHA-256 · "+(o.generation.contractHash??"Unavailable")),
-          note("Accepted input SHA-256 · "+o.generation.acceptedInputHash),
-          ...o.generation.attempts.slice(-5).map(a=>note("Attempt "+a.number+" · "+a.id+" · "+({running:"Processing",verified:"Verified",held:"On hold",failed:"Under review",abandoned:"Retrying"}[a.state]??a.state)+
-            " · version "+a.version+" · service decision "+a.serviceDecisionVersion+
-            (a.commercialRevision==null?"":" · commercial revision "+a.commercialRevision)+
+        ...(o.generation?[generationNote("Service Job · "+o.generation.jobId+" · "+({running:"Processing",verified:"Verified",held:"On hold",needs_review:"Under review"}[o.generation.state]??o.generation.state)),
+          generationNote("Objective · "+o.generation.objective.serviceId+" · "+o.generation.objective.scope),
+          generationNote("Accepted contract SHA-256 · "+(o.generation.contractHash??"Unavailable")),
+          generationNote("Accepted input SHA-256 · "+o.generation.acceptedInputHash),
+          ...(o.generation.contract?[generationNote("Required output · "+o.generation.contract.output.schema+
+            " · "+o.generation.contract.output.requiredFields.join(", ")+" · "+o.generation.contract.output.verifiedBy),
+            generationNote("Accepted deadline · "+(o.generation.contract.deadline?
+              (o.generation.contract.deadline.deliveryBy?"Delivery by "+o.generation.contract.deadline.deliveryBy+" (UTC) · ":"")+"within "+
+                o.generation.contract.deadline.turnaroundHours+" hours after confirmed payment and approved input":"No deadline in accepted terms")),
+            generationNote("Saved limits · "+o.generation.contract.limits.currency+" "+
+              (o.generation.contract.limits.acceptedPriceCents/100).toFixed(2)+" · one deliverable · input ≤ "+
+              o.generation.contract.limits.maxInputBytes+" bytes · output ≤ "+o.generation.contract.limits.maxOutputBytes+
+              " bytes · provider spend reserved "+o.generation.contract.limits.providerSpendReservedCents),
+            generationNote("Approved local handler · "+o.generation.contract.executor.serviceId+" · catalogue "+
+              o.generation.contract.executor.catalogueRevision)]:[]),
+          ...o.generation.attempts.slice(-5).map(a=>generationNote("Attempt "+a.number+" · "+a.id+" · "+({running:"Processing",verified:"Verified",held:"On hold",failed:"Under review",abandoned:"Retrying"}[a.state]??a.state)+
+            " · version "+a.version+" · approved service "+(a.serviceApproved==null?"unavailable":a.serviceApproved?"yes":"no")+
+            " · service decision "+a.serviceDecisionVersion+
+            (a.approval?.commercialRevision==null?"":" · commercial revision "+a.approval.commercialRevision)+
+            " · local execution; provider dispatch none"+
             (a.artifactChecksum?" · artifact SHA-256 "+a.artifactChecksum:"" )+
-            (a.failureCode?" · "+a.failureCode:"")))]
+            (a.failureReason?" · validation/hold reason: "+a.failureReason:"")))]
           :[note(o.ready?"Legacy service generation lineage unavailable.":"No service generation Job has been claimed yet.")]));
       if(fleetLaunch!=null)journey.lastElementChild.append(note("Historical fleet launch · "+new Date(fleetLaunch).toLocaleString()));
       if(o.transmittedAt)journey.lastElementChild.append(note("Transmission · "+new Date(o.transmittedAt).toLocaleString()));

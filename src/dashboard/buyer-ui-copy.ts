@@ -5,6 +5,10 @@ const en={
   payment:"Payment",processing:"Processing",availability:"Availability",correctionLabel:"Correction",acceptance:"Delivery acceptance",support:"Support",
   total:"Total",outstanding:"Outstanding",stage:"Download stage",describe:"Describe correction",request:"Request correction",
   requested:"Correction requested.",check:"Check the correction request.",unavailable:"Stage unavailable.",
+  serviceJob:"Service Job",attempt:"attempt",objective:"Objective",contractHash:"Accepted contract SHA-256",
+  inputHash:"Accepted input SHA-256",requiredOutput:"Required output",deliveryDeadline:"Delivery deadline",
+  noAgreedDeadline:"No deadline in accepted terms",turnaround:"Delivery within",afterPaymentAndInput:"hours after confirmed payment and approved input",
+  artifactCheck:"Artifact check",verifiedArtifact:"Verified · SHA-256",notVerified:"Not verified",
   fileUnavailable:"File unavailable. Check your original link or contact the seller.",
   waiting:"Your file is available after payment verification and processing."
 };
@@ -16,6 +20,10 @@ const es:Copy={
   payment:"Pago",processing:"Procesamiento",availability:"Disponibilidad",correctionLabel:"Corrección",acceptance:"Aceptación de entrega",support:"Soporte",
   total:"Total",outstanding:"Pendiente",stage:"Descargar etapa",describe:"Describe la corrección",request:"Solicitar corrección",
   requested:"Corrección solicitada.",check:"Revisa la solicitud de corrección.",unavailable:"Etapa no disponible.",
+  serviceJob:"Trabajo del servicio",attempt:"intento",objective:"Objetivo",contractHash:"SHA-256 del contrato aceptado",
+  inputHash:"SHA-256 de la entrada aceptada",requiredOutput:"Salida requerida",deliveryDeadline:"Plazo de entrega",
+  noAgreedDeadline:"Los términos aceptados no incluyen un plazo",turnaround:"Entrega en",afterPaymentAndInput:"horas tras confirmar el pago y aprobar la entrada",
+  artifactCheck:"Verificación del archivo",verifiedArtifact:"Verificado · SHA-256",notVerified:"Sin verificar",
   fileUnavailable:"Archivo no disponible. Revisa el enlace original o contacta al vendedor.",
   waiting:"El archivo estará disponible después de verificar el pago y completar el procesamiento."
 };
@@ -26,6 +34,10 @@ const fr:Copy={
   payment:"Paiement",processing:"Traitement",availability:"Disponibilité",correctionLabel:"Correction",acceptance:"Acceptation de la livraison",support:"Assistance",
   total:"Total",outstanding:"Restant",stage:"Télécharger l’étape",describe:"Décrivez la correction",request:"Demander une correction",
   requested:"Correction demandée.",check:"Vérifiez la demande de correction.",unavailable:"Étape indisponible.",
+  serviceJob:"Tâche du service",attempt:"tentative",objective:"Objectif",contractHash:"SHA-256 du contrat accepté",
+  inputHash:"SHA-256 de l’entrée acceptée",requiredOutput:"Sortie requise",deliveryDeadline:"Délai de livraison",
+  noAgreedDeadline:"Aucun délai dans les conditions acceptées",turnaround:"Livraison sous",afterPaymentAndInput:"heures après confirmation du paiement et approbation des données",
+  artifactCheck:"Vérification du fichier",verifiedArtifact:"Vérifié · SHA-256",notVerified:"Non vérifié",
   fileUnavailable:"Fichier indisponible. Vérifiez le lien initial ou contactez le vendeur.",
   waiting:"Le fichier sera disponible après vérification du paiement et traitement."
 };
@@ -36,6 +48,10 @@ const pt:Copy={
   payment:"Pagamento",processing:"Processamento",availability:"Disponibilidade",correctionLabel:"Correção",acceptance:"Aceitação da entrega",support:"Suporte",
   total:"Total",outstanding:"Em falta",stage:"Descarregar etapa",describe:"Descreva a correção",request:"Pedir correção",
   requested:"Correção pedida.",check:"Verifique o pedido de correção.",unavailable:"Etapa indisponível.",
+  serviceJob:"Tarefa do serviço",attempt:"tentativa",objective:"Objetivo",contractHash:"SHA-256 do contrato aceite",
+  inputHash:"SHA-256 da entrada aceite",requiredOutput:"Saída necessária",deliveryDeadline:"Prazo de entrega",
+  noAgreedDeadline:"Os termos aceites não incluem um prazo",turnaround:"Entrega em",afterPaymentAndInput:"horas após confirmação do pagamento e aprovação dos dados",
+  artifactCheck:"Verificação do ficheiro",verifiedArtifact:"Verificado · SHA-256",notVerified:"Não verificado",
   fileUnavailable:"Ficheiro indisponível. Verifique o link original ou contacte o vendedor.",
   waiting:"O ficheiro estará disponível após a verificação do pagamento e o processamento."
 };
@@ -46,7 +62,7 @@ const statuses={
   pt:{settled:"Pago",reversed:"Revertido",outstanding:"Em falta",unpaid:"Por pagar",review:"Em análise",verified:"Verificado",pending:"Pendente",available:"Disponível",suspended:"Suspenso",none:"Nenhuma",requested:"Pedida",released:"Entregue",accepted:"Aceite",open:"Aberta","no open request":"Sem pedidos abertos",locked:"Bloqueado",running:"A processar",held:"Em espera",failed:"Em análise",abandoned:"A tentar novamente",needs_review:"Em análise"}
 };
 
-export const buyerLanguageSelector=`<label>Language <select id="buyer-language">
+export const buyerLanguageSelector=`<label class="buyer-language-choice">Language <select id="buyer-language">
   <option value="en" lang="en">English</option><option value="es" lang="es">Español</option>
   <option value="fr" lang="fr">Français</option><option value="pt" lang="pt">Português</option>
 </select></label>`;

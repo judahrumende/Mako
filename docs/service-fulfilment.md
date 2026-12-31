@@ -23,13 +23,24 @@ The Job binds the exact accepted quote, reply, Business, service, scope and
 input identity. When accepted terms contain an explicit delivery date or
 turnaround, those terms remain covered by the contract hash; legacy quotes
 without a delivery promise do not acquire an inferred deadline.
+The persisted contract projection also records the service artifact schema
+(`filename`, `mime`, and `content` checked by `verifyService`), the current
+input/output byte limits, the accepted order amount, and proposal capacity
+limits when the accepted proposal contains them. Each attempt records whether
+the service was approved at its service-decision revision and the commercial
+mandate revision. The local deterministic handler has no provider dispatch or
+provider-spend reservation. Review attempts retain only known safe validator or
+hold reasons; submitted file contents are not copied into the reason.
 
 The Owner's Services and orders view shows this Job and its recent attempts.
 The authenticated Buyer order status shows the accepted contract/input hashes
-and verified artifact checksum for the current delivered version. A Buyer
-correction reuses the same order Job and records its own version, input hash,
-Owner approval path and result checksum. It does not change the original quote,
-invoice, settlement or accepted service scope.
+required output shape, any delivery deadline from the accepted terms, and the
+verified artifact checksum for the current delivered version. A Buyer correction
+reuses the same order Job and records its own version, input hash, Owner approval
+path and result checksum. A failed correction exposes only a held/review state
+to the Buyer and retains an allowlisted safe validation reason for the Owner.
+It does not change the original quote, invoice, settlement or accepted service
+scope.
 
 Retrieval and transport completion recheck the same evidence and settlement.
 The first completed transmission is retained; an interrupted transfer or retry

@@ -4,7 +4,7 @@ import {readSales} from "../sales-store.js";
 import {allServices,fulfilService,verifyService,validateServiceInput} from "./service-catalog.js";
 import {checkEditionOutput} from "./service-quotes.js";
 import {beginServiceGeneration,downloadServiceOrder,finishServiceGenerationClaim,paidResult,preflight,
-  holdServiceGenerationClaim,serviceOrderReferenceForToken,serviceOrders,verifiedOutput,type RecordRow} from "./service-orders.js";
+  holdServiceGenerationClaim,safeGenerationFailureReason,serviceOrderReferenceForToken,serviceOrders,verifiedOutput,type RecordRow} from "./service-orders.js";
 import {serviceGenerationForOrder,verifiedServiceGenerationArtifact,type ServiceGenerationClaim} from "./service-generation.js";
 
 const hash=(value:string)=>createHash("sha256").update(value).digest("hex");
@@ -56,6 +56,9 @@ export function buyerStatus(token:string){
   const generation=readSales(db=>serviceGenerationForOrder(db,reference));
   const currentAttempt=generation?.attempts.filter(attempt=>attempt.version===version &&
     attempt.correctionId===(version===1?null:currentCorrection?.id)).at(-1);
+  const latestAttempt=generation?.attempts.at(-1);
+  const correctionUnderReview=correction?.state==="requested" && !!latestAttempt && latestAttempt.version>version &&
+    (latestAttempt.state==="failed" || latestAttempt.state==="held" || generation?.state==="needs_review");
   const accepted=readSales(db=>exists(db,"buyer_delivery_acceptance") &&
     !!db.prepare("SELECT 1 FROM buyer_delivery_acceptance WHERE reference=? AND version=?").get(reference,version));
   let permitted=false;
@@ -70,16 +73,18 @@ export function buyerStatus(token:string){
   }
   return {
     service:allServices.find(s=>s.id===order.serviceId)?.name??"Agreed deliverable",
-    payment:order.paymentState, processing:order.productionState,
+    payment:order.paymentState, processing:correctionUnderReview?"review":order.productionState,
     availability:order.reversed || order.review || (order.paid && order.ready && !permitted)?"suspended":permitted?"available":"pending",
     correction:correction?.state??"none",
     acceptance:accepted || order.accepted?"accepted":"pending",
     support:correction?.state==="requested"?"open":"no open request",version,
-    generation:generation?{jobId:generation.jobId,state:currentAttempt?.state??generation.state,
-      attemptId:currentAttempt?.id??null,attempt:currentAttempt?.number??0,contractHash:generation.contractHash,
+    generation:generation?{jobId:generation.jobId,state:correctionUnderReview?"needs_review":currentAttempt?.state??generation.state,
+      attemptId:correctionUnderReview?null:currentAttempt?.id??null,
+      attempt:correctionUnderReview?latestAttempt?.number??0:currentAttempt?.number??0,contractHash:generation.contractHash,
       objective:generation.objective,
       acceptedInputHash:currentAttempt?.acceptedInputHash??generation.acceptedInputHash,
-      artifactChecksum:currentAttempt?.artifactChecksum??null}:null,
+      artifactChecksum:currentAttempt?.artifactChecksum??null,
+      requiredOutput:generation.contract?.output??null,deadline:generation.contract?.deadline??null}:null,
     ...(order.milestones ? {hasMilestones:true} : {})
   };
 }
@@ -106,7 +111,7 @@ export function requestBuyerCorrection(token:string,key:unknown,message:unknown)
 // Owner review is scoped to the exact order and Business trial. Approval
 // attests the correction input is authorised for the originally agreed scope.
 export function releaseBuyerCorrection(req:{reference:string;business:number;id:string;approved:boolean;input:string;evidence:string}){
-  if(req.approved!==true || typeof req.input!=="string" || Buffer.byteLength(req.input)>65536 ||
+  if(req.approved!==true || typeof req.input!=="string" ||
     typeof req.evidence!=="string" || !req.evidence.trim() || req.evidence.length>1000)throw Error("Confirm correction rights and verification.");
   const prepared=paidResult(req.reference,(db,row)=>{
     if(row.experimentId!==req.business)throw Error("Wrong Business.");
@@ -120,7 +125,6 @@ export function releaseBuyerCorrection(req:{reference:string;business:number;id:
       return {released:true as const,version:correction.version};
     }
     if(correction.state!=="requested" || row.review)throw Error("Correction is not eligible.");
-    validateServiceInput(row.serviceId,req.input);
     return {claim:beginServiceGeneration(db,row,{input:req.input,version:correction.version,correctionId:correction.id}) as ServiceGenerationClaim,
       version:correction.version};
   });
@@ -150,14 +154,15 @@ export function releaseBuyerCorrection(req:{reference:string;business:number;id:
         finishServiceGenerationClaim(db,claim,"verified",checksum,null);
         return {released:true as const,version:correction.version};
       }catch(error){
-        finishServiceGenerationClaim(db,claim,"needs_review",null,"correction_verification_failed");
+        finishServiceGenerationClaim(db,claim,"needs_review",null,"correction_verification_failed",undefined,
+          safeGenerationFailureReason(error));
         return {error:error instanceof Error?error.message:"Correction failed."};
       }
     });
     if("error" in result)throw Error(result.error);
     return result;
   }catch(error){
-    holdServiceGenerationClaim(claim,"correction_authority_or_settlement_changed");
+    holdServiceGenerationClaim(claim,"correction_authority_or_settlement_changed",safeGenerationFailureReason(error));
     throw error;
   }
 }
