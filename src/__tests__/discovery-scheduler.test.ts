@@ -432,3 +432,64 @@ it("reports configured withdrawn secondary sources before their first dispatch",
     expect(source.configuredCandidates!()).toContain(f.businessId);
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
+
+it("retries a free page whose lease expired and discards the late result",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"discovery-lease-free-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture();
+    const {businessId,managerId}=finders[0];
+    const requests:string[]=[];
+    let release!:()=>void;
+    const held=new Promise<void>(resolve=>{release=resolve;});
+    const source:DiscoverySource={
+      id:"stalled-free",kind:"requests",candidates:()=>[businessId],
+      inventory:()=>({key:"v1",permission:"Public requests",dailyPages:5,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      async read({requestId}){
+        const late=requests.push(requestId)===1;
+        if(late)await held;
+        const label=late?"late":"retry";
+        return {nextCursor:"after-"+label,costCents:0,prospects:[{identity:label,source:"request",
+          observedAt:now-1,fit:"Matches",need:"Request",contact:"unknown"}]};
+      }
+    };
+    const stalled=runDiscoverySchedules(now,[source]);
+    await runDiscoverySchedules(now+59999,[source]);
+    expect(requests).toHaveLength(1);
+    await runDiscoverySchedules(now+60000,[source]);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).not.toBe(requests[0]);
+    release();
+    await stalled;
+    expect(managerProspects(businessId,managerId).map(p=>p.identity)).toEqual(["retry"]);
+    expect(discoveryScheduleStatus(businessId,managerId,now+60000,[source]).sources[0])
+      .toMatchObject({cursor:"after-retry",state:"ready",pagesToday:2});
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("holds a paid request whose lease expired without dispatching or charging it again",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"discovery-lease-paid-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture();
+    const {businessId,managerId}=finders[0];
+    let reads=0;
+    let release!:()=>void;
+    const held=new Promise<void>(resolve=>{release=resolve;});
+    const source:DiscoverySource={
+      id:"stalled-paid",kind:"signals",candidates:()=>[businessId],
+      inventory:()=>({key:"v1",permission:"Approved search",dailyPages:5,dailyCostCents:10,pageCostCents:2,intervalMs:1000}),
+      async read(){reads++;await held;return {nextCursor:null,costCents:2,prospects:[]};}
+    };
+    const status=()=>discoveryScheduleStatus(businessId,managerId,now+60000,[source]).sources[0];
+    const stalled=runDiscoverySchedules(now,[source]);
+    await runDiscoverySchedules(now+60000,[source]);
+    expect(status()).toMatchObject({state:"review",pagesToday:1,costTodayCents:2});
+    await runDiscoverySchedules(now+120000,[source]);
+    expect(reads).toBe(1);
+    release();
+    await stalled;
+    expect(reads).toBe(1);
+    expect(status()).toMatchObject({pagesToday:1,costTodayCents:2});
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
