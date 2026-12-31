@@ -84,10 +84,15 @@ it("keeps scoped Job evidence, keyboard focus, and last confirmed time across Jo
           expect(await evidence.getAttribute("data-state")).toBe("running");
 
           failJobReads = true;
+          const lastChecked = page.getByText(/^Last checked /);
+          await lastChecked.waitFor({ timeout: 5_000 });
+          const confirmedText = await lastChecked.textContent();
+          const confirmedTimestamp = confirmedText?.replace(/^Last checked /, "").trim();
+          expect(confirmedTimestamp).toBeTruthy();
           await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
           const stale = page.locator("[data-job-stale]");
           await stale.getByRole("button", { name: "Check status" }).waitFor({ timeout: 5_000 });
-          expect(await stale.textContent()).toMatch(/Couldn’t refresh\. Last confirmed .+\d/);
+          expect(await stale.textContent()).toContain(`Last confirmed ${confirmedTimestamp}.`);
           const retry = stale.getByRole("button", { name: "Check status" });
           await retry.focus();
           const retryFailed = page.waitForEvent("requestfailed", request =>
@@ -95,7 +100,7 @@ it("keeps scoped Job evidence, keyboard focus, and last confirmed time across Jo
           await page.keyboard.press("Enter");
           await retryFailed;
           expect(await retry.evaluate(node => node === document.activeElement)).toBe(true);
-          expect(await page.locator("[data-job-stale]").textContent()).toMatch(/Last confirmed .+\d/);
+          expect(await stale.textContent()).toContain(`Last confirmed ${confirmedTimestamp}.`);
           await activity.getByText("Claim acquired", { exact: true }).waitFor({ timeout: 5_000 });
           await activity.getByText(/OpenAI API request started.*Usage reported/).waitFor({ timeout: 5_000 });
           await activity.getByText(/Wrote workspace file.*reports\/summary\.md.*Saved verified copy\./).waitFor({ timeout: 5_000 });
