@@ -109,7 +109,8 @@ function runVitestGroup(items, repeat) {
   if (result.error || !json) {
     if (tempDirectory) rmSync(tempDirectory, { recursive: true, force: true });
     return items.map(item => ({ id: item.id, repeat, status: "incomplete", condition: item.condition, critical: item.critical,
-      suite: item.suite, test: item.test, elapsedMs, failureCategory: "missing_evaluation_evidence", detail: null }));
+      suite: item.suite, test: item.test, elapsedMs,
+      failureCategory: result.error?.code === "ETIMEDOUT" ? "evaluation_timeout" : "missing_evaluation_evidence", detail: null }));
   }
   if (comparisonPath && existsSync(comparisonPath)) {
     try { skillComparisonEvidence = JSON.parse(readFileSync(comparisonPath, "utf8")); }
@@ -125,7 +126,9 @@ function runVitestGroup(items, repeat) {
     if (!matches.length) return { id: item.id, repeat, status: "incomplete", condition: item.condition, critical: item.critical,
       suite: item.suite, test: item.test, elapsedMs, failureCategory: "mapped_test_not_executed",
       detail: "The named corpus test did not appear in Vitest's executed test results." };
-    const classification = classifyMappedAssertions(matches.map(test => test.status), Boolean(result.error || result.status !== 0));
+    const processFailure = result.error?.code === "ETIMEDOUT" ? "evaluation_timeout"
+      : result.error || result.status !== 0 ? "evaluation_process_failed" : null;
+    const classification = classifyMappedAssertions(matches.map(test => test.status), processFailure);
     if (classification.status === "failed") return { id: item.id, repeat, status: "failed", condition: item.condition,
       critical: item.critical, suite: item.suite, test: item.test, elapsedMs, failureCategory: classification.failureCategory,
       detail: null };
