@@ -81,6 +81,39 @@ it("retains the original receipt across duplicate delivery, refund, reversal and
   expect(events()).toEqual(corrected);
 });
 
+it("keeps after-cutoff exact-time and date-only observations out of historical receipts", async () => {
+  const observedAt = cutoff + 1;
+  vi.mocked(Date.now).mockReturnValue(observedAt);
+  const exactTerms = { ...terms, reference: "SYNTH-EXACT-AFTER-CUTOFF-411" };
+  const dateTerms = { ...terms, reference: "SYNTH-DATE-AFTER-CUTOFF-411" };
+
+  await record({
+    terms: exactTerms, source: { ...exactTerms }, paymentId: "SYNTH-EXACT-PAYMENT-411",
+    eventId: "exact-after-cutoff", paidAt: cutoff - 1,
+  });
+  await record({
+    terms: dateTerms, source: { ...dateTerms }, paymentId: "SYNTH-DATE-PAYMENT-411",
+    eventId: "date-after-cutoff", paidAt: cutoff - 1, timePrecision: "date",
+  });
+
+  expect(readCustomerPaymentLedger(cutoff).payments).toEqual([]);
+  expect(customerReceiptsAt(cutoff, cutoff).payments).toEqual([]);
+
+  const corrected = readCustomerPaymentLedger(observedAt);
+  expect(corrected.payments).toMatchObject([
+    { reference: exactTerms.reference, paidAt: cutoff - 1, timePrecision: "instant", netCents: 4900 },
+    { reference: dateTerms.reference, paidAt: cutoff - 1, timePrecision: "date", netCents: 4900 },
+  ]);
+  const receipts = customerReceiptsAt(cutoff, observedAt);
+  expect(receipts.payments).toMatchObject([
+    { reference: exactTerms.reference, timePrecision: "instant", netCents: 4900 },
+  ]);
+  expect(receipts.review).toContainEqual({
+    reference: dateTerms.reference,
+    reason: "Payment date spans the deadline.",
+  });
+});
+
 it.each([
   { paymentId: "OTHER" }, { paidAt: cutoff - 500 }, { independent: false },
   { eventId: "other-event", revision: 1 },

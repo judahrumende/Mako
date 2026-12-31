@@ -1,0 +1,1046 @@
+{
+  "issue": "https://github.com/judahrumende/Mako/issues/365",
+  "scope": "Local dispatcher measurement baseline; no production source behavior changed.",
+  "host": {
+    "node": "v22.23.5",
+    "platform": "darwin",
+    "arch": "arm64",
+    "logicalCpus": 10
+  },
+  "method": {
+    "profiles": 16,
+    "workers": "Actual supervisor and Worker processes; one eligible profile for 1-worker cases, four for 4-worker cases; remaining profiles configured and idle; production capacity remains four.",
+    "history": "20,000 succeeded terminal agent_jobs plus completion transitions per active profile in history cases; zero seeded history otherwise.",
+    "fixture": "Loopback OpenRouter-compatible server, deterministic 150ms delay, 32 input and 8 output tokens, USD 0.000012345 reported cost per request. No live provider, external network or paid request.",
+    "warmups": "Burst cases: 5 warmups and 100 measured samples. Sequential cases: 5 warmups and 20 measured samples, with at most one outstanding job per eligible Worker and refill on completion.",
+    "quantiles": "Nearest-rank p50/p95/p99 plus max, with n for each stage. Admission uses harness wall clock; claim and terminal use persisted transitions; fixture boundaries use loopback wall clock.",
+    "resources": "Worker CPU is the maximum observed ps process-lifetime-average percentage, not instantaneous peak CPU; Worker RSS is the maximum aggregate sampled every 250ms. Twelve post-drain observations show no Worker processes, so Worker idle CPU/RSS are exact zero samples. Idle supervisor CPU is unknown because ps %CPU cannot isolate the post-drain phase; post-drain supervisor RSS is reported separately. Supervisor event-loop delay uses a benchmark-only preload with 20ms histogram resolution.",
+    "database": "Active-profile state.db, WAL and SHM bytes summed before supervisor startup and after completion.",
+    "unknowns": "Idle supervisor CPU, database query timing and dispatcher lock wait are not exposed by current instrumentation and are reported unknown with denominators; no production instrumentation was added."
+  },
+  "findings": {
+    "burstBacklog": "Burst queue-age/total percentiles are backlog throughput results and are not comparable to the uncontended <2s p95 target.",
+    "uncontendedTarget": "Both sequential sliding-window cases exceed the 2,000ms admission-to-claim p95 target. Observed 15s waits match the supervisor idle scan delay after an empty scan; follow-up is tracked in existing issue #365.",
+    "providerAuthority": "provider_usage rows are local request-ceiling reservations/attempts for the loopback fixture. Reported usage/cost is synthetic; no live charge occurred."
+  },
+  "relatedIssue359Checks": {
+    "files": [
+      "src/__tests__/clone-provisioning.test.ts",
+      "src/__tests__/clone-decisions.test.ts"
+    ],
+    "coverage": [
+      "Same-Business capacity and last-affordable-slot behavior, including 40-result division.",
+      "Current managed Finance headroom recheck blocks publication after the managed budget ceiling falls below baseline.",
+      "Private rehearsal remains outside transferable demand and service samples; test runs three later reconciliation passes and checks allocation stability."
+    ],
+    "serialRuns": 4,
+    "testsPerRun": 12,
+    "aggregatePassedTests": 48,
+    "outcome": "Both files passed in each run: initial pass plus three repeats."
+  },
+  "reproductionCommands": [
+    "PATH=/opt/homebrew/opt/node@22/bin:$PATH node scripts/benchmark-local-dispatch.mjs --workers=1 --profiles=16 --history=0 --samples=100 --warmup=5 --output=results.json",
+    "PATH=/opt/homebrew/opt/node@22/bin:$PATH node scripts/benchmark-local-dispatch.mjs --workers=1 --profiles=16 --history=20000 --samples=100 --warmup=5 --output=results.json",
+    "PATH=/opt/homebrew/opt/node@22/bin:$PATH node scripts/benchmark-local-dispatch.mjs --workers=4 --profiles=16 --history=0 --samples=100 --warmup=5 --output=results.json",
+    "PATH=/opt/homebrew/opt/node@22/bin:$PATH node scripts/benchmark-local-dispatch.mjs --workers=4 --profiles=16 --history=20000 --samples=100 --warmup=5 --output=results.json",
+    "PATH=/opt/homebrew/opt/node@22/bin:$PATH node scripts/benchmark-local-dispatch.mjs --workers=1 --profiles=16 --history=0 --samples=20 --warmup=5 --sequential --output=results.json",
+    "PATH=/opt/homebrew/opt/node@22/bin:$PATH node scripts/benchmark-local-dispatch.mjs --workers=4 --profiles=16 --history=0 --samples=20 --warmup=5 --sequential --output=results.json"
+  ],
+  "cases": [
+    {
+      "benchmark": "mako-local-dispatch-fixture",
+      "fixtureOnly": true,
+      "environment": {
+        "node": "v22.23.5",
+        "platform": "darwin",
+        "arch": "arm64",
+        "cpus": 10,
+        "runMode": "burst-backlog",
+        "workers": 1,
+        "profiles": 16,
+        "activeProfiles": 1,
+        "idleProfiles": 15,
+        "historyTerminalJobsPerProfile": 0,
+        "repetitions": 100,
+        "warmup": 5,
+        "fixtureLatencyMs": 150
+      },
+      "evidence": {
+        "completedJobs": 100,
+        "providerRequestsTotalIncludingWarmup": 105,
+        "providerUsageCounts": {
+          "reservationRows": 105,
+          "actualRows": 105,
+          "pendingRows": 0,
+          "rejectedRows": 0,
+          "unresolvedRows": 0,
+          "costNanosReportedByFixture": 1296225
+        },
+        "fixtureReportedCostUsd": 0.001296225,
+        "peakConcurrentFixtureRequests": 1,
+        "observedPeakRunningJobs": 1,
+        "sampledWorkerRssBytesPeak": 203603968,
+        "workerStatsSamples": 281,
+        "workerIdleBaseline": {
+          "cpuPercent": {
+            "n": 12,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "rssBytes": {
+            "n": 12,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          }
+        },
+        "supervisorEventLoopDelayMs": {
+          "n": 5075,
+          "p50": 22.036479,
+          "p95": 34.209791,
+          "p99": 41.353215,
+          "max": 62.357503
+        },
+        "supervisorRssBytesAtExit": 37081552,
+        "stateDatabaseBytes": {
+          "beforeSupervisor": 909312,
+          "afterRun": 5299968
+        },
+        "blockedClaimWaitMs": {
+          "known": false,
+          "denominator": 100,
+          "reason": "dispatcher lock wait is not exposed by current durable records"
+        },
+        "activeDispatchWallMs": 112081.980083,
+        "supervisorLifecycleWallMs": 116356.68308300001,
+        "idleObservationMs": 4274.703000000009,
+        "enqueueCallMs": {
+          "n": 100,
+          "p50": 0.23291700000004312,
+          "p95": 0.39208400000006804,
+          "p99": 0.5556659999999738,
+          "max": 0.6165419999999813
+        },
+        "stages": {
+          "admissionToClaimMs": {
+            "n": 100,
+            "p50": 58947,
+            "p95": 106075,
+            "p99": 110455,
+            "max": 111539
+          },
+          "claimToFixtureRequestMs": {
+            "n": 100,
+            "p50": 209,
+            "p95": 239,
+            "p99": 249,
+            "max": 251
+          },
+          "providerFixtureMs": {
+            "n": 100,
+            "p50": 152.36787499999627,
+            "p95": 180.44737500000338,
+            "p99": 191.0083750000049,
+            "max": 196.5783750000046
+          },
+          "fixtureResponseToTerminalMs": {
+            "n": 100,
+            "p50": 8,
+            "p95": 11,
+            "p99": 11,
+            "max": 12
+          },
+          "claimToTerminalMs": {
+            "n": 100,
+            "p50": 371,
+            "p95": 403,
+            "p99": 410,
+            "max": 418
+          },
+          "activeWorkOutsideFixtureMs": {
+            "n": 100,
+            "p50": 216.83529199999612,
+            "p95": 248.5919589999976,
+            "p99": 256.5936249999977,
+            "max": 257.59491600000183
+          },
+          "admissionToTerminalMs": {
+            "n": 100,
+            "p50": 59365,
+            "p95": 106484,
+            "p99": 110826,
+            "max": 111904
+          }
+        },
+        "notes": [
+          "Burst-backlog runs enqueue all jobs before starting the supervisor; sequential runs hold at most one outstanding job per eligible Worker and refill on completion.",
+          "The one-worker case uses one of 16 configured profiles; the four-worker case uses four, with the remaining profiles idle. Production capacity remains four.",
+          "Admission time uses benchmark wall clock before enqueue; claim/terminal times use persisted job transition timestamps.",
+          "Claim to fixture request and fixture response to terminal use wall clock timestamps at the loopback boundary plus persisted claim/terminal records.",
+          "activeWorkOutsideFixtureMs is claim-to-terminal time minus the measured loopback response duration; it includes local prompt/provider setup and result persistence.",
+          "Worker idle baseline has no Worker processes after jobs drain; zero CPU/RSS values have the sample count shown. Idle supervisor CPU is unknown because ps %CPU is a lifetime average that cannot isolate the idle phase; post-drain supervisor RSS is sampled across 12 \u00d7 250ms after drain.",
+          "Provider usage rows are local OpenRouter-client reservations and fixture responses; their returned usage/cost values are synthetic fixture data, not live provider charges. Exact row statuses and fixture request denominator are included.",
+          "Database query timing and blocked claim/lock wait are not directly observable and are reported unknown with denominators.",
+          "Worker CPU is ps process-lifetime average percent; the maximum is the highest lifetime-average observation, not instantaneous peak CPU. RSS is the highest sampled aggregate; 250ms sampling may miss short memory spikes.",
+          "The benchmark uses actual local supervisor and Worker processes with synthetic loopback provider responses; it does not estimate live-provider capacity."
+        ],
+        "maxObservedWorkerProcessLifetimeAvgCpuPercent": 134.2,
+        "idleSupervisorBaseline": {
+          "cpuPercent": {
+            "known": false,
+            "denominator": 12,
+            "reason": "ps %CPU is a process-lifetime average and cannot isolate post-drain idle CPU"
+          },
+          "postDrainRssBytes": {
+            "n": 12,
+            "p50": 51838976,
+            "p95": 51838976,
+            "p99": 51838976,
+            "max": 51838976
+          }
+        },
+        "supervisorTotalProcessCpuMs": 9005.869,
+        "databaseQueryTimingMs": {
+          "known": false,
+          "denominator": 100,
+          "reason": "query-level timers are not exposed by current durable records"
+        }
+      },
+      "case": "burst-w1-empty"
+    },
+    {
+      "benchmark": "mako-local-dispatch-fixture",
+      "fixtureOnly": true,
+      "environment": {
+        "node": "v22.23.5",
+        "platform": "darwin",
+        "arch": "arm64",
+        "cpus": 10,
+        "runMode": "burst-backlog",
+        "workers": 1,
+        "profiles": 16,
+        "activeProfiles": 1,
+        "idleProfiles": 15,
+        "historyTerminalJobsPerProfile": 20000,
+        "repetitions": 100,
+        "warmup": 5,
+        "fixtureLatencyMs": 150
+      },
+      "evidence": {
+        "completedJobs": 100,
+        "providerRequestsTotalIncludingWarmup": 105,
+        "providerUsageCounts": {
+          "reservationRows": 105,
+          "actualRows": 105,
+          "pendingRows": 0,
+          "rejectedRows": 0,
+          "unresolvedRows": 0,
+          "costNanosReportedByFixture": 1296225
+        },
+        "fixtureReportedCostUsd": 0.001296225,
+        "peakConcurrentFixtureRequests": 1,
+        "observedPeakRunningJobs": 1,
+        "sampledWorkerRssBytesPeak": 210894848,
+        "workerStatsSamples": 300,
+        "workerIdleBaseline": {
+          "cpuPercent": {
+            "n": 12,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "rssBytes": {
+            "n": 12,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          }
+        },
+        "supervisorEventLoopDelayMs": {
+          "n": 5227,
+          "p50": 22.036479,
+          "p95": 34.078719,
+          "p99": 42.041343,
+          "max": 62.095359
+        },
+        "supervisorRssBytesAtExit": 36639304,
+        "stateDatabaseBytes": {
+          "beforeSupervisor": 7766016,
+          "afterRun": 12173152
+        },
+        "blockedClaimWaitMs": {
+          "known": false,
+          "denominator": 100,
+          "reason": "dispatcher lock wait is not exposed by current durable records"
+        },
+        "activeDispatchWallMs": 115554.810416,
+        "supervisorLifecycleWallMs": 119806.324291,
+        "idleObservationMs": 4251.513875000004,
+        "enqueueCallMs": {
+          "n": 100,
+          "p50": 0.8433329999998023,
+          "p95": 1.0688749999999345,
+          "p99": 1.1515410000001793,
+          "max": 1.202792000000045
+        },
+        "stages": {
+          "admissionToClaimMs": {
+            "n": 100,
+            "p50": 63543,
+            "p95": 109978,
+            "p99": 114118,
+            "max": 115130
+          },
+          "claimToFixtureRequestMs": {
+            "n": 100,
+            "p50": 208,
+            "p95": 220,
+            "p99": 248,
+            "max": 250
+          },
+          "providerFixtureMs": {
+            "n": 100,
+            "p50": 152.3357079999987,
+            "p95": 163.38545799999702,
+            "p99": 186.307707999993,
+            "max": 194.15854099999706
+          },
+          "fixtureResponseToTerminalMs": {
+            "n": 100,
+            "p50": 7,
+            "p95": 8,
+            "p99": 11,
+            "max": 13
+          },
+          "claimToTerminalMs": {
+            "n": 100,
+            "p50": 368,
+            "p95": 394,
+            "p99": 410,
+            "max": 410
+          },
+          "activeWorkOutsideFixtureMs": {
+            "n": 100,
+            "p50": 214.9337499999965,
+            "p95": 227.64791699999842,
+            "p99": 256.24179199998616,
+            "max": 258.1365000000078
+          },
+          "admissionToTerminalMs": {
+            "n": 100,
+            "p50": 63920,
+            "p95": 110347,
+            "p99": 114476,
+            "max": 115492
+          }
+        },
+        "notes": [
+          "Burst-backlog runs enqueue all jobs before starting the supervisor; sequential runs hold at most one outstanding job per eligible Worker and refill on completion.",
+          "The one-worker case uses one of 16 configured profiles; the four-worker case uses four, with the remaining profiles idle. Production capacity remains four.",
+          "Admission time uses benchmark wall clock before enqueue; claim/terminal times use persisted job transition timestamps.",
+          "Claim to fixture request and fixture response to terminal use wall clock timestamps at the loopback boundary plus persisted claim/terminal records.",
+          "activeWorkOutsideFixtureMs is claim-to-terminal time minus the measured loopback response duration; it includes local prompt/provider setup and result persistence.",
+          "Worker idle baseline has no Worker processes after jobs drain; zero CPU/RSS values have the sample count shown. Idle supervisor CPU is unknown because ps %CPU is a lifetime average that cannot isolate the idle phase; post-drain supervisor RSS is sampled across 12 \u00d7 250ms after drain.",
+          "Provider usage rows are local OpenRouter-client reservations and fixture responses; their returned usage/cost values are synthetic fixture data, not live provider charges. Exact row statuses and fixture request denominator are included.",
+          "Database query timing and blocked claim/lock wait are not directly observable and are reported unknown with denominators.",
+          "Worker CPU is ps process-lifetime average percent; the maximum is the highest lifetime-average observation, not instantaneous peak CPU. RSS is the highest sampled aggregate; 250ms sampling may miss short memory spikes.",
+          "The benchmark uses actual local supervisor and Worker processes with synthetic loopback provider responses; it does not estimate live-provider capacity."
+        ],
+        "maxObservedWorkerProcessLifetimeAvgCpuPercent": 132.7,
+        "idleSupervisorBaseline": {
+          "cpuPercent": {
+            "known": false,
+            "denominator": 12,
+            "reason": "ps %CPU is a process-lifetime average and cannot isolate post-drain idle CPU"
+          },
+          "postDrainRssBytes": {
+            "n": 12,
+            "p50": 54984704,
+            "p95": 54984704,
+            "p99": 54984704,
+            "max": 54984704
+          }
+        },
+        "supervisorTotalProcessCpuMs": 9162.234,
+        "databaseQueryTimingMs": {
+          "known": false,
+          "denominator": 100,
+          "reason": "query-level timers are not exposed by current durable records"
+        }
+      },
+      "case": "burst-w1-history20k"
+    },
+    {
+      "benchmark": "mako-local-dispatch-fixture",
+      "fixtureOnly": true,
+      "environment": {
+        "node": "v22.23.5",
+        "platform": "darwin",
+        "arch": "arm64",
+        "cpus": 10,
+        "runMode": "burst-backlog",
+        "workers": 4,
+        "profiles": 16,
+        "activeProfiles": 4,
+        "idleProfiles": 12,
+        "historyTerminalJobsPerProfile": 0,
+        "repetitions": 100,
+        "warmup": 5,
+        "fixtureLatencyMs": 150
+      },
+      "evidence": {
+        "completedJobs": 100,
+        "providerRequestsTotalIncludingWarmup": 105,
+        "providerUsageCounts": {
+          "reservationRows": 105,
+          "actualRows": 105,
+          "pendingRows": 0,
+          "rejectedRows": 0,
+          "unresolvedRows": 0,
+          "costNanosReportedByFixture": 1296225
+        },
+        "fixtureReportedCostUsd": 0.001296225,
+        "peakConcurrentFixtureRequests": 4,
+        "observedPeakRunningJobs": 4,
+        "sampledWorkerRssBytesPeak": 794722304,
+        "workerStatsSamples": 86,
+        "workerIdleBaseline": {
+          "cpuPercent": {
+            "n": 12,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "rssBytes": {
+            "n": 12,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          }
+        },
+        "supervisorEventLoopDelayMs": {
+          "n": 1429,
+          "p50": 22.036479,
+          "p95": 31.899647,
+          "p99": 39.288831,
+          "max": 51.904511
+        },
+        "supervisorRssBytesAtExit": 39047632,
+        "stateDatabaseBytes": {
+          "beforeSupervisor": 3506176,
+          "afterRun": 19939976
+        },
+        "blockedClaimWaitMs": {
+          "known": false,
+          "denominator": 100,
+          "reason": "dispatcher lock wait is not exposed by current durable records"
+        },
+        "activeDispatchWallMs": 28368.661334,
+        "supervisorLifecycleWallMs": 32579.914167000003,
+        "idleObservationMs": 4211.252833000002,
+        "enqueueCallMs": {
+          "n": 100,
+          "p50": 0.22420800000008967,
+          "p95": 0.33683400000006714,
+          "p99": 0.4703339999999798,
+          "max": 0.56350000000009
+        },
+        "stages": {
+          "admissionToClaimMs": {
+            "n": 100,
+            "p50": 14770,
+            "p95": 25513,
+            "p99": 26594,
+            "max": 27688
+          },
+          "claimToFixtureRequestMs": {
+            "n": 100,
+            "p50": 216,
+            "p95": 287,
+            "p99": 451,
+            "max": 454
+          },
+          "providerFixtureMs": {
+            "n": 100,
+            "p50": 151.74487500000032,
+            "p95": 186.40683399999944,
+            "p99": 192.50883299999987,
+            "max": 193.5816249999989
+          },
+          "fixtureResponseToTerminalMs": {
+            "n": 100,
+            "p50": 7,
+            "p95": 8,
+            "p99": 9,
+            "max": 9
+          },
+          "claimToTerminalMs": {
+            "n": 100,
+            "p50": 376,
+            "p95": 447,
+            "p99": 612,
+            "max": 613
+          },
+          "activeWorkOutsideFixtureMs": {
+            "n": 100,
+            "p50": 222.38270899999952,
+            "p95": 294.59712500000023,
+            "p99": 458.9937909999999,
+            "max": 461.04208400000016
+          },
+          "admissionToTerminalMs": {
+            "n": 100,
+            "p50": 15140,
+            "p95": 25890,
+            "p99": 26955,
+            "max": 28075
+          }
+        },
+        "notes": [
+          "Burst-backlog runs enqueue all jobs before starting the supervisor; sequential runs hold at most one outstanding job per eligible Worker and refill on completion.",
+          "The one-worker case uses one of 16 configured profiles; the four-worker case uses four, with the remaining profiles idle. Production capacity remains four.",
+          "Admission time uses benchmark wall clock before enqueue; claim/terminal times use persisted job transition timestamps.",
+          "Claim to fixture request and fixture response to terminal use wall clock timestamps at the loopback boundary plus persisted claim/terminal records.",
+          "activeWorkOutsideFixtureMs is claim-to-terminal time minus the measured loopback response duration; it includes local prompt/provider setup and result persistence.",
+          "Worker idle baseline has no Worker processes after jobs drain; zero CPU/RSS values have the sample count shown. Idle supervisor CPU is unknown because ps %CPU is a lifetime average that cannot isolate the idle phase; post-drain supervisor RSS is sampled across 12 \u00d7 250ms after drain.",
+          "Provider usage rows are local OpenRouter-client reservations and fixture responses; their returned usage/cost values are synthetic fixture data, not live provider charges. Exact row statuses and fixture request denominator are included.",
+          "Database query timing and blocked claim/lock wait are not directly observable and are reported unknown with denominators.",
+          "Worker CPU is ps process-lifetime average percent; the maximum is the highest lifetime-average observation, not instantaneous peak CPU. RSS is the highest sampled aggregate; 250ms sampling may miss short memory spikes.",
+          "The benchmark uses actual local supervisor and Worker processes with synthetic loopback provider responses; it does not estimate live-provider capacity."
+        ],
+        "maxObservedWorkerProcessLifetimeAvgCpuPercent": 493.4,
+        "idleSupervisorBaseline": {
+          "cpuPercent": {
+            "known": false,
+            "denominator": 12,
+            "reason": "ps %CPU is a process-lifetime average and cannot isolate post-drain idle CPU"
+          },
+          "postDrainRssBytes": {
+            "n": 12,
+            "p50": 52772864,
+            "p95": 52772864,
+            "p99": 52772864,
+            "max": 52772864
+          }
+        },
+        "supervisorTotalProcessCpuMs": 2256.819,
+        "databaseQueryTimingMs": {
+          "known": false,
+          "denominator": 100,
+          "reason": "query-level timers are not exposed by current durable records"
+        }
+      },
+      "case": "burst-w4-empty"
+    },
+    {
+      "benchmark": "mako-local-dispatch-fixture",
+      "fixtureOnly": true,
+      "environment": {
+        "node": "v22.23.5",
+        "platform": "darwin",
+        "arch": "arm64",
+        "cpus": 10,
+        "runMode": "burst-backlog",
+        "workers": 4,
+        "profiles": 16,
+        "activeProfiles": 4,
+        "idleProfiles": 12,
+        "historyTerminalJobsPerProfile": 20000,
+        "repetitions": 100,
+        "warmup": 5,
+        "fixtureLatencyMs": 150
+      },
+      "evidence": {
+        "completedJobs": 100,
+        "providerRequestsTotalIncludingWarmup": 105,
+        "providerUsageCounts": {
+          "reservationRows": 105,
+          "actualRows": 105,
+          "pendingRows": 0,
+          "rejectedRows": 0,
+          "unresolvedRows": 0,
+          "costNanosReportedByFixture": 1296225
+        },
+        "fixtureReportedCostUsd": 0.001296225,
+        "peakConcurrentFixtureRequests": 4,
+        "observedPeakRunningJobs": 4,
+        "sampledWorkerRssBytesPeak": 826949632,
+        "workerStatsSamples": 81,
+        "workerIdleBaseline": {
+          "cpuPercent": {
+            "n": 12,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "rssBytes": {
+            "n": 12,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          }
+        },
+        "supervisorEventLoopDelayMs": {
+          "n": 1487,
+          "p50": 22.036479,
+          "p95": 29.687807,
+          "p99": 40.468479,
+          "max": 54.427647
+        },
+        "supervisorRssBytesAtExit": 41685576,
+        "stateDatabaseBytes": {
+          "beforeSupervisor": 30949376,
+          "afterRun": 47856352
+        },
+        "blockedClaimWaitMs": {
+          "known": false,
+          "denominator": 100,
+          "reason": "dispatcher lock wait is not exposed by current durable records"
+        },
+        "activeDispatchWallMs": 29620.466332999997,
+        "supervisorLifecycleWallMs": 33789.740916999996,
+        "idleObservationMs": 4169.274583999999,
+        "enqueueCallMs": {
+          "n": 100,
+          "p50": 0.7650839999996606,
+          "p95": 0.9427499999992506,
+          "p99": 1.0308329999998023,
+          "max": 1.176542000000154
+        },
+        "stages": {
+          "admissionToClaimMs": {
+            "n": 100,
+            "p50": 18331,
+            "p95": 27367,
+            "p99": 28201,
+            "max": 29013
+          },
+          "claimToFixtureRequestMs": {
+            "n": 100,
+            "p50": 225,
+            "p95": 244,
+            "p99": 258,
+            "max": 259
+          },
+          "providerFixtureMs": {
+            "n": 100,
+            "p50": 151.65541600000142,
+            "p95": 181.7060419999998,
+            "p99": 191.5989580000023,
+            "max": 191.6207910000012
+          },
+          "fixtureResponseToTerminalMs": {
+            "n": 100,
+            "p50": 7,
+            "p95": 8,
+            "p99": 8,
+            "max": 8
+          },
+          "claimToTerminalMs": {
+            "n": 100,
+            "p50": 388,
+            "p95": 413,
+            "p99": 436,
+            "max": 439
+          },
+          "activeWorkOutsideFixtureMs": {
+            "n": 100,
+            "p50": 231.34391699999833,
+            "p95": 251.56375000000116,
+            "p99": 265.29091700000026,
+            "max": 267.23041600000033
+          },
+          "admissionToTerminalMs": {
+            "n": 100,
+            "p50": 18744,
+            "p95": 27746,
+            "p99": 28600,
+            "max": 29367
+          }
+        },
+        "notes": [
+          "Burst-backlog runs enqueue all jobs before starting the supervisor; sequential runs hold at most one outstanding job per eligible Worker and refill on completion.",
+          "The one-worker case uses one of 16 configured profiles; the four-worker case uses four, with the remaining profiles idle. Production capacity remains four.",
+          "Admission time uses benchmark wall clock before enqueue; claim/terminal times use persisted job transition timestamps.",
+          "Claim to fixture request and fixture response to terminal use wall clock timestamps at the loopback boundary plus persisted claim/terminal records.",
+          "activeWorkOutsideFixtureMs is claim-to-terminal time minus the measured loopback response duration; it includes local prompt/provider setup and result persistence.",
+          "Worker idle baseline has no Worker processes after jobs drain; zero CPU/RSS values have the sample count shown. Idle supervisor CPU is unknown because ps %CPU is a lifetime average that cannot isolate the idle phase; post-drain supervisor RSS is sampled across 12 \u00d7 250ms after drain.",
+          "Provider usage rows are local OpenRouter-client reservations and fixture responses; their returned usage/cost values are synthetic fixture data, not live provider charges. Exact row statuses and fixture request denominator are included.",
+          "Database query timing and blocked claim/lock wait are not directly observable and are reported unknown with denominators.",
+          "Worker CPU is ps process-lifetime average percent; the maximum is the highest lifetime-average observation, not instantaneous peak CPU. RSS is the highest sampled aggregate; 250ms sampling may miss short memory spikes.",
+          "The benchmark uses actual local supervisor and Worker processes with synthetic loopback provider responses; it does not estimate live-provider capacity."
+        ],
+        "maxObservedWorkerProcessLifetimeAvgCpuPercent": 504.20000000000005,
+        "idleSupervisorBaseline": {
+          "cpuPercent": {
+            "known": false,
+            "denominator": 12,
+            "reason": "ps %CPU is a process-lifetime average and cannot isolate post-drain idle CPU"
+          },
+          "postDrainRssBytes": {
+            "n": 12,
+            "p50": 79003648,
+            "p95": 79003648,
+            "p99": 79003648,
+            "max": 79003648
+          }
+        },
+        "supervisorTotalProcessCpuMs": 2279.454,
+        "databaseQueryTimingMs": {
+          "known": false,
+          "denominator": 100,
+          "reason": "query-level timers are not exposed by current durable records"
+        }
+      },
+      "case": "burst-w4-history20k"
+    },
+    {
+      "benchmark": "mako-local-dispatch-fixture",
+      "fixtureOnly": true,
+      "acceptance": {
+        "uncontendedAdmissionToClaimP95TargetMs": 2000,
+        "observedP95Ms": 15515,
+        "passed": false
+      },
+      "environment": {
+        "node": "v22.23.5",
+        "platform": "darwin",
+        "arch": "arm64",
+        "cpus": 10,
+        "runMode": "sequential-sliding-window",
+        "workers": 1,
+        "profiles": 16,
+        "activeProfiles": 1,
+        "idleProfiles": 15,
+        "historyTerminalJobsPerProfile": 0,
+        "repetitions": 20,
+        "warmup": 5,
+        "fixtureLatencyMs": 150
+      },
+      "evidence": {
+        "completedJobs": 20,
+        "providerRequestsTotalIncludingWarmup": 25,
+        "providerUsageCounts": {
+          "reservationRows": 25,
+          "actualRows": 25,
+          "pendingRows": 0,
+          "rejectedRows": 0,
+          "unresolvedRows": 0,
+          "costNanosReportedByFixture": 308625
+        },
+        "fixtureReportedCostUsd": 0.000308625,
+        "peakConcurrentFixtureRequests": 1,
+        "observedPeakRunningJobs": 1,
+        "maxObservedWorkerProcessLifetimeAvgCpuPercent": 132.5,
+        "sampledWorkerRssBytesPeak": 200966144,
+        "workerStatsSamples": 69,
+        "workerIdleBaseline": {
+          "cpuPercent": {
+            "n": 12,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "rssBytes": {
+            "n": 12,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          }
+        },
+        "supervisorEventLoopDelayMs": {
+          "n": 5532,
+          "p50": 22.036479,
+          "p95": 22.118399,
+          "p99": 35.389439,
+          "max": 79.691775
+        },
+        "supervisorRssBytesAtExit": 34852872,
+        "stateDatabaseBytes": {
+          "beforeSupervisor": 876544,
+          "afterRun": 5070304
+        },
+        "blockedClaimWaitMs": {
+          "known": false,
+          "denominator": 20,
+          "reason": "dispatcher lock wait is not exposed by current durable records"
+        },
+        "activeDispatchWallMs": 117719.819458,
+        "supervisorLifecycleWallMs": 121882.46425,
+        "idleObservationMs": 4162.644792000006,
+        "enqueueCallMs": {
+          "n": 20,
+          "p50": 0.2463339999958407,
+          "p95": 0.367459000000963,
+          "p99": 0.38537499999802094,
+          "max": 0.38537499999802094
+        },
+        "stages": {
+          "admissionToClaimMs": {
+            "n": 20,
+            "p50": 624,
+            "p95": 15515,
+            "p99": 15575,
+            "max": 15575
+          },
+          "claimToFixtureRequestMs": {
+            "n": 20,
+            "p50": 209,
+            "p95": 234,
+            "p99": 252,
+            "max": 252
+          },
+          "providerFixtureMs": {
+            "n": 20,
+            "p50": 152.40375000001222,
+            "p95": 176.36620799999218,
+            "p99": 193.28320800000074,
+            "max": 193.28320800000074
+          },
+          "fixtureResponseToTerminalMs": {
+            "n": 20,
+            "p50": 8,
+            "p95": 10,
+            "p99": 10,
+            "max": 10
+          },
+          "claimToTerminalMs": {
+            "n": 20,
+            "p50": 371,
+            "p95": 412,
+            "p99": 413,
+            "max": 413
+          },
+          "activeWorkOutsideFixtureMs": {
+            "n": 20,
+            "p50": 218.59624999998778,
+            "p95": 242.65808299998753,
+            "p99": 260.40437499999825,
+            "max": 260.40437499999825
+          },
+          "admissionToTerminalMs": {
+            "n": 20,
+            "p50": 1026,
+            "p95": 15882,
+            "p99": 15956,
+            "max": 15956
+          }
+        },
+        "notes": [
+          "Burst-backlog runs enqueue all jobs before starting the supervisor; sequential runs hold at most one outstanding job per eligible Worker and refill on completion.",
+          "The one-worker case uses one of 16 configured profiles; the four-worker case uses four, with the remaining profiles idle. Production capacity remains four.",
+          "Admission time uses benchmark wall clock before enqueue; claim/terminal times use persisted job transition timestamps.",
+          "Claim to fixture request and fixture response to terminal use wall clock timestamps at the loopback boundary plus persisted claim/terminal records.",
+          "activeWorkOutsideFixtureMs is claim-to-terminal time minus the measured loopback response duration; it includes local prompt/provider setup and result persistence.",
+          "Worker idle baseline has no Worker processes after jobs drain; zero CPU/RSS values have the sample count shown. Idle supervisor CPU is unknown because ps %CPU is a lifetime average that cannot isolate the idle phase; post-drain supervisor RSS is sampled across 12 \u00d7 250ms after drain.",
+          "Provider usage rows are local OpenRouter-client reservations and fixture responses; their returned usage/cost values are synthetic fixture data, not live provider charges. Exact row statuses and fixture request denominator are included.",
+          "Database query timing and blocked claim/lock wait are not directly observable and are reported unknown with denominators.",
+          "Worker CPU is ps process-lifetime average percent; the maximum is the highest lifetime-average observation, not instantaneous peak CPU. RSS is the highest sampled aggregate; 250ms sampling may miss short memory spikes.",
+          "The benchmark uses actual local supervisor and Worker processes with synthetic loopback provider responses; it does not estimate live-provider capacity."
+        ],
+        "idleSupervisorBaseline": {
+          "cpuPercent": {
+            "known": false,
+            "denominator": 12,
+            "reason": "ps %CPU is a process-lifetime average and cannot isolate post-drain idle CPU"
+          },
+          "postDrainRssBytes": {
+            "n": 12,
+            "p50": 50397184,
+            "p95": 50397184,
+            "p99": 50397184,
+            "max": 50397184
+          }
+        },
+        "supervisorTotalProcessCpuMs": 2656.555,
+        "databaseQueryTimingMs": {
+          "known": false,
+          "denominator": 20,
+          "reason": "query-level timers are not exposed by current durable records"
+        }
+      },
+      "case": "sequential-w1-20"
+    },
+    {
+      "benchmark": "mako-local-dispatch-fixture",
+      "fixtureOnly": true,
+      "acceptance": {
+        "uncontendedAdmissionToClaimP95TargetMs": 2000,
+        "observedP95Ms": 15449,
+        "passed": false
+      },
+      "environment": {
+        "node": "v22.23.5",
+        "platform": "darwin",
+        "arch": "arm64",
+        "cpus": 10,
+        "runMode": "sequential-sliding-window",
+        "workers": 4,
+        "profiles": 16,
+        "activeProfiles": 4,
+        "idleProfiles": 12,
+        "historyTerminalJobsPerProfile": 0,
+        "repetitions": 20,
+        "warmup": 5,
+        "fixtureLatencyMs": 150
+      },
+      "evidence": {
+        "completedJobs": 20,
+        "providerRequestsTotalIncludingWarmup": 25,
+        "providerUsageCounts": {
+          "reservationRows": 25,
+          "actualRows": 25,
+          "pendingRows": 0,
+          "rejectedRows": 0,
+          "unresolvedRows": 0,
+          "costNanosReportedByFixture": 308625
+        },
+        "fixtureReportedCostUsd": 0.000308625,
+        "peakConcurrentFixtureRequests": 4,
+        "observedPeakRunningJobs": 4,
+        "maxObservedWorkerProcessLifetimeAvgCpuPercent": 500.70000000000005,
+        "sampledWorkerRssBytesPeak": 780910592,
+        "workerStatsSamples": 23,
+        "workerIdleBaseline": {
+          "cpuPercent": {
+            "n": 12,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "rssBytes": {
+            "n": 12,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          }
+        },
+        "supervisorEventLoopDelayMs": {
+          "n": 1222,
+          "p50": 22.036479,
+          "p95": 22.134783,
+          "p99": 36.339711,
+          "max": 54.165503
+        },
+        "supervisorRssBytesAtExit": 57315312,
+        "stateDatabaseBytes": {
+          "beforeSupervisor": 3506176,
+          "afterRun": 7946896
+        },
+        "blockedClaimWaitMs": {
+          "known": false,
+          "denominator": 20,
+          "reason": "dispatcher lock wait is not exposed by current durable records"
+        },
+        "activeDispatchWallMs": 22941.108916999998,
+        "supervisorLifecycleWallMs": 27170.587042,
+        "idleObservationMs": 4229.4781250000015,
+        "enqueueCallMs": {
+          "n": 20,
+          "p50": 0.18358299999999872,
+          "p95": 0.36966599999868777,
+          "p99": 0.4966660000000047,
+          "max": 0.4966660000000047
+        },
+        "stages": {
+          "admissionToClaimMs": {
+            "n": 20,
+            "p50": 538,
+            "p95": 15449,
+            "p99": 15455,
+            "max": 15455
+          },
+          "claimToFixtureRequestMs": {
+            "n": 20,
+            "p50": 221,
+            "p95": 240,
+            "p99": 264,
+            "max": 264
+          },
+          "providerFixtureMs": {
+            "n": 20,
+            "p50": 152.32008300000007,
+            "p95": 183.51679200000035,
+            "p99": 188.58837499999936,
+            "max": 188.58837499999936
+          },
+          "fixtureResponseToTerminalMs": {
+            "n": 20,
+            "p50": 7,
+            "p95": 8,
+            "p99": 9,
+            "max": 9
+          },
+          "claimToTerminalMs": {
+            "n": 20,
+            "p50": 381,
+            "p95": 415,
+            "p99": 423,
+            "max": 423
+          },
+          "activeWorkOutsideFixtureMs": {
+            "n": 20,
+            "p50": 228.09291699999994,
+            "p95": 246.42704199999935,
+            "p99": 270.5241669999996,
+            "max": 270.5241669999996
+          },
+          "admissionToTerminalMs": {
+            "n": 20,
+            "p50": 911,
+            "p95": 15837,
+            "p99": 15846,
+            "max": 15846
+          }
+        },
+        "notes": [
+          "Burst-backlog runs enqueue all jobs before starting the supervisor; sequential runs hold at most one outstanding job per eligible Worker and refill on completion.",
+          "The one-worker case uses one of 16 configured profiles; the four-worker case uses four, with the remaining profiles idle. Production capacity remains four.",
+          "Admission time uses benchmark wall clock before enqueue; claim/terminal times use persisted job transition timestamps.",
+          "Claim to fixture request and fixture response to terminal use wall clock timestamps at the loopback boundary plus persisted claim/terminal records.",
+          "activeWorkOutsideFixtureMs is claim-to-terminal time minus the measured loopback response duration; it includes local prompt/provider setup and result persistence.",
+          "Worker idle baseline has no Worker processes after jobs drain; zero CPU/RSS values have the sample count shown. Idle supervisor CPU is unknown because ps %CPU is a lifetime average that cannot isolate the idle phase; post-drain supervisor RSS is sampled across 12 \u00d7 250ms after drain.",
+          "Provider usage rows are local OpenRouter-client reservations and fixture responses; their returned usage/cost values are synthetic fixture data, not live provider charges. Exact row statuses and fixture request denominator are included.",
+          "Database query timing and blocked claim/lock wait are not directly observable and are reported unknown with denominators.",
+          "Worker CPU is ps process-lifetime average percent; the maximum is the highest lifetime-average observation, not instantaneous peak CPU. RSS is the highest sampled aggregate; 250ms sampling may miss short memory spikes.",
+          "The benchmark uses actual local supervisor and Worker processes with synthetic loopback provider responses; it does not estimate live-provider capacity."
+        ],
+        "idleSupervisorBaseline": {
+          "cpuPercent": {
+            "known": false,
+            "denominator": 12,
+            "reason": "ps %CPU is a process-lifetime average and cannot isolate post-drain idle CPU"
+          },
+          "postDrainRssBytes": {
+            "n": 12,
+            "p50": 50282496,
+            "p95": 50282496,
+            "p99": 50282496,
+            "max": 50282496
+          }
+        },
+        "supervisorTotalProcessCpuMs": 831.037,
+        "databaseQueryTimingMs": {
+          "known": false,
+          "denominator": 20,
+          "reason": "query-level timers are not exposed by current durable records"
+        }
+      },
+      "case": "sequential-w4-20"
+    }
+  ],
+  "benchmarkSourceSha256": "17457fc311beefc572492dc941d034480fc85d0a143f72e7f533d6c8e8d58593"
+}
