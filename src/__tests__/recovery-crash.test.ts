@@ -13,6 +13,7 @@ import { createConfiguredAgent, stateFile } from "../local-config.js";
 import { JobStore } from "../state/jobs.js";
 import { withWorkerLock } from "../dispatch-lock.js";
 import { createDashboardServer } from "../dashboard/server.js";
+import { agentOperation } from "../dashboard/agent-operations.js";
 
 const homes: string[] = [];
 const child = path.join(process.cwd(), "src/__tests__/fixtures/recovery-process.ts");
@@ -24,10 +25,10 @@ function home() {
   return value;
 }
 
-function run(mode: string, dbPath: string, ledgerPath: string, effectId = "-") {
+function run(mode: string, dbPath: string, ledgerPath: string, effectId = "-", homeRoot = path.dirname(dbPath)) {
   return new Promise<{ code: number | null; signal: NodeJS.Signals | null; output: string }>((resolve, reject) => {
     const processChild = spawn(process.execPath, ["--import", "tsx", child, mode, dbPath, ledgerPath, effectId], {
-      env: { ...process.env, ARCHIPELAGO_HOME: path.dirname(dbPath) }, stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, ARCHIPELAGO_HOME: homeRoot }, stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";
     processChild.stdout.on("data", chunk => { output += String(chunk); });
@@ -113,6 +114,72 @@ it("reserves token-count usage before paid dispatch and retains the reservation 
   } finally {
     await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
   }
+});
+
+it("holds a Worker job for Owner review after paid usage is recorded and before Job completion", async () => {
+  const root = home();
+  vi.stubEnv("ARCHIPELAGO_HOME", root);
+  privateWrite("chatgpt-session.json", JSON.stringify({ clientId: "fixture", subject: "fixture", email: "fixture@example.com",
+    accessToken: "fixture-session", refreshToken: "fixture-refresh", idToken: "fixture-token", expiresAt: Date.now() + 3_600_000,
+    checkedAt: Date.now(), refreshedAt: Date.now(), model: "gpt-6-luna", scopes: ["chatgpt.tokens.use.direct"] }));
+  privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-only-key", checkedAt: Date.now() }));
+  const directory = await createConfiguredAgent({ id: "known-charge-agent", name: "Known charge agent",
+    instructions: "Review local fixture evidence.", provider: "openai" });
+  const dbPath = stateFile(directory), fixtureLedger = path.join(root, "openai-known-charge-fixture.json");
+  const db = createDatabase(dbPath).raw;
+  const jobs = new JobStore(db);
+  const jobId = "initial-review";
+  expect(jobs.get(jobId)?.state).toBe("queued");
+  db.close();
+
+  const crashed = await run("worker-crash-before-complete", dbPath, fixtureLedger, "known-charge-agent", root);
+  expect(crashed.signal).toBe("SIGKILL");
+  expect(JSON.parse(fs.readFileSync(fixtureLedger, "utf8"))).toHaveLength(2);
+
+  const restartedDb = createDatabase(dbPath).raw;
+  try {
+    const attempt = restartedDb.prepare(`SELECT attempt_id,status,request_id,answered,input_tokens,output_tokens,
+      reserved_cost_nanos,cost_nanos,job_id FROM provider_usage`).get() as {
+      attempt_id: string; status: string; request_id: string | null; answered: number | null; job_id: string | null;
+      input_tokens: number | null; output_tokens: number | null; reserved_cost_nanos: number | null; cost_nanos: number | null;
+    };
+    expect(attempt).toMatchObject({ status: "actual", request_id: "fixture-openai-receipt-1", answered: 1,
+      job_id: jobId, input_tokens: 40, output_tokens: 12, reserved_cost_nanos: expect.any(Number), cost_nanos: 11_000 });
+    expect(new JobStore(restartedDb, false).get(jobId)?.state).toBe("running");
+
+    const restarted = await run("worker-restart", dbPath, fixtureLedger, "known-charge-agent", root);
+    expect(restarted).toMatchObject({ code: 0, signal: null });
+    expect(restarted.output).toContain("worker:idle");
+    expect(new JobStore(restartedDb, false).get(jobId)?.state).toBe("needs_review");
+    expect(JSON.parse(fs.readFileSync(fixtureLedger, "utf8"))).toHaveLength(2);
+    expect(restartedDb.prepare("SELECT attempt_id,status,request_id,cost_nanos FROM provider_usage").get()).toEqual({
+      attempt_id: attempt.attempt_id, status: "actual", request_id: "fixture-openai-receipt-1", cost_nanos: 11_000,
+    });
+
+    const server = createDashboardServer();
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw Error("Expected a local test server.");
+      const url = `http://127.0.0.1:${address.port}/api/jobs/known-charge-agent/${jobId}`;
+      const pending = await fetch(url).then(response => response.json());
+      expect(pending).toMatchObject({ id: jobId, state: "needs_review", attempts: [expect.objectContaining({
+        id: attempt.attempt_id, provider: "openai", status: "actual", requestId: "fixture-openai-receipt-1", costNanos: 11_000,
+      })] });
+      expect(JSON.stringify(pending)).not.toContain("fixture-only-key");
+      expect(JSON.stringify(pending)).not.toContain("fixture-session");
+
+      await agentOperation("known-charge-agent", "review", { jobId, state: "succeeded" });
+      const resolved = await fetch(url).then(response => response.json());
+      expect(resolved).toMatchObject({ id: jobId, state: "succeeded", attempts: [expect.objectContaining({
+        id: attempt.attempt_id, provider: "openai", status: "actual", requestId: "fixture-openai-receipt-1", costNanos: 11_000,
+      })] });
+    } finally {
+      await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+    }
+    expect(new JobStore(restartedDb, false).get(jobId)).toMatchObject({ state: "succeeded", resolution: "owner" });
+  } finally { restartedDb.close(); }
+  expect(JSON.parse(fs.readFileSync(fixtureLedger, "utf8"))).toHaveLength(2);
 });
 
 it("reconciles one accepted mail effect by its original identity after a hard worker crash", async () => {
