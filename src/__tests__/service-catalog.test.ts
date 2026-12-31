@@ -133,9 +133,12 @@ it("escapes calendar components and folds multibyte fields without splitting cha
   expect(result.content).toContain("LOCATION:Level 1\\nEND:VEVENT");
 });
 
-it("retains quoted newlines and rejects malformed CSV and sitemap credentials",()=>{
+it("retains quoted newlines and rejects malformed CSV without echoing private fields",()=>{
   expect(fulfilService("csv-cleanup",'a,b\n"one\ntwo",three').content).toContain('"one\ntwo"');
-  expect(()=>fulfilService("csv-cleanup","x,x\n1,2")).toThrow();
-  expect(()=>fulfilService("csv-cleanup","x,y\nsecret")).toThrow();
+  expect(()=>fulfilService("csv-cleanup","x,x\n1,2")).toThrow("unique headers");
+  expect(()=>fulfilService("csv-cleanup","x,y\nsecret")).toThrow("consistent column counts");
+});
+
+it("rejects sitemap URLs with embedded credentials",()=>{
   expect(()=>fulfilService("sitemap","https://private:secret@host.example")).toThrow();
 });
