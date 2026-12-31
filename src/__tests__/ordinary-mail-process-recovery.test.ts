@@ -4,6 +4,7 @@ import { fork, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDashboardServer } from "../dashboard/server.js";
 import { createConfiguredAgent } from "../local-config.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { withConversationAgent, persistConversationTurn } from "../conversations/conversation-records.js";
@@ -14,6 +15,7 @@ import { ordinarySendEvidence } from "../state/ordinary-mail.js";
 
 const homes: string[] = [];
 const children = new Set<ChildProcess>();
+const dashboards: ReturnType<typeof createDashboardServer>[] = [];
 afterEach(async () => {
   vi.unstubAllEnvs();
   for (const child of children) {
@@ -22,6 +24,10 @@ afterEach(async () => {
     }
   }
   children.clear();
+  await Promise.all(dashboards.splice(0).map(server => new Promise<void>(resolve => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  })));
   for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true });
 });
 
@@ -117,4 +123,26 @@ it("reconciles the exact accepted Gmail send after SIGKILL and restart without a
     { draftId, mailbox, status: "succeeded", references: [expect.stringMatching(/^ordinary-/), pending.providerId] },
     { draftId, mailbox, status: "succeeded", references: [expect.stringMatching(/^ordinary-/), pending.providerId] },
   ]);
+
+  const dashboard = createDashboardServer();
+  dashboards.push(dashboard);
+  await new Promise<void>((resolve, reject) => {
+    dashboard.once("error", reject);
+    dashboard.listen(0, "127.0.0.1", resolve);
+  });
+  const address = dashboard.address();
+  if (!address || typeof address === "string") throw new Error("Expected local dashboard address.");
+  const response = await fetch(`http://127.0.0.1:${address.port}/api/jobs/chief-of-staff/${jobId}`);
+  expect(response.status).toBe(200);
+  const ownerJob = await response.json() as {
+    id: string;
+    evidenceAvailability: { mail: string };
+    events: Array<{ label: string; status?: string; detail?: string; evidenceCategory?: string }>;
+  };
+  expect(ownerJob.id).toBe(jobId);
+  expect(ownerJob.evidenceAvailability.mail).toBe("available");
+  expect(ownerJob.events).toContainEqual(expect.objectContaining({
+    label: "Send ordinary email", status: "Completed", evidenceCategory: "mail",
+    detail: expect.stringContaining("Delivery details"),
+  }));
 });
