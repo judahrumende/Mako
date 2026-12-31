@@ -20,6 +20,8 @@ import {withSales} from "../sales-store.js";
 import {demandStore} from "../sales-demand.js";
 import {createDashboardServer} from "../dashboard/server.js";
 import {withCommercialJobs} from "../commerce/team-dispatch.js";
+import {importPublicRequest,requestsSource} from "../commerce/discovery-source-requests.js";
+import {catalogueRevision,selectServices} from "../commerce/service-mandate.js";
 
 let home:string;
 afterEach(()=>{
@@ -201,4 +203,51 @@ it("reviews funded Teams before admitting competing specialist work",async()=>{
   vi.spyOn(claims,"dispatchAvailableBusinessWork").mockImplementation(()=>{order.push("claims");return [];});
   await commercialTick(now);
   expect(order).toEqual(["teams","cases","claims"]);
+});
+
+it("keeps public request adapter remaining count aligned with fresh approved read inventory",async()=>{
+  const now=await setup();
+  vi.setSystemTime(new Date(now));
+  operationStore(true,db=>db.exec(`CREATE TABLE customer_finders(businessId TEXT PRIMARY KEY,id TEXT,managerId TEXT,generation INTEGER,paused INTEGER);
+    INSERT INTO customer_finders VALUES('request-inventory-test','finder','manager',1,0);
+    INSERT INTO customer_finders VALUES('request-inventory-stale','finder-stale','manager',1,0);`));
+  selectServices(["csv-cleanup"],0,catalogueRevision,true);
+  const businessId="request-inventory-test";
+  const make=(window:string,observedAt:number,owner=businessId)=>importPublicRequest({businessId:owner,serviceId:"csv-cleanup",
+    url:`https://buyer.example/requests/${window.toLowerCase()}`,organizationUrl:"https://buyer.example",
+    window,observedAt,deadline:new Date(now+40*86_400_000).toISOString(),
+    text:"Looking for help to clean our CSV file.",permission:"Public source permits research only",
+    status:"open",confirmed:true},now);
+  make("FRESH-1",now-1);
+  let scope=requestsSource.inventory(businessId,now)!;
+  const read=()=>requestsSource.read({businessId,scope,cursor:null,requestId:"inventory-test",
+    signal:new AbortController().signal});
+  expect((await read()).prospects).toHaveLength(1);
+  expect(requestsSource.remaining?.(businessId,null,now)).toBe(1);
+
+  selectServices([],1,catalogueRevision,true);
+  scope=requestsSource.inventory(businessId,now)!;
+  expect((await read()).prospects).toHaveLength(0);
+  expect(requestsSource.remaining?.(businessId,null,now)).toBe(0);
+
+  selectServices(["csv-cleanup"],2,catalogueRevision,true);
+  scope=requestsSource.inventory(businessId,now)!;
+  const withdrawnAt=now+1_000;
+  vi.setSystemTime(new Date(withdrawnAt));
+  importPublicRequest({businessId,serviceId:"csv-cleanup",url:"https://buyer.example/requests/fresh-1",
+    organizationUrl:"https://buyer.example",window:"FRESH-1",observedAt:withdrawnAt-1,
+    deadline:new Date(withdrawnAt+40*86_400_000).toISOString(),text:"Looking for help to clean our CSV file.",
+    permission:"Public source permits research only",status:"withdrawn",confirmed:true},withdrawnAt);
+  scope=requestsSource.inventory(businessId,withdrawnAt)!;
+  expect((await read()).prospects).toHaveLength(0);
+  expect(requestsSource.remaining?.(businessId,null,withdrawnAt)).toBe(0);
+
+  vi.setSystemTime(new Date(now));
+  make("STALE-2",now-500,"request-inventory-stale");
+  const staleAt=now-500+30*86_400_000+1;
+  vi.setSystemTime(new Date(staleAt));
+  const staleScope=requestsSource.inventory("request-inventory-stale",staleAt)!;
+  expect((await requestsSource.read({businessId:"request-inventory-stale",scope:staleScope,cursor:null,requestId:"inventory-stale-test",
+    signal:new AbortController().signal})).prospects).toHaveLength(0);
+  expect(requestsSource.remaining?.("request-inventory-stale",null,staleAt)).toBe(0);
 });
