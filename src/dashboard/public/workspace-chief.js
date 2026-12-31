@@ -843,7 +843,12 @@ function overviewInterval(data) {
     launched && ["running", "queued"].includes(initialReview?.state) ||
     thread.conversation?.messages.some(message => message.state === "running" || message.state === "queued") ||
     data?.searchStatus?.state === "running" || data?.operation || thread.pending.length;
-  return overviewError || thread.historyError ? 5000 : active ? 1000 : 10000;
+  if (overviewError || thread.historyError) return 5000;
+  // A transcript read follows the overview request. Leave room for both reads
+  // and rendering when a reply finishes just after the previous snapshot.
+  if (thread.selection.id && data?.active.some(job =>
+    job.state === "running" && job.conversationId === thread.selection.id)) return 500;
+  return active ? 1000 : 10000;
 }
 
 function syncProfileLinks() {
