@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
 import { expect, it } from "vitest";
 
 it("executes one versioned C3 contract case and reports fixture evidence", () => {
@@ -16,6 +17,7 @@ it("executes one versioned C3 contract case and reports fixture evidence", () =>
   expect(result.status, result.stderr).toBe(0);
   const report = JSON.parse(result.stdout) as {
     status: string;
+    runtime: { nodeVersion: string; command: { executable: string; args: string[] } };
     corpus: { id: string; version: string; sha256: string };
     selection: string[];
     summary: { cases: number; passed: number; failed: number; incomplete: number; criticalPassed: number; criticalTotal: number };
@@ -24,6 +26,11 @@ it("executes one versioned C3 contract case and reports fixture evidence", () =>
     cases: Array<{ id: string; status: string; condition: string; critical: boolean; elapsedMs: number | null }>;
   };
   expect(report.status).toBe("complete");
+  expect(report.runtime.nodeVersion).toMatch(/^v\d+\.\d+\.\d+/);
+  expect(report.runtime.command).toEqual({
+    executable: process.execPath,
+    args: [resolve(process.cwd(), "scripts/evals/run-c3-evaluation.mjs"), "--case", "supplier-002"],
+  });
   expect(report.corpus).toMatchObject({ id: "mako-revenue-reliability-c3", version: "1.1.0" });
   expect(report.selection).toEqual(["supplier-002"]);
   expect(report.summary).toMatchObject({ cases: 1, passed: 1, failed: 0, incomplete: 0, criticalPassed: 1, criticalTotal: 1 });

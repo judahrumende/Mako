@@ -166,6 +166,10 @@ function main() {
   const report = {
     schemaVersion: "1.0.0",
     status: failed || incomplete ? "incomplete" : "complete",
+    runtime: {
+      nodeVersion: process.version,
+      command: { executable: process.execPath, args: process.argv.slice(1) },
+    },
     corpus: { id: corpus.id, version: corpus.version, sha256: corpusSha256, parentSha256, sourceRevision: corpus.sourceRevision },
     selection: requested,
     evaluation: {
