@@ -5,6 +5,7 @@ import {createHash,randomUUID} from "node:crypto";
 import {commercialTick as realCommercialTick} from "../dashboard/commercial-operation.js";
 import {salesTick as realSalesTick} from "../dashboard/sales-service.js";
 import {catalogueRevision,serviceMandate} from "../commerce/service-mandate.js";
+import {communicationEffects} from "../commerce/communication-effects.js";
 import {readFinanceOverview} from "../manual-finance.js";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
@@ -287,7 +288,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     await sales({action:"record-demand-evidence",kind:"conversation",leadId:lead.id,experimentId:scopedExperiment,
       evidence:buyerProblem,approved:true});
     const capacity={serviceId:"csv-cleanup",minutes:30,hourlyCents:6000,otherCents:100,availableMinutes:600,
-      turnaroundHours:48,validUntil:Date.now()+86400000,evidence:"Measured fixture capacity",approved:true};
+      turnaroundHours:48,validUntil:Date.now()+5*86400000,evidence:"Measured fixture capacity",approved:true};
     const servicesPath="/api/commercial-operation/services";
     await api(servicesPath,{action:"capacity",...capacity});
     await api(servicesPath,{action:"capacity",...capacity,currency:"USD",maxPriceCents:300000,taxBps:0,taxEvidence:"Fixture tax review"});
@@ -311,8 +312,8 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       expect((await readOffer()).reviewEvidence).toEqual(review.reviewEvidence);
       return review;
     };
-    const sentQuotes=new Map<string,{id:string;body:string;proof:unknown}>();
-    const quote=async()=>{
+    const sentQuotes=new Map<string,{id:string;body:string;proof:unknown;deliveryBy:string}>();
+    const quote=async(loseAcknowledgement=false)=>{
       const offer=await reviewOffer();
       // Startup may already have prepared the next draft. Review that exact
       // draft when present, and create one only when none is pending.
@@ -320,7 +321,10 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       const pending=prior.leads.find((l:{id:string})=>l.id===lead.id).messages
         .slice().reverse().find((m:{state:string})=>m.state==="draft");
       const draft=pending??await sales({action:"draft",id:lead.id});
-      const revision=await api(servicesPath,{action:"revise",messageId:draft.id,currency:"USD",priceCents:250000,turnaroundHours:48,approved:true});
+      const deliveryBy=new Date(Date.now()+3*86400000).toISOString().slice(0,10);
+      const revision=await api(servicesPath,{action:"revise",messageId:draft.id,currency:"USD",priceCents:250000,
+        turnaroundHours:48,deliveryBy,approved:true});
+      expect(revision.proposal).toMatchObject({deliveryBy});
       expect(revision.proposal.quoteEvidence.offer).toEqual(offer);
       expect(revision.proposal.quoteEvidence.capacity).toMatchObject({minutes:30,availableMinutes:600,
         evidence:"Measured fixture capacity",validUntil:capacity.validUntil});
@@ -329,8 +333,24 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       const message=state.leads.find((l:{id:string})=>l.id===lead.id).messages.find((m:{id:string})=>m.id===draft.id);
       const line=message.body.split("\n").find((s:string)=>s.startsWith("I accept csv-cleanup USD"));
       expect(line).toBeTruthy();
-      sentQuotes.set(line,{id:message.id,body:message.body,proof:revision.proposal.quoteEvidence});
-      await sales({action:"send",id:message.id,approved:true,qualifiedQuote:true,currency:"USD"});
+      expect(message.body).toContain(`Delivery by ${deliveryBy} (UTC).`);
+      sentQuotes.set(line,{id:message.id,body:message.body,proof:revision.proposal.quoteEvidence,deliveryBy});
+      if(loseAcknowledgement){
+        const before=fixture.sends;
+        fixture.uncertain=true;
+        const lost=await post({action:"send",id:message.id,approved:true,qualifiedQuote:true,currency:"USD"});
+        expect(lost.status).toBe(400);
+        expect(fixture.sends).toBe(before+1);
+        expect(fixture.sentMessages.filter(m=>m.text===message.body &&
+          Array.isArray(m.to) && m.to.includes(permissions[0].recipient))).toHaveLength(1);
+        const recovered=await restartRequest("owner","/api/sales",{action:"check-sent",id:message.id});
+        const recoveryResult=await recovered.json();
+        expect(recovered.status,JSON.stringify(recoveryResult)).toBe(200);
+        expect(fixture.sends).toBe(before+1);
+        fixture.uncertain=false;
+        const effect=communicationEffects().find(e=>e.spec.body===message.body);
+        expect(effect).toMatchObject({state:"sent",spec:{recipient:permissions[0].recipient,body:message.body},receipt:{id:expect.any(String),threadId:expect.any(String)}});
+      }else await sales({action:"send",id:message.id,approved:true,qualifiedQuote:true,currency:"USD"});
       await reconcile();
       return line as string;
     };
@@ -344,12 +364,14 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       const before=Date.now();
       const result=await api(servicesPath,{action:"issue",...request,input,approved:true,inputApproved:true});
       expect(result.invoice).toContain(line);
+      expect(result.invoice).toContain(`Delivery by ${sentQuotes.get(line)?.deliveryBy} (UTC).`);
       expect(result.priceCents).toBe(250000);
       const ownerOrder=result.orders.find((o:{reference:string})=>o.reference===result.reference);
       expect(ownerOrder).toMatchObject({reference:result.reference,replyId,serviceId:"csv-cleanup",
         experimentId:request.experimentId,currency:"USD",priceCents:250000,
         acceptedProposal:{messageId:sentQuotes.get(line)?.id,body:sentQuotes.get(line)?.body,
-          acceptance:line,currency:"USD",priceCents:250000,turnaroundHours:48,recipient:permissions[0].recipient,
+          acceptance:line,currency:"USD",priceCents:250000,turnaroundHours:48,
+          deliveryBy:sentQuotes.get(line)?.deliveryBy,recipient:permissions[0].recipient,
           quoteEvidence:sentQuotes.get(line)?.proof},
         transmittedAt:null,deliveryAcceptanceState:"pending"});
       expect(ownerOrder.issuedAt).toBeGreaterThanOrEqual(before);
@@ -447,7 +469,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       expect(fixture.checkouts).toBe(checkouts+1);
       return accepted;
     };
-    const first=await issue("scoped-accept-0",await quote(),"city,count\nPerth,2");
+    const first=await issue("scoped-accept-0",await quote(true),"city,count\nPerth,2");
     await settle(first,"Perth");
     await api(servicesPath,{action:"cost",reference:first.reference,cents:0,evidence:"Fixture delivery costs confirmed",approved:true});
     await reconcile();
