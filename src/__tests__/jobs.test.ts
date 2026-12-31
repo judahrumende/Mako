@@ -29,6 +29,34 @@ it("commits completion, inbox processing, and one follow-up atomically", () => {
   expect(() => queue.complete(job, "Again")).toThrow("Job claim lost.");
 });
 
+it("rejects a stale claimant completion after durable restart and recovery", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "archipelago-stale-claim-restart-"));
+  const statePath = path.join(directory, "state.db");
+  let state = createDatabase(statePath);
+  try {
+    const originalQueue = new JobStore(state.raw);
+    const now = Date.now();
+    const id = originalQueue.enqueue("Verify the fixture report.", now);
+    const staleClaim = originalQueue.claim(now, now + 1_000)!;
+    state.close();
+
+    state = createDatabase(statePath);
+    const restartedQueue = new JobStore(state.raw);
+    await withWorkerLock(directory, async lease => restartedQueue.recover(lease));
+    const currentClaim = restartedQueue.claim(Date.now() + 10_000, Date.now() + 20_000)!;
+    expect(currentClaim).toMatchObject({ id, state: "running", attempts: 2 });
+    expect(currentClaim.claim).not.toBe(staleClaim.claim);
+
+    expect(() => restartedQueue.complete(staleClaim, "stale unverified report text")).toThrow("Job claim lost.");
+    expect(restartedQueue.get(id)).toMatchObject({ state: "running", output: null, claim: currentClaim.claim });
+    restartedQueue.complete(currentClaim, "current verified fixture artifact");
+    expect(restartedQueue.get(id)).toMatchObject({ state: "succeeded", output: "current verified fixture artifact" });
+  } finally {
+    state.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it("migrates existing jobs and carries their accounted usage through follow-ups", () => {
   const now = Date.now();
   const root = queue.enqueue("Existing job", now);
