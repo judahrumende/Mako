@@ -104,6 +104,9 @@
 :root[data-theme=dark].ac-scope body.workspace-ui :is(.cloud-logo,.ws-brand,.brand) img {
   filter:grayscale(1) invert(1) brightness(1.1);mix-blend-mode:screen
 }
+body.workspace-ui .service-generation-evidence {
+  max-width:100%;min-width:0;overflow-wrap:anywhere;word-break:break-word;white-space:normal;
+}
 body.ws-finance {--mako-art:url("/art/mako-coin.svg")}
 body:is(.ws-live,.ws-settings,.ws-inbox) {--mako-art:url('/art/mako-2.svg')}
 @media (max-width:650px) {

@@ -11,6 +11,9 @@ export type Service = {
   keywords: readonly string[];
 };
 
+export const MAX_SERVICE_INPUT_BYTES=65536;
+export const MAX_SERVICE_OUTPUT_BYTES=262144;
+
 // Proposed fixed quotes and effort estimates, never observations of market demand.
 export const services: readonly Service[] = [
   {
@@ -218,7 +221,7 @@ const handlers=new Map<string,(source:string)=>Delivery>([
 ]);
 
 function sourceText(input:string) {
-  requireValid(typeof input==="string" && Buffer.byteLength(input)<=65536 && input.trim() &&
+  requireValid(typeof input==="string" && Buffer.byteLength(input)<=MAX_SERVICE_INPUT_BYTES && input.trim() &&
     !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\uD800-\uDFFF]/u.test(input),
     "Provide non-empty UTF-8 text up to 64 KiB without control characters.");
   return input.replace(/^\uFEFF/,"").replace(/\r\n?/g,"\n");
@@ -227,7 +230,7 @@ export function fulfilService(serviceId:string,input:string):Delivery {
   const handler=handlers.get(serviceId)??products.get(serviceId)?.build;
   requireValid(handler,"Unsupported service.");
   const delivery=handler(sourceText(input));
-  requireValid(Buffer.byteLength(delivery.content)<=262144,"Output exceeds 256 KiB. Use a smaller input.");
+  requireValid(Buffer.byteLength(delivery.content)<=MAX_SERVICE_OUTPUT_BYTES,"Output exceeds 256 KiB. Use a smaller input.");
   requireValid(/^[a-z0-9.-]+$/i.test(delivery.filename) && /^[a-z]+\/[a-z0-9.+-]+$/i.test(delivery.mime) && delivery.content.trim(),"Invalid artifact.");
   return delivery;
 }
@@ -251,8 +254,21 @@ export function verifyService(serviceId:string,input:string,output:Delivery):boo
           [header,...data].every(row=>row.every(cell=>!/^[=+@\-＝＋＠－]/.test(cell)));
       }
       case "feedback-analysis": {
-        const totals=Array.from(content.matchAll(/^[1-5] stars\t(\d+)\t/gm),m=>Number(m[1]));
-        return totals.length===5 && totals.reduce((a,b)=>a+b,0)===csv(source).length-1;
+        const rows=csv(source,["rating","feedback"]).slice(1);
+        const counts=[0,0,0,0,0];
+        let sum=0;
+        for(const [rating] of rows){
+          if(!/^[1-5]$/.test(rating))return false;
+          const value=Number(rating);
+          counts[value-1]++;
+          sum+=value;
+        }
+        const totals=Array.from(content.matchAll(/^([1-5]) stars\t(\d+)\t([\d.]+)%$/gm),match=>({
+          rating:Number(match[1]),count:Number(match[2]),percentage:match[3],
+        }));
+        const mean=/^Mean rating (\d+\.\d{2}) \/ 5$/m.exec(content)?.[1];
+        return totals.length===5 && totals.every((total,index)=>total.rating===index+1 && total.count===counts[index] &&
+          total.percentage===(100*counts[index]/rows.length).toFixed(1)) && mean===(sum/rows.length).toFixed(2);
       }
       case "webvtt":
         return content.startsWith("WEBVTT\n\n") && content.trim().split("\n\n").length===source.trim().split(/\n(?:[ \t]*\n)+/).length+1;

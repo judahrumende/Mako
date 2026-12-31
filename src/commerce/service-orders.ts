@@ -10,9 +10,10 @@ import { readFinanceDatabase, readFinancePayments, withFinanceDatabase } from ".
 import { bankPayment } from "../order-operations.js";
 import { readSales, requireLead, withSales } from "../sales-store.js";
 import { demandStore } from "../sales-demand.js";
-import { commercialEnabled } from "./commercial-mandate.js";
-import { allServices as services, fulfilService, validateServiceInput, verifyService } from "./service-catalog.js";
-import { approvedServiceIds, serviceCosts, serviceCostComponents, serviceLabor } from "./service-mandate.js";
+import { commercialEnabled, commercialMandate } from "./commercial-mandate.js";
+import { allServices as services, fulfilService, validateServiceInput, verifyService,
+  MAX_SERVICE_INPUT_BYTES,MAX_SERVICE_OUTPUT_BYTES } from "./service-catalog.js";
+import { approvedServiceIds, catalogueRevision, serviceMandate, serviceCosts, serviceCostComponents, serviceLabor } from "./service-mandate.js";
 import { brandForTrial } from "./business-copies.js";
 import { acceptanceLine, checkEditionOutput, quotedEdition, serviceQuoteSchema } from "./service-quotes.js";
 import { acceptedProposal, acceptedProposals, checkOrderCapacity, checkProposal, latestProposal, type Proposal } from "./service-proposals.js";
@@ -21,6 +22,9 @@ import {createMilestones,milestoneBinding,milestoneRows,checkedMilestone,type Mi
 import {bindCustomerBank,customerCheckout} from "./customer-checkout.js";
 import {orderSettlement} from "./order-settlement.js";
 import {assertServiceAvailable,quarantineService} from "./service-quarantine.js";
+import {claimServiceGeneration,ensureServiceGenerationSchema,finishServiceGeneration,serviceGenerationForOrder,
+  verifiedServiceGenerationArtifact,type ServiceGenerationAttemptState,type ServiceGenerationClaim,
+  type ServiceGenerationContext,type ServiceGenerationEvidence} from "./service-generation.js";
 
 const chief = "chief-of-staff";
 const keyFile = "service-delivery.key";
@@ -32,12 +36,12 @@ type Order = {
 };
 export type ServiceStatus = Order & { downloadAttempts:number; transmittedAt:number|null; paid:boolean; accepted:boolean; reversed:boolean; ready:boolean; review:boolean;
   buyerAcceptance:{version:number;at:number}|null; recordedAcceptance:boolean;
-  milestones?:MilestoneStatus[]; currency:"AUD"|"USD"; paymentState:string; productionState:string; deliveryState:string; deliveryAcceptanceState:string; saleState:string };
+  generation?:ServiceGenerationEvidence; milestones?:MilestoneStatus[]; currency:"AUD"|"USD"; paymentState:string; productionState:string; deliveryState:string; deliveryAcceptanceState:string; saleState:string };
 type MilestoneStatus={reference:string;ordinal:number;label:string;amountCents:number;filename:string;
   paid:boolean;reversed:boolean;released:boolean;eligible:boolean;correctionPending:boolean;netCents:number;outstandingCents:number};
 export type RecordRow = Order & {
   input:string; fingerprint:string; invoice:string; output:string|null; checksum:string|null;
-  scope:string; messageId:string; review:number; transmittedAt?:number|null; contractHash:string|null;
+  scope:string; messageId:string; review:number; transmittedAt?:number|null; contractHash:string|null; generationJobId?:string|null;
 };
 export type ServiceRequest = {
   leadId:string; replyId:string; experimentId:number; serviceId:string;
@@ -57,6 +61,101 @@ function schema(db:Database.Database){
   )`);
   const columns=db.prepare<[],{name:string}>("PRAGMA table_info(service_orders)").all();
   if(!columns.some(column=>column.name==="contractHash"))db.exec("ALTER TABLE service_orders ADD COLUMN contractHash TEXT");
+  ensureServiceGenerationSchema(db);
+}
+
+export function beginServiceGeneration(db:Database.Database,row:RecordRow,
+  options:{input?:string;version?:number;correctionId?:string;retryVerified?:boolean}={}):ServiceGenerationClaim{
+  ensureServiceGenerationSchema(db);
+  const version=options.version??1;
+  const input=options.input??row.input;
+  const acceptedInputHash=version===1?row.fingerprint:digest(input);
+  const intentHash=digest(JSON.stringify({
+    reference:row.reference,leadId:row.leadId,replyId:row.replyId,experimentId:row.experimentId,messageId:row.messageId,
+    serviceId:row.serviceId,priceCents:row.priceCents,scope:row.scope,contractHash:row.contractHash,
+    acceptedInputHash:row.fingerprint,invoiceHash:digest(row.invoice),
+  }));
+  const proposal=acceptedTerms(db,row);
+  const service=services.find(item=>item.id===row.serviceId);
+  if(!service)throw Error("Accepted service is unavailable.");
+  const decision=serviceMandate();
+  const contractEvidence={serviceId:row.serviceId,scope:row.scope,
+    output:{schema:"service-delivery-v1" as const,requiredFields:["filename","mime","content"] as ["filename","mime","content"],
+      verifiedBy:"verifyService" as const},
+    deadline:proposal?{...(proposal.deliveryBy?{deliveryBy:proposal.deliveryBy}:{}),turnaroundHours:proposal.turnaroundHours,
+      startsAfter:"confirmed_payment_and_approved_input" as const}:null,
+    limits:{currency:proposal?.currency??"AUD",acceptedPriceCents:row.priceCents,maxDeliverables:1 as const,
+      maxInputBytes:MAX_SERVICE_INPUT_BYTES,maxOutputBytes:MAX_SERVICE_OUTPUT_BYTES,
+      proposalCapacityRevision:proposal?.capacityRevision??null,proposalMinutes:proposal?.minutes??null,
+      providerSpendReservedCents:0 as const},
+    executor:{kind:"local-service-catalog" as const,serviceId:row.serviceId,catalogueRevision}};
+  const approvalEvidence={serviceApproved:decision.ids.includes(row.serviceId),serviceDecisionVersion:decision.version,
+    commercialEnabled:commercialEnabled(),commercialRevision:commercialMandate()?.revision??null,
+    providerDispatch:"none" as const,providerSpendReservedCents:0 as const};
+  const context:ServiceGenerationContext={reference:row.reference,version,correctionId:options.correctionId??null,
+    contractHash:row.contractHash,intentHash,acceptedInputHash,sourceInputHash:row.fingerprint,
+    observedInputHash:digest(input),serviceDecisionVersion:decision.version,
+    commercialRevision:approvalEvidence.commercialRevision,contractEvidence,approvalEvidence};
+  return claimServiceGeneration(db,context,options.retryVerified===true);
+}
+
+export function finishServiceGenerationClaim(db:Database.Database,claim:ServiceGenerationClaim,
+  state:"verified"|"held"|"needs_review",artifactChecksum:string|null,failureCode:string|null,
+  attemptState?:Exclude<ServiceGenerationAttemptState,"running">,failureReason:string|null=null){
+  if(claim.status!=="claimed" || !claim.claim)throw Error("Service generation claim is unavailable.");
+  finishServiceGeneration(db,claim.jobId,claim.claim,state,artifactChecksum,failureCode,failureReason,Date.now(),attemptState);
+}
+
+const safeGenerationReasons=new Set([
+  "Provide non-empty UTF-8 text up to 64 KiB without control characters.",
+  "Input does not match the service specification.",
+  "Provide a complete CSV with header and data row.",
+  "Use unique headers and consistent column counts.",
+  "Expected headers rating,feedback.",
+  "Expected headers title,start,end,location.",
+  "Each response needs an integer rating from 1 to 5 and feedback.",
+  "Unexpected CSV quote.",
+  "Unexpected text after a quoted field.",
+  "Expected ordered plain-text SRT captions and positive durations.",
+  "Expected a valid UTC date and time.",
+  "Expected HTTPS page URLs.",
+  "Expected one HTTPS host without credentials.",
+  "Expected Markdown headings and closed code fences.",
+  "Unsupported service.",
+  "Output exceeds 256 KiB. Use a smaller input.",
+  "Invalid artifact.",
+  "The service could not verify this input.",
+  "Accepted service contract changed or is unavailable.",
+  "Service permission or input requires review.",
+  "Changed scope.",
+  "Delivery capacity requires review.",
+  "Edition mismatch.",
+  "Edition changed. Review before proceeding.",
+  "Resolve the original service quarantine first.",
+  "Existing output requires separate review.",
+]);
+export function safeGenerationFailureReason(error:unknown){
+  const message=error instanceof Error?error.message:"";
+  return safeGenerationReasons.has(message)?message:"Generation held for current authorization or validation review.";
+}
+
+function generationFailureCode(error:unknown){
+  const message=error instanceof Error?error.message:"";
+  if(message.includes("Accepted service contract"))return "contract_mismatch";
+  if(message.includes("input"))return "input_mismatch";
+  if(message.includes("Service permission") || message.includes("capacity"))return "authorization_or_capacity_changed";
+  if(message.includes("Edition"))return "edition_mismatch";
+  if(message.includes("Verification failed"))return "output_verification_failed";
+  return "generation_failed";
+}
+
+export function holdServiceGenerationClaim(claim:ServiceGenerationClaim,failureCode:string,failureReason:string|null=null){
+  if(claim.status!=="claimed" || !claim.claim)return;
+  withSales(db=>db.transaction(()=>{
+    const active=db.prepare<[string,string],{jobId:string}>(
+      "SELECT jobId FROM service_generation_jobs WHERE jobId=? AND claim=? AND state='running'").get(claim.jobId,claim.claim!);
+    if(active)finishServiceGeneration(db,claim.jobId,claim.claim!,"held",null,failureCode,failureReason);
+  }).immediate());
 }
 
 const NO_ACCEPTED_PROPOSAL_HASH=digest("mako:service-order:accepted-proposal:none:v1");
@@ -192,9 +291,12 @@ export function serviceOrders():ServiceStatus[]{
     // Older fleets have no attempt history. Upgrade only on a buyer write.
     const attempts=columns.some(c=>c.name==="downloadAttempts")?"downloadAttempts":"0";
     const transmission=columns.some(c=>c.name==="transmittedAt")?"transmittedAt":"NULL";
-    return db.prepare<[],Order & {downloadAttempts:number;transmittedAt:number|null;ready:number;review:number}>(`SELECT reference,leadId,replyId,experimentId,serviceId,
-      priceCents,issuedAt,gstCents,downloadedAt,${attempts} AS downloadAttempts,${transmission} AS transmittedAt,review,output IS NOT NULL AS ready
+    const generationJob=columns.some(c=>c.name==="generationJobId")?"generationJobId":"NULL";
+    const orders=db.prepare<[],Order & {downloadAttempts:number;transmittedAt:number|null;ready:number;review:number;generationJobId:string|null}>(`SELECT reference,leadId,replyId,experimentId,serviceId,
+      priceCents,issuedAt,gstCents,downloadedAt,${attempts} AS downloadAttempts,${transmission} AS transmittedAt,
+      ${generationJob} AS generationJobId,review,output IS NOT NULL AS ready
       FROM service_orders ORDER BY issuedAt,reference`).all();
+    return orders.map(order=>({...order,generation:serviceGenerationForOrder(db,order.reference)}));
   })??[];
   if(!rows.length)return [];
   const accepted=readFinanceDatabase(db=>new Set(db.prepare<[],{reference:string}>(
@@ -327,28 +429,63 @@ export function preflight(db:Database.Database,row:RecordRow,reviewRepair=false)
 export function resumeServiceOrder(reference:string,approved:boolean,evidence:string){
   if(approved!==true || typeof evidence!=="string" || !evidence.trim() || evidence.length>1000)
     throw Error("Confirm the service repair evidence.");
-  return paidResult(reference,(db,row)=>{
+  const claim=paidResult(reference,db=>{
+    const row=lookup(db,reference);
     if(!row.review)throw Error("This order does not require review.");
     if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='service_quarantines'").get() &&
       db.prepare("SELECT 1 FROM service_quarantines WHERE serviceId=? AND reference<>?").get(row.serviceId,reference))
       throw Error("Resolve the original service quarantine first.");
-    const edition=preflight(db,row,true);
-    const output=fulfilService(row.serviceId,row.input);
-    if(!verifyService(row.serviceId,row.input,output))throw Error("Verification failed.");
-    if(edition)checkEditionOutput(row.serviceId,edition,output);
-    if(row.output && (digest(row.output)!==row.checksum || row.output!==JSON.stringify(output)))
-      throw Error("Existing output requires separate review.");
-    db.exec(`CREATE TABLE IF NOT EXISTS service_repairs(
-      id INTEGER PRIMARY KEY,reference TEXT NOT NULL,evidence TEXT NOT NULL,at INTEGER NOT NULL)`);
-    db.prepare("INSERT INTO service_repairs(reference,evidence,at) VALUES(?,?,?)").run(reference,evidence.trim(),Date.now());
-    if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='service_quarantines'").get())
-      db.prepare("DELETE FROM service_quarantines WHERE serviceId=? AND reference=?").run(row.serviceId,reference);
-    db.prepare("UPDATE service_orders SET review=0 WHERE reference=?").run(reference);
+    return beginServiceGeneration(db,row,{retryVerified:true});
   });
+  if(claim.status!=="claimed")throw Error("Service generation is already claimed.");
+  try{
+    const outcome=paidResult(reference,(db,row)=>{
+      try{
+        if(!row.review)throw Error("This order does not require review.");
+        if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='service_quarantines'").get() &&
+          db.prepare("SELECT 1 FROM service_quarantines WHERE serviceId=? AND reference<>?").get(row.serviceId,reference))
+          throw Error("Resolve the original service quarantine first.");
+        const edition=preflight(db,row,true);
+        const output=fulfilService(row.serviceId,row.input);
+        if(!verifyService(row.serviceId,row.input,output))throw Error("Verification failed.");
+        if(edition)checkEditionOutput(row.serviceId,edition,output);
+        const json=JSON.stringify(output),checksum=digest(json);
+        if(row.output && (digest(row.output)!==row.checksum || row.output!==json))
+          throw Error("Existing output requires separate review.");
+        db.exec(`CREATE TABLE IF NOT EXISTS service_repairs(
+          id INTEGER PRIMARY KEY,reference TEXT NOT NULL,evidence TEXT NOT NULL,at INTEGER NOT NULL,
+          generationJobId TEXT,generationAttemptId TEXT)`);
+        const repairColumns=db.prepare<[],{name:string}>("PRAGMA table_info(service_repairs)").all();
+        if(!repairColumns.some(column=>column.name==="generationJobId"))db.exec("ALTER TABLE service_repairs ADD COLUMN generationJobId TEXT");
+        if(!repairColumns.some(column=>column.name==="generationAttemptId"))db.exec("ALTER TABLE service_repairs ADD COLUMN generationAttemptId TEXT");
+        db.prepare(`INSERT INTO service_repairs(reference,evidence,at,generationJobId,generationAttemptId)
+          VALUES(?,?,?,?,?)`).run(reference,evidence.trim(),Date.now(),claim.jobId,claim.attemptId);
+        if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='service_quarantines'").get())
+          db.prepare("DELETE FROM service_quarantines WHERE serviceId=? AND reference=?").run(row.serviceId,reference);
+        finishServiceGenerationClaim(db,claim,row.output?"verified":"held",row.output?row.checksum:null,null);
+        db.prepare("UPDATE service_orders SET review=0 WHERE reference=?").run(reference);
+        return {ok:true as const};
+      }catch(error){
+        const code=generationFailureCode(error);
+        if(error instanceof Error && (error.message==="Edition changed. Review before proceeding." || error.message==="Verification failed."))
+          quarantineService(db,row.serviceId,row.reference,error.message);
+        finishServiceGenerationClaim(db,claim,"needs_review",null,code,undefined,safeGenerationFailureReason(error));
+        db.prepare("UPDATE service_orders SET review=1 WHERE reference=?").run(reference);
+        return {ok:false as const,message:error instanceof Error?error.message:"Service repair failed."};
+      }
+    });
+    if(!outcome.ok)throw Error(outcome.message);
+  }catch(error){
+    holdServiceGenerationClaim(claim,"authorization_or_settlement_unavailable");
+    throw error;
+  }
 }
 export function verifiedOutput(db:Database.Database,row:RecordRow){
   const edition=preflight(db,row);
   if(!row.output || digest(row.output)!==row.checksum || row.review)throw Error("Verified service output unavailable.");
+  if(row.generationJobId && !verifiedServiceGenerationArtifact(db,{reference:row.reference,jobId:row.generationJobId,
+    version:1,correctionId:null,contractHash:row.contractHash,acceptedInputHash:row.fingerprint,artifactChecksum:row.checksum!}))
+    throw Error("Service generation evidence changed.");
   const file=JSON.parse(row.output) as ReturnType<typeof fulfilService>;
   if(!verifyService(row.serviceId,row.input,file))throw Error("Output verification failed.");
   if(edition)checkEditionOutput(row.serviceId,edition,file);
@@ -397,23 +534,41 @@ export function fulfilServiceOrders(limit=20){
   let count=0;
   for(const order of due){
     if(!commercialEnabled())break;
-    count+=paidResult(order.reference,(db,row)=>{
-      if(row.output!==null || row.review || hasBusinessPartition(row.reference))return 0;
-      try{
-        const edition=preflight(db,row);
-        const output=fulfilService(row.serviceId,row.input);
-        if(!verifyService(row.serviceId,row.input,output))throw Error("Verification failed.");
-        if(edition)checkEditionOutput(row.serviceId,edition,output);
-        const json=JSON.stringify(output);
-        db.prepare("UPDATE service_orders SET output=?,checksum=? WHERE reference=?").run(json,digest(json),row.reference);
-        return 1;
-      }catch(error){
-        if(error instanceof Error && (error.message==="Edition changed. Review before proceeding." || error.message==="Verification failed."))
-          quarantineService(db,row.serviceId,row.reference,error.message);
-        db.prepare("UPDATE service_orders SET review=1 WHERE reference=?").run(row.reference);
-        return 0;
-      }
-    });
+    if(hasBusinessPartition(order.reference))continue;
+    let claim:ServiceGenerationClaim;
+    try{
+      claim=paidResult(order.reference,(db,row)=>{
+        if(row.output!==null || row.review || hasBusinessPartition(row.reference))throw Error("Service order is no longer due for generation.");
+        return beginServiceGeneration(db,row);
+      });
+    }catch{continue;}
+    if(claim.status!=="claimed")continue;
+    try{
+      count+=paidResult(order.reference,(db,row)=>{
+        if(row.output!==null || row.review || hasBusinessPartition(row.reference)){
+          finishServiceGenerationClaim(db,claim,"held",null,"order_state_changed_before_generation");
+          return 0;
+        }
+        try{
+          const edition=preflight(db,row);
+          const output=fulfilService(row.serviceId,row.input);
+          if(!verifyService(row.serviceId,row.input,output))throw Error("Verification failed.");
+          if(edition)checkEditionOutput(row.serviceId,edition,output);
+          const json=JSON.stringify(output),checksum=digest(json);
+          db.prepare("UPDATE service_orders SET output=?,checksum=? WHERE reference=? AND output IS NULL").run(json,checksum,row.reference);
+          finishServiceGenerationClaim(db,claim,"verified",checksum,null);
+          return 1;
+        }catch(error){
+          if(error instanceof Error && (error.message==="Edition changed. Review before proceeding." || error.message==="Verification failed."))
+            quarantineService(db,row.serviceId,row.reference,error.message);
+          db.prepare("UPDATE service_orders SET review=1 WHERE reference=?").run(row.reference);
+        finishServiceGenerationClaim(db,claim,"needs_review",null,generationFailureCode(error),undefined,safeGenerationFailureReason(error));
+          return 0;
+        }
+      });
+    }catch{
+      holdServiceGenerationClaim(claim,"authorization_or_settlement_unavailable");
+    }
   }
   return count;
 }
