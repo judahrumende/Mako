@@ -15,7 +15,7 @@ const day=86400000;
 const hasDeliveryAcceptance=(order:{accepted?:boolean;recordedAcceptance?:unknown;buyerAcceptance?:unknown})=>
   order.accepted===true || order.recordedAcceptance===true || order.buyerAcceptance!=null;
 const hasVerifiedPaidEvidence=(row:{settled:boolean;payment?:{state:string;netCents:number;history:Array<{state:string}>}|undefined})=>
-  row.settled || ((row.payment?.state==="refunded" || row.payment?.state==="reversed") && row.payment.netCents===0 &&
+  row.settled || ((row.payment?.state==="refunded" || row.payment?.state==="reversed" || row.payment?.state==="disputed") && row.payment.netCents===0 &&
     row.payment.history.some(event=>event.state==="settled"));
 type Thread={account:string;threadId:string;buyer:string;copyId:string;businessId:string};
 function threadFor(reference:string):Thread|undefined{

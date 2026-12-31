@@ -159,7 +159,7 @@ it("reports a 30-day retention denominator by independent organisation, with obs
     businessId:"fixture-business",cohort:"7",month:"2026-01",currency:"AUD",observationPeriodDays:30,
     observedThrough:"2026-02-11",
     independentOrganizations:3,distinctContacts:5,eligibleOrganizations:3,repeatOrganizations:2,
-    repeatRate:2/3,medianTimeToRepeatDays:13,repeatTimeSamples:2,acceptedOrders:6,netReceiptsCents:17600,
+    repeatRate:2/3,medianTimeToRepeatDays:13,repeatTimeSamples:2,acceptedOrders:7,netReceiptsCents:17600,
     supportOutcomes:1,supportMinutes:42,supportCostCents:375,
     attributedCostCents:null,netContributionCents:null,costEvidenceStatus:"unknown",
     observationWindows:[
@@ -178,14 +178,14 @@ it("reports a 30-day retention denominator by independent organisation, with obs
     observationPeriodDays:30,eligibleOrganizations:0,repeatOrganizations:0,repeatRate:null,
   });
 
-  for(const reference of ["first-a","repeat-a","first-b","first-a-other-business","reversed-a","fully-refunded-first","repeat-after-full-refund"]){
+  for(const reference of ["first-a","repeat-a","first-b","first-a-other-business","disputed-a","reversed-a","fully-refunded-first","repeat-after-full-refund"]){
     evidence.costs.set(reference,1000);
     evidence.components.set(reference,{acquisitionCents:300,feeCents:200,acquisitionRecorded:true,feeRecorded:true});
     evidence.labor.set(reference,{minutes:0,costCents:0});
   }
   expect(retentionSnapshot(firstAt+40*86400000).retentionCohorts).toMatchObject([
-    {businessId:"fixture-business",acceptedOrders:6,netReceiptsCents:17600,supportOutcomes:1,supportMinutes:42,
-      supportCostCents:375,attributedCostCents:9375,netContributionCents:8225,costEvidenceStatus:"complete"},
+    {businessId:"fixture-business",acceptedOrders:7,netReceiptsCents:17600,supportOutcomes:1,supportMinutes:42,
+      supportCostCents:375,attributedCostCents:10875,netContributionCents:6725,costEvidenceStatus:"complete"},
     {businessId:"other-business",acceptedOrders:1,netReceiptsCents:4900,attributedCostCents:1500,netContributionCents:3400,costEvidenceStatus:"complete"},
   ]);
 });
@@ -209,5 +209,48 @@ it("keeps a reversed accepted origin in its repeat cohort at zero net receipts",
     repeatOrganizations:1,repeatRate:1,acceptedOrders:2,netReceiptsCents:4900,
     medianTimeToRepeatDays:5,repeatTimeSamples:1,costEvidenceStatus:"unknown",netContributionCents:null,
     observationWindows:[{startsAt:firstAt,endsAt:firstAt+30*86400000,eligible:true,repeatAfterDays:5}],
+  }));
+});
+
+it("keeps a disputed accepted origin in its repeat cohort at zero net receipts",()=>{
+  const firstAt=Date.UTC(2026,2,2,12);
+  addOrder("disputed-origin",22,firstAt,"owner@example.invalid");
+  observePayment(0,"disputed",0);
+  addOrder("settled-after-dispute",22,firstAt+8*86400000,"finance@example.invalid");
+  evidence.identities["disputed-origin"]="buyer-org-disputed";
+  evidence.identities["settled-after-dispute"]="buyer-org-disputed";
+  addThread("disputed-origin","lead-disputed-origin","owner@example.invalid",22,"disputed-business");
+  addThread("settled-after-dispute","lead-settled-after-dispute","finance@example.invalid",22,"disputed-business");
+
+  reconcileCustomerRepeats();
+  expect(retentionSnapshot(firstAt+40*86400000).links).toContainEqual(expect.objectContaining({
+    reference:"settled-after-dispute",originalReference:"disputed-origin",repeatCents:4900,
+  }));
+  expect(retentionSnapshot(firstAt+40*86400000).retentionCohorts).toContainEqual(expect.objectContaining({
+    businessId:"disputed-business",currency:"AUD",independentOrganizations:1,eligibleOrganizations:1,
+    repeatOrganizations:1,repeatRate:1,acceptedOrders:2,netReceiptsCents:4900,
+    medianTimeToRepeatDays:8,repeatTimeSamples:1,costEvidenceStatus:"unknown",netContributionCents:null,
+    observationWindows:[{startsAt:firstAt,endsAt:firstAt+30*86400000,eligible:true,repeatAfterDays:8}],
+  }));
+});
+
+it("does not count a partial or unpaid first order as a repeat origin",()=>{
+  const firstAt=Date.UTC(2026,3,2,12);
+  addOrder("partial-origin",23,firstAt,"owner@example.invalid","held");
+  observePayment(0,"partial",1000);
+  addOrder("settled-after-partial",23,firstAt+4*86400000,"finance@example.invalid");
+  evidence.identities["partial-origin"]="buyer-org-partial";
+  evidence.identities["settled-after-partial"]="buyer-org-partial";
+  addThread("partial-origin","lead-partial-origin","owner@example.invalid",23,"partial-business");
+  addThread("settled-after-partial","lead-settled-after-partial","finance@example.invalid",23,"partial-business");
+
+  reconcileCustomerRepeats();
+  expect(retentionSnapshot(firstAt+40*86400000).links).toEqual([]);
+  expect(retentionSnapshot(firstAt+40*86400000).orderCohorts).toContainEqual(expect.objectContaining({
+    businessId:"partial-business",currency:"AUD",paidBuyers:1,repeatBuyers:0,deliveredOrders:1,netCents:4900,repeatCents:0,
+  }));
+  expect(retentionSnapshot(firstAt+40*86400000).retentionCohorts).toContainEqual(expect.objectContaining({
+    businessId:"partial-business",currency:"AUD",independentOrganizations:1,eligibleOrganizations:1,
+    repeatOrganizations:0,repeatRate:0,acceptedOrders:1,netReceiptsCents:4900,medianTimeToRepeatDays:null,
   }));
 });
