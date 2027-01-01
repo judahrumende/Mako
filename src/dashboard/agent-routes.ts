@@ -156,7 +156,7 @@ export async function agentRoutes(context: RouteContext): Promise<void | false> 
       return sendJson(response, 404, { error: "Could not check this save." });
     }
   }
-  const operation = /^\/api\/agents\/([a-z][a-z0-9-]{0,31})\/(test-key|replace-key|test-model|pause|resume|review|reconcile|skill)$/.exec(pathname);
+  const operation = /^\/api\/agents\/([a-z][a-z0-9-]{0,31})\/(test-key|replace-key|test-model|pause|resume|review|reconcile|release-no-charge|skill)$/.exec(pathname);
   if (operation && request.method === "POST") {
     if (!sameLocalOrigin(request)) {
       sendJson(response, 403, { error: "Request origin was rejected." });

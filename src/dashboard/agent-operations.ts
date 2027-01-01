@@ -9,6 +9,8 @@ import { JobStore } from "../state/jobs.js";
 import { checkCredential, keyForTest, probeModel, recordConnectionCheck, replaceCredential } from "../inference/credentials.js";
 import { reconcileUsage } from "../state/provider-usage.js";
 import { readCurrentWorkOutput } from "../conversations/delegated-files.js";
+import { withWorkerLock } from "../dispatch-lock.js";
+import { releaseUnrecordedManagedSpend } from "../commerce/managed-budget.js";
 
 function agentWorkspace(id: string) {
   const directory = agentDirectory(id);
@@ -92,6 +94,17 @@ export async function agentOperation(id: string, action: string, payload: unknow
       jobs.review(data.jobId, data.state);
     } else if (action === "reconcile" && typeof data.attemptId === "string" && typeof data.costNanos === "number") {
       reconcileUsage(db.raw, data.attemptId, data.costNanos);
+    } else if (action === "release-no-charge" && typeof data.attemptId === "string") {
+      const attemptId = data.attemptId;
+      const released = await withWorkerLock(directory, async () => {
+        if (db.raw.prepare("SELECT 1 FROM agent_jobs WHERE state='running'").get())
+          throw new Error("Wait for the agent worker to stop before releasing usage.");
+        if (db.raw.prepare("SELECT 1 FROM provider_usage WHERE attempt_id=?").get(attemptId))
+          throw new Error("A provider attempt exists; reconcile its usage instead of releasing it.");
+        releaseUnrecordedManagedSpend(id, attemptId);
+        return true;
+      });
+      if (released === undefined) throw new Error("Worker lock is busy; no-charge release was not applied.");
     } else if (action === "skill" && typeof data.task === "string" && (data.version === null ||
         typeof data.version === "number" && Number.isSafeInteger(data.version) && data.version > 0)) {
       new LearnedSkills(db.raw, false).select(data.task, data.version);

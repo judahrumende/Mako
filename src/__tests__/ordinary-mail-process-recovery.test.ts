@@ -59,7 +59,7 @@ function message(child: ChildProcess, expected: string, timeout = 15_000): Promi
   });
 }
 
-it("reconciles the exact accepted Gmail send after SIGKILL and restart without a second send", async () => {
+it("reconciles the exact accepted Gmail send after SIGKILL and restart without reauthorizing or sending again", async () => {
   const home = fs.mkdtempSync(path.join(process.cwd(), ".scratch", "ordinary-process-recovery-"));
   homes.push(home);
   vi.stubEnv("ARCHIPELAGO_HOME", home);
@@ -109,6 +109,16 @@ it("reconciles the exact accepted Gmail send after SIGKILL and restart without a
   expect(ordinarySendEvidence("chief-of-staff")).toMatchObject([
     { draftId, mailbox, status: "pending", references: [expect.stringMatching(/^ordinary-/)] },
   ]);
+
+  // The Owner has withdrawn the task's sending instruction while the effect is
+  // uncertain. Recovery may confirm the already accepted message, but must not
+  // treat the changed task as permission for another outbound send.
+  const withdrawnTask = `Do not send email to ${recipient}; sending is no longer authorised.`;
+  withConversationAgent("chief-of-staff", db => {
+    const changed = db.prepare("UPDATE chief_messages SET text=?,prompt=? WHERE id=?")
+      .run(withdrawnTask, withdrawnTask, messageId);
+    expect(changed.changes).toBe(1);
+  });
 
   const restarted = spawnRecovery(draftId, ledgerPath, messageId);
   const recovered = await message(restarted, "result");

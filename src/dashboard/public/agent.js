@@ -403,6 +403,18 @@ function renderReviews(agent) {
     row.append(controls);
     list.append(row);
   }
+  for (const held of agent.noChargeReviews ?? []) {
+    const row = element("div", undefined, "agent-action");
+    row.append(
+      element("strong", "Unrecorded provider attempt"),
+      element("p", `Managed reservation ${held.attemptId} is holding ${(held.amountNanos / 1_000_000_000).toFixed(9)} USD of Manager headroom. The local provider ledger confirms no attempt was recorded.`),
+      button("Confirm no charge and release", async () => {
+        if (!window.confirm("Confirm that this request did not reach the provider and had no charge? This releases the exact held Manager reservation.")) return;
+        await changeAgent("release-no-charge", { attemptId: held.attemptId });
+      }),
+    );
+    list.append(row);
+  }
   for (const usage of agent.usageReviews) {
     const row = element("div", undefined, "agent-action");
     const provider = providerLabels[usage.provider] ?? usage.provider;

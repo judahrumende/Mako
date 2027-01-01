@@ -1,9 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
+import Database from "better-sqlite3";
 import { createDatabase } from "../../state/database.js";
 import { JobStore } from "../../state/jobs.js";
 import { createOpenRouter } from "../../inference/openrouter.js";
 import { createOpenAi } from "../../inference/chatgpt.js";
+import { ProviderUsageLedger, reconcileUsage } from "../../state/provider-usage.js";
 import { privateWrite } from "../../inference/chatgpt-session.js";
 import { withSalesLock } from "../../dispatch-lock.js";
 import { dispatchCommunicationEffect, reconcileCommunicationEffect } from "../../commerce/communication-effects.js";
@@ -14,6 +16,21 @@ const record = (value: unknown) => {
   entries.push(value);
   fs.writeFileSync(ledgerPath, JSON.stringify(entries));
 };
+
+if (mode === "manager-reconcile-after-shared-settlement-crash") {
+  const db = createDatabase(dbPath).raw;
+  try {
+    db.function("mako_fixture_crash_reconcile", () => process.kill(process.pid, "SIGKILL"));
+    db.exec(`CREATE TEMP TRIGGER crash_after_shared_manager_settlement
+      BEFORE UPDATE OF status ON provider_usage
+      BEGIN SELECT mako_fixture_crash_reconcile(); END;`);
+    reconcileUsage(db, effectId, 1_505_000);
+    process.stdout.write("reconciled\n");
+  } finally {
+    db.close();
+  }
+  process.exit(0);
+}
 
 if (mode === "provider-accept-and-crash" || mode === "provider-restart") {
   const db = createDatabase(dbPath).raw;
@@ -37,10 +54,14 @@ if (mode === "provider-accept-and-crash" || mode === "provider-restart") {
   process.exit(0);
 }
 
-if (mode === "openai-accept-and-crash" || mode === "openai-restart") {
+if (mode === "openai-accept-and-crash" || mode === "openai-restart" || mode === "openai-managed-reservation-and-crash") {
   privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-only-key", checkedAt: Date.now() }));
   const db = createDatabase(dbPath).raw;
   try {
+    if (mode === "openai-managed-reservation-and-crash") {
+      // Kill after managed spend commits, immediately before provider_usage inserts.
+      (ProviderUsageLedger.prototype as unknown as { insert: () => never }).insert = () => process.kill(process.pid, "SIGKILL");
+    }
     const transport: typeof fetch = async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.pathname.endsWith("/responses/input_tokens")) {
@@ -67,7 +88,8 @@ if (mode === "openai-accept-and-crash" || mode === "openai-restart") {
   process.exit(0);
 }
 
-if (mode === "worker-crash-before-complete" || mode === "worker-restart") {
+if (mode === "worker-crash-before-complete" || mode === "worker-overrun-crash-after-manager-settlement" ||
+    mode === "worker-overrun-manager-settlement-locked" || mode === "worker-restart") {
   privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-only-key", checkedAt: Date.now() }));
   globalThis.fetch = (async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
@@ -87,9 +109,47 @@ if (mode === "worker-crash-before-complete" || mode === "worker-restart") {
       process.kill(process.pid, "SIGKILL");
     };
   }
-  const { work } = await import("../../agent/worker.js");
-  const result = await work(effectId);
-  process.stdout.write(`worker:${result.state}\n`);
+  let managerLock: Database.Database | undefined;
+  if (mode === "worker-overrun-crash-after-manager-settlement") {
+    const recordUsage = ProviderUsageLedger.prototype.record;
+    let records = 0;
+    ProviderUsageLedger.prototype.record = function (...args: Parameters<ProviderUsageLedger["record"]>) {
+      if (++records === 2) process.kill(process.pid, "SIGKILL");
+      return recordUsage.call(this, ...args);
+    };
+  }
+  try {
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname.endsWith("/responses/input_tokens")) {
+        record({ kind: "token_count", payload: String(init?.body) });
+        return Response.json({ input_tokens: 40 });
+      }
+      const overrun = mode === "worker-overrun-crash-after-manager-settlement" ||
+        mode === "worker-overrun-manager-settlement-locked";
+      const providerId = overrun ? "fixture-openai-overrun-receipt-1" : "fixture-openai-receipt-1";
+      record({ kind: "accepted", payload: String(init?.body), providerId });
+      if (mode === "worker-overrun-manager-settlement-locked") {
+        managerLock = new Database(path.join(process.env.ARCHIPELAGO_HOME ?? path.dirname(dbPath), "commercial-operation.db"),
+          { timeout: 0 });
+        managerLock.exec("BEGIN IMMEDIATE");
+      }
+      const response = { id: providerId, model: "gpt-6-luna", status: "completed",
+        usage: { input_tokens: 40, output_tokens: overrun ? 3000 : 12 },
+        output: [{ type: "message", content: [{ type: "output_text",
+          text: overrun ? "Over-reservation fixture answer." : "Fixture response." }] }] };
+      return new Response(`data: ${JSON.stringify({ type: "response.completed", response })}\n\n`,
+        { headers: { "Content-Type": "text/event-stream" } });
+    }) as typeof fetch;
+    const { work } = await import("../../agent/worker.js");
+    const result = await work(effectId);
+    process.stdout.write(`worker:${result.state}${result.error ? `:${result.error}` : ""}\n`);
+  } finally {
+    if (managerLock) {
+      managerLock.exec("ROLLBACK");
+      managerLock.close();
+    }
+  }
   process.exit(0);
 }
 

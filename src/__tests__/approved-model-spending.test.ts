@@ -3,8 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import Database from "better-sqlite3";
+import { enrollManagedBudget, reserveManagedSpend, settleManagedSpend } from "../commerce/managed-budget.js";
 import { approvedModelSpending, openAiLimits } from "../inference/approved-model-spending.js";
-import { canRunUnattended, createConfiguredAgent, loadAgent, stateFile } from "../local-config.js";
+import { canRunUnattended, createConfiguredAgent, loadAgent, setUnattended, stateFile } from "../local-config.js";
 import { privateWrite } from "../inference/chatgpt-session.js";
 import { createDatabase } from "../state/database.js";
 import { checkMonthlySpendingReservation, remainingMonthlyAllowance, jobAttempts } from "../state/provider-usage.js";
@@ -150,6 +152,46 @@ it("reports and uses the capped API for a manually reviewed Job while the ChatGP
     expect(jobAttempts(db.raw, result.jobId!)).toEqual([
       expect.objectContaining({ provider: "openai", requestedModel: "gpt-6-luna", status: "actual" }),
     ]);
+  } finally { db.close(); }
+});
+
+it("records an over-reservation actual in Manager accounting and keeps the Job for review", async () => {
+  privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-api", checkedAt: Date.now() }));
+  const directory = await createConfiguredAgent({ id: "alpha", name: "Alpha", instructions: "Draft locally.", provider: "openai" });
+  setUnattended(directory, { monthlyLimitNanos: 10_000_000, maxRequestNanos: 1_029_000 });
+  const source = new Database(":memory:");
+  source.exec("CREATE TABLE provider_usage(attempt_id TEXT,provider TEXT,status TEXT,cost_nanos INTEGER,reserved_cost_nanos INTEGER)");
+  source.prepare("INSERT INTO provider_usage VALUES('old','openai','actual',500_000,NULL)").run();
+  try {
+    enrollManagedBudget("manager", "alpha", 2_500_000, 1_029_000, source);
+  } finally { source.close(); }
+
+  vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url === "https://api.openai.com/v1/responses/input_tokens") return Response.json({ input_tokens: 40 });
+    if (url !== "https://api.openai.com/v1/responses") throw new Error("Unexpected outbound request.");
+    return new Response(`data: ${JSON.stringify({ type: "response.completed", response: {
+      id: "over-reservation-response", model: "gpt-6-luna", usage: { input_tokens: 40, output_tokens: 3000 },
+      output: [{ type: "message", content: [{ type: "output_text", text: "Provider exceeded the reserved output." }] }],
+    } })}\n\n`);
+  });
+
+  const result = await work("alpha", false, { requestId: randomUUID(), prompt: "Draft a checklist." });
+  expect(result.state).toBe("needs_review");
+  expect(result.error).toContain("OpenAI API exceeded its reservation");
+  const db = createDatabase(stateFile(directory));
+  try {
+    const attempt = jobAttempts(db.raw, result.jobId!)[0];
+    expect(attempt).toMatchObject({
+      provider: "openai", status: "actual", reservedCostNanos: 1_029_000, costNanos: 1_505_000,
+    });
+    expect(()=>reserveManagedSpend("alpha", "after-overrun", 1)).toThrow("Shared Manager allowance exhausted.");
+    expect(()=>enrollManagedBudget("manager", "too-much", 2_500_000, 495_001, db.raw)).toThrow("Insufficient approved Manager allowance.");
+    enrollManagedBudget("manager", "other", 2_500_000, 495_000, db.raw);
+    reserveManagedSpend("other", "remaining", 495_000);
+    settleManagedSpend("remaining", 495_000);
+    expect(()=>reserveManagedSpend("other", "past-remaining", 1)).toThrow("Shared Manager allowance exhausted.");
+    expect(()=>reserveManagedSpend("manager", "no-headroom", 1)).toThrow("Shared Manager allowance exhausted.");
   } finally { db.close(); }
 });
 

@@ -1,6 +1,8 @@
 import type Database from "better-sqlite3";
 import { readFinanceRecords } from "../manual-finance.js";
-import { agentDirectory, agentIds, isAgentId } from "../fleet-paths.js";
+import { agentDirectory, agentIds, fleetDirectory, isAgentId } from "../fleet-paths.js";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { canRunUnattended, loadAgent, type NewAgentInput, type ProviderId } from "../local-config.js";
 import { readUsage, usageToReview, type jobAttempts } from "../state/provider-usage.js";
 import { OPENROUTER_MODEL } from "../inference/openrouter.js";
@@ -19,6 +21,7 @@ import { visibleJobPrompt } from "../jobs/workspace-reads.js";
 import { jobExecutionEvidence } from "../jobs/job-execution-evidence.js";
 import { createWorkerFromApproval } from "../worker-approval.js";
 import { profileIdentity } from "./profile-identity.js";
+import { operationStore } from "../commerce/commercial-store.js";
 
 export interface AgentSummary {
   id: string;
@@ -93,6 +96,7 @@ export interface AgentDetail {
   jobs: AgentJob[];
   reviews: AgentJob[];
   usageReviews: ReturnType<typeof usageToReview>;
+  noChargeReviews: Array<{ attemptId: string; amountNanos: number }>;
   missingPrimaryKey: ProviderId | null;
   skills: ReturnType<LearnedSkills["list"]>;
   roleLearning: ReturnType<typeof readRoleLearning>;
@@ -303,6 +307,14 @@ export async function getAgentDetail(id: string): Promise<AgentDetail | undefine
         : !plan.connected ? "Connect your ChatGPT account to use its plan."
         : !planModel ? "No eligible account model was recorded." : null;
       const jobProvider = reviewedJobProvider(policy);
+      const noChargeReviews = existsSync(join(fleetDirectory(), "commercial-operation.db"))
+        ? operationStore(false, shared => shared.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name IN ('managed_spend','managed_inflight')")
+            .all().length === 2 ? shared.prepare(`SELECT s.attempt AS attemptId,s.amount AS amountNanos
+              FROM managed_spend s JOIN managed_inflight i ON i.attempt=s.attempt
+              WHERE s.agent=? AND i.agent=s.agent AND i.manager=s.manager ORDER BY s.attempt`).all(id) as
+              Array<{ attemptId: string; amountNanos: number }> : []).filter(review =>
+                !db.prepare("SELECT 1 FROM provider_usage WHERE attempt_id=?").get(review.attemptId))
+        : [];
       const providers = db.prepare(`SELECT provider, COUNT(*) AS calls,
         COALESCE(SUM(input_tokens), 0) AS inputTokens,
         COALESCE(SUM(output_tokens), 0) AS outputTokens,
@@ -340,6 +352,7 @@ export async function getAgentDetail(id: string): Promise<AgentDetail | undefine
         jobs: jobs.recent().map(toView),
         reviews: jobs.reviews().map(toView),
         usageReviews: usageToReview(db, execution === "fresh" ? running : undefined),
+        noChargeReviews,
         missingPrimaryKey: !running ? missing?.provider ?? null : null,
         skills: new LearnedSkills(db, false).list(),
         roleLearning: readRoleLearning(db, id),
