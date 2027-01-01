@@ -190,6 +190,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     expect(finders).toHaveLength(2);
     const permissions:{businessId:string;buyerId:string;offerId:string;recipient:string;evidence:string;expiresAt:number;confirmed:boolean}[]=[];
     const copies:{id:string;brand:string}[]=[];
+    const trials:number[]=[];
     let scopedExperiment:number|undefined;
     for(const [i,f] of finders.entries()){
       const brand=i?"South Data":"North Data";
@@ -210,6 +211,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     for(const [i,f] of finders.entries()){
       const copy=await (await restartRequest("plan","/plan",{action:"read",id:copies[i].id})).json();
       expect(copy.trial,JSON.stringify(copy)).toBeTruthy();
+      trials.push(copy.trial);
       if(i===0)scopedExperiment=copy.trial;
       await api("/api/commercial-operation",{action:"finder-source-bind",businessId:f.businessId,trialId:copy.trial,confirmed:true});
       const expiresAt=Date.now()+86400000;
@@ -273,12 +275,15 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     expect((await snapshot()).finder.introductions.effects).toContainEqual(expect.objectContaining({id:sent.id,state:"sent"}));
     const reconcile=()=>grow({action:"reconcile",evidence:"Fixture provider costs reconciled",
       cashExpensesCents:0,laborCents:0,holdsCents:0,otherCommitmentsCents:0,usdRateCents:160,approved:true});
-    const receive=async(id:string,text:string)=>{
-      fixture.receive({id,threadId:sent.receipt.threadId,from:permissions[0].recipient,
-        subject:"Re: ["+copies[0].brand+"] CSV cleanup",text,receivedAt:Date.now()});
+    const receiveFor=async(index:number,id:string,text:string)=>{
+      const sentEffect=afterSend[index].introductions.effects.find((e:{state:string})=>e.state==="sent");
+      expect(sentEffect).toBeTruthy();
+      fixture.receive({id,threadId:sentEffect.receipt.threadId,from:permissions[index].recipient,
+        subject:"Re: ["+copies[index].brand+"] CSV cleanup",text,receivedAt:Date.now()});
       await sales({action:"check-replies"});
       await reconcile();
     };
+    const receive=(id:string,text:string)=>receiveFor(0,id,text);
     await receive("scoped-request-0","Please send a quote for CSV cleanup.");
     const salesState=await (await actualFetch(origin+"/api/sales")).json();
     const lead=salesState.leads.find((l:{sourceUrl:string})=>l.sourceUrl==="mailto:"+permissions[0].recipient);
@@ -292,14 +297,13 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     const servicesPath="/api/commercial-operation/services";
     await api(servicesPath,{action:"capacity",...capacity});
     await api(servicesPath,{action:"capacity",...capacity,currency:"USD",maxPriceCents:300000,taxBps:0,taxEvidence:"Fixture tax review"});
-    const reviewOffer=async()=>{
-      expect(scopedExperiment).toEqual(expect.any(Number));
+    const reviewOfferFor=async(experimentId:number,problem:string)=>{
       const offerPath="/api/commercial-proof/offer";
-      const readOffer=async()=>await (await actualFetch(origin+offerPath+"?experimentId="+scopedExperiment)).json();
+      const readOffer=async()=>await (await actualFetch(origin+offerPath+"?experimentId="+experimentId)).json();
       const observation=await readOffer();
-      expect(observation.experimentId).toBe(scopedExperiment);
+      expect(observation.experimentId).toBe(experimentId);
       expect(observation.observationId).toEqual(expect.any(String));
-      expect(observation).toMatchObject({kind:"conversation",problem:buyerProblem});
+      expect(observation).toMatchObject({kind:"conversation",problem});
       if(observation.reviewEvidence?.observationId===observation.observationId && observation.reviewEvidence.current)return observation;
       const evidence={observationId:observation.observationId,observedAt:Date.now(),
         buyerProblem:"Clean the supplied CSV",urgency:"Needed for the next reporting cycle",
@@ -307,20 +311,23 @@ it("funds eligible commercial roles from actual accepted orders and paid product
         price:{currency:"USD",amountMinor:250000,source:"https://fixture.example.org/buyer-budget"},
         cost:{currency:"USD",cashMinor:100,labourMinutes:30,hourlyMinor:6000,source:"https://fixture.example.org/capacity"},
         payment:{terms:"Hosted payment before delivery",source:"https://fixture.example.org/terms"}};
-      const review=await api(offerPath,{experimentId:scopedExperiment,evidence,confirmed:true});
+      const review=await api(offerPath,{experimentId,evidence,confirmed:true});
       expect(review.reviewEvidence).toMatchObject({...evidence,costFloorMinor:3100,current:true});
       expect((await readOffer()).reviewEvidence).toEqual(review.reviewEvidence);
       return review;
     };
+    const reviewOffer=()=>reviewOfferFor(scopedExperiment!,buyerProblem);
     const sentQuotes=new Map<string,{id:string;body:string;proof:unknown;deliveryBy:string}>();
-    const quote=async(loseAcknowledgement=false)=>{
-      const offer=await reviewOffer();
+    const quoteFor=async(index:number,quoteLead:{id:string},loseAcknowledgement=false)=>{
+      const experimentId=trials[index];
+      const problem=index===0?buyerProblem:"Please quote CSV cleanup for the second Business.";
+      const offer=await reviewOfferFor(experimentId,problem);
       // Startup may already have prepared the next draft. Review that exact
       // draft when present, and create one only when none is pending.
       const prior=await (await actualFetch(origin+"/api/sales")).json();
-      const pending=prior.leads.find((l:{id:string})=>l.id===lead.id).messages
+      const pending=prior.leads.find((l:{id:string})=>l.id===quoteLead.id).messages
         .slice().reverse().find((m:{state:string})=>m.state==="draft");
-      const draft=pending??await sales({action:"draft",id:lead.id});
+      const draft=pending??await sales({action:"draft",id:quoteLead.id});
       const deliveryBy=new Date(Date.now()+3*86400000).toISOString().slice(0,10);
       const revision=await api(servicesPath,{action:"revise",messageId:draft.id,currency:"USD",priceCents:250000,
         turnaroundHours:48,deliveryBy,approved:true});
@@ -330,7 +337,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
         evidence:"Measured fixture capacity",validUntil:capacity.validUntil});
       expect(revision.proposal.quoteEvidence.checkedAt).toBeGreaterThanOrEqual(offer.reviewEvidence.observedAt);
       const state=await (await actualFetch(origin+"/api/sales")).json();
-      const message=state.leads.find((l:{id:string})=>l.id===lead.id).messages.find((m:{id:string})=>m.id===draft.id);
+      const message=state.leads.find((l:{id:string})=>l.id===quoteLead.id).messages.find((m:{id:string})=>m.id===draft.id);
       const line=message.body.split("\n").find((s:string)=>s.startsWith("I accept csv-cleanup USD"));
       expect(line).toBeTruthy();
       expect(message.body).toContain(`Delivery by ${deliveryBy} (UTC).`);
@@ -342,25 +349,26 @@ it("funds eligible commercial roles from actual accepted orders and paid product
         expect(lost.status).toBe(400);
         expect(fixture.sends).toBe(before+1);
         expect(fixture.sentMessages.filter(m=>m.text===message.body &&
-          Array.isArray(m.to) && m.to.includes(permissions[0].recipient))).toHaveLength(1);
+          Array.isArray(m.to) && m.to.includes(permissions[index].recipient))).toHaveLength(1);
         const recovered=await restartRequest("owner","/api/sales",{action:"check-sent",id:message.id});
         const recoveryResult=await recovered.json();
         expect(recovered.status,JSON.stringify(recoveryResult)).toBe(200);
         expect(fixture.sends).toBe(before+1);
         fixture.uncertain=false;
         const effect=communicationEffects().find(e=>e.spec.body===message.body);
-        expect(effect).toMatchObject({state:"sent",spec:{recipient:permissions[0].recipient,body:message.body},receipt:{id:expect.any(String),threadId:expect.any(String)}});
+        expect(effect).toMatchObject({state:"sent",spec:{recipient:permissions[index].recipient,body:message.body},receipt:{id:expect.any(String),threadId:expect.any(String)}});
       }else await sales({action:"send",id:message.id,approved:true,qualifiedQuote:true,currency:"USD"});
       await reconcile();
       return line as string;
     };
-    const issue=async(replyId:string,line:string,input:string)=>{
-      await receive(replyId,line);
+    const quote=(loseAcknowledgement=false)=>quoteFor(0,lead,loseAcknowledgement);
+    const issue=async(replyId:string,line:string,input:string,index=0)=>{
+      await receiveFor(index,replyId,line);
       const status=await (await actualFetch(origin+servicesPath)).json();
       const request=status.requests.find((r:{replyId:string})=>r.replyId===replyId);
       expect(request).toBeTruthy();
-      expect(request.experimentId).toBe(scopedExperiment);
-      expect((await snapshot()).finder.finder.businessId).toBe(finders[0].businessId);
+      expect(request.experimentId).toBe(trials[index]);
+      expect((await snapshot(undefined,{SNAPSHOT_BUSINESS:finders[index].businessId})).finder.finder.businessId).toBe(finders[index].businessId);
       const before=Date.now();
       const result=await api(servicesPath,{action:"issue",...request,input,approved:true,inputApproved:true});
       expect(result.invoice).toContain(line);
@@ -371,7 +379,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
         experimentId:request.experimentId,currency:"USD",priceCents:250000,
         acceptedProposal:{messageId:sentQuotes.get(line)?.id,body:sentQuotes.get(line)?.body,
           acceptance:line,currency:"USD",priceCents:250000,turnaroundHours:48,
-          deliveryBy:sentQuotes.get(line)?.deliveryBy,recipient:permissions[0].recipient,
+          deliveryBy:sentQuotes.get(line)?.deliveryBy,recipient:permissions[index].recipient,
           quoteEvidence:sentQuotes.get(line)?.proof},
         transmittedAt:null,deliveryAcceptanceState:"pending"});
       expect(ownerOrder.issuedAt).toBeGreaterThanOrEqual(before);
@@ -415,7 +423,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
         clockOffset=8*86400000;
         const dated=await snapshot(order.token);
         expect(dated.scoreboard.milestones[0]).toMatchObject({
-          days:7,state:"elapsed",status:"missed",originalCents:250000,correctedCents:250000});
+          days:7,state:"elapsed",status:"missed",originalCents:500000,correctedCents:500000});
       }
       fixture.setCheckoutState(order.reference,true);
       await restartReconcile(order.reference);
@@ -471,6 +479,47 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     };
     const first=await issue("scoped-accept-0",await quote(true),"city,count\nPerth,2");
     await settle(first,"Perth");
+    // Drive the second Business through its own trial, buyer reply and order.
+    // It settles once with distinct buyer evidence; first-Business repeat
+    // orders below exercise partial and full refunds without reopening them.
+    const secondProblem="Please quote CSV cleanup for the second Business.";
+    await receiveFor(1,"scoped-request-1",secondProblem);
+    const secondSalesState=await (await actualFetch(origin+"/api/sales")).json();
+    const secondLead=secondSalesState.leads.find((l:{sourceUrl:string})=>l.sourceUrl==="mailto:"+permissions[1].recipient);
+    expect(secondLead).toBeTruthy();
+    await sales({action:"qualify",id:secondLead.id,email:permissions[1].recipient,
+      consent:"Second Business buyer explicitly requested the quote",approved:true});
+    await sales({action:"record-demand-evidence",kind:"conversation",leadId:secondLead.id,
+      experimentId:trials[1],evidence:secondProblem,approved:true});
+    const secondLine=await quoteFor(1,secondLead);
+    const second=await issue("scoped-accept-1",secondLine,"city,count\nAdelaide,4",1);
+    const secondOwner=(state:Awaited<ReturnType<typeof snapshot>>)=>
+      state.services.orders.find((o:{reference:string})=>o.reference===second.reference);
+    const secondIssued=await snapshot(second.token,{SNAPSHOT_BUSINESS:finders[1].businessId});
+    expect(secondIssued.finder.finder.businessId).toBe(finders[1].businessId);
+    expect(secondOwner(secondIssued)).toMatchObject({reference:second.reference,experimentId:trials[1],paid:false,
+      deliveryState:"pending",deliveryAcceptanceState:"pending"});
+    await api(servicesPath,{action:"checkout",reference:second.reference,provider:"stripe",approved:true});
+    fixture.setCheckoutState(second.reference,true);
+    await restartReconcile(second.reference);
+    await api("/api/portfolio-scoreboard/independence",{reference:second.reference,
+      buyerIdentity:"Second Business fixture buyer",evidence:"Verified separate fixture organization for the second Business",
+      independent:true,approved:true,supersedes:null});
+    const recoveredSecond=await snapshot(second.token,{SNAPSHOT_BUSINESS:finders[1].businessId});
+    expect(recoveredSecond.buyer).toMatchObject({availability:"available",version:1,acceptance:"pending"});
+    expect(secondOwner(recoveredSecond)).toMatchObject({reference:second.reference,reversed:false,paid:true,
+      ready:true,transmittedAt:null,deliveryAcceptanceState:"pending"});
+    expect((await collect(second.token,"/download")).status).toBe(200);
+    expect((await collect(second.token,"/order/accept",{version:1})).status).toBe(200);
+    const acceptedSecond=await snapshot(second.token,{SNAPSHOT_BUSINESS:finders[1].businessId});
+    expect(secondOwner(acceptedSecond)).toMatchObject({reference:second.reference,reversed:false,paid:true,
+      deliveryState:"transmitted",deliveryAcceptanceState:"accepted",buyerAcceptance:{version:1,at:expect.any(Number)}});
+    await restartReconcile(second.reference);
+    const replayedSecond=await snapshot(second.token,{SNAPSHOT_BUSINESS:finders[1].businessId});
+    expect(replayedSecond.services.orders.filter((o:{reference:string})=>o.reference===second.reference)).toHaveLength(1);
+    expect(secondOwner(replayedSecond)).toMatchObject({buyerAcceptance:secondOwner(acceptedSecond).buyerAcceptance,
+      deliveryAcceptanceState:"accepted"});
+    expect(replayedSecond.scoreboard.customer).toMatchObject({netCents:500000,refundedCents:0});
     await api(servicesPath,{action:"cost",reference:first.reference,cents:0,evidence:"Fixture delivery costs confirmed",approved:true});
     await reconcile();
     await commercialTick();
@@ -492,10 +541,10 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     const repeat=await issue("scoped-repeat-accept-0",repeatLine,"city,count\nSydney,3");
     expect(repeat.reference).not.toBe(first.reference);
     const final=await settle(repeat,"Sydney",true);
-    expect(final.live.orders).toHaveLength(2);
-    expect(final.scoreboard.customer).toMatchObject({netCents:500000,refundedCents:0});
-    expect(final.scoreboard.milestones[0]).toMatchObject({days:7,status:"missed",originalCents:250000,correctedCents:250000});
-    expect(final.scoreboard.milestones[1]).toMatchObject({days:30,status:"upcoming",originalCents:500000,correctedCents:500000});
+    expect(final.live.orders).toHaveLength(3);
+    expect(final.scoreboard.customer).toMatchObject({netCents:750000,refundedCents:0});
+    expect(final.scoreboard.milestones[0]).toMatchObject({days:7,status:"missed",originalCents:500000,correctedCents:500000});
+    expect(final.scoreboard.milestones[1]).toMatchObject({days:30,status:"upcoming",originalCents:750000,correctedCents:750000});
     await api(servicesPath,{action:"cost",reference:repeat.reference,cents:0,evidence:"Fixture repeat costs confirmed",approved:true});
     await reconcile();
     const sendsAtEnd=fixture.sends,checkoutsAtEnd=fixture.checkouts;
@@ -552,17 +601,17 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     fixture.setCheckoutState(repeat.reference,true,50000);
     await restartReconcile(repeat.reference);
     const partial=await snapshot(repeat.token);
-    expect(partial.live.orders).toHaveLength(2);
+    expect(partial.live.orders).toHaveLength(3);
     expect(partial.live.orders).toContainEqual(expect.objectContaining({cents:250000,refunds:50000}));
-    expect(partial.scoreboard.customer).toMatchObject({netCents:450000,refundedCents:50000});
+    expect(partial.scoreboard.customer).toMatchObject({netCents:700000,refundedCents:50000});
     expect((await (await actualFetch(origin+servicesPath)).json()).retention.links)
       .toContainEqual(expect.objectContaining({reference:repeat.reference,repeatCents:200000}));
     const beforeReversal=partial.services.orders.find((o:{reference:string})=>o.reference===repeat.reference);
     fixture.setCheckoutState(repeat.reference,true,250000);
     await restartReconcile(repeat.reference);
     const reversed=await snapshot(repeat.token);
-    expect(reversed.live.orders).toHaveLength(2);
-    expect(reversed.scoreboard.customer).toMatchObject({netCents:250000,refundedCents:250000});
+    expect(reversed.live.orders).toHaveLength(3);
+    expect(reversed.scoreboard.customer).toMatchObject({netCents:500000,refundedCents:250000});
     expect(reversed.buyer).toMatchObject({availability:"suspended",version:1});
     expect((await collect(repeat.token,"/download")).status).toBe(404);
     expect((await collect(repeat.token,"/order/accept",{version:1})).status).toBe(404);
@@ -575,9 +624,9 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     expect(afterReversal.services.orders).toHaveLength(reversed.services.orders.length);
     clockOffset=31*86400000;
     const month=await snapshot(repeat.token);
-    expect(month.scoreboard.milestones[0]).toMatchObject({days:7,status:"missed",originalCents:250000,correctedCents:250000});
-    expect(month.scoreboard.milestones[1]).toMatchObject({days:30,state:"elapsed",status:"missed",originalCents:250000,correctedCents:250000});
-    expect(month.scoreboard.customer).toMatchObject({netCents:250000,refundedCents:250000});
+    expect(month.scoreboard.milestones[0]).toMatchObject({days:7,status:"missed",originalCents:500000,correctedCents:500000});
+    expect(month.scoreboard.milestones[1]).toMatchObject({days:30,state:"elapsed",status:"missed",originalCents:500000,correctedCents:500000});
+    expect(month.scoreboard.customer).toMatchObject({netCents:500000,refundedCents:250000});
     expect(month.buyer.availability).toBe("suspended");
     const controlHome=mkdtempSync(join(tmpdir(),"mako-proof-control-"));
     try{

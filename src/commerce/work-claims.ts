@@ -367,7 +367,7 @@ export async function reconcileBoundBusinessEffect(managerId:string,work:Busines
         r.effectId!==work.effectId || r.generation!==work.generation || r.jobId!==work.jobId ||
         r.claimant!==work.claimant || r.revision!==work.revision || r.action!==work.action ||
         r.kind!==work.subject.kind || r.subjectId!==work.subject.id ||
-        r.state!=="blocked" && (r.expiresAt??Infinity)>now) throw Error("Claim changed.");
+        r.state!=="blocked" && r.state!=="withdrawn" && (r.expiresAt??Infinity)>now) throw Error("Claim changed.");
     return r;
   }
   // Recovery may advance the claim generation without starting a new effect.
