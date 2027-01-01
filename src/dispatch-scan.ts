@@ -53,11 +53,13 @@ type PendingScan = {
   worker: Worker;
   resolve: (result: DispatchScanChunk) => void;
   reject: (error: Error) => void;
+  timeout: NodeJS.Timeout;
 };
 
 const parallelThreshold = 256;
 const scannerThreads = 4;
 const maxCachedDatabasesPerWorker = 768;
+const workerRequestTimeoutMs = 30_000;
 
 function stateQuery(nextScheduleAt: string): string {
   return `SELECT
@@ -324,14 +326,13 @@ export class DispatchScanPool {
         const pending = this.pending.get(response.requestId);
         if (!pending || pending.worker !== worker) return;
         this.pending.delete(response.requestId);
+        clearTimeout(pending.timeout);
         worker.unref();
         if ("error" in response) pending.reject(new Error(response.error.message));
         else pending.resolve(response.result);
       });
       worker.on("error", error => this.failWorker(worker, error));
-      worker.on("exit", code => {
-        if (!this.closed) this.failWorker(worker, new Error(`Dispatch scan worker exited with code ${code}.`));
-      });
+      worker.on("exit", code => this.failWorker(worker, new Error(`Dispatch scan worker exited with code ${code}.`)));
       this.workers.push(worker);
     }
   }
@@ -339,12 +340,16 @@ export class DispatchScanPool {
   private request(worker: Worker, agents: IndexedAgent[], options: DispatchScanOptions): Promise<DispatchScanChunk> {
     const requestId = ++this.nextRequestId;
     return new Promise((resolve, reject) => {
-      this.pending.set(requestId, { worker, resolve, reject });
+      const timeout = setTimeout(() => {
+        this.failWorker(worker, new Error(`Dispatch scan worker timed out after ${workerRequestTimeoutMs} ms.`));
+      }, workerRequestTimeoutMs);
+      this.pending.set(requestId, { worker, resolve, reject, timeout });
       worker.ref();
       try {
         worker.postMessage({ requestId, agents, options } satisfies DispatchScanWorkerRequest);
       } catch (error) {
         this.pending.delete(requestId);
+        clearTimeout(timeout);
         worker.unref();
         reject(error instanceof Error ? error : new Error("Dispatch scan request failed."));
       }
@@ -355,6 +360,7 @@ export class DispatchScanPool {
     for (const [requestId, pending] of this.pending) {
       if (pending.worker === worker) {
         this.pending.delete(requestId);
+        clearTimeout(pending.timeout);
         pending.reject(error);
       }
     }
