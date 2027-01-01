@@ -13,6 +13,8 @@ import {checkServiceQuote} from "../commerce/service-quotes.js";
 import {startCustomerCheckout,reconcileCustomerCheckout,refreshDueCustomerCheckouts} from "../commerce/customer-checkout.js";
 import * as mandate from "../commerce/commercial-mandate.js";
 import {matchCustomerBankEvidence,readCustomerPaymentLedger} from "../commerce/customer-payment-ledger.js";
+import {fulfilService} from "../commerce/service-catalog.js";
+import {serviceInput} from "../commerce/service-samples.js";
 
 let home:string;
 beforeEach(()=>{
@@ -191,4 +193,27 @@ it("suspends Stripe access when the matching bank receipt is reversed",async()=>
   withFinance(finance=>finance.reverse(reference,"chief-of-staff","Bank reversal"));
   expect(()=>downloadServiceOrder(token)).toThrow(/payment/i);
   expect(serviceOrders()[0]).toMatchObject({paid:false,reversed:true,deliveryState:"suspended"});
+});
+
+it("keeps the seller rehearsal sample outside receipts and accepts only one exact fixture settlement",()=>{
+  const sample=serviceInput("csv-cleanup");
+  const artifact=fulfilService("csv-cleanup",sample);
+  expect(artifact.content).toContain('"sku","price"');
+  expect(serviceOrders()).toEqual([]);
+  expect(withFinance(finance=>finance.budget().revenueCents)).toBe(0);
+
+  const reference=order();
+  const date=new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(Date.now());
+  expect(()=>confirmServicePayment({reference,statementId:"fixture-bank",amountAud:"48.99",date,approved:true}))
+    .toThrow(/exact service invoice amount/);
+  expect(serviceOrders()[0].paid).toBe(false);
+  expect(withFinance(finance=>finance.budget().revenueCents)).toBe(0);
+
+  const settlement={reference,statementId:"fixture-bank",amountAud:"49.00",date,approved:true};
+  confirmServicePayment(settlement);
+  confirmServicePayment(settlement);
+  expect(serviceOrders()[0]).toMatchObject({paid:true,priceCents:4900});
+  expect(withFinance(finance=>finance.budget().revenueCents)).toBe(4900);
+  expect(withFinance(finance=>finance.orderPayments("chief-of-staff").filter(payment=>payment.reference===reference)))
+    .toHaveLength(1);
 });
