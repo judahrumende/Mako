@@ -57,6 +57,122 @@ it("registers unique adapters for all seven discovery contracts",()=>{
 });
 
 describe.runIf(process.env.ARCHIPELAGO_CAPACITY_BENCH==="1")("isolated Finder capacity",()=>{
+  it("reports fixture-only source latency, evidence yield, cost, fairness and rejected pages",async()=>{
+    const env=disposable();
+    try {
+      const finders=await setup(3);
+      const now=Date.now(),dayUTC=new Date(now).toISOString().slice(0,10);
+      const pageStats=new Map<string,{calls:number;sourceLatencyMs:number;adapterProcessingMs:number;raw:number}>();
+      const recordSourceCall=(id:string,sourceStart:number,adapterProcessingMs:number,raw:number)=>{
+        const previous=pageStats.get(id)??{calls:0,sourceLatencyMs:0,adapterProcessingMs:0,raw:0};
+        pageStats.set(id,{calls:previous.calls+1,sourceLatencyMs:previous.sourceLatencyMs+performance.now()-sourceStart,
+          adapterProcessingMs:previous.adapterProcessingMs+adapterProcessingMs,raw:previous.raw+raw});
+      };
+      const measured=async(id:string,kind:DiscoveryKind,delayMs:number,prospectsFor:(businessId:string)=>unknown[])=>({
+        id,kind,
+        inventory:()=>({key:"fixture-v1",permission:"Synthetic fixture only; no external source permission",dailyPages:2,
+          dailyCostCents:6,pageCostCents:3,intervalMs:1000}),
+        async read({businessId}:{businessId:string}) {
+          const sourceStart=performance.now();
+          if(delayMs)await new Promise(resolve=>setTimeout(resolve,delayMs));
+          const processingStart=performance.now();
+          const prospects=prospectsFor(businessId);
+          const adapterProcessingMs=performance.now()-processingStart;
+          const sourceLatencyMs=performance.now()-sourceStart;
+          recordSourceCall(id,sourceStart,adapterProcessingMs,prospects.length);
+          expect(sourceLatencyMs).toBeGreaterThanOrEqual(0);
+          return {nextCursor:null,costCents:2,prospects:prospects as never[]};
+        }
+      });
+      const evidence=(businessId:string,identity:string,source:string,extra:Record<string,unknown>={})=>({
+        identity,source,observedAt:now-100,fit:"Matches the fixture offer",need:"Synthetic buying request",
+        contact:"unknown" as const,sourceKind:"request" as const,fitEvidence:"supported" as const,offerId:"fixture-offer",...extra
+      });
+      const healthy=await measured("fixture-healthy","requests",0,businessId=>[
+        {...evidence(businessId,"fixture-buyer-1","fixture:canonical"),contact:"allowed" as const},
+        {...evidence(businessId,"fixture-buyer-1","fixture:alias"),identity:"buyer@example.invalid",aliases:["fixture-buyer-1"]},
+        evidence(businessId,"fixture-stale","fixture:stale",{observedAt:now-31*86400000}),
+        evidence(businessId,"fixture-unsuitable","fixture:unsuitable",{fitEvidence:"unsuitable"}),
+        evidence(businessId,"fixture-buyer-2","fixture:unknown-contact")
+      ]);
+      const slow=await measured("fixture-slow","directory",8,businessId=>[evidence(businessId,"slow-buyer","fixture:slow")]);
+      slow.candidates=()=>[finders[0].businessId];
+      const quota:DiscoverySource={id:"fixture-quota",kind:"tenders",
+        inventory:()=>({key:"quota-v1",permission:"Synthetic fixture quota only",dailyPages:2,dailyCostCents:3,
+          pageCostCents:3,fleetDailyPages:1,fleetDailyCostCents:3,intervalMs:1000}),
+        async read({businessId}){const sourceStart=performance.now(),processingStart=performance.now();
+          const prospects=[evidence(businessId,"quota-buyer","fixture:quota")];
+          recordSourceCall("fixture-quota",sourceStart,performance.now()-processingStart,prospects.length);
+          return {nextCursor:null,costCents:3,prospects};}
+      };
+      const malformed:DiscoverySource={id:"fixture-malformed",kind:"marketplace",candidates:()=>[finders[1].businessId],
+        inventory:()=>({key:"malformed-v1",permission:"Synthetic fixture only",dailyPages:1,dailyCostCents:1,pageCostCents:1,intervalMs:1000}),
+        async read(){const sourceStart=performance.now();
+          recordSourceCall("fixture-malformed",sourceStart,0,0);
+          return {nextCursor:null,costCents:2,prospects:[]} as never;}
+      };
+      const outage:DiscoverySource={id:"fixture-outage",kind:"referrals",candidates:()=>[finders[2].businessId],
+        inventory:()=>({key:"outage-v1",permission:"Synthetic fixture only",dailyPages:1,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+        async read(){const sourceStart=performance.now();recordSourceCall("fixture-outage",sourceStart,0,0);
+          throw Error("Synthetic source outage");}
+      };
+      const sources=[healthy,slow,quota,malformed,outage];
+      const started=performance.now();
+      for(let tick=0;tick<10;tick++)await runDiscoverySchedules(now+tick*1000,sources);
+      const schedulerWallMs=performance.now()-started;
+      const attempts=operationStore(false,db=>db.prepare<[],{
+        businessId:string;sourceId:string;day:string;reserved:number;cost:number|null;state:string;observations:number|null;cursor:string|null;resultCursor:string|null
+      }>(`SELECT businessId,sourceId,day,reserved,cost,state,observations,cursor,resultCursor FROM discovery_attempts
+        WHERE day=? ORDER BY sourceId,businessId`).all(dayUTC));
+      const outcomes=finders.map(f=>({businessId:f.businessId,managerId:f.managerId,
+        measures:managerAcquisition(f.businessId,f.managerId,now+10000,sources)}));
+      const sourceRows=sources.map(source=>{
+        const rows=attempts.filter(row=>row.sourceId===source.id);
+        const total=pageStats.get(source.id);
+        return {sourceId:source.id,fixtureOnly:true,dayUTC,currency:"AUD (synthetic convention only)",
+          sourceLatencyMs:total?.calls?Number((total.sourceLatencyMs/total.calls).toFixed(3)):null,
+          pageLatencyMs:total?.calls?Number((total.sourceLatencyMs/total.calls).toFixed(3)):null,
+          adapterProcessingMs:total?.calls?Number((total.adapterProcessingMs/total.calls).toFixed(3)):null,
+          measuredCalls:total?.calls??rows.length,raw:total?.raw??null,
+          reservedCents:rows.reduce((sum,row)=>sum+row.reserved,0),reportedCents:rows.reduce((sum,row)=>sum+(row.cost??0),0),
+          completedPages:rows.filter(row=>row.state==="complete").length,
+          rejectedOrFailedPages:rows.filter(row=>row.state==="failed").length,
+          unresolvedPages:rows.filter(row=>row.state==="uncertain").length};
+      });
+      const quotaStatus=finders.map(f=>({businessId:f.businessId,source:discoveryScheduleStatus(f.businessId,f.managerId,now+10000,sources)
+        .sources.find(source=>source.id==="fixture-quota")}));
+      expect(pageStats.get("fixture-healthy")?.calls).toBe(3);
+      expect(outcomes.reduce((sum,{measures})=>sum+measures.raw,0)).toBe(17);
+      expect(outcomes.reduce((sum,{measures})=>sum+measures.distinctRelevant,0)).toBe(8);
+      expect(outcomes.reduce((sum,{measures})=>sum+measures.duplicates,0)).toBe(3);
+      expect(outcomes.reduce((sum,{measures})=>sum+measures.irrelevant,0)).toBe(6);
+      expect(outcomes.reduce((sum,{measures})=>sum+measures.qualified,0)).toBe(8);
+      expect(outcomes.reduce((sum,{measures})=>sum+measures.contactable,0)).toBe(3);
+      expect(attempts.filter(row=>row.sourceId==="fixture-quota" && row.state==="complete")).toHaveLength(1);
+      expect(quotaStatus.filter(({source})=>source?.reason?.includes("allowance exhausted")).length).toBe(2);
+      expect(attempts.filter(row=>row.sourceId==="fixture-malformed" && row.state==="uncertain")).toHaveLength(1);
+      expect(attempts.filter(row=>row.sourceId==="fixture-outage" && row.state==="failed")).toHaveLength(1);
+      expect(sourceRows.find(row=>row.sourceId==="fixture-healthy")).toMatchObject({fixtureOnly:true,measuredCalls:3,raw:15});
+      expect(sourceRows.find(row=>row.sourceId==="fixture-healthy")?.sourceLatencyMs).toBeGreaterThanOrEqual(0);
+      expect(sourceRows.find(row=>row.sourceId==="fixture-healthy")?.adapterProcessingMs).toBeGreaterThanOrEqual(0);
+      const healthyBusinessProgress=outcomes.map(({businessId})=>({businessId,
+        pages:attempts.filter(row=>row.businessId===businessId&&row.sourceId==="fixture-healthy"&&row.state==="complete").length}));
+      expect(healthyBusinessProgress.map(row=>row.pages)).toEqual([1,1,1]);
+      const headroom=outcomes.map(({businessId,managerId,measures})=>({businessId,
+        healthy:measures.sources.find(source=>source.id==="fixture-healthy"),
+        quota:discoveryScheduleStatus(businessId,managerId,now+10000,sources).sources.find(source=>source.id==="fixture-quota")}));
+      report("synthetic-source-profile",{fixtureOnly:true,dayUTC,currencyConvention:"AUD synthetic cents; no provider price",
+        schedulerWallMs:Number(schedulerWallMs.toFixed(3)),sources:sourceRows,businesses:outcomes.map(({businessId,measures})=>({
+          businessId,raw:measures.raw,duplicates:measures.duplicates,relevant:measures.distinctRelevant,
+          qualified:measures.qualified,contactable:measures.contactable,contactabilityUnproven:measures.distinctRelevant-measures.contactable
+        })),headroom,healthyBusinessProgress,
+        quotaStatus:quotaStatus.map(({businessId,source})=>({businessId,state:source?.state,reason:source?.reason})),
+        rejection:{malformedPaidPagesUnresolved:attempts.filter(row=>row.sourceId==="fixture-malformed"&&row.state==="uncertain").length,
+          outagePages:attempts.filter(row=>row.sourceId==="fixture-outage"&&row.state==="failed").length},
+        restartRolloverReplayCoveredBy:"discovery-scheduler.test.ts existing durable cursor, retry, permission and quota cases"});
+    } finally {env.close();}
+  },30000);
+
   it("admits 100,000 new relevant organisations per Business through the scheduler",async()=>{
     const env=disposable();
     try {

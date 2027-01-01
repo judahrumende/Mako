@@ -8,6 +8,63 @@ ARCHIPELAGO_CAPACITY_BENCH=1 pnpm exec vitest run src/__tests__/finder-capacity.
 pnpm exec vitest run src/__tests__/discovery-{scheduler,signals,inbound,requests,directory,tenders,marketplace,referrals}.test.ts src/__tests__/customer-finder.test.ts src/__tests__/acquisition-measures.test.ts --minWorkers=1 --maxWorkers=1
 ```
 
+## Focused synthetic source profile, 1 January 2027
+
+Repeat the new bounded fixture and the durable scheduler suite without running
+the multi-minute volume cases:
+
+```sh
+PATH=/opt/homebrew/opt/node@22/bin:$PATH ARCHIPELAGO_CAPACITY_BENCH=1 pnpm exec vitest run src/__tests__/finder-capacity.bench.test.ts -t "reports fixture-only source latency" --minWorkers=1 --maxWorkers=1 --reporter=verbose
+PATH=/opt/homebrew/opt/node@22/bin:$PATH pnpm exec vitest run src/__tests__/discovery-scheduler.test.ts --minWorkers=1 --maxWorkers=1 --reporter=verbose
+git diff --check
+```
+
+One local run completed the focused fixture in 495 ms and the scheduler suite
+in 4.63 seconds (13 tests passed). Values emitted under `CAPACITY
+synthetic-source-profile` are test fixtures, not vendor measurements. For that
+run, the UTC day was `2027-01-01`; `AUD synthetic cents` is only a display
+convention. There was no provider price or real spend. The source reads took
+about 0.040 ms (healthy, three pages), 33.141 ms (slow, one page), 0.020 ms
+(fleet quota, one page), 0.003 ms (malformed paid reply) and 0.003 ms
+(zero-cost outage). The reported latency includes this test's adapter call
+boundary; it does not measure source infrastructure. Adapter processing was
+reported separately. Page latency uses the same read boundary because the
+fixture has no streaming page-fetch and parse stages to distinguish.
+
+The healthy source reserved 9 synthetic cents and reported 6 across three
+completed pages, with 15 raw observations. The slow source reserved 3 and
+reported 2 for one page and one raw item. The fleet quota source reserved and
+reported 3 for one page and one raw item; two other Businesses were held at the
+one-page fleet allowance. Each of the three Businesses still completed one
+healthy page. In this run, Business-level measurement showed (raw, duplicate,
+relevant, qualified, contactable) counts of `(6, 1, 3, 3, 1)`, `(6, 1, 3, 3,
+1)` and `(5, 1, 2, 2, 1)`. Contactability is explicit: the report derives the
+unproven remainder from relevant minus contactable and does not treat unknown
+permission as permission to contact. Source-specific qualification is not
+attributed because the existing projection reports qualification by Business.
+
+The malformed paid reply had one synthetic cent reserved and no reported cost;
+it remained unresolved because a malformed result cannot prove whether a paid
+request was dispatched. The zero-cost source outage failed and recorded no
+cost. These persisted states are distinct from a rejected prospect: one
+healthy page also included stale and unsuitable records, which did not count as
+relevant; an alias replay was counted as a duplicate. The displayed latencies
+are a single short run and can vary with local scheduling.
+
+This slice does not claim aggregate simulation as real source capacity or
+prove fairness when several live sources are slow, costly, permission-limited
+or unavailable. It establishes only that a deliberately skewed three-Business
+fixture retained equal healthy-source page progress while a separate
+one-page fleet quota held two Businesses. Existing scheduler tests separately
+verify persisted free-page retry after restart, paid uncertainty and
+reconciliation over UTC rollover, quota limits, stale/mismatched trial
+requests, permission changes, late leases and cursor preservation. The larger
+ten-Business fixture separately includes same-page replay; the new focused
+fixture combines alias, stale and unsuitable evidence with quota, malformed
+paid-result and outage outcomes. No test here combines a process restart, UTC
+rollover and changed-cursor transition into one scenario. Those cross-
+transition combinations remain unverified here.
+
 ## Current scheduler and real-data checks, 20 December 2026
 
 The 3,000-Business target is unmet. It requires 300 million first-relevant
