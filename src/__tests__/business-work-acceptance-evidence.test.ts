@@ -1,10 +1,12 @@
+import { seedPaymentReference } from "./helpers/business-work-payment-reference.js";
+import { businessWorkPaymentIntentHash } from "../commerce/business-work-payment-evidence.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { operationStore } from "../commerce/commercial-store.js";
-import { createBusinessWorkEvidenceStore } from "../commerce/business-work-evidence-binding.js";
+
 import { withSales } from "../sales-store.js";
 import { readBusinessWorkAcceptanceEvidence } from "../commerce/business-work-acceptance-evidence.js";
 import type { BusinessWorkEvidenceReference } from "../commerce/business-work-evidence-binding.js";
@@ -30,27 +32,16 @@ const evidenceReference: BusinessWorkEvidenceReference = {
 };
 const operation = { type: "customer-payment-settlement" as const, operationId, provider, account };
 const pin = { version: 1, sha256: checksum };
-const businessWork = {
-  version: 1, type: operation.type, operationId, businessId: evidenceReference.businessId, workKey: evidenceReference.workKey,
-  generation: 1, effectId: evidenceReference.effectId, jobId: evidenceReference.jobId, executorId: evidenceReference.executorId,
-  scopeDigest: evidenceReference.scopeDigest, intentHash: evidenceReference.intentHash, reservationId: null,
-};
-const binding = { reference, businessWork, business: "Store", experimentId: 1, seller: { abn: "51824753556" },
+const binding = { reference, business: "Store", experimentId: 1, seller: { abn: "51824753556" },
   amountCents: 4900, currency: "AUD", acceptedAt: now - 10_000 };
 const bindingJson = JSON.stringify(binding);
 const bindingHash = createHash("sha256").update(bindingJson).digest("hex");
+evidenceReference.intentHash = businessWorkPaymentIntentHash(evidenceReference, bindingHash);
 
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "business-work-acceptance-evidence-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
-  operationStore(true, db => {
-    createBusinessWorkEvidenceStore(db);
-    db.prepare(`INSERT INTO business_work_evidence_references
-      (version,status,outcome_id,effect_id,generation,job_id,work_key,business_id,reference,operation_id,
-       reservation_id,provider,account,executor_id,intent_hash,scope_digest,quality_digest,evidence_digest)
-      VALUES (@version,@status,@outcomeId,@effectId,@generation,@jobId,@workKey,@businessId,@reference,@operationId,
-        @reservationId,@provider,@account,@executorId,@intentHash,@scopeDigest,@qualityDigest,@evidenceDigest)`).run(evidenceReference);
-  });
+  seedPaymentReference(evidenceReference);
 });
 afterEach(() => {
   vi.unstubAllEnvs();

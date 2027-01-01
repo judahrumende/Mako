@@ -1,10 +1,12 @@
+import { seedPaymentReference } from "./helpers/business-work-payment-reference.js";
+import { operationStore } from "../commerce/commercial-store.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { withSales } from "../sales-store.js";
-import { readBusinessWorkPaymentEvidence } from "../commerce/business-work-payment-evidence.js";
+import { businessWorkPaymentIntentHash, readBusinessWorkPaymentEvidence } from "../commerce/business-work-payment-evidence.js";
 import type { BusinessWorkEvidenceReference } from "../commerce/business-work-evidence-binding.js";
 
 let home:string;
@@ -18,17 +20,15 @@ const evidenceReference:BusinessWorkEvidenceReference={version:1,status:"unverif
   reservationId:null,provider,account,executorId:"mira",intentHash:"a".repeat(64),scopeDigest:"b".repeat(64),
   qualityDigest:"c".repeat(64),evidenceDigest:"d".repeat(64)};
 const operation={type:"customer-payment-settlement" as const,operationId,provider,account};
-const businessWork={version:1,type:operation.type,operationId,businessId:evidenceReference.businessId,
-  workKey:evidenceReference.workKey,generation:1,effectId:evidenceReference.effectId,jobId:evidenceReference.jobId,
-  executorId:evidenceReference.executorId,scopeDigest:evidenceReference.scopeDigest,intentHash:evidenceReference.intentHash,
-  reservationId:null};
-const binding={reference,businessWork,business:"Store",experimentId:1,seller:{abn:"51824753556"},amountCents:4900,currency:"AUD",acceptedAt:now-10_000};
+const binding={reference,business:"Store",experimentId:1,seller:{abn:"51824753556"},amountCents:4900,currency:"AUD",acceptedAt:now-10_000};
 const bindingJson=JSON.stringify(binding);
 const bindingHash=createHash("sha256").update(bindingJson).digest("hex");
+evidenceReference.intentHash = businessWorkPaymentIntentHash(evidenceReference, bindingHash);
 
 beforeEach(()=>{
   home=mkdtempSync(join(tmpdir(),"business-work-payment-evidence-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);
+  seedPaymentReference(evidenceReference);
 });
 afterEach(()=>{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});});
 
@@ -103,7 +103,7 @@ it.each(["businessId","workKey","generation","effectId","jobId","executorId","sc
 
 it("does not infer ownership from a legacy checkout or matching seller name",()=>{
   seed();
-  const legacy=JSON.stringify({...binding,business:evidenceReference.businessId,businessWork:undefined});
+  const legacy=JSON.stringify({...binding,business:evidenceReference.businessId});
   withSales(db=>db.prepare("UPDATE customer_checkouts SET binding=?, bindingHash=?")
     .run(legacy,createHash("sha256").update(legacy).digest("hex")));
   expect(readBusinessWorkPaymentEvidence(now,evidenceReference,operation)).toEqual({status:"rejected",reason:"mismatch"});
@@ -127,4 +127,25 @@ it("rejects matching receipt and operation claims for the wrong checkout account
   const account="acct_unrelated";
   expect(readBusinessWorkPaymentEvidence(now,{...evidenceReference,account},{...operation,account}))
     .toEqual({status:"rejected",reason:"mismatch"});
+});
+
+it("rejects a matching checkout without a stored work reference",()=>{
+  seed();
+  expect(readBusinessWorkPaymentEvidence(now,{...evidenceReference,outcomeId:"unknown:1"},operation))
+    .toEqual({status:"rejected",reason:"inaccessible"});
+});
+
+it("does not rewrite checkout metadata when reading a verified payment",()=>{
+  seed();
+  const snapshot=()=>withSales(db=>db.prepare("SELECT binding,bindingHash FROM customer_checkouts").get());
+  expect(snapshot()).toEqual({binding:bindingJson,bindingHash});
+  expect(readBusinessWorkPaymentEvidence(now,evidenceReference,operation).status).toBe("ledger-record");
+  expect(snapshot()).toEqual({binding:bindingJson,bindingHash});
+});
+
+it("rejects a stored reference reassigned to a different Business after the intent was pinned",()=>{
+  seed();
+  const changed={...evidenceReference,businessId:"another-store"};
+  operationStore(true,db=>db.prepare("UPDATE business_work_evidence_references SET business_id=?").run(changed.businessId));
+  expect(readBusinessWorkPaymentEvidence(now,changed,operation)).toEqual({status:"rejected",reason:"mismatch"});
 });

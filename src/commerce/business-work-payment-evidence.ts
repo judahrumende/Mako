@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { customerCheckout, customerVerificationMaxAge } from "./customer-checkout.js";
 import { readCustomerPaymentLedger, type CustomerPayment } from "./customer-payment-ledger.js";
-import type { BusinessWorkEvidenceReference } from "./business-work-evidence-binding.js";
+import { isDeepStrictEqual } from "node:util";
+import { operationStore } from "./commercial-store.js";
+import { readStoredBusinessWorkReference, type BusinessWorkEvidenceReference } from "./business-work-evidence-binding.js";
 
 export type BusinessWorkPaymentOperation = {
   type: "customer-payment-settlement";
@@ -17,6 +19,18 @@ export type BusinessWorkPaymentEvidence =
 
 const reject=(reason:Extract<BusinessWorkPaymentEvidence,{status:"rejected"}>["reason"]):BusinessWorkPaymentEvidence=>({status:"rejected",reason});
 
+// The intent binds an existing checkout to a specific Business operation without
+// changing the accepted order or its provider metadata. A digest is not authorization.
+export function businessWorkPaymentIntentHash(work: Pick<BusinessWorkEvidenceReference,
+  "businessId"|"workKey"|"generation"|"effectId"|"jobId"|"executorId"|"scopeDigest"|"reservationId"|
+  "reference"|"provider"|"account"|"operationId">, checkoutBindingHash:string):string {
+  return createHash("sha256").update(JSON.stringify([
+    "customer-payment-settlement",1,work.businessId,work.workKey,work.generation,work.effectId,work.jobId,
+    work.executorId,work.scopeDigest,work.reservationId,work.reference,work.provider,work.account,
+    work.operationId,checkoutBindingHash,
+  ])).digest("hex");
+}
+
 export function readBusinessWorkPaymentEvidence(
   now:number,
   reference:BusinessWorkEvidenceReference,
@@ -28,6 +42,9 @@ export function readBusinessWorkPaymentEvidence(
   let checkout:ReturnType<typeof customerCheckout>;
   let ledger:ReturnType<typeof readCustomerPaymentLedger>;
   try {
+    const saved=operationStore(false,db=>readStoredBusinessWorkReference(db,reference.outcomeId));
+    if(!saved)return reject("inaccessible");
+    if(!isDeepStrictEqual(saved,reference))return reject("mismatch");
     checkout=customerCheckout(reference.reference);
     if(!checkout)return reject("inaccessible");
     if(checkout.mode==="test")return reject("test");
@@ -37,17 +54,7 @@ export function readBusinessWorkPaymentEvidence(
     if(checkout.binding.reference!==reference.reference ||
       createHash("sha256").update(JSON.stringify(checkout.binding)).digest("hex")!==checkout.bindingHash)
       return reject("mismatch");
-    // The checkout's business display name is not a Business identity. Legacy
-    // checkouts have no authenticated work link and cannot supply this proof.
-    const link:unknown = "businessWork" in checkout.binding ? checkout.binding.businessWork : null;
-    if(!link || typeof link!=="object" || Array.isArray(link))return reject("mismatch");
-    const stored=link as Record<string,unknown>;
-    if(stored.version!==1 || stored.type!==operation.type || stored.operationId!==operation.operationId ||
-      stored.businessId!==reference.businessId || stored.workKey!==reference.workKey ||
-      stored.generation!==reference.generation || stored.effectId!==reference.effectId ||
-      stored.jobId!==reference.jobId || stored.executorId!==reference.executorId ||
-      stored.scopeDigest!==reference.scopeDigest || stored.intentHash!==reference.intentHash ||
-      stored.reservationId!==reference.reservationId)return reject("mismatch");
+    if(businessWorkPaymentIntentHash(saved,checkout.bindingHash)!==saved.intentHash)return reject("mismatch");
     // A reference-filtered lookup misses duplicate payment identities on other orders.
     ledger=readCustomerPaymentLedger(now);
   } catch {
