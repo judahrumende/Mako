@@ -3,12 +3,16 @@ import fs from "node:fs";
 import { createHash } from "node:crypto";
 import { agentDirectory, fleetDirectory, stateFile } from "../local-config.js";
 import { openWorkspace } from "../agent/workspace.js";
-import { roleForAgent, type Role } from "./role-skills.js";
+import { roleForAgent, type JobSkillSnapshot, type Role } from "./role-skills.js";
 import { compareCatalogs, catalogReport } from "./catalog-report.js";
 
 const name = "catalog-report-correction";
 export const catalogLearningProcedure = "For an approved catalog comparison, call prepare_catalog_report to compare both complete inputs. Verify the saved report against both catalogs, including added and removed SKUs. If either input is invalid, stop for review. This guidance grants no tools or spending authority.";
-const procedure = catalogLearningProcedure;
+// The only guidance bodies that may reach a Job, in revision order.
+export const catalogRecipes: readonly string[] = [
+  catalogLearningProcedure,
+  catalogLearningProcedure + " Check every changed, added and removed SKU before marking the report complete.",
+];
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 
 export function initializeRoleLearning(db: Database.Database) {
@@ -51,6 +55,10 @@ export function recordCatalogLearning(db: Database.Database, job: string, role: 
       return;
     }
     if (!prepared || !verified) return;
+    if (db.prepare("SELECT 1 FROM role_learning_versions WHERE business=? AND role=? AND status!='quarantined'").get(role.business, role.role)) {
+      proposeRevision(db, role, job);
+      return;
+    }
     const failure = db.prepare(`SELECT job FROM role_learning_observations
       WHERE business=? AND role=? AND verified=0 AND quarantined=0 AND job!=? ORDER BY rowid DESC LIMIT 1`)
       .get(role.business, role.role, job) as { job: string } | undefined;
@@ -58,21 +66,54 @@ export function recordCatalogLearning(db: Database.Database, job: string, role: 
       WHERE business=? AND role=? AND verified=1 AND prepared=1 AND quarantined=0 AND fingerprint!=? AND job!=?
       ORDER BY rowid DESC LIMIT 1`).get(role.business, role.role, fingerprint, job) as {job:string} | undefined;
     if (!failure && !priorSuccess) return;
-    if (db.prepare("SELECT 1 FROM role_learning_versions WHERE business=? AND role=? AND status!='quarantined'").get(role.business, role.role)) return;
     const evidence = {
       context: "Approved supplier catalog comparison",
       attemptedTactic: failure ? "Saved report without a matching comparison" : "Compared both complete catalogs",
-      error: failure ? "Report failed comparison against approved inputs" : "No error observed in the verified runs", correction: procedure,
+      error: failure ? "Report failed comparison against approved inputs" : "No error observed in the verified runs",
+      correction: catalogLearningProcedure,
       applicability: "Approved catalog comparisons with two valid inputs",
       confidence: "limited to the isolated catalog fixtures",
       counterexample: "Invalid or duplicate SKU inputs require review",
       failureJob: failure?.job, priorSuccessJob: priorSuccess?.job, successJob: job,
     };
-    const tests = testCatalogRecipe();
-    const status = tests.success && tests.failure && tests.replay ? "candidate" : "rejected";
-    db.prepare("INSERT INTO role_learning_versions (business,role,body,evidence,tests,status) VALUES (?,?,?,?,?,?)")
-      .run(role.business, role.role, procedure, JSON.stringify(evidence), JSON.stringify(tests), status);
+    insertTested(db, role, catalogLearningProcedure, evidence);
   })();
+}
+
+function insertTested(db: Database.Database, role: Role, body: string, evidence: object) {
+  const tests = testCatalogRecipe();
+  const status = tests.success && tests.failure && tests.replay ? "candidate" : "rejected";
+  db.prepare("INSERT INTO role_learning_versions (business,role,body,evidence,tests,status) VALUES (?,?,?,?,?,?)")
+    .run(role.business, role.role, body, JSON.stringify(evidence), JSON.stringify(tests), status);
+}
+
+// Approved guidance is revised only after a Job that read it failed verification.
+// A body already on record, whatever its status, is never proposed again.
+function proposeRevision(db: Database.Database, role: Role, successJob: string) {
+  const active = db.prepare<[string,string], {version:number;body:string}>(
+    "SELECT version,body FROM role_learning_versions WHERE business=? AND role=? AND status='active' ORDER BY version DESC LIMIT 1")
+    .get(role.business, role.role);
+  const position = active ? catalogRecipes.indexOf(active.body) : -1;
+  const next = position < 0 ? undefined : catalogRecipes[position + 1];
+  if (!active || !next || db.prepare("SELECT 1 FROM role_learning_versions WHERE business=? AND role=? AND body=?")
+    .get(role.business, role.role, next)) return;
+  const failures = db.prepare<[string,string], {job:string;snapshot:string;viewed:string}>(
+    `SELECT o.job,s.snapshot,s.viewed FROM role_learning_observations o JOIN job_skill_snapshots s ON s.job_id=o.job
+     WHERE o.business=? AND o.role=? AND o.verified=0 AND o.quarantined=0 ORDER BY o.rowid DESC`)
+    .all(role.business, role.role);
+  const origin = `Manager reviewed role guidance v${active.version}`;
+  const failure = failures.find(row => (JSON.parse(row.viewed) as string[]).includes(name) &&
+    (JSON.parse(row.snapshot) as JobSkillSnapshot).role?.skills.some(item => item.name === name && item.origin === origin));
+  if (!failure) return;
+  insertTested(db, role, next, {
+    context: "Approved supplier catalog comparison", revises: active.version,
+    attemptedTactic: `Followed approved role guidance v${active.version}`,
+    error: "Report failed comparison against approved inputs with that guidance loaded", correction: next,
+    applicability: "Approved catalog comparisons with two valid inputs",
+    confidence: "limited to the isolated catalog fixtures",
+    counterexample: "Invalid or duplicate SKU inputs require review",
+    failureJob: failure.job, successJob,
+  });
 }
 
 // Independent fixtures cover changed, removed and added values, malformed
@@ -147,7 +188,7 @@ export function roleLearningReview(manager: string, agent: string, version: numb
     if (!["promote","reject","rollback"].includes(decision)) throw Error("Invalid review.");
     if (decision === "promote") {
       const tests = testCatalogRecipe();
-      if (row.status !== "candidate" || row.body !== procedure || !Object.values(tests).every(Boolean)) throw Error("Guidance failed review.");
+      if (row.status !== "candidate" || !catalogRecipes.includes(row.body) || !Object.values(tests).every(Boolean)) throw Error("Guidance failed review.");
       db.prepare("UPDATE role_learning_versions SET status='superseded' WHERE business=? AND role=? AND status='active'")
         .run(target.business,target.role);
     } else if (decision === "rollback" && !["active","superseded"].includes(row.status)) throw Error("Version cannot be restored.");
@@ -170,7 +211,7 @@ export function activeRoleLearning(db: Database.Database, role: Role | undefined
   const row = db.prepare<[string,string], {version:number;body:string}>(
     "SELECT version,body FROM role_learning_versions WHERE business=? AND role=? AND status='active' ORDER BY version DESC LIMIT 1")
     .get(role.business,role.role);
-  if (!row || row.body !== procedure || role.skills.length >= 12 || role.skills.some(s=>s.name===name)) return undefined;
+  if (!row || !catalogRecipes.includes(row.body) || role.skills.length >= 12 || role.skills.some(s=>s.name===name)) return undefined;
   const revision = hash(row.body);
   const item = { name, description:"Compare approved supplier catalogs and verify the report", requiredTools:["prepare_catalog_report"],
     files:{"SKILL.md":revision}, origin:`Manager reviewed role guidance v${row.version}`, status:"active" as const, appliesTo:["catalog"] };
@@ -187,7 +228,7 @@ export function validatedRoleSource(agent: string, version: number) {
       "SELECT body,status,tests,reviewed_by FROM role_learning_versions WHERE version=? AND business=? AND role=?")
       .get(version,target.business,target.role);
     const reviewer = row?.reviewed_by && roleForAgent(fleetDirectory(),row.reviewed_by);
-    if (!row || row.status !== "active" || row.body !== procedure || !reviewer ||
+    if (!row || row.status !== "active" || !catalogRecipes.includes(row.body) || !reviewer ||
         reviewer.role !== "manager" || reviewer.business !== target.business ||
         !validCatalogTests(JSON.parse(row.tests)) ||
         !Object.values(testCatalogRecipe()).every(Boolean)) throw Error("Source guidance is not validated.");
