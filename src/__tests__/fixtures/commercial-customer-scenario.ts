@@ -31,7 +31,9 @@ export async function exerciseCustomerOrders(fixture: BusinessSalesFixture) {
 
 async function exerciseCustomerOrdersAtFixedClock(fixture: BusinessSalesFixture) {
   const { page, key, customer, post, payment, state, acceptance, repeatReplies, home } = fixture;
-    const { currentUtcDate, monitoringMonth, previousMonitoringMonth } = currentUtcMonthWindow(new Date());
+  const { currentUtcDate, monitoringMonth, previousMonitoringMonth } = currentUtcMonthWindow(new Date());
+  const nextMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() + 1, 1));
+  const nextMonitoringMonth = nextMonth.toISOString().slice(0, 7);
     fixture.received = true;
     fixture.firstAt = new Date().toISOString();
     expect((await post({ action: "check-replies" })).status).toBe(200);
@@ -119,14 +121,14 @@ async function exerciseCustomerOrdersAtFixedClock(fixture: BusinessSalesFixture)
     expect((await post({ action: "send", id: offerDraft.id, approved: true })).status).toBe(200);
     // A dispatched offer cannot be returned as a new draft on a repeated request.
     expect((await post({ action: "draft-repeat", id: lead.id, offer: "monitoring", period: monitoringMonth, approved: true })).status).toBe(400);
-    await appendReply("<repeat-accept@example.net>", `We accept one prepaid ${monitoringMonth} comparison for AUD 249.`);
+    await appendReply("<repeat-accept@example.net>", `We accept one prepaid monitoring comparison for ${monitoringMonth} at AUD 249.`);
     const monitoring = { ...initialTerms, offer: "monitoring", period: monitoringMonth, replyId: "<repeat-accept@example.net>" };
     expect((await post(monitoring)).status).toBe(400);
     const freshMonitoring = { ...monitoring, before: "sku,unit_price\nABC,12.50", after: "sku,unit_price\nABC,13.50" };
     const acceptedAt = new Date();
-    const nextMonth = Date.UTC(acceptedAt.getUTCFullYear(), acceptedAt.getUTCMonth() + 1, 1);
+    const nextMonthTimestamp = Date.UTC(acceptedAt.getUTCFullYear(), acceptedAt.getUTCMonth() + 1, 1);
     const priorOrders = salesOrderHistory();
-    vi.setSystemTime(nextMonth);
+    vi.setSystemTime(nextMonthTimestamp);
     try {
       expect((await post(freshMonitoring)).status).toBe(400);
       expect(salesOrderHistory()).toEqual(priorOrders);
@@ -138,6 +140,7 @@ async function exerciseCustomerOrdersAtFixedClock(fixture: BusinessSalesFixture)
     expect(second.id).not.toBe(invoice.id);
     expect((await (await post(freshMonitoring)).json()).id).toBe(second.id);
     expect((await post({ ...freshMonitoring, period: previousMonitoringMonth })).status).toBe(400);
+    expect((await post({ ...freshMonitoring, period: nextMonitoringMonth })).status).toBe(400);
     expect((await post({ action: "draft-delivery", id: lead.id })).status).toBe(400);
     expect((await post({ action: "draft-delivery", id: lead.id, orderId: second.id })).status).toBe(400);
     const secondInvoiceDraft = (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1);

@@ -1,7 +1,121 @@
 import {expect,it} from "vitest";
-import {decisionSchedule, evaluateDecision,commercialAccessForCohorts,chooseCohorts} from "../commerce/commercial-decisions.js";
+import {decisionSchedule, evaluateDecision,commercialAccessForCohorts,chooseCohorts,correctiveReplyOutcome,correctiveObservations,
+  recordCorrectiveEvidence,attestCorrectiveEvidence,readCorrectiveEvidence} from "../commerce/commercial-decisions.js";
+import {selectCorrectiveExperiment,assessCorrectiveExperiment,correctiveReviewRemainsCurrent}
+  from "../commerce/commercial-corrective-experiment.js";
+import {correctiveControlCopyTemplateHash} from "../commerce/commercial-corrective-experiment.js";
+import {commercialDraftExperiment} from "../commerce/commercial-offer-policy.js";
+import {verifyCorrectiveBaseline} from "../commerce/commercial-decisions.js";
+import {createHash} from "node:crypto";
+import Database from "better-sqlite3";
 
 const hour=3600000;
+it("verifies a complete equal-duration baseline only from exact sent proposals and attributable replies",()=>{
+  const operations=new Database(":memory:"),sales=new Database(":memory:");
+  try{
+    operations.exec(`CREATE TABLE portfolio_buyer_keys(key TEXT,buyer TEXT);
+      CREATE TABLE portfolio_buyers(id TEXT,owner TEXT,review INTEGER,suppressed INTEGER);
+      CREATE TABLE acquisition_observations(business TEXT,buyer TEXT,sourceId TEXT,at INTEGER,relevant INTEGER);`);
+    sales.exec(`CREATE TABLE service_proposals(messageId TEXT,revision INTEGER,terms TEXT,leadId TEXT,experimentId INTEGER);
+      CREATE TABLE sales_messages(id TEXT,leadId TEXT,state TEXT,sentAt INTEGER,account TEXT,threadId TEXT,subject TEXT,body TEXT);
+      CREATE TABLE sales_leads(id TEXT,email TEXT);
+      CREATE TABLE sales_replies(id TEXT,leadId TEXT,"from" TEXT,receivedAt INTEGER);
+      CREATE TABLE sales_reply_lineage(replyId TEXT,account TEXT,threadId TEXT);
+      CREATE TABLE communication_effects(businessId TEXT,seller TEXT,recipient TEXT,slot TEXT,state TEXT,claimedAt INTEGER,
+        receipt TEXT,spec TEXT,evidence TEXT);`);
+    const buyerIds=Array.from({length:10},(_,i)=>"buyer-"+i);
+    for(let i=0;i<10;i++){
+      const email=`buyer${i}@example.invalid`,sentAt=1001+i,thread=`thread-${i}`,lead=`lead-${i}`;
+      operations.prepare("INSERT INTO portfolio_buyers VALUES(?,?,0,0)").run(buyerIds[i],"b1");
+      const key=createHash("sha256").update("email:"+email).digest("hex");
+      operations.prepare("INSERT INTO portfolio_buyer_keys VALUES(?,?)").run(key,buyerIds[i]);
+      operations.prepare("INSERT INTO acquisition_observations VALUES('b1',?,?,?,1)").run(buyerIds[i],"requests",sentAt-1);
+      sales.prepare("INSERT INTO sales_leads VALUES(?,?)").run(lead,email);
+      const body="Original approved proposal copy";
+      const subject=`Proposal ${i}`;
+      sales.prepare("INSERT INTO sales_messages VALUES(?,?,'sent',?,'seller@example.invalid',?,?,?)")
+        .run(`message-${i}`,lead,sentAt,thread,subject,body);
+      sales.prepare("INSERT INTO service_proposals VALUES(?,1,?,?,41)").run(`message-${i}`,
+        JSON.stringify({body,commercialIdentity:{market:"AU",channel:"buyer-requests",offerVersion:"standard",
+          controlCopyVersion:"proposal-default-v1",controlCopyTemplateHash:correctiveControlCopyTemplateHash,
+          controlCopyHash:createHash("sha256").update(body).digest("hex")}}),lead);
+      sales.prepare("INSERT INTO communication_effects VALUES('b1','seller@example.invalid',?,?,'sent',?,?,?,?)").run(email,
+        `proposal:message-${i}`,sentAt,JSON.stringify({threadId:thread}),
+        JSON.stringify({businessId:"b1",seller:"seller@example.invalid",recipient:email,subject,body}),
+        JSON.stringify({introduction:{buyerId:buyerIds[i],permissionRevision:1,permissionExpiresAt:sentAt+60000,sellerBindingRevision:1}}));
+      if(i<2){
+        sales.prepare("INSERT INTO sales_replies VALUES(?,?,?,?)").run(`reply-${i}`,lead,email,sentAt+10);
+        sales.prepare("INSERT INTO sales_reply_lineage VALUES(?,?,?)").run(`reply-${i}`,"seller@example.invalid",thread);
+      }
+    }
+    const baseline={operations,sales,businessId:"b1",trialId:41,source:"requests",
+      startedAt:1000,endsAt:1100,now:1200,feedbackWindowMs:100,variable:"message" as const,
+      market:"AU",channel:"buyer-requests",offerVersion:"standard",
+      controlCopyTemplateHash:correctiveControlCopyTemplateHash};
+    expect(verifyCorrectiveBaseline(baseline))
+      .toEqual({verified:true,buyerIds,response:2});
+    sales.prepare("UPDATE sales_messages SET body='different sent message body' WHERE id='message-0'").run();
+    expect(verifyCorrectiveBaseline(baseline).verified).toBe(false);
+    sales.prepare("UPDATE sales_messages SET body='Original approved proposal copy' WHERE id='message-0'").run();
+    const sentEffect=sales.prepare("SELECT spec FROM communication_effects WHERE slot='proposal:message-0'").get() as {spec:string};
+    const mismatchedEffect={...JSON.parse(sentEffect.spec),body:"different effect body"};
+    sales.prepare("UPDATE communication_effects SET spec=? WHERE slot='proposal:message-0'").run(JSON.stringify(mismatchedEffect));
+    expect(verifyCorrectiveBaseline(baseline).verified).toBe(false);
+    sales.prepare("UPDATE communication_effects SET spec=? WHERE slot='proposal:message-0'").run(sentEffect.spec);
+    const terms=sales.prepare("SELECT terms FROM service_proposals WHERE messageId='message-0'").get() as {terms:string};
+    sales.prepare("UPDATE service_proposals SET terms=? WHERE messageId='message-0'")
+      .run(JSON.stringify({...JSON.parse(terms.terms),commercialIdentity:{market:"NZ",channel:"buyer-requests",
+        offerVersion:"standard",controlCopyVersion:"proposal-default-v1",
+        controlCopyHash:createHash("sha256").update("Original approved proposal copy").digest("hex")}}));
+    expect(verifyCorrectiveBaseline(baseline).verified).toBe(false);
+    sales.prepare("UPDATE service_proposals SET terms=? WHERE messageId='message-0'").run(terms.terms);
+    const tampered={...JSON.parse(terms.terms),commercialIdentity:{...JSON.parse(terms.terms).commercialIdentity,
+      controlCopyHash:"0".repeat(64)}};
+    sales.prepare("UPDATE service_proposals SET terms=? WHERE messageId='message-0'").run(JSON.stringify(tampered));
+    expect(verifyCorrectiveBaseline(baseline).verified).toBe(false);
+    sales.prepare("UPDATE service_proposals SET terms=? WHERE messageId='message-0'").run(terms.terms);
+    const mixedTemplate={...JSON.parse(terms.terms),commercialIdentity:{...JSON.parse(terms.terms).commercialIdentity,
+      controlCopyTemplateHash:"f".repeat(64)}};
+    sales.prepare("UPDATE service_proposals SET terms=? WHERE messageId='message-0'").run(JSON.stringify(mixedTemplate));
+    expect(verifyCorrectiveBaseline(baseline).verified).toBe(false);
+    sales.prepare("UPDATE service_proposals SET terms=? WHERE messageId='message-0'").run(terms.terms);
+    const versioned={...JSON.parse(terms.terms),commercialIdentity:{...JSON.parse(terms.terms).commercialIdentity,
+      controlCopyVersion:"proposal-default-v2"}};
+    sales.prepare("UPDATE service_proposals SET terms=? WHERE messageId='message-0'").run(JSON.stringify(versioned));
+    expect(verifyCorrectiveBaseline(baseline).verified).toBe(false);
+    sales.prepare("UPDATE service_proposals SET terms=? WHERE messageId='message-0'").run(terms.terms);
+    expect(verifyCorrectiveBaseline({...baseline,channel:"marketplace"}).verified).toBe(false);
+    expect(verifyCorrectiveBaseline({...baseline,offerVersion:"small"}).verified).toBe(false);
+    const alias="shared@example.invalid";
+    operations.prepare("INSERT INTO portfolio_buyer_keys VALUES(?,?)")
+      .run(createHash("sha256").update("email:"+alias).digest("hex"),"buyer-0");
+    sales.prepare("INSERT INTO sales_leads VALUES('alias-lead',?)").run(alias);
+    sales.prepare("INSERT INTO sales_messages VALUES('alias-message','alias-lead','sent',1050,'seller@example.invalid','alias-thread','Alias proposal','Original approved proposal copy')").run();
+    sales.prepare("INSERT INTO service_proposals VALUES('alias-message',1,?,'alias-lead',41)")
+      .run(JSON.stringify({body:"Original approved proposal copy",commercialIdentity:{market:"AU",channel:"buyer-requests",
+        offerVersion:"standard",controlCopyVersion:"proposal-default-v1",controlCopyTemplateHash:correctiveControlCopyTemplateHash,
+        controlCopyHash:createHash("sha256").update("Original approved proposal copy").digest("hex")}}));
+    sales.prepare("INSERT INTO communication_effects VALUES('b1','seller@example.invalid',?,'proposal:alias-message','sent',1050,?,?,?)")
+      .run(alias,JSON.stringify({threadId:"alias-thread"}),
+        JSON.stringify({businessId:"b1",seller:"seller@example.invalid",recipient:alias,subject:"Alias proposal",body:"Original approved proposal copy"}),
+        JSON.stringify({introduction:{buyerId:"buyer-0",permissionRevision:1,permissionExpiresAt:1150,sellerBindingRevision:1}}));
+    expect(verifyCorrectiveBaseline(baseline))
+      .toMatchObject({verified:false,buyerIds:[],response:0});
+    sales.prepare("DELETE FROM service_proposals WHERE messageId='alias-message'").run();
+    operations.prepare("UPDATE acquisition_observations SET relevant=0 WHERE buyer='buyer-9'").run();
+    operations.prepare("INSERT INTO acquisition_observations VALUES('b1','buyer-9','requests',1011,1)").run();
+    expect(verifyCorrectiveBaseline(baseline))
+      .toMatchObject({verified:false,buyerIds:[],response:0});
+    expect(verifyCorrectiveBaseline({...baseline,now:1199}).verified).toBe(false);
+    sales.prepare("DELETE FROM communication_effects WHERE slot='proposal:message-9'").run();
+    expect(verifyCorrectiveBaseline(baseline).verified).toBe(false);
+  }finally{operations.close();sales.close();}
+});
+function recordWithOptionalLegacyAttestation(input:Record<string,unknown>,recordedAt:number){
+  const {complete,...source}=input;
+  const summary=recordCorrectiveEvidence(source,recordedAt);
+  return complete===true?attestCorrectiveEvidence({...source,complete:true},recordedAt+1):summary;
+}
 it("keeps the launch deadline and warns before day three when recorded capacity is insufficient",()=>{
   const launch=1_700_000_000_000;
   expect(decisionSchedule(launch,launch+12*hour)).toEqual(["access-6","access-12","daily-0"]);
@@ -17,6 +131,234 @@ it("keeps the launch deadline and warns before day three when recorded capacity 
     .toContain("Serious risk. No payment or credible near-term buying evidence by day three.");
   expect(result.floor.unconditionalCents).toBe(0);
   expect(result.floor.observedDailyCents).toBe(50000);
+});
+
+it("projects every persisted corrective status to the Chief and owning Manager without Buyer identities",()=>{
+  const home=mkdtempSync(join(tmpdir(),"decision-corrective-projection-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    operationStore(true,db=>db.exec("CREATE TABLE commercial_decisions(key TEXT PRIMARY KEY,at INTEGER NOT NULL,report TEXT NOT NULL)"));
+    const statuses=["selected","held","failed","inconclusive"] as const;
+    const report={at:123,deadline:456,pivots:[{businessId:"b1",trialId:41,action:{variable:"message"}}],experiments:
+      statuses.map(status=>({businessId:"b1",test:"Review corrective experiment",corrective:{id:"c-"+status,
+        businessId:"b1",trialId:41,status,baselineBuyerIds:["private-buyer-id"],actualCostCents:null,actualEffortMinutes:null}}))};
+    operationStore(true,db=>db.prepare("INSERT INTO commercial_decisions VALUES(?,?,?)").run("projection",123,JSON.stringify(report)));
+    const chief=readCommercialDecisions().latest as {experiments:Array<{corrective:{status:string}}>}|null;
+    const manager=JSON.parse(managerCommercialDecisionContext("b1")) as {experiments:Array<{corrective:{status:string}}>}|null;
+    expect(chief?.experiments.map(e=>e.corrective.status)).toEqual(statuses);
+    expect(manager?.experiments.map(e=>e.corrective.status)).toEqual(statuses);
+    expect(managerCommercialDecisionContext("b1")).not.toContain("private-buyer-id");
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("counts a generic corrective reply only on the exact proposal thread",()=>{
+  const db=new Database(":memory:");
+  try{
+    db.exec(`CREATE TABLE sales_replies(id TEXT,leadId TEXT,"from" TEXT,receivedAt INTEGER);
+      CREATE TABLE sales_reply_lineage(replyId TEXT,account TEXT,threadId TEXT);`);
+    db.prepare(`INSERT INTO sales_replies VALUES('reply-other','lead-1','buyer@example.invalid',110)` ).run();
+    db.prepare(`INSERT INTO sales_reply_lineage VALUES('reply-other','seller@example.invalid','thread-other')`).run();
+    const input={leadId:"lead-1",messageId:"proposal",email:"buyer@example.invalid",account:"seller@example.invalid",
+      threadId:"thread-proposal",sentAt:100,endsAt:200,feedbackWindowMs:100,variable:"message"};
+    expect(correctiveReplyOutcome(db,input)).toEqual({response:false,acceptedQuote:false});
+    db.prepare(`INSERT INTO sales_replies VALUES('reply-match','lead-1','buyer@example.invalid',120)` ).run();
+    db.prepare(`INSERT INTO sales_reply_lineage VALUES('reply-match','seller@example.invalid','thread-proposal')`).run();
+    expect(correctiveReplyOutcome(db,input)).toEqual({response:true,acceptedQuote:false});
+  }finally{db.close();}
+});
+
+it.each(["suppressed","review"] as const)("retains sent corrective exposure after the Buyer becomes %s and blocks a new proposal",status=>{
+  const home=mkdtempSync(join(tmpdir(),"decision-corrective-history-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  const now=Date.now(),email="historical-buyer@example.invalid",buyerId="buyer-historical";
+  try{
+    const correction=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"message",
+      market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,
+      attributableCostCents:500,baselineExposure:10,baselineResponse:1,
+      baselineBuyerIds:[buyerId,...Array.from({length:9},(_,i)=>`baseline-${i}`)],actualCostCents:null,costCapCents:150,
+      baselineStartedAt:now-6000,baselineEndsAt:now-4000,baselineWindowVerified:true,actualEffortMinutes:null,
+      at:now-1000,feedbackWindowMs:2000});
+    operationStore(true,operations=>{
+      operations.exec(`CREATE TABLE portfolio_buyer_keys(key TEXT,buyer TEXT);
+        CREATE TABLE portfolio_buyers(id TEXT,owner TEXT,review INTEGER,suppressed INTEGER);
+        CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,enabled INTEGER);
+        CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT,PRIMARY KEY(businessId,day));`);
+      operations.exec("CREATE TABLE commercial_experiment_stops(businessId TEXT,day TEXT,reason TEXT,at INTEGER)");
+      operations.prepare("INSERT INTO portfolio_buyers VALUES(?, 'b1', 0, 0)").run(buyerId);
+      operations.prepare("INSERT INTO discovery_trial_bindings VALUES('b1',41,1)").run();
+      operations.prepare("INSERT INTO portfolio_buyer_keys VALUES(?,?)")
+        .run(createHash("sha256").update("email:"+email).digest("hex"),buyerId);
+      operations.prepare("INSERT INTO commercial_experiments VALUES(?,?,?)")
+        .run("b1",new Date(now).toISOString().slice(0,10),JSON.stringify({businessId:"b1",variable:"message",corrective:correction}));
+    });
+    withSales(sales=>{
+      sales.exec(`CREATE TABLE IF NOT EXISTS service_proposals(messageId TEXT,revision INTEGER,leadId TEXT,experimentId INTEGER,terms TEXT);
+        CREATE TABLE IF NOT EXISTS sales_reply_lineage(replyId TEXT,account TEXT,threadId TEXT);`);
+      sales.prepare("INSERT INTO sales_leads(id,organization,sourceUrl,evidence,discoveredAt,stage,email) VALUES('lead-1','Buyer','fixture:buyer','{}',?,'qualified',?)")
+        .run(now-1000,email);
+      sales.prepare("INSERT INTO sales_messages(id,leadId,subject,body,state,createdAt,sentAt,threadId,account) VALUES('message-1','lead-1','Proposal',?,'sent',?,?,?,'seller@example.invalid')")
+        .run(correction.changedValue,now-500,now-500,"thread-1");
+      sales.prepare("INSERT INTO service_proposals VALUES('message-1',1,'lead-1',41,?)")
+        .run(JSON.stringify({commercialExperimentId:correction.id,experimentVariant:"message",body:correction.changedValue}));
+      sales.prepare(`INSERT INTO sales_replies(id,leadId,"from",text,receivedAt) VALUES('reply-1','lead-1',?,'Interested',?)`).run(email,now-400);
+      sales.prepare("INSERT INTO sales_reply_lineage VALUES('reply-1','seller@example.invalid','thread-1')").run();
+    });
+
+    expect(commercialDraftExperiment(41,email,{market:"AU",channel:"buyer-requests",offerVersion:"standard"},now))
+      .toMatchObject({state:"selected",id:correction.id});
+    const before=operationStore(false,operations=>correctiveObservations(operations,correction,now));
+    expect(before).toEqual([expect.objectContaining({buyerId,sent:true,response:true,value:correction.changedValue})]);
+    operationStore(true,operations=>operations.prepare(`UPDATE portfolio_buyers SET ${status}=? WHERE id=?`).run(1,buyerId));
+    const after=operationStore(false,operations=>correctiveObservations(operations,correction,now));
+    expect(after).toEqual(before);
+    expect(assessCorrectiveExperiment(correction,now,after)).toMatchObject({actualExposures:1,actualVariableChanged:true});
+    expect(commercialDraftExperiment(41,email,{market:"AU",channel:"buyer-requests",offerVersion:"standard"},now))
+      .toEqual({state:"held"});
+  }finally{
+    vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});
+  }
+});
+
+it("gives a send at the end of exposure its full feedback window",()=>{
+  const db=new Database(":memory:");
+  try{
+    db.exec(`CREATE TABLE sales_replies(id TEXT,leadId TEXT,"from" TEXT,receivedAt INTEGER);
+      CREATE TABLE sales_reply_lineage(replyId TEXT,account TEXT,threadId TEXT);`);
+    const input={leadId:"lead-1",messageId:"proposal",email:"buyer@example.invalid",account:"seller@example.invalid",
+      threadId:"thread-proposal",sentAt:200,endsAt:200,feedbackWindowMs:100,variable:"message"};
+    db.prepare(`INSERT INTO sales_replies VALUES('reply-in-window','lead-1','buyer@example.invalid',250)` ).run();
+    db.prepare(`INSERT INTO sales_reply_lineage VALUES('reply-in-window','seller@example.invalid','thread-proposal')`).run();
+    expect(correctiveReplyOutcome(db,input)).toEqual({response:true,acceptedQuote:false});
+    expect(correctiveReplyOutcome(db,{...input,now:225})).toEqual({response:false,acceptedQuote:false});
+    db.prepare(`INSERT INTO sales_replies VALUES('reply-after-window','lead-2','buyer@example.invalid',301)` ).run();
+    db.prepare(`INSERT INTO sales_reply_lineage VALUES('reply-after-window','seller@example.invalid','thread-proposal')`).run();
+    expect(correctiveReplyOutcome(db,{...input,leadId:"lead-2"})).toEqual({response:false,acceptedQuote:false});
+  }finally{db.close();}
+});
+
+it("records correction cost and effort only for the exact frozen trial, source and window",()=>{
+  const home=mkdtempSync(join(tmpdir(),"decision-corrective-evidence-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const correction=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"message",
+      market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
+      baselineExposure:10,baselineResponse:1,baselineBuyerIds:Array.from({length:10},(_,i)=>"buyer-"+i),
+      actualCostCents:null,costCapCents:150,baselineStartedAt:700,baselineEndsAt:800,baselineWindowVerified:true,
+      actualEffortMinutes:null,at:1000,feedbackWindowMs:100});
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT,PRIMARY KEY(businessId,day))");
+      db.prepare("INSERT INTO commercial_experiments VALUES(?,?,?)").run("b1","2026-12-31",JSON.stringify({businessId:"b1",corrective:correction}));
+    });
+    const cost={businessId:"b1",trialId:41,correctionId:correction.id,kind:"cost" as const,sourceId:"fixture-invoice-1",
+      occurredAt:1050,amountMinor:151,currency:"AUD",evidence:"Owner checked the dated source invoice.",complete:true};
+    expect(recordWithOptionalLegacyAttestation(cost,1100)).toMatchObject({costCents:151,costComplete:true});
+    expect(recordWithOptionalLegacyAttestation(cost,1150)).toMatchObject({costCents:151,costComplete:true});
+    expect(()=>recordWithOptionalLegacyAttestation({...cost,amountMinor:152},1150)).toThrow("different evidence");
+    expect(()=>recordWithOptionalLegacyAttestation({...cost,trialId:42,sourceId:"fixture-wrong-trial"},1150))
+      .toThrow("exact selected correction");
+    expect(()=>recordWithOptionalLegacyAttestation({...cost,sourceId:"fixture-outside-window",occurredAt:1201},1250))
+      .toThrow("frozen correction window");
+    expect(recordWithOptionalLegacyAttestation({...cost,sourceId:"fixture-unfinished-cost",amountMinor:0,complete:false},1150))
+      .toMatchObject({costCents:null,costComplete:false});
+    expect(recordWithOptionalLegacyAttestation({...cost,sourceId:"fixture-cost-completeness",amountMinor:0,complete:true},1150))
+      .toMatchObject({costCents:151,costComplete:true});
+    const effort={businessId:"b1",trialId:41,correctionId:correction.id,kind:"effort" as const,sourceId:"fixture-owner-work-1",
+      occurredAt:1060,minutes:17,evidence:"Owner reviewed the saved preparation notes.",complete:true};
+    expect(recordWithOptionalLegacyAttestation(effort,1150)).toMatchObject({effortMinutes:17,effortComplete:true});
+    expect(readCorrectiveEvidence({businessId:"b1",trialId:41,correctionId:correction.id}))
+      .toMatchObject({costCents:151,effortMinutes:17,costComplete:true,effortComplete:true});
+    operationStore(true,db=>db.prepare("INSERT INTO commercial_decisions VALUES(?,?,?)")
+      .run("fixture-report",1150,JSON.stringify({at:1150,experiments:[{businessId:"b1",corrective:correction}]})));
+    const projected=readCommercialDecisions().latest as {experiments:Array<{corrective:{actualCostCents:number|null;actualEffortMinutes:number|null;baselineBuyerIds?:string[]}}>}|null;
+    expect(projected?.experiments[0].corrective).toMatchObject({actualCostCents:151,actualEffortMinutes:17});
+    expect(projected?.experiments[0].corrective).not.toHaveProperty("baselineBuyerIds");
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("keeps completed non-AUD costs unknown when the correction has no frozen conversion",()=>{
+  const home=mkdtempSync(join(tmpdir(),"decision-corrective-unconverted-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const correction=selectCorrectiveExperiment({businessId:"b1",trialId:42,source:"requests",variable:"message",
+      market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:0,timeLimitMinutes:60,attributableCostCents:0,
+      baselineExposure:10,baselineResponse:1,baselineBuyerIds:Array.from({length:10},(_,i)=>"buyer-"+i),
+      actualCostCents:null,costCapCents:0,baselineStartedAt:700,baselineEndsAt:800,baselineWindowVerified:true,
+      actualEffortMinutes:null,at:1000,feedbackWindowMs:100});
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT,PRIMARY KEY(businessId,day))");
+      db.prepare("INSERT INTO commercial_experiments VALUES(?,?,?)").run("b1","2026-12-31",JSON.stringify({businessId:"b1",corrective:correction}));
+    });
+    expect(recordWithOptionalLegacyAttestation({businessId:"b1",trialId:42,correctionId:correction.id,kind:"cost",
+      sourceId:"fixture-cad-invoice",occurredAt:1050,amountMinor:100,currency:"CAD",
+      evidence:"Owner checked foreign currency invoice; no frozen CAD rate exists.",complete:true},1100))
+      .toMatchObject({costComplete:true,costCents:null});
+    const summary=recordWithOptionalLegacyAttestation({businessId:"b1",trialId:42,correctionId:correction.id,kind:"effort",
+      sourceId:"fixture-cad-effort",occurredAt:1050,minutes:0,evidence:"Owner confirmed no time was spent.",complete:true},1100);
+    const latest=assessCorrectiveExperiment({...correction,actualCostCents:summary.costCents,actualEffortMinutes:summary.effortMinutes,
+      costEvidenceComplete:summary.costComplete,effortEvidenceComplete:summary.effortComplete},1200,[]);
+    expect(latest.status).toBe("inconclusive");
+    expect(correctiveReviewRemainsCurrent(correction,1200,latest)).toBe(false);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("keeps scoped cost and effort evidence while the baseline is still unverified",()=>{
+  const home=mkdtempSync(join(tmpdir(),"decision-corrective-baseline-pending-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const correction=selectCorrectiveExperiment({businessId:"b1",trialId:43,source:"requests",variable:"message",
+      market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
+      baselineExposure:10,baselineResponse:1,baselineBuyerIds:Array.from({length:10},(_,i)=>"buyer-"+i),
+      actualCostCents:null,costCapCents:150,baselineStartedAt:700,baselineEndsAt:800,baselineWindowVerified:false,
+      actualEffortMinutes:null,at:1000,feedbackWindowMs:100});
+    expect(correction.status).toBe("inconclusive");
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT,PRIMARY KEY(businessId,day))");
+      db.prepare("INSERT INTO commercial_experiments VALUES(?,?,?)").run("b1","2026-12-31",JSON.stringify({businessId:"b1",corrective:correction}));
+    });
+    const cost={businessId:"b1",trialId:43,correctionId:correction.id,kind:"cost" as const,
+      sourceId:"fixture-pending-baseline-cost",occurredAt:1050,amountMinor:40,currency:"AUD",
+      evidence:"Owner checked the correction cost source."};
+    expect(recordCorrectiveEvidence(cost,1100))
+      .toMatchObject({costCents:null,costComplete:false});
+    expect(attestCorrectiveEvidence({...cost,complete:true},1101))
+      .toMatchObject({costCents:40,costComplete:true});
+    expect(recordCorrectiveEvidence(cost,1102))
+      .toMatchObject({costCents:40,costComplete:true});
+    const added={...cost,sourceId:"fixture-pending-baseline-cost-2",amountMinor:5};
+    expect(recordCorrectiveEvidence(added,1103))
+      .toMatchObject({costCents:null,costComplete:false});
+    expect(attestCorrectiveEvidence({...cost,complete:true},1104))
+      .toMatchObject({costCents:45,costComplete:true});
+    const saved=readCorrectiveEvidence({businessId:"b1",trialId:43,correctionId:correction.id});
+    const observations=Array.from({length:10},(_,i)=>({buyerId:"buyer-"+i,at:1001+i,variable:"message",
+      value:correction.changedValue!,sent:true,response:true,acceptedQuote:false}));
+    expect(assessCorrectiveExperiment({...correction,actualCostCents:saved.costCents,actualEffortMinutes:0},1200,observations).status)
+      .toBe("inconclusive");
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("converts USD correction costs only with the frozen FX evidence and rounds against the cap",()=>{
+  const home=mkdtempSync(join(tmpdir(),"decision-corrective-fx-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const correction=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"message",
+      market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
+      baselineExposure:10,baselineResponse:1,baselineBuyerIds:Array.from({length:10},(_,i)=>"buyer-"+i),
+      actualCostCents:null,costCapCents:150,baselineStartedAt:700,baselineEndsAt:800,baselineWindowVerified:true,
+      actualEffortMinutes:null,at:1000,feedbackWindowMs:100,usdRateCents:150,fxEvidence:"Frozen USD 1 to AUD 1.50"});
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT,PRIMARY KEY(businessId,day))");
+      db.prepare("INSERT INTO commercial_experiments VALUES(?,?,?)").run("b1","2026-12-31",JSON.stringify({businessId:"b1",corrective:correction}));
+    });
+    const cost={businessId:"b1",trialId:41,correctionId:correction.id,kind:"cost" as const,sourceId:"fixture-usd-invoice",
+      occurredAt:1050,amountMinor:101,currency:"USD",evidence:"Owner checked USD source invoice against frozen FX evidence.",complete:true};
+    expect(recordWithOptionalLegacyAttestation(cost,1100)).toMatchObject({costCents:152,costComplete:true});
+    const observations=Array.from({length:10},(_,i)=>({buyerId:"buyer-"+i,at:1001+i,variable:"message",
+      value:correction.changedValue!,sent:true,response:i<2,acceptedQuote:false}));
+    const evidence=readCorrectiveEvidence({businessId:"b1",trialId:41,correctionId:correction.id});
+    expect(assessCorrectiveExperiment({...correction,actualCostCents:evidence.costCents,actualEffortMinutes:30},1200,observations))
+      .toMatchObject({status:"failed",result:expect.stringContaining("cost cap")});
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
 
 it("simulates days four to seven, a missed deadline and recovery without resetting launch",()=>{
@@ -44,7 +386,7 @@ import {createConfiguredAgent,setUnattended} from "../local-config.js";
 import {privateWrite} from "../inference/chatgpt-session.js";
 import {withFinance} from "../manual-finance.js";
 import {decideOperation,operationStore} from "../commerce/commercial-mandate.js";
-import {readCommercialDecisions,runCommercialDecisions,preferredDiscoverySource} from "../commerce/commercial-decisions.js";
+import {readCommercialDecisions,runCommercialDecisions,preferredDiscoverySource,managerCommercialDecisionContext} from "../commerce/commercial-decisions.js";
 import {commercialTick} from "../dashboard/commercial-operation.js";
 import {createDashboardServer} from "../dashboard/server.js";
 
@@ -105,12 +447,19 @@ it("records timed reviews through the commercial scheduler and serves the dated 
     });
     const decisions=runCommercialDecisions(now);
     expect(decisions?.experiments.find(e=>e.businessId==="b1")).toMatchObject({costCents:1234,costCurrency:"AUD"});
+    expect(JSON.parse(managerCommercialDecisionContext("b1"))).toMatchObject({authorizesSpending:false,
+      experiments:[expect.objectContaining({businessId:"b1",costCurrency:"AUD"})]});
+    expect(JSON.parse(managerCommercialDecisionContext("b1"))).not.toHaveProperty("warnings");
+    expect(managerCommercialDecisionContext("unknown")).toBe("");
     expect(preferredDiscoverySource("b1",now,["public-buying-requests","licensed-directory"])).toBe("licensed-directory");
     expect(preferredDiscoverySource("b1",now,["public-buying-requests","owner-public-signals"])).toBeNull();
     expect(preferredDiscoverySource("b2",now,["public-buying-requests"])).toBeNull();
     const count=report.history.length;
     runCommercialDecisions(now);
-    expect(readCommercialDecisions().history).toHaveLength(count);
+    expect(readCommercialDecisions().history.length).toBeGreaterThan(count);
+    const persistedCount=readCommercialDecisions().history.length;
+    runCommercialDecisions(now);
+    expect(readCommercialDecisions().history).toHaveLength(persistedCount);
     await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
     const address=server.address();
     if(!address || typeof address==="string")throw Error("No local server");
@@ -143,6 +492,17 @@ it("records timed reviews through the commercial scheduler and serves the dated 
     expect(next?.experiments.find(e=>e.businessId==="b1")?.outcome).toMatchObject({
       from:first?.day,previousVariable:first?.variable,before:first?.baseline
     });
+    operationStore(true,db=>db.prepare("INSERT INTO commercial_decisions VALUES(?,?,?)").run("peer-scope-fixture",now+2,
+      JSON.stringify({at:now+2,deadline:now+3,warnings:["B2-only private constraint"],
+        pivots:[{businessId:"b1",action:"own evidence"},{businessId:"b2",action:"peer evidence"}],
+        experiments:[{businessId:"b1",test:"own test",corrective:{id:"c1",baselineBuyerIds:["private-buyer-id"]}},
+          {businessId:"b2",test:"peer test"}]})));
+    const ownDecision=managerCommercialDecisionContext("b1");
+    expect(ownDecision).toContain("own evidence");
+    expect(ownDecision).not.toContain("B2-only private constraint");
+    expect(ownDecision).not.toContain("peer evidence");
+    expect(ownDecision).not.toContain("peer test");
+    expect(ownDecision).not.toContain("private-buyer-id");
     decideOperation(false,1,true);
     expect(runCommercialDecisions(now+hour)).toBeNull();
   }finally{

@@ -12,7 +12,42 @@ import { teamRoster, withCommercialJobs } from "./team-dispatch.js";
 import { allServices as services } from "./service-catalog.js";
 import { serviceTrialFacts, commercialAccountingVerified, ventureTrials } from "./commercial-evidence.js";
 import { approvedServiceIds } from "./service-mandate.js";
+import { readScopedCommercialSources,readScopedCommercialBuyerExposureEvidence } from "./commercial-funnel.js";
 import type { VentureInput } from "./ventures.js";
+
+
+function buyerExposureForTrial(trialId:number,serviceId:string|null,now:number){
+  if(!Number.isSafeInteger(trialId) || !serviceId || !approvedServiceIds().includes(serviceId) ||
+    !existsSync(join(fleetDirectory(),"commercial-operation.db")))return;
+  try{
+    const bindings=operationStore(false,db=>{
+      if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='discovery_trial_bindings'").get())return [];
+      return db.prepare<[number],{businessId:string;trialId:number;serviceId:string}>(`
+        SELECT businessId,trialId,serviceId FROM discovery_trial_bindings WHERE trialId=? AND enabled=1`).all(trialId);
+    });
+    if(bindings.length!==1)return;
+    const binding=bindings[0];
+    if(binding.serviceId!==serviceId || !binding.businessId)return;
+    const active=readSales(db=>{
+      const row=db.prepare("SELECT id,serviceId,closedAt,automaticStop,startedAt FROM demand_experiments WHERE id=?")
+        .get(trialId) as {id:number;serviceId:string|null;closedAt:number|null;automaticStop:number;startedAt:number}|undefined;
+      return !!row && row.id===binding.trialId && row.serviceId===binding.serviceId && row.closedAt===null &&
+        row.automaticStop===0 && row.startedAt<=now && row.startedAt>now-14*86400000;
+    });
+    if(!active)return;
+    const scoped=readScopedCommercialSources(binding.businessId,trialId,now);
+    if(scoped.availability!=="available" || !scoped.sources.length)return;
+    const sources=scoped.sources;
+    if(new Set(sources).size!==sources.length)return;
+    const buyers=new Set<string>();
+    for(const source of sources){
+      const evidence=readScopedCommercialBuyerExposureEvidence({businessId:binding.businessId,trialId,source},now);
+      if(!evidence.complete || evidence.count!==evidence.buyerIds.length)return;
+      for(const buyerId of evidence.buyerIds)buyers.add(buyerId);
+    }
+    return {buyerIdentityComplete:true,uniquePermittedExposures:buyers.size};
+  }catch{return;}
+}
 
 export function ventureEvidence(now: number, growth = growthSnapshot()): VentureInput[] {
   const inputs: VentureInput[] = [];
@@ -92,10 +127,13 @@ export function ventureEvidence(now: number, growth = growthSnapshot()): Venture
       market:saved?.market,audience:saved?.audience,voice:saved?.voice},t.offerVersion);
     const step=pending?"Resolve outstanding obligations first.":net>0?"Protect verified contribution.":stopped?play.plans.D.action:
       play.plans.A.action+" "+play.plans.B.when+" "+play.plans.B.action+" "+play.plans.C.when+" "+play.plans.C.action;
+    const buyerEvidence=buyerExposureForTrial(t.id,t.serviceId,now);
     inputs.push({
       key: "demand:" + t.id, name: (t.brand || capability?.name || t.focus || t.offerVersion + " audit") + " · " + t.channel + " #" + t.id,
       brief: (t.snapshot?play.offer+" Tone "+play.voice+". ":"")+"Evaluate the " + (capability?.name || t.offerVersion + " audit") + " through " + t.channel + ". "+step+" "+play.preparation[5],
       startedAt: t.startedAt, endedAt:ended, exposure: t.offers, pending, orders:t.orders, minutes:t.minutes, automatic:!!t.automatic,
+      channel:t.channel,offerVersion:t.offerVersion,costCapMills:t.businessCeilingMills,timeLimitMinutes:t.timeLimitMinutes,
+      buyerIdentityComplete:buyerEvidence?.buyerIdentityComplete,uniquePermittedExposures:buyerEvidence?.uniquePermittedExposures,
       netCents: verified && !pending && Number.isSafeInteger(net) ? net : null,
       completed: stopped && fair, stopped, priority: stopped ? 0 : 1,
       deliverySummary: summary || undefined,

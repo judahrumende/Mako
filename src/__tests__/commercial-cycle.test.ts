@@ -16,6 +16,8 @@ import * as teams from "../commerce/team-dispatch.js";
 import * as cases from "../commerce/universal-dispatch.js";
 import * as intake from "../commerce/universal-intake.js";
 import * as claims from "../commerce/work-claims.js";
+import * as chief from "../commerce/chief-cycle.js";
+import {readCommercialDecisions,runCommercialDecisions} from "../commerce/commercial-decisions.js";
 import {withSales} from "../sales-store.js";
 import {demandStore} from "../sales-demand.js";
 import {createDashboardServer} from "../dashboard/server.js";
@@ -78,6 +80,25 @@ it("records unavailable financial evidence as a failed review and leaves stop av
     expect(stopped.status).toBe(200);
     expect(commercialMandate()?.enabled).toBe(0);
   }finally{server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));}
+});
+it("gives Chief the persisted decision snapshot while retaining fresh projections separately",async()=>{
+  const now=await setup();
+  operationStore(true,db=>{
+    db.exec("CREATE TABLE IF NOT EXISTS commercial_launch(id INTEGER PRIMARY KEY,at INTEGER,revision INTEGER)");
+    db.prepare("INSERT OR IGNORE INTO commercial_launch VALUES(1,?,1)").run(now);
+  });
+  const calls:unknown[]=[];
+  vi.spyOn(chief,"runChiefCycle").mockImplementation((_at,goal)=>{calls.push(goal);return {status:"idle",reason:"fixture"};});
+  await commercialTick(now);
+  runCommercialDecisions(now);
+  const persisted=readCommercialDecisions().latest;
+  expect(persisted?.at).toBe(now);
+  await commercialTick(now+1);
+  expect(readCommercialDecisions().latest?.at).toBe(now);
+  const second=calls[1] as {decision:{at:number};growthPlan:unknown;judge:string};
+  expect(second.decision.at).toBe(persisted?.at);
+  expect(second.growthPlan).toBeDefined();
+  expect(second.judge).toEqual(expect.any(String));
 });
 it("does not dispatch or save a successful report after the owner pauses during review",async()=>{
   const now=await setup();

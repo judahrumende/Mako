@@ -7,7 +7,7 @@ import {reconcileManagedCapacity} from "./managed-retirement.js";
 import {reconcileBaselineTeams} from "./baseline-roster.js";
 import {reconcileBusinessStaffing,latestStaffingLifecycles} from "./team-staffing-assessment.js";
 import {reconcileCustomerFinders} from "./customer-finder.js";
-import {runCommercialDecisions} from "./commercial-decisions.js";
+import {runCommercialDecisions,readCommercialDecisions} from "./commercial-decisions.js";
 import {runDiscoverySchedules} from "./discovery-scheduler.js";
 import {discoverySources} from "./discovery-sources.js";
 import {nextEditionBrief,publishEditions} from "./edition-publication.js";
@@ -117,6 +117,7 @@ async function executeCommercialCycle(now:number,separateBulk:boolean){
     const ventures=reconcileVentures(fresh,now,ventureJobPending,revision);
     let decision:ReturnType<typeof runCommercialDecisions>=null;
     try{decision=runCommercialDecisions(now);}catch{console.warn("Commercial decision evidence unavailable.");}
+    const persistedDecision=decision?readCommercialDecisions().latest as Exclude<typeof decision,null>|null:null;
     const drafts=prepareParallelDrafts(20);
     const parallel={...intake,reviewed:reviews.length,drafts};
     const growthPlan=readCommercialGrowthPlan(now);
@@ -135,11 +136,11 @@ async function executeCommercialCycle(now:number,separateBulk:boolean){
     const preferred=ranks.find(r=>r.score>=0);
     const service=services.find(s=>s.id===preferred?.serviceId);
     const focus=service && preferred ? {template:service.id,name:service.name,scope:service.scope,reason:preferred.reason} : undefined;
-    const chief=runChiefCycle(now,{publicDemand:intake.opportunities,growthPlan,decision:decision?{warnings:decision.warnings,pivot:decision.strongestPivot,ownerDecision:decision.ownerDecision,
-      review:{focus:decision.focus,deadline:decision.deadline,netCents:decision.netCents,gapCents:decision.gapCents,
-        backlog:decision.backlog,refundCents:decision.refundCents,reversedCents:decision.reversedCents,
-        bank:decision.bank,unknowns:decision.unknowns,
-        experiment:decision.experiments.find(e=>e.businessId===decision.strongestPivot?.businessId)??null}}:undefined,
+    const chief=runChiefCycle(now,{publicDemand:intake.opportunities,growthPlan,decision:persistedDecision?{at:persistedDecision.at,warnings:persistedDecision.warnings,pivot:persistedDecision.strongestPivot,ownerDecision:persistedDecision.ownerDecision,
+      review:{focus:persistedDecision.focus,deadline:persistedDecision.deadline,netCents:persistedDecision.netCents,gapCents:persistedDecision.gapCents,
+        backlog:persistedDecision.backlog,refundCents:persistedDecision.refundCents,reversedCents:persistedDecision.reversedCents,
+        bank:persistedDecision.bank,unknowns:persistedDecision.unknowns,
+        experiment:persistedDecision.experiments.find(e=>e.businessId===persistedDecision.strongestPivot?.businessId)??null}}:undefined,
       focus,editionBrief,digital:ids.length>0,...clock,judge:judge.reason,ventures,
       stage:hours>=72?"allocation review":hours>=48?"strategy review":hours>=24?"shortlist":"validation",
       missedGap:clock.milestones.filter(m=>m.gapAtDeadlineCents).at(-1)?.gapAtDeadlineCents??undefined,

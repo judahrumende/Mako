@@ -190,6 +190,34 @@ it("reports a 30-day retention denominator by independent organisation, with obs
   ]);
 });
 
+it("labels a current UTC month cohort and excludes future payment evidence",()=>{
+  const now=Date.UTC(2026,1,20,12);
+  const firstAt=Date.UTC(2026,1,10,12);
+  addOrder("current-month-origin",26,firstAt,"owner@example.invalid");
+  addOrder("current-month-repeat",26,firstAt+7*86400000,"finance@example.invalid");
+  evidence.identities["current-month-origin"]="buyer-org-current-month";
+  evidence.identities["current-month-repeat"]="buyer-org-current-month";
+  addThread("current-month-origin","lead-current-month-origin","owner@example.invalid",26,"current-month-business");
+  addThread("current-month-repeat","lead-current-month-repeat","finance@example.invalid",26,"current-month-business");
+
+  addOrder("future-paid-at",26,now-60_000,"future-payment@example.invalid");
+  evidence.identities["future-paid-at"]="buyer-org-future-paid-at";
+  evidence.payments[2].paidAt=now+1;
+  evidence.payments[2].history[0].observedAt=now+1;
+  addThread("future-paid-at","lead-future-paid-at","future-payment@example.invalid",26,"current-month-business");
+  addOrder("future-independence",26,now-120_000,"future-independence@example.invalid");
+  evidence.identities["future-independence"]="buyer-org-future-independence";
+  evidence.payments[3].independentAt=now+1;
+  addThread("future-independence","lead-future-independence","future-independence@example.invalid",26,"current-month-business");
+
+  reconcileCustomerRepeats();
+  expect(retentionSnapshot(now).retentionCohorts).toContainEqual(expect.objectContaining({
+    businessId:"current-month-business",cohort:"26",month:"2026-02",observedThrough:"2026-02-20",
+    independentOrganizations:1,acceptedOrders:2,netReceiptsCents:9800,eligibleOrganizations:0,repeatOrganizations:0,
+    observationWindows:[{startsAt:firstAt,endsAt:firstAt+30*86400000,eligible:false,repeatAfterDays:7}],
+  }));
+});
+
 it("keeps a reversed accepted origin in its repeat cohort at zero net receipts",()=>{
   const firstAt=Date.UTC(2026,1,2,12);
   addOrder("reversed-origin",21,firstAt,"owner@example.invalid");

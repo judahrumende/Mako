@@ -8,7 +8,7 @@ import {commercialDeliveryLessons,reviewCommercialDeliveryLesson} from "../comme
 import { authorizePartnerReferral, importPartnerReferrals, revokePartnerReferral, referralPanelData } from "../commerce/discovery-source-referrals.js";
 import { importSignalSnapshot, recentSignalRows } from "../commerce/discovery-source-signals.js";
 import { importTenderSnapshot, recentTenderRows } from "../commerce/discovery-source-tenders.js";
-import { readCommercialDecisions } from "../commerce/commercial-decisions.js";
+import { readCommercialDecisions,recordCorrectiveEvidence,attestCorrectiveEvidence } from "../commerce/commercial-decisions.js";
 import { managerAcquisition, portfolioAcquisition } from "../commerce/acquisition-measures.js";
 import { importMarketplaceSnapshot, marketplaceRows } from "../commerce/discovery-source-marketplace.js";
 import { importDirectorySnapshot, recentDirectoryRows } from "../commerce/discovery-source-directory.js";
@@ -118,6 +118,15 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
       }
       return sendJson(response,200,{...view,accounts:[...new Set(accounts)]});
     }catch(error){return sendJson(response,400,{error:error instanceof Error?error.message:"Business unavailable."});}
+  }
+  const correctiveEvidence=pathname==="/api/commercial-operation/corrective-evidence";
+  if(correctiveEvidence){
+    if(!localReadOrMutation(request) || request.method!=="POST")
+      return sendJson(response,403,{error:"Local Owner access required."});
+    try{
+      const input=await readJsonBody(request,8192) as Record<string,unknown>;
+      return sendJson(response,200,input.action==="attest"?attestCorrectiveEvidence(input):recordCorrectiveEvidence(input));
+    }catch(error){return sendJson(response,400,{error:error instanceof Error?error.message:"Correction evidence unavailable."});}
   }
   const decisions=pathname==="/api/commercial-operation/decisions";
   const offers=pathname==="/api/commercial-operation/offer-decisions";

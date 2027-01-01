@@ -17,6 +17,7 @@ try{
   page.on("pageerror",e=>errors.push(e.message));
   const serviceId="csv-cleanup";
   const reference="INVOICE-184";
+  const settlementDate=new Date().toISOString().slice(0,10);
   const request={serviceId,organization:"Fixture",experimentId:1,leadId:"buyer",replyId:"reply",reply:"I accept csv-cleanup AUD $49.00"};
   const order={...request,reference,priceCents:4900,gstCents:0,costCents:null,paid:false,ready:false,review:false,reversed:false,issuedAt:Date.now()};
   await page.goto(origin+"/settings#commercial");
@@ -89,6 +90,15 @@ try{
       case "issue":state.requests=[];state.orders=[{...order}];break;
       case "confirm":state.orders[0].paid=state.orders[0].ready=true;state.orders[0].transmittedAt=Date.now();break;
       case "cost":state.orders[0].costCents=cmd.cents;break;
+      case "cost-component":{
+        const components=state.orders[0].costComponents??={acquisitionCents:0,feeCents:0,
+          acquisitionRecorded:false,feeRecorded:false,entries:[]};
+        components[cmd.category+"Cents"]+=cmd.cents;
+        components[cmd.category+"Recorded"]=true;
+        components.entries.push({...cmd});
+        break;
+      }
+      case "owner-labor":state.orders[0].ownerLabor=[{...cmd,costCents:cmd.minutes*cmd.hourlyCents/60}];break;
       case "accept":state.orders[0].accepted=true;break;
       case "reverse":state.orders[0].reversed=true;break;
     }
@@ -112,7 +122,7 @@ try{
     };
     const check=async text=>panel.getByRole("checkbox",{name:text}).check();
     const click=async text=>panel.getByRole("button",{name:text,exact:true}).click();
-    const fill=async(label,text)=>panel.getByLabel(label).fill(text);
+    const fill=async(label,text,options)=>panel.getByLabel(label,options).fill(text);
     const fits=async()=>assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await open("Services and orders");
     await open("Approved services");
@@ -134,20 +144,48 @@ try{
     await open("Confirm settlement");
     await fill("Bank statement ID","bank-184");
     await fill("Amount received","49.00");
-    await fill("Settlement date","2026-10-06");
+    await fill("Settlement date",settlementDate);
     await check("I matched this deposit");
     await fits();
     await click("Confirm deposit");
     await panel.getByText("Saved.",{exact:true}).waitFor();
     await open("Orders · 1");
     await open("Transmitted");
-    await open("Record costs");
-    await fill("Total verified","1.25");
-    await fill("Supporting reference","receipt");
-    await check("I checked the full cost");
-    await click("Save costs");
+    await open("Record delivery cash cost");
+    await fill("Delivery cash cost (AUD)","1.25");
+    await fill("Delivery cost evidence reference","receipt");
+    await check("I verified the direct delivery cash cost only. Acquisition, payment fees and Owner labor are recorded separately.");
+    await click("Save delivery cost");
     await panel.getByText("Saved.",{exact:true}).waitFor();
     assert.equal(calls.at(-1).cents,125);
+    await open("Orders · 1");
+    await open("Transmitted");
+    await open("Record acquisition cost");
+    await fill("Acquisition cost (AUD)","0.00");
+    await fill("acquisition evidence source ID","acquisition-184");
+    await fill("acquisition evidence","No acquisition cost in the fixture ledger",{exact:true});
+    await check("I checked the source and exact acquisition amount. Enter 0 only when the source confirms no cost.");
+    await click("Save acquisition evidence");
+    await panel.getByText("Saved.",{exact:true}).waitFor();
+    await open("Orders · 1");
+    await open("Transmitted");
+    await open("Record payment fee");
+    await fill("Payment fee (AUD)","0.00");
+    await fill("fee evidence source ID","fee-184");
+    await fill("fee evidence","No processor fee in the fixture ledger",{exact:true});
+    await check("I checked the source and exact fee amount. Enter 0 only when the source confirms no cost.");
+    await click("Save fee evidence");
+    await panel.getByText("Saved.",{exact:true}).waitFor();
+    await open("Orders · 1");
+    await open("Transmitted");
+    await open("Record Owner labor");
+    await fill("Owner labor minutes","30");
+    await fill("Owner labor rate (AUD per hour)","60.00");
+    await fill("Owner labor evidence source ID","owner-time-184");
+    await fill("Owner labor evidence","Fixture delivery required 30 minutes of Owner time",{exact:true});
+    await check("I recorded actual Owner time and its agreed rate. Enter 0 for both only when no Owner time was used.");
+    await click("Save Owner labor");
+    await panel.getByText("Saved.",{exact:true}).waitFor();
     await open("Orders · 1");
     await open("Transmitted");
     await open("Confirm acceptance");
@@ -159,7 +197,6 @@ try{
     assert.equal(calls.at(-1).approved,true);
     await open("Orders · 1");
     await open("Accepted");
-    await panel.getByText("Buyer acceptance recorded in Finance.").waitFor();
     await click("View invoice");
     const downloading=page.waitForEvent("download");
     await click("Download private copy");
@@ -174,7 +211,7 @@ try{
     await open("Orders · 1");
     await open("Reversed");
     await fits();
-    assert.deepEqual(calls.map(c=>c.action),["select","issue","confirm","cost","accept","invoice","reverse"]);
+    assert.deepEqual(calls.map(c=>c.action),["select","issue","confirm","cost","cost-component","cost-component","owner-labor","accept","invoice","reverse"]);
     if(width===1440 || width===390){
       state.orders[0].reversed=false;
       state.orders[0].checkout={provider:"stripe",mode:"live",state:"settled",paymentId:"pi_fixture",

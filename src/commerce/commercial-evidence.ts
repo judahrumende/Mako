@@ -121,6 +121,7 @@ export function commercialAccountingVerified(growth:ReturnType<typeof growthSnap
 
 type Trial = {
   snapshot:string|null; brand:string|null; serviceId:string|null; automatic:number; withdrawn:number; focus:string; id: number; channel: typeof demandChannels[number]; offerVersion: typeof auditVersions[number];
+  market:string; businessCeilingMills:number;
   startedAt: number; closedAt: number | null; offers: number; pending: number; orders: number;
   timeLimitMinutes: number; minutes: number;
 };
@@ -167,7 +168,7 @@ export function ventureTrials(now: number) {
           WHEN t.hypothesis LIKE 'Validate inventory reconciliation %' THEN 'Inventory reconciliation'
           WHEN t.hypothesis LIKE 'Validate catalogue comparison %' THEN 'Catalogue comparison'
           ELSE 'Supplier price changes' END focus,
-        t.id,t.channel,t.offerVersion,t.startedAt,t.closedAt,t.timeLimitMinutes,
+        t.id,t.channel,t.offerVersion,t.market,t.businessCeilingMills,t.startedAt,t.closedAt,t.timeLimitMinutes,
         COALESCE(e.minutes,0) AS minutes,COALESCE(q.orders,0) AS orders,
         COALESCE(q.offers,0) AS offers,COALESCE(q.pending,0) AS pending
       FROM demand_experiments t LEFT JOIN ${copies} bc ON bc.experimentId=t.id LEFT JOIN quotes q ON q.experimentId=t.id
