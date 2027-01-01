@@ -10,6 +10,7 @@ import { audCents, readFinancePayments } from "./manual-finance.js";
 import { createOrderStore, readOrderStore, type ReportDelivery, type ReportOrderInput } from "./orders.js";
 import { catalogInputs } from "./skills/catalog-report.js";
 import { openWorkspace } from "./agent/workspace.js";
+import { dispatchedSalesDeliveries } from "./sales-deliveries.js";
 
 export const ordersUsage = "orders AGENT accept ORDER | issue FILE | invoice ORDER | confirm-payment ORDER STATEMENT_ID AUD YYYY-MM-DD | " +
   "list | show ORDER | reverse-payment ORDER REASON | prepare-delivery ORDER | record-delivery ORDER RECEIPT | retry ORDER | tick";
@@ -218,7 +219,26 @@ export function orderOperations(agent: string) {
     loadAgent(directory);
     return readOrdersDb(path.join(directory, "bank-orders.db"), db => action(readOrderStore(db, agent), db, directory));
   };
+  // Finish a Sales delivery from its saved provider receipt. This never contacts
+  // the mailbox. Returns false when Sales has not dispatched this report.
+  async function recoverSalesDelivery(id: string) {
+    const dispatched = agent === "chief-of-staff" ? dispatchedSalesDeliveries(id) : [];
+    if (!dispatched.length) return false;
+    const [delivery] = dispatched;
+    const receipt = delivery.providerId;
+    if (dispatched.length > 1 || delivery.state !== "sent" || !receipt) {
+      throw new Error("Sales may have already sent this report. Check the original mailbox before any further send.");
+    }
+    await write(({ orders }) => {
+      if (!delivery.recipient || orders.get(id)?.recipient !== delivery.recipient) {
+        throw new Error("The sent report does not match this order's recipient.");
+      }
+      return orders.recordManualDelivery(id, receipt);
+    });
+    return true;
+  }
   return {
+    recoverSalesDelivery,
     issue: (input: ReportOrderInput) => write(({ orders }) => orders.create(input)),
     list: async () => await read(orders => orders.list()) ?? [],
     async invoice(id: string) {
@@ -229,7 +249,11 @@ export function orderOperations(agent: string) {
     },
     settle: (id: string, payment: ReturnType<typeof bankPayment>) => write(({ orders }) => orders.settle(id, payment)),
     reverse: (id: string, reason: string) => write(({ orders }) => orders.reverse(id, reason)),
-    prepareDelivery: (id: string) => write(({ orders }) => orders.prepareManualDelivery(id)),
+    async prepareDelivery(id: string) {
+      // A dispatched report must never be offered for another send.
+      await recoverSalesDelivery(id);
+      return write(({ orders }) => orders.prepareManualDelivery(id));
+    },
     recordDelivery: (id: string, receipt: string) => write(({ orders }) => orders.recordManualDelivery(id, receipt)),
     async show(id: string) {
       const result = await read((orders, db, directory) => {
