@@ -149,6 +149,28 @@ it("rejects noncanonical scope returned by the injected authority before store a
   expect(readdirSync(home)).toEqual([]);
 });
 
+it("rejects fresh held rehearsals against a superseded revision while keeping accepted replays and same-ID conflicts", () => {
+  const home = mkdtempSync(join(tmpdir(),"mako-held-rehearsal-stale-")); homes.push(home); vi.stubEnv("ARCHIPELAGO_HOME",home);
+  const experiment = createPrivateExperiment({...input,requestId:"stale-rehearsal-plan"},1_800_000_000_000);
+  const rehearsalFor = (revision:number, requestId:string, heldReason = "Restricted runtime is unavailable for this host.") => ({
+    workspaceId:"main",businessId:"business-a",experimentId:experiment.experimentId,revision,requestId,
+    candidateRef:ref("candidate","sha256-candidate"),dependenciesRef:ref("dependencies","deps-v1"),contractRef:ref("contract","sha256-contract"),
+    fixtureRef:ref("fixture","fixture-set-v1"),expectedAnswersRef:ref("expected-answers","expected-v1"),heldReason});
+  const accepted = recordHeldRehearsal(rehearsalFor(1,"rehearse-rev1"),1_800_000_000_100);
+  revisePrivateExperiment("main","business-a",experiment.experimentId,1,{...input,requestId:"rev-2",hypothesis:"Refined hypothesis."},1_800_000_000_200);
+  // A fresh request against the superseded revision must be refused, not held as current evidence.
+  expect(() => recordHeldRehearsal(rehearsalFor(1,"rehearse-rev1-fresh"),1_800_000_000_300)).toThrow(/changed/i);
+  expect(readPrivateExperiment("main","business-a",experiment.experimentId,1)?.rehearsal).toEqual(accepted);
+  // The accepted replay of revision 1 still returns the saved record after the revision change.
+  expect(recordHeldRehearsal(rehearsalFor(1,"rehearse-rev1"),1_800_000_000_400)).toEqual(accepted);
+  // Same request identity with changed intent is a conflict.
+  expect(() => recordHeldRehearsal(rehearsalFor(1,"rehearse-rev1","Changed reason."),1_800_000_000_400)).toThrow(/conflict/i);
+  // A new rehearsal against the current revision works.
+  const current = recordHeldRehearsal(rehearsalFor(2,"rehearse-rev2"),1_800_000_000_500);
+  expect(current).toMatchObject({revision:2,status:"held",availability:"unavailable"});
+  expect(readPrivateExperiment("main","business-a",experiment.experimentId)?.rehearsal).toEqual(current);
+});
+
 it("enforces the original expiry: expired plans are marked, accept no new revision or rehearsal, and keep idempotent replays", () => {
   const home = mkdtempSync(join(tmpdir(),"mako-experiment-expired-")); homes.push(home); vi.stubEnv("ARCHIPELAGO_HOME",home);
   const shortLived = {...input,requestId:"expiring-plan",expiresAt:1_700_000_000_000};

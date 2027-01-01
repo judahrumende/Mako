@@ -183,12 +183,14 @@ export function recordHeldRehearsal(value: HeldRehearsalInput, now = Date.now())
   const intent = hash(checked);
   return operationStore(true, db => db.transaction(() => {
     ensureSchema(db);
-    const experiment = readIn(db,scope.workspaceId,scope.businessId,value.experimentId,value.revision,now);
-    if (!experiment) throw Error("Experiment revision unavailable in this Business.");
     const prior = db.prepare<[string,string,string],{intent:string;snapshot:string}>(`SELECT intent,snapshot FROM private_experiment_rehearsals
       WHERE workspaceId=? AND businessId=? AND requestId=?`).get(scope.workspaceId,scope.businessId,checked.requestId);
     if (prior) { if (prior.intent !== intent) throw Error("Rehearsal request conflict."); return JSON.parse(prior.snapshot) as PrivateRehearsal; }
-    if (experiment.expired) throw Error("Private experiment has expired.");
+    // Fresh requests may only be held against the experiment's current revision; accepted replays above stay valid.
+    const current = readIn(db,scope.workspaceId,scope.businessId,value.experimentId,undefined,now);
+    if (!current) throw Error("Experiment revision unavailable in this Business.");
+    if (current.revision !== value.revision) throw Error("Experiment revision changed.");
+    if (current.expired) throw Error("Private experiment has expired.");
     const rehearsal: PrivateRehearsal = { rehearsalId:"rh_"+randomUUID(), experimentId:value.experimentId, revision:value.revision,
       requestId:checked.requestId, candidateRef:checked.candidateRef, contractRef:checked.contractRef,
       dependenciesRef:checked.dependenciesRef, fixtureRef:checked.fixtureRef, expectedAnswersRef:checked.expectedAnswersRef,
