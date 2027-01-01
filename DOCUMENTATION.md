@@ -120,6 +120,18 @@ node dist/index.js resume alpha
 
 `review` accepts `succeeded` or `failed`. It does not replay the job or generate its follow-up. Queue a new job only after resolving what the previous attempt changed.
 
+### Confirm an estimated OpenAI charge
+
+Use `node dist/index.js job alpha JOB_ID` to find the attempt and request IDs. Check independent billing evidence for that exact request. If the provider only shows an aggregate amount, the charge differs, or the request cannot be identified, leave the estimate unconfirmed.
+
+Once the agent has stopped working, enter the independently confirmed amount in USD nanos.
+
+```sh
+node dist/index.js confirm-openai-charge alpha ATTEMPT_ID REQUEST_ID CONFIRMED_USD_NANOS
+```
+
+This local command records your confirmation only when both IDs and the amount match the stored OpenAI attempt. It does not contact the provider, change the original estimate, or alter budget totals. Repeating the same confirmation preserves the original timestamp.
+
 ## Assign reviewed skills to a fleet role
 
 Put `skill-roles.json` in `ARCHIPELAGO_HOME`. The default fleet is `~/.archipelago`. Assign one role per agent and one agent per role in a business. Each role has up to 12 approved skills. Keep the manifest under 512 KiB. Do not give two roles in the same business the same skill.

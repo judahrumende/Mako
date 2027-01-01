@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDatabase, type AutomatonDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
-import { reconcileUsage } from "../state/provider-usage.js";
+import { confirmOpenAiCharge, reconcileUsage, remainingMonthlyAllowance, spendingTotals } from "../state/provider-usage.js";
 import { createBusinessWorkEvidenceStore } from "../commerce/business-work-evidence-binding.js";
 import { capabilityScopeDigest, pinCapabilityScope, type CapabilityScope } from "../commerce/agent-capabilities.js";
 import { readBusinessWorkProviderCosts } from "../commerce/business-work-provider-costs.js";
@@ -315,6 +315,49 @@ describe("readBusinessWorkProviderCosts on an incomplete store", () => {
 });
 
 describe("readBusinessWorkProviderCosts provider confirmation", () => {
+  it("confirms only a matching operator charge and replays without changing usage or budget", () => {
+    const { raw, jobId } = fixture();
+    attempt(raw, { id: "estimate", jobId, status: "actual", cost: 6000, provider: "openai" });
+    raw.exec("UPDATE provider_usage SET request_id='req', reported_request_id='req' WHERE attempt_id='estimate'");
+    const snapshot = () => ({
+      rows: raw.prepare("SELECT * FROM provider_usage").all(),
+      totals: spendingTotals(raw, 10000),
+      remaining: remainingMonthlyAllowance(raw, { monthlyLimitNanos: 100000, maxRequestNanos: 10000 }),
+    });
+    const original = snapshot();
+    const confirm = () => confirmOpenAiCharge(raw, "estimate", "req", 6000);
+    expect(() => reconcileUsage(raw, "estimate", 6000)).toThrow();
+    expect(() => confirmOpenAiCharge(raw, "estimate", "other", 6000)).toThrow();
+    expect(() => confirmOpenAiCharge(raw, "estimate", "req", 5999)).toThrow();
+    expect(() => confirmOpenAiCharge(raw, "other", "req", 6000)).toThrow();
+    const jobs = new JobStore(raw);
+    const other = jobs.enqueue("Keep the worker busy.");
+    const now = Date.now() + 1000;
+    const running = jobs.claim(now, now + 300000, true, other)!;
+    expect(running).toBeDefined();
+    expect(confirm).toThrow(/worker/);
+    jobs.complete(running, "Finished.");
+    expect(raw.prepare("SELECT * FROM usage_reconciliations").all()).toEqual([]);
+    confirm();
+    const saved = raw.prepare("SELECT * FROM usage_reconciliations").all();
+    expect(saved).toHaveLength(1);
+    confirm();
+    expect(raw.prepare("SELECT * FROM usage_reconciliations").all()).toEqual(saved);
+    expect(snapshot()).toEqual(original);
+    expect(readBusinessWorkProviderCosts(operations, raw, outcomeId)).toMatchObject({
+      providerSubtotal: { status: "complete", totalNanos: 6000 },
+      attempts: [{ state: "confirmed", source: "reconciled" }],
+    });
+  });
+
+  it.each(["openrouter", "chatgpt"])("refuses OpenAI confirmation for %s", provider => {
+    const { raw, jobId } = fixture();
+    attempt(raw, { id: "other", jobId, status: "actual", cost: 6000, provider });
+    raw.exec("UPDATE provider_usage SET request_id='req', reported_request_id='req' WHERE attempt_id='other'");
+    expect(() => confirmOpenAiCharge(raw, "other", "req", 6000)).toThrow();
+    expect(raw.prepare("SELECT * FROM usage_reconciliations").all()).toEqual([]);
+  });
+
   it("does not count an unreconciled OpenAI calculated price as confirmed spend", () => {
     const { raw, jobId } = fixture();
     attempt(raw, { id: "openai-estimate", jobId, status: "actual", cost: 6_000, provider: "openai" });

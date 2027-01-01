@@ -155,7 +155,7 @@ export function usageToReview(db: Database.Database, current?: { id: string; sta
   `).all(current?.id ?? "", current?.startedAt != null ? new Date(current.startedAt).toISOString() : "9999");
 }
 
-export function reconcileUsage(db: Database.Database, attempt: string, costNanos: number): void {
+function recordOperatorCharge(db: Database.Database, attempt: string, costNanos: number, requestId?: string): void {
   if (!Number.isSafeInteger(costNanos) || costNanos < 0 || costNanos > 1_000_000_000_000) {
     throw new Error("Enter the confirmed charge as integer USD nanos.");
   }
@@ -163,13 +163,34 @@ export function reconcileUsage(db: Database.Database, attempt: string, costNanos
     if (db.prepare(`SELECT 1 FROM agent_jobs WHERE state = 'running'`).get()) {
       throw new Error("Wait for the agent worker to stop before reconciling usage.");
     }
-    const changed = db.prepare(`
-      UPDATE provider_usage SET status = 'actual', cost_nanos = ?
-      WHERE attempt_id = ? AND (status IN ('pending', 'unresolved') OR (status = 'actual' AND cost_nanos IS NULL))
-    `).run(costNanos, attempt).changes;
-    if (changed !== 1) throw new Error("No unresolved usage with that attempt ID.");
+    if (requestId !== undefined) {
+      const matches = db.prepare(`
+        SELECT 1 FROM provider_usage WHERE attempt_id = ? AND provider = 'openai'
+          AND status = 'actual' AND request_id = ? AND reported_request_id = ? AND cost_nanos = ?
+      `).get(attempt, requestId, requestId, costNanos);
+      if (!matches) throw new Error("Confirmed charge does not match the OpenAI request and estimate.");
+      const prior = db.prepare("SELECT cost_nanos FROM usage_reconciliations WHERE attempt_id = ?").pluck().get(attempt);
+      if (prior === costNanos) return;
+      if (prior !== undefined) throw new Error("A different reconciliation already exists.");
+    } else {
+      const changed = db.prepare(`
+        UPDATE provider_usage SET status = 'actual', cost_nanos = ?
+        WHERE attempt_id = ? AND (status IN ('pending', 'unresolved') OR (status = 'actual' AND cost_nanos IS NULL))
+      `).run(costNanos, attempt).changes;
+      if (changed !== 1) throw new Error("No unresolved usage with that attempt ID.");
+    }
     db.prepare("INSERT INTO usage_reconciliations VALUES (?, ?, ?)").run(attempt, new Date().toISOString(), costNanos);
   }).immediate();
+}
+
+export function reconcileUsage(db: Database.Database, attempt: string, costNanos: number): void {
+  recordOperatorCharge(db, attempt, costNanos);
+}
+
+// The operator checks the provider statement independently. Never substitute the stored estimate.
+export function confirmOpenAiCharge(db: Database.Database, attempt: string, requestId: string, costNanos: number): void {
+  if (!requestId?.trim()) throw new Error("Enter the provider request ID.");
+  recordOperatorCharge(db, attempt, costNanos, requestId);
 }
 
 export function jobChainUsage(db: Database.Database, jobId: string) {
