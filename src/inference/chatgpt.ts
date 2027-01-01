@@ -150,6 +150,7 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
         estimatedInput = count(record(await estimate.json()).input_tokens);
         if (estimatedInput > 120_000) throw new InferenceStop("limit", "OpenAI input exceeds the local token limit.");
       }
+      options.beforeDispatch?.();
       const attempt = randomUUID();
       if (signal?.aborted) throw new InferenceStop("limit", "Worker stopped before dispatch.");
       const { outputLimit, reserved } = ledger.reserve(() => {
@@ -180,6 +181,13 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
         return { value: { outputLimit, reserved }, reservation: { id: attempt, startedAt: new Date().toISOString(), jobId, purpose, provider, model,
           reservedCostNanos: reserved, reservedTokens: paid ? estimatedInput + outputLimit : null, fallbackReason } };
       }, Boolean(paid));
+      try {
+        options.beforeDispatch?.();
+      } catch (error) {
+        ledger.reject(attempt);
+        if (paid) releaseManagedSpend(attempt);
+        throw error;
+      }
       try {
         const timeout = AbortSignal.timeout(90_000);
         const response = await transport("https://api.openai.com/v1/responses", {

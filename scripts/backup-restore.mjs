@@ -38,8 +38,10 @@ export async function snapshotDatabase(source, target) {
 }
 
 const manifestName = "backup-manifest.json";
-// Keep aligned with SCHEMA_VERSION in src/state/schema.ts.
-const supportedAgentSchemaVersion = 17;
+// Keep aligned with SCHEMA_VERSION in src/state/schema.ts. The standalone
+// verifier exercises the next version as unsupported and the current version
+// as eligible for WAL normalization; backup-private-state.test.ts guards drift.
+const supportedAgentSchemaVersion = 19;
 const fleetFiles = [
   "automation.paused", "commercial-operation.db", "commercial-pilot.db", "key-assignments.db",
   "manual-finance.db", "onlinepay.db", "revenue-goals.db", "skill-roles.json", "sales.db", "research.db", "ordinary-mail.db", "doop-allocations.db",

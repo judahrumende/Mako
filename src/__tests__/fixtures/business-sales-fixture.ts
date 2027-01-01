@@ -40,6 +40,7 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
     const startup=new Promise<void>((resolve,reject)=>complete=errors=>
       errors.length?reject(Error("Dashboard startup review failed: "+errors.map(String).join(", "))):resolve());
     const server=createDashboardServer(options.commercial?{onStartupReviewComplete:complete}:undefined);
+    if(options.commercial)server.maxRequestsPerSocket=1;
     return {server,startup};
   }
   const instance=dashboard(),server=instance.server;
