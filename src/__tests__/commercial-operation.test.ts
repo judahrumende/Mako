@@ -126,6 +126,8 @@ it.each([chromium,webkit])("requires owner activation, preserves launch and stop
     expect(await page.evaluate(()=>document.documentElement.dataset.theme)).toBe("dark");
     await page.getByText("Customer Finders").click();
     await page.getByText(/UTC acquisition · observed \d{4}-\d{2}-\d{2} ·/).waitFor();
+    await page.getByText("Unattributed").waitFor();
+    await page.getByText("Source qualification attribution unknown for 1 first-relevant buyer(s).").waitFor();
     vi.mocked(sales.salesSearchStatus).mockImplementation(()=>{throw Error("Sales temporarily unavailable");});
     const degraded=await read();
     expect(degraded.enabled).toBe(true);
