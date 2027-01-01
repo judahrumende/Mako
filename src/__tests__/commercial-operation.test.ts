@@ -82,8 +82,17 @@ it.each([chromium,webkit])("requires owner activation, preserves launch and stop
     await panel.getByRole("checkbox").check();
     await launch.click();
     await panel.getByText("Stop commercial reviews").waitFor();
+    const legacyAcquisition={observationDayUTC:"2027-01-01",distinctRelevant:1,target:100000,raw:1,
+      duplicates:0,irrelevant:0,renewed:0,qualified:0,contactable:0,contacted:0,paying:0,
+      actualPerHour:0,targetPerHour:0,hoursRemaining:1,shortfall:99999,ambiguousRelevant:0,
+      sourceQualificationUnknown:1,sources:[{id:"legacy-adapter",yieldPerPage:1,qualified:null,contactable:null,
+        remaining:0,usablePages:0,costTodayCents:0,limitCents:0,estimatedNew:0}],
+      expectedShortfall:99999,limitingSource:"legacy-adapter",alternatives:[]};
+    await page.route("**/api/commercial-operation/finders?offset=0",route=>route.fulfill({json:{items:[],total:0,acquisition:legacyAcquisition}}));
     await panel.getByText("Customer Finders").click();
     await panel.getByText(/UTC acquisition · observed \d{4}-\d{2}-\d{2} ·/).waitFor();
+    await panel.getByText("Unattributed").waitFor();
+    await panel.getByText("Source qualification attribution unknown for 1 first-relevant buyer(s).").waitFor();
     const initial=await read();
     expect(initial.running).toBe(true);
     const exported=await post({action:"offer"});

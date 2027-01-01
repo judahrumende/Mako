@@ -236,3 +236,56 @@ adapter evidence identifies a source, and marks same-time ambiguous source
 ties as unattributed. Source cost remains in cents with currency explicitly
 shown as unrecorded because current source scopes do not persist a currency.
 Qualification rows from before `adapterId` existed remain unattributed.
+
+## Exact-head correction verification, 1 January 2027
+
+On the #384 correction worktree based on `300eddbf6a12649edbf033de36c32aa67b5395af`,
+the missing-`adapterId` regression fixture now returns `qualified: null` and
+`contactable: null`, with `sourceQualificationUnknown: 1`. The Manager UI renders
+`Unattributed` and an explanatory attribution note. The focused acquisition,
+scheduler and commercial-operation suite passed 20 tests across three files
+under Node 22. The route fixture passed in Chromium and WebKit and checked the
+unattributed copy in both Light and Dark theme visits.
+
+The selected exact-worktree opt-in capacity command was:
+
+```sh
+PATH=/opt/homebrew/opt/node@22/bin:$PATH ARCHIPELAGO_CAPACITY_BENCH=1 \
+  pnpm exec vitest run src/__tests__/finder-capacity.bench.test.ts \
+  -t "admits 100,000|measures ten Businesses|stresses 3,000" \
+  --maxWorkers=1 --reporter=verbose
+```
+
+The ten-Business case passed. It admitted 10,000 new relevant matches per
+Business, a 91,000-buyer portfolio union, and 270 synthetic pages with peak
+concurrency four. Scheduler-loop wall time was 152,514 ms, or 656 new relevant
+matches per second over the 100,000 Business-specific matches. The Node test
+worker reported 77,421 ms process CPU, 165 MiB peak RSS and 514 MiB SQLite
+storage after the rollover check. Synthetic spend was 270 cents by fixture
+convention. The test duration including measurements and assertions was
+176,675 ms. This is a global worker-process resource reading for a synthetic
+run; it is not per-source CPU, RSS or database contention evidence.
+
+The separate 3,000-position case passed 3,000 scheduler positions/pages in
+46,926 ms, about 64 positions per second, with peak concurrency four and
+871 MiB peak Node worker RSS. Its current benchmark output does not measure
+process CPU or database size for that case, so those values are unavailable.
+The case uses empty synthetic pages and synthetic authority. It is not an
+agent-provisioning or live-throughput result.
+
+The selected 100,000-per-Business case did not produce a benchmark record or
+Vitest pass/fail line. Its worker remained active after the declared 600,000 ms
+test timeout; the command was stopped at about 10 minutes 40 seconds. Process
+snapshots during the run showed fluctuating CPU use and RSS between roughly
+78 and 143 MiB; these are snapshots, not final process counters or a peak. No
+throughput, CPU total, final storage or success result can be claimed for this
+case. A separate #386 synthetic soak was running on the same host, so elapsed
+times are also subject to shared-host load. The 100,000-per-Business exact-head
+gate remains open and needs a separately diagnosed bounded run before this
+target is described as load-qualified.
+
+The fixture-only source profile passed separately in 632 ms. Its per-source
+latency, pages, first-relevant, qualification, contactability, quota, failure
+and synthetic cost fields are source-scoped fixture observations; it reports
+no per-source CPU, RSS or database contention. The 3,000-position RSS and the
+ten-Business CPU/RSS/storage above are global Node worker-process values.

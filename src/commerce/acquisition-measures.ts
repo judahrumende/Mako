@@ -154,7 +154,7 @@ export function managerAcquisition(businessId:string,managerId:string,now=Date.n
         ON o.business=f.business AND o.buyer=f.buyer AND o.at=f.at AND o.relevant=1
         WHERE f.business=@business AND f.at>=@start AND f.at<@end GROUP BY f.buyer,f.at
         HAVING count(DISTINCT o.sourceId)>1)`).get({business:businessId,...sourceDay})?.n??0:0;
-    const qualifiedBySource=new Map<string,{qualified:number;contactable:number}>();
+    const qualifiedBySource=new Map<string,{qualified:number;contactable:number;evidence:number}>();
     if(has(db,"finder_qualification_sources")&&has(db,"portfolio_buyers")){
       const disposition=finderSourceDisposition(db,now);
       db.function("acq_source_qualification",(businessId:string,raw:string,facts:string|null,suppressed:number)=>{
@@ -163,12 +163,13 @@ export function managerAcquisition(businessId:string,managerId:string,now=Date.n
         const q=qualifyProspect(evidence,now);
         return q.state==="qualified"?(q.contact==="allowed"&&!suppressed?2:1):0;
       });
-      const rows=db.prepare<[string,number,number,string],{sourceId:string;qualified:number;contactable:number}>(`
+      const rows=db.prepare<[string,number,number,string],{sourceId:string;qualified:number;contactable:number;evidence:number}>(`
         WITH attributed AS (SELECT f.business,f.buyer,f.at,min(o.sourceId) sourceId,count(DISTINCT o.sourceId) sourceCount
           FROM acquisition_first f JOIN acquisition_observations o ON o.business=f.business AND o.buyer=f.buyer
             AND o.at=f.at AND o.relevant=1
           WHERE f.business=? AND f.at>=? AND f.at<? GROUP BY f.business,f.buyer,f.at HAVING count(DISTINCT o.sourceId)=1)
         SELECT json_extract(s.evidence,'$.adapterId') sourceId,
+          count(DISTINCT s.buyer) evidence,
           count(DISTINCT CASE WHEN acq_source_qualification(s.businessId,s.evidence,${disposition.facts},b.suppressed)>=1 THEN s.buyer END) qualified,
           count(DISTINCT CASE WHEN acq_source_qualification(s.businessId,s.evidence,${disposition.facts},b.suppressed)=2 THEN s.buyer END) contactable
         FROM finder_qualification_sources s JOIN attributed f ON f.business=s.businessId AND f.buyer=s.buyer
@@ -177,18 +178,26 @@ export function managerAcquisition(businessId:string,managerId:string,now=Date.n
         WHERE s.businessId=? AND json_extract(s.evidence,'$.adapterId') IS NOT NULL
           AND json_extract(s.evidence,'$.sourceKind') IN ('request','inbound') AND ${disposition.available}
         GROUP BY json_extract(s.evidence,'$.adapterId')`).all(businessId,sourceDay.start,sourceDay.end,businessId);
-      for(const row of rows)qualifiedBySource.set(row.sourceId,{qualified:row.qualified,contactable:row.contactable});
+      for(const row of rows)qualifiedBySource.set(row.sourceId,{qualified:row.qualified,
+        contactable:row.contactable,evidence:row.evidence});
     }
+    let sourceQualificationUnknown=0;
     const capacity=sources.map(s=>{
-      const yieldPerPage=s.completedPages? (yieldRows.find(r=>r.sourceId===s.id)?.n??0)/s.completedPages:null;
+      const relevant=yieldRows.find(r=>r.sourceId===s.id)?.n??0;
+      const yieldPerPage=s.completedPages? relevant/s.completedPages:null;
+      const qualification=qualifiedBySource.get(s.id);
+      const evidence=qualification?.evidence??0;
+      const qualificationKnown=relevant===0 || evidence>=relevant;
+      if(!qualificationKnown)sourceQualificationUnknown+=relevant-evidence;
       const estimatedNew=yieldPerPage===null?null:Math.min(s.remaining??Infinity,Math.floor(s.usablePages*yieldPerPage));
-      return {...s,...(qualifiedBySource.get(s.id)??{qualified:0,contactable:0}),yieldPerPage,estimatedNew,
+      return {...s,qualified:qualificationKnown?(qualification?.qualified??0):null,
+        contactable:qualificationKnown?(qualification?.contactable??0):null,yieldPerPage,estimatedNew,
         currency:"not-recorded" as const,observationDayUTC:new Date(now).toISOString().slice(0,10)};
     });
     const projectedAdditional=capacity.reduce((sum,s)=>sum+(s.estimatedNew??0),0);
     const limitingSource=capacity.find(s=>s.reason)?.id??capacity[0]?.id??null;
     return {...result,...outcomes(db,businessId,now),sources:capacity,observationDayUTC:new Date(now).toISOString().slice(0,10),
-      ambiguousRelevant,
+      ambiguousRelevant,sourceQualificationUnknown,
       ...sourceCosts(db,businessId,now),limitingSource,
       projectedAdditional,expectedShortfall:Math.max(0,result.shortfall-projectedAdditional),
       alternatives:capacity.filter(s=>s.id!==limitingSource && s.reason===null).map(s=>s.id)

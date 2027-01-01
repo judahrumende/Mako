@@ -35,6 +35,7 @@ async function fixture(){
 
 import { handoffProspect } from "../commerce/customer-finder.js";
 import { managerAcquisition, portfolioAcquisition } from "../commerce/acquisition-measures.js";
+import { operationStore } from "../commerce/commercial-mandate.js";
 
 it("credits distinct relevant buyers once per UTC day and unions overlapping Businesses",async()=>{
   const home=mkdtempSync(join(tmpdir(),"acquisition-"));
@@ -108,5 +109,31 @@ it("does not double-attribute a same-time first-relevant tie to source rows",asy
     expect(measure.sources.map(s=>({id:s.id,yieldPerPage:s.yieldPerPage,qualified:s.qualified,contactable:s.contactable})))
       .toEqual([{id:"tie-a",yieldPerPage:0,qualified:0,contactable:0},{id:"tie-b",yieldPerPage:0,qualified:0,contactable:0}]);
     clock.mockRestore();
+  }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("keeps legacy qualification without an adapter unattributed instead of reporting zero",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"acquisition-legacy-source-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a]}=await fixture();
+    vi.spyOn(Date,"now").mockImplementation(()=>now);
+    const source:DiscoverySource={id:"legacy-adapter",kind:"requests",
+      inventory:()=>({key:"legacy-v1",permission:"Fixture only",dailyPages:1,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      async read(){return {nextCursor:"next",costCents:0,prospects:[{identity:"domain:legacy.example",
+        source:"legacy-source",observedAt:now-1,fit:"Supported",need:"CSV cleanup",contact:"unknown" as const,
+        sourceKind:"request" as const,offerId:"csv-cleanup",fitEvidence:"supported" as const}]};}};
+    await runDiscoverySchedules(now,[source]);
+    operationStore(true,db=>{
+      const row=db.prepare<[string],{businessId:string;buyer:string;evidence:string}>(
+        "SELECT businessId,buyer,evidence FROM finder_qualification_sources WHERE businessId=?").get(a.businessId)!;
+      const evidence=JSON.parse(row.evidence) as Record<string,unknown>;
+      delete evidence.adapterId;
+      db.prepare("UPDATE finder_qualification_sources SET evidence=? WHERE businessId=? AND buyer=?")
+        .run(JSON.stringify(evidence),row.businessId,row.buyer);
+    });
+    const measured=managerAcquisition(a.businessId,a.managerId,now,[source]);
+    expect(measured).toMatchObject({sourceQualificationUnknown:1});
+    expect(measured.sources[0]).toMatchObject({yieldPerPage:1,qualified:null,contactable:null});
   }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
