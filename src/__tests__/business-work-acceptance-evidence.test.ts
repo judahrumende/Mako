@@ -1,0 +1,306 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { operationStore } from "../commerce/commercial-store.js";
+import { createBusinessWorkEvidenceStore } from "../commerce/business-work-evidence-binding.js";
+import { withSales } from "../sales-store.js";
+import { readBusinessWorkAcceptanceEvidence } from "../commerce/business-work-acceptance-evidence.js";
+import type { BusinessWorkEvidenceReference } from "../commerce/business-work-evidence-binding.js";
+
+let home: string;
+const now = Date.now();
+const reference = "receipt-12";
+const operationId = "pi_fixture";
+const account = "acct_fixture";
+const provider = "stripe";
+const output = JSON.stringify({ deliverable: "fixture-report", version: 1 });
+const checksum = createHash("sha256").update(output).digest("hex");
+const correctedOutput = JSON.stringify({ deliverable: "fixture-report", version: 2 });
+const correctedChecksum = createHash("sha256").update(correctedOutput).digest("hex");
+const transmittedAt = now - 5_000;
+const acceptedAt = now - 1_000;
+
+const evidenceReference: BusinessWorkEvidenceReference = {
+  version: 1, status: "unverified-evidence-reference", outcomeId: "effect-1:1", effectId: "effect-1", generation: 1,
+  jobId: "job-1", workKey: "work-1", businessId: "store-1", reference, operationId, reservationId: null, provider, account,
+  executorId: "mira", intentHash: "a".repeat(64), scopeDigest: "b".repeat(64), qualityDigest: checksum,
+  evidenceDigest: "d".repeat(64),
+};
+const operation = { type: "customer-payment-settlement" as const, operationId, provider, account };
+const pin = { version: 1, sha256: checksum };
+const businessWork = {
+  version: 1, type: operation.type, operationId, businessId: evidenceReference.businessId, workKey: evidenceReference.workKey,
+  generation: 1, effectId: evidenceReference.effectId, jobId: evidenceReference.jobId, executorId: evidenceReference.executorId,
+  scopeDigest: evidenceReference.scopeDigest, intentHash: evidenceReference.intentHash, reservationId: null,
+};
+const binding = { reference, businessWork, business: "Store", experimentId: 1, seller: { abn: "51824753556" },
+  amountCents: 4900, currency: "AUD", acceptedAt: now - 10_000 };
+const bindingJson = JSON.stringify(binding);
+const bindingHash = createHash("sha256").update(bindingJson).digest("hex");
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "business-work-acceptance-evidence-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  operationStore(true, db => {
+    createBusinessWorkEvidenceStore(db);
+    db.prepare(`INSERT INTO business_work_evidence_references
+      (version,status,outcome_id,effect_id,generation,job_id,work_key,business_id,reference,operation_id,
+       reservation_id,provider,account,executor_id,intent_hash,scope_digest,quality_digest,evidence_digest)
+      VALUES (@version,@status,@outcomeId,@effectId,@generation,@jobId,@workKey,@businessId,@reference,@operationId,
+        @reservationId,@provider,@account,@executorId,@intentHash,@scopeDigest,@qualityDigest,@evidenceDigest)`).run(evidenceReference);
+  });
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(home, { recursive: true, force: true });
+});
+
+type Payment = "settled" | "reversed" | "refunded" | "disputed";
+
+function seedCheckout(state: Payment = "settled") {
+  withSales(db => {
+    db.exec("DROP TABLE IF EXISTS customer_checkout_observations; DROP TABLE IF EXISTS customer_checkouts;");
+    db.exec(`CREATE TABLE customer_checkouts(reference TEXT PRIMARY KEY,binding TEXT NOT NULL,bindingHash TEXT NOT NULL,
+      provider TEXT NOT NULL,mode TEXT NOT NULL,sellerAccount TEXT NOT NULL,state TEXT NOT NULL,hostedUrl TEXT,sessionId TEXT,
+      paymentId TEXT,verifiedAt INTEGER,createdAt INTEGER NOT NULL,expiresAt INTEGER NOT NULL,balanceId TEXT);
+      CREATE TABLE customer_checkout_observations(id INTEGER PRIMARY KEY,reference TEXT NOT NULL,at INTEGER NOT NULL,
+        state TEXT NOT NULL,evidence TEXT NOT NULL);`);
+    db.prepare("INSERT INTO customer_checkouts VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(reference, bindingJson, bindingHash,
+      provider, "live", account, state, "https://checkout.example.invalid", "cs_fixture", operationId, now - 100,
+      now - 20_000, now + 100_000, "balance-1");
+    db.prepare("INSERT INTO customer_checkout_observations(reference,at,state,evidence) VALUES(?,?,?,?)").run(reference, now - 50,
+      state, JSON.stringify({ requestStartedAt: now - 60, paymentId: operationId,
+        payment: { chargeId: "ch_fixture", paidAt: now - 8_000, refundedCents: state === "refunded" ? 700 : 0,
+          feeCents: 100, settlementAvailable: true } }));
+  });
+}
+
+type Order = { output?: string | null; checksum?: string | null; review?: number; transmittedAt?: number | null;
+  downloadedAt?: number | null; downloadAttempts?: number };
+
+function seedOrder(order: Order = {}) {
+  withSales(db => {
+    db.exec(`DROP TABLE IF EXISTS service_orders; DROP TABLE IF EXISTS buyer_corrections;
+      DROP TABLE IF EXISTS buyer_delivery_acceptance; DROP TABLE IF EXISTS service_delivery_acceptances;
+      CREATE TABLE service_orders(reference TEXT PRIMARY KEY, priceCents INTEGER NOT NULL DEFAULT 4900, output TEXT, checksum TEXT,
+        review INTEGER NOT NULL DEFAULT 0, downloadedAt INTEGER, downloadAttempts INTEGER NOT NULL DEFAULT 0,
+        transmittedAt INTEGER);
+      CREATE TABLE buyer_corrections(id TEXT PRIMARY KEY, reference TEXT NOT NULL, requestKey TEXT NOT NULL,
+        version INTEGER NOT NULL, message TEXT NOT NULL, requestedAt INTEGER NOT NULL, state TEXT NOT NULL,
+        input TEXT, output TEXT, checksum TEXT, releasedAt INTEGER, transmittedAt INTEGER);
+      CREATE TABLE buyer_delivery_acceptance(reference TEXT NOT NULL, version INTEGER NOT NULL, at INTEGER NOT NULL,
+        PRIMARY KEY(reference,version));
+      CREATE TABLE service_delivery_acceptances(reference TEXT PRIMARY KEY, evidence TEXT NOT NULL, acceptedAt INTEGER NOT NULL);`);
+    db.prepare("INSERT INTO service_orders(reference,output,checksum,review,downloadedAt,downloadAttempts,transmittedAt) VALUES(?,?,?,?,?,?,?)")
+      .run(reference,
+        order.output === undefined ? output : order.output,
+        order.checksum === undefined ? checksum : order.checksum,
+        order.review ?? 0,
+        order.downloadedAt ?? null,
+        order.downloadAttempts ?? 0,
+        order.transmittedAt === undefined ? transmittedAt : order.transmittedAt);
+  });
+}
+
+function acceptVersion(version: number, at: number) {
+  withSales(db => db.prepare("INSERT INTO buyer_delivery_acceptance VALUES(?,?,?)").run(reference, version, at));
+}
+
+function release(version: number, sent: number) {
+  withSales(db => db.prepare(`INSERT INTO buyer_corrections(id,reference,requestKey,version,message,requestedAt,state,input,output,checksum,releasedAt,transmittedAt)
+    VALUES(?,?,?,?,?,?,'released',?,?,?,?,?)`).run(`c-${version}`, reference, `key-${version}-aaaaaaaa`, version, "change it",
+    sent - 1_000, "request", correctedOutput, correctedChecksum, sent - 500, sent));
+}
+
+describe("readBusinessWorkAcceptanceEvidence", () => {
+  it("accepts the exact delivered version after explicit buyer acceptance on a settled checkout", () => {
+    seedCheckout();
+    seedOrder();
+    acceptVersion(1, acceptedAt);
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin)).toMatchObject({
+      status: "accepted", outcomeQualified: false, outcomeId: "effect-1:1", reference, operationId, provider, account,
+      deliveredVersion: 1, artifactSha256: checksum, deliveredAt: transmittedAt, acceptedAt,
+    });
+  });
+
+  it("produces a stable evidence digest for the same saved records", () => {
+    seedCheckout();
+    seedOrder();
+    acceptVersion(1, acceptedAt);
+    const first = readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin);
+    const second = readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin);
+    expect(first.status).toBe("accepted");
+    expect(second).toEqual(first);
+  });
+
+  it("never counts downloads without an explicit acceptance", () => {
+    seedCheckout();
+    seedOrder({ downloadedAt: now - 3_000, downloadAttempts: 4 });
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin))
+      .toEqual({ status: "rejected", reason: "not-accepted" });
+  });
+
+  it("rejects an acceptance recorded before the artifact was transmitted", () => {
+    seedCheckout();
+    seedOrder();
+    acceptVersion(1, transmittedAt - 1);
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin))
+      .toEqual({ status: "rejected", reason: "not-accepted" });
+  });
+
+  it("rejects an acceptance recorded in the future", () => {
+    seedCheckout();
+    seedOrder();
+    acceptVersion(1, now + 60_000);
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin))
+      .toEqual({ status: "rejected", reason: "not-accepted" });
+  });
+
+  it("does not carry an earlier version's acceptance onto a released correction", () => {
+    seedCheckout();
+    seedOrder();
+    acceptVersion(1, acceptedAt);
+    release(2, now - 2_000);
+    const correctedPin = { version: 2, sha256: correctedChecksum };
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, correctedPin))
+      .toEqual({ status: "rejected", reason: "not-accepted" });
+    acceptVersion(2, now - 500);
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, correctedPin)).toMatchObject({
+      status: "accepted", deliveredVersion: 2, artifactSha256: correctedChecksum, deliveredAt: now - 2_000,
+    });
+  });
+
+  it("rejects a different Job output even when the supplied file pin matches", () => {
+    seedCheckout();
+    seedOrder();
+    acceptVersion(1, acceptedAt);
+    operationStore(true, db => db.prepare("UPDATE business_work_evidence_references SET quality_digest=?").run(correctedChecksum));
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin))
+      .toEqual({ status: "rejected", reason: "artifact-mismatch" });
+  });
+
+  it("rejects delivery before payment", () => {
+    seedCheckout();
+    seedOrder({ transmittedAt: now - 9_000 });
+    acceptVersion(1, acceptedAt);
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin))
+      .toEqual({ status: "rejected", reason: "not-delivered" });
+  });
+
+  it("rejects a settlement for a different invoice amount", () => {
+    seedCheckout();
+    seedOrder();
+    acceptVersion(1, acceptedAt);
+    withSales(db => db.prepare("UPDATE service_orders SET priceCents=5000").run());
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin))
+      .toEqual({ status: "rejected", reason: "mismatch" });
+  });
+
+  it("rejects a missing correction even when the final version was accepted", () => {
+    seedCheckout();
+    seedOrder();
+    release(3, now - 2_000);
+    acceptVersion(3, acceptedAt);
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, { version: 3, sha256: correctedChecksum }))
+      .toEqual({ status: "rejected", reason: "ambiguous" });
+  });
+
+  it("rejects when the pinned version or hash is not the delivered artifact", () => {
+    seedCheckout();
+    seedOrder();
+    acceptVersion(1, acceptedAt);
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, { version: 2, sha256: checksum }))
+      .toEqual({ status: "rejected", reason: "artifact-mismatch" });
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, { version: 1, sha256: correctedChecksum }))
+      .toEqual({ status: "rejected", reason: "artifact-mismatch" });
+  });
+
+  it("rejects delivered output that no longer matches its recorded checksum", () => {
+    seedCheckout();
+    seedOrder({ output: JSON.stringify({ deliverable: "altered" }) });
+    acceptVersion(1, acceptedAt);
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin))
+      .toEqual({ status: "rejected", reason: "artifact-mismatch" });
+  });
+
+  it("rejects an order that was never transmitted", () => {
+    seedCheckout();
+    seedOrder({ transmittedAt: null });
+    acceptVersion(1, acceptedAt);
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin))
+      .toEqual({ status: "rejected", reason: "not-delivered" });
+  });
+
+  it("rejects an order under review", () => {
+    seedCheckout();
+    seedOrder({ review: 1 });
+    acceptVersion(1, acceptedAt);
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin))
+      .toEqual({ status: "rejected", reason: "review" });
+  });
+
+  it("rejects while a buyer correction request is still open", () => {
+    seedCheckout();
+    seedOrder();
+    acceptVersion(1, acceptedAt);
+    withSales(db => db.prepare(`INSERT INTO buyer_corrections(id,reference,requestKey,version,message,requestedAt,state)
+      VALUES('c-2',?,'key-2-aaaaaaaa',2,'change it',?,'requested')`).run(reference, now - 100));
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin))
+      .toEqual({ status: "rejected", reason: "ambiguous" });
+  });
+
+  it("does not accept an owner-recorded delivery acceptance that carries no version or hash", () => {
+    seedCheckout();
+    seedOrder();
+    withSales(db => db.prepare("INSERT INTO service_delivery_acceptances VALUES(?,?,?)").run(reference, "owner note", acceptedAt));
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin))
+      .toEqual({ status: "rejected", reason: "unversioned-acceptance" });
+  });
+
+  it("rejects when the saved service order is missing", () => {
+    seedCheckout();
+    seedOrder();
+    acceptVersion(1, acceptedAt);
+    withSales(db => db.prepare("DELETE FROM service_orders").run());
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin))
+      .toEqual({ status: "rejected", reason: "missing-order" });
+  });
+
+  it.each(["reversed", "refunded", "disputed"] as const)("rejects a %s settlement even with explicit acceptance", state => {
+    seedCheckout(state);
+    seedOrder();
+    acceptVersion(1, acceptedAt);
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin))
+      .toEqual({ status: "rejected", reason: state });
+  });
+
+  it("rejects a checkout payment that does not match the operation", () => {
+    seedCheckout();
+    seedOrder();
+    acceptVersion(1, acceptedAt);
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, { ...operation, operationId: "operation-12" }, pin))
+      .toEqual({ status: "rejected", reason: "mismatch" });
+  });
+
+  it("rejects when no sales store exists", () => {
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin))
+      .toEqual({ status: "rejected", reason: "inaccessible" });
+  });
+});
+
+it("rejects a missing stored Business work reference even with an accepted order", () => {
+  seedCheckout();
+  seedOrder();
+  acceptVersion(1, acceptedAt);
+  expect(readBusinessWorkAcceptanceEvidence(now, "missing:1", operation, pin))
+    .toEqual({ status: "rejected", reason: "inaccessible" });
+});
+
+it("rejects an invalid artifact pin", () => {
+  seedCheckout();
+  seedOrder();
+  expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, { version: 0, sha256: "bad" }))
+    .toEqual({ status: "rejected", reason: "mismatch" });
+});
