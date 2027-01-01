@@ -1,68 +1,39 @@
 import { spawn } from "node:child_process";
-import fs from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import Database from "better-sqlite3";
-import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, stateFile } from "./local-config.js";
+import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent } from "./local-config.js";
 import { maxConcurrentWorkers, withFleetLock, withWorkerLock } from "./dispatch-lock.js";
 import { fleetPaused, emergencyLockdownActive } from "./state/fleet-state.js";
 import { agentIds } from "./fleet-paths.js";
 import { observeDispatcher } from "./state/dispatcher-observations.js";
-import { approvedModelSpending } from "./inference/approved-model-spending.js";
 import { openAiStatus } from "./inference/openai-session.js";
+import { DispatchScanPool } from "./dispatch-scan.js";
 
-function dueWork(ids: string[], openAiOnly = false): { ids: string[]; delayMs: number } {
-  const now = Date.now();
-  let delayMs = 15_000;
-  const due: { id: string; at: number }[] = [];
-  for (const id of ids) {
-    try {
-      const file = stateFile(agentDirectory(id));
-      if (!fs.existsSync(file)) continue;
-      const config = loadAgent(agentDirectory(id));
-      const monetary = approvedModelSpending(config).monetary;
-      if (!monetary?.automatic) continue;
-      if (openAiOnly && monetary.provider !== "openai") continue;
-      const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
-      try {
-        const hasSchedules = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recurring_jobs'").get());
-        const state = db.prepare(`SELECT
-          EXISTS(SELECT 1 FROM agent_jobs WHERE state = 'running') AS running,
-          (SELECT value FROM kv WHERE key = 'archipelago_pause') AS pauseReason,
-          (SELECT due_at FROM agent_jobs WHERE state = 'queued'
-            AND id NOT LIKE 'chief-chat-%' AND id NOT LIKE 'worker-chat-%'
-            ORDER BY due_at, id LIMIT 1) AS nextDueAt,
-          ${hasSchedules ? `(SELECT MIN(next_due_at) FROM recurring_jobs AS schedule WHERE enabled = 1
-            AND NOT EXISTS (SELECT 1 FROM agent_jobs WHERE schedule_id = schedule.id
-              AND state IN ('queued', 'running', 'needs_review')))` : "NULL"} AS nextScheduleAt
-        `).get() as { running: number; pauseReason: string | undefined; nextDueAt: number | null; nextScheduleAt: number | null };
-        if (state.running) {
-          due.push({ id, at: -1 });
-          continue;
-        }
-        if (monetary.provider === "openai" && !openAiStatus().connected) continue;
-        if (state.pauseReason) continue;
-        const dueAt = Math.min(state.nextDueAt ?? Infinity, state.nextScheduleAt ?? Infinity);
-        if (dueAt <= now) due.push({ id, at: dueAt });
-        else delayMs = Math.min(delayMs, dueAt - now);
-      } finally {
-        db.close();
-      }
-    } catch {
-      console.error(`Could not read jobs for ${id}. Inspect the agent locally.`);
-    }
-  }
-  return { ids: due.sort((a, b) => a.at - b.at).map(entry => entry.id), delayMs: due.length ? 1000 : delayMs };
+async function dueWork(ids: string[], openAiOnly: boolean, scanner: DispatchScanPool): Promise<{ ids: string[]; delayMs: number }> {
+  const result = await scanner.scan(ids, {
+    now: Date.now(),
+    openAiOnly,
+    openAiConnected: !openAiOnly || openAiStatus().connected,
+  });
+  for (const failure of result.failures) console.error(`Could not read jobs for ${failure.id}. Inspect the agent locally.`);
+  return { ids: result.ids, delayMs: result.delayMs };
+}
+
+const dashboardDispatchScanner = new DispatchScanPool();
+
+export function mayStartFleetWorker(activeCount: number, aborted = false): boolean {
+  return activeCount < maxConcurrentWorkers && !aborted && !fleetPaused() && !emergencyLockdownActive();
 }
 
 export async function dispatchDashboardWork(active: Set<string>) {
-  if (fleetPaused() || emergencyLockdownActive() || process.env.ARCHIPELAGO_FIXTURE_URL) return;
-  const next = dueWork(agentIds().filter(id => !active.has(id)), true);
+  if (!mayStartFleetWorker(active.size) || process.env.ARCHIPELAGO_FIXTURE_URL) return;
+  const next = await dueWork(agentIds().filter(id => !active.has(id)), true, dashboardDispatchScanner);
   const { work } = await import("./agent/worker.js");
   for (const id of next.ids) {
-    if (active.size >= maxConcurrentWorkers || fleetPaused()) break;
+    if (!mayStartFleetWorker(active.size)) break;
     if (!await withWorkerLock(agentDirectory(id), async () => true)) continue;
-    if (active.has(id) || active.size >= maxConcurrentWorkers) continue;
+    if (!mayStartFleetWorker(active.size)) break;
+    if (active.has(id)) continue;
     active.add(id);
     void work(id, true).catch(() => {}).finally(() => active.delete(id));
   }
@@ -95,6 +66,7 @@ function startWorker(id: string, signal: AbortSignal): Promise<void> {
 
 export async function supervise(once: boolean): Promise<void> {
   const controller = new AbortController();
+  const scanPool = new DispatchScanPool();
   const stop = () => controller.abort();
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
@@ -148,10 +120,11 @@ export async function supervise(once: boolean): Promise<void> {
           }
         }
         const next = fleetPaused() || emergencyLockdownActive() ? { ids: [], delayMs: 15_000 } :
-          dueWork([...ids.slice(split), ...ids.slice(0, split)].filter(id => !active.has(id)));
+          await dueWork([...ids.slice(split), ...ids.slice(0, split)].filter(id => !active.has(id)), false, scanPool);
         for (const id of next.ids) {
-          if (active.size >= maxConcurrentWorkers || controller.signal.aborted || fleetPaused() || emergencyLockdownActive()) break;
+          if (!mayStartFleetWorker(active.size, controller.signal.aborted)) break;
           if (!await withWorkerLock(agentDirectory(id), async () => true)) continue;
+          if (!mayStartFleetWorker(active.size, controller.signal.aborted)) break;
           last = id;
           const running = startWorker(id, controller.signal).catch(error => {
             console.error(error instanceof Error ? error.message : "Worker failed.");
@@ -175,6 +148,7 @@ export async function supervise(once: boolean): Promise<void> {
   } catch (error) {
     if (!controller.signal.aborted) throw error;
   } finally {
+    await scanPool.close();
     process.removeListener("SIGTERM", stop);
     process.removeListener("SIGINT", stop);
   }
