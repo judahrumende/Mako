@@ -214,6 +214,39 @@ it("terminates a failed worker and replaces it on the next scan", async () => {
   }
 });
 
+it("releases settled failed-worker termination bookkeeping across repeated scans", async () => {
+  let workerIndex = 0;
+  const pool = new DispatchScanPool(0, () => {
+    const index = workerIndex++;
+    const worker = Object.assign(new EventEmitter(), {
+      ref() { return this; },
+      unref() { return this; },
+      terminate() { return Promise.resolve(1); },
+      postMessage(message: { requestId: number }) {
+        queueMicrotask(() => this.emit("message", {
+          requestId: message.requestId,
+          result: { malformed: true },
+        }));
+      },
+    });
+    return worker as unknown as Worker;
+  });
+
+  try {
+    for (let scan = 0; scan < 20; scan++) {
+      await expect(pool.scan([`fixture-${scan}`], { now: 0, openAiOnly: false, openAiConnected: true }))
+        .rejects.toThrow("invalid response");
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const retained = (pool as unknown as { terminatingWorkers: Map<Worker, Promise<void>> }).terminatingWorkers;
+      expect(retained.size).toBe(0);
+    }
+    expect(workerIndex).toBe(80);
+    await pool.close();
+  } finally {
+    await pool.close();
+  }
+});
+
 it("keeps due order, rereads job and policy changes, and restarts after shutdown", async () => {
   const previousHome = process.env.ARCHIPELAGO_HOME;
   const home = mkdtempSync(path.join(tmpdir(), "mako-dispatch-scan-"));

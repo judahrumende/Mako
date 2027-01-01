@@ -364,7 +364,10 @@ export class DispatchScanPool {
 
   private terminateWorker(worker: Worker): void {
     if (this.terminatingWorkers.has(worker)) return;
-    const termination = worker.terminate().then(() => undefined, () => undefined);
+    let termination!: Promise<void>;
+    termination = worker.terminate().then(() => undefined, () => undefined).finally(() => {
+      if (this.terminatingWorkers.get(worker) === termination) this.terminatingWorkers.delete(worker);
+    });
     this.terminatingWorkers.set(worker, termination);
   }
 }
