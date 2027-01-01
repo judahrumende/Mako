@@ -388,7 +388,7 @@ export function correctiveReplyOutcome(sales:import("better-sqlite3").Database,i
   return {response:reply,acceptedQuote};
 }
 
-function correctiveObservations(db:import("better-sqlite3").Database,experiment:CorrectiveExperiment,now:number):CorrectiveObservation[]{
+export function correctiveObservations(db:import("better-sqlite3").Database,experiment:CorrectiveExperiment,now:number):CorrectiveObservation[]{
   return readSales(sales=>{
     if(!sales || !has(sales,"service_proposals") || !has(sales,"sales_messages") || !has(sales,"sales_leads") ||
       !has(db,"portfolio_buyer_keys") || !has(db,"portfolio_buyers"))return [];
@@ -404,7 +404,7 @@ function correctiveObservations(db:import("better-sqlite3").Database,experiment:
       try{p=JSON.parse(row.terms);}catch{return [];}
       if(p.commercialExperimentId!==experiment.id)return [];
       const buyer=db.prepare<[string,string,string],{id:string}>(`SELECT DISTINCT b.id FROM portfolio_buyer_keys k
-        JOIN portfolio_buyers b ON b.id=k.buyer WHERE k.key IN (?,?) AND b.owner=? AND b.review=0 AND b.suppressed=0`)
+        JOIN portfolio_buyers b ON b.id=k.buyer WHERE k.key IN (?,?) AND b.owner=?`)
         .all(emailHash(row.email),emailHash(row.email,true),experiment.businessId);
       if(buyer.length!==1)return [];
       const outcome=correctiveReplyOutcome(sales,{leadId:row.leadId,messageId:row.messageId,email:row.email,
