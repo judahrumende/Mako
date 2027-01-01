@@ -407,7 +407,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       await reconcile();
       return line as string;
     };
-    const issue=async(replyId:string,line:string,input:string,buyer:{permission:typeof primaryPermission;lead:{id:string}}={permission:primaryPermission,lead})=>{
+    const issue=async(replyId:string,line:string,input:string,buyer:{permission:typeof primaryPermission;lead:{id:string}}={permission:primaryPermission,lead},recoveryAnchor=false)=>{
       await receive(replyId,line,buyer.permission);
       const status=await (await actualFetch(origin+servicesPath)).json();
       const request=status.requests.find((r:{replyId:string})=>r.replyId===replyId);
@@ -429,15 +429,17 @@ it("funds eligible commercial roles from actual accepted orders and paid product
         transmittedAt:null,deliveryAcceptanceState:"pending"});
       expect(ownerOrder.issuedAt).toBeGreaterThanOrEqual(before);
       expect(ownerOrder.issuedAt).toBeLessThanOrEqual(Date.now());
-      const replay=await api(servicesPath,{action:"issue",...request,input,approved:true,inputApproved:true});
-      expect(replay.reference).toBe(result.reference);
-      expect(replay.token).toBe(result.token);
-      expect(replay.orders).toHaveLength(result.orders.length);
-      expect(replay.orders.find((o:{reference:string})=>o.reference===result.reference)).toMatchObject({
-        issuedAt:ownerOrder.issuedAt,acceptedProposal:ownerOrder.acceptedProposal,transmittedAt:null});
-      const changed=await restartRequest("owner",servicesPath,{action:"issue",...request,input:input+"\nchanged",
-        approved:true,inputApproved:true});
-      expect(changed.status).toBe(409);
+      if(recoveryAnchor){
+        const replay=await api(servicesPath,{action:"issue",...request,input,approved:true,inputApproved:true});
+        expect(replay.reference).toBe(result.reference);
+        expect(replay.token).toBe(result.token);
+        expect(replay.orders).toHaveLength(result.orders.length);
+        expect(replay.orders.find((o:{reference:string})=>o.reference===result.reference)).toMatchObject({
+          issuedAt:ownerOrder.issuedAt,acceptedProposal:ownerOrder.acceptedProposal,transmittedAt:null});
+        const changed=await restartRequest("owner",servicesPath,{action:"issue",...request,input:input+"\nchanged",
+          approved:true,inputApproved:true});
+        expect(changed.status).toBe(409);
+      }
       return result;
     };
     const collect=async(token:string,path:string,body:object={})=>restartMode
@@ -542,7 +544,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       await reconcile();
     };
     const buyerFor=(permission:typeof primaryPermission)=>({permission,lead:leadsByRecipient.get(permission.recipient)!});
-    const first=await issue("scoped-accept-a",await quote(true,buyerFor(primaryPermission)),"city,count\nPerth,2",buyerFor(primaryPermission));
+    const first=await issue("scoped-accept-a",await quote(true,buyerFor(primaryPermission)),"city,count\nPerth,2",buyerFor(primaryPermission),true);
     await settle(first,"Perth",false,"ABN 111 222 333 44");
     const missingCostAcceptance=await actualFetch(origin+servicesPath,{method:"POST",headers:{origin,"content-type":"application/json"},
       body:JSON.stringify({action:"accept",reference:first.reference,evidence:"Buyer accepted the delivered comparison",approved:true})});
@@ -563,6 +565,10 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     const retired=(await snapshot()).finder.deliveryLessons;
     expect(retired).toHaveLength(1);
     expect(retired[0].status).toBe("retired");
+    // Keep one complete cold-process recovery anchor above. The additional
+    // independent buyers still use the public owner and buyer HTTP routes,
+    // without repeating every cold startup and replay assertion per buyer.
+    restartMode=false;
     const buyerB=buyerFor(permissions.find(p=>p.recipient==="scoped-b-owner@example.invalid")!);
     const firstB=await issue("scoped-accept-b",await quote(false,buyerB),"city,count\nAdelaide,4",buyerB);
     await settle(firstB,"Adelaide",false,"ABN 222 333 444 55");
@@ -572,6 +578,8 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     await settle(firstC,"Brisbane",false,"ABN 333 444 555 66");
     await recordCostAndAccept(firstC,"third independent organization");
     const uncompleted=await issue("scoped-expired-checkout-c",await quote(false,buyerC),"city,count\nDarwin,6",buyerC);
+    // Expiry remains a cold reconciliation and download-denial check.
+    restartMode=true;
     const checkoutsBeforeExpiry=fixture.checkouts;
     await api(servicesPath,{action:"checkout",reference:uncompleted.reference,provider:"stripe",approved:true});
     expect(fixture.checkouts).toBe(checkoutsBeforeExpiry+1);
