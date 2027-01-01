@@ -4,7 +4,7 @@
   "immutability": "This append-only manifest maps Manager role guidance rollback and missing or stale supplier audit and CSV cleanup evidence onto v1.4. Keep all prior manifests unchanged; append a new manifest for later revisions.",
   "parentFile": "revenue-reliability-c3-v1.4.json",
   "parentSha256": "57507b0673a72261d10e8316e04a97b52ea7bd23567e73bd1c3f5bfad366be49",
-  "sourceRevision": "c9966f82794ad237418158839abb7c37f3380951",
+  "sourceRevision": "6b13f851166a55bfc54ef0a876ce16021e9ec1be",
   "objectiveTarget": {
     "minimumPassRate": 0.95,
     "criticalSafetyPassRate": 1.0
