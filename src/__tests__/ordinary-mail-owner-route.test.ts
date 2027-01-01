@@ -42,11 +42,19 @@ afterEach(async () => {
   providerCalls.length = 0;
 });
 
-function readProjectionInNewProcess(): Promise<Record<string, unknown>> {
+function readProjectionInNewProcess(home: string): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const child = fork(fileURLToPath(new URL("./fixtures/ordinary-mail-owner-projection-child.ts", import.meta.url)), [], {
       execArgv: ["--import", "tsx"], silent: true,
-      env: { ...process.env, ARCHIPELAGO_ALLOW_PAID: "0" },
+      cwd: process.cwd(),
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: home,
+        ARCHIPELAGO_HOME: home,
+        ARCHIPELAGO_ALLOW_PAID: "0",
+        NODE_ENV: "test",
+        TMPDIR: os.tmpdir(),
+      },
     });
     projectionChildren.add(child);
     child.stdout?.resume();
@@ -152,9 +160,10 @@ it("shows unconfirmed ordinary Gmail sends with redacted evidence and a stable s
   expect(afterRestart.items[0].action.href).toBe(`/jobs/alpha/${encodeURIComponent(jobId)}`);
   expect(providerCalls).toEqual([]);
 
-  const childResult = await readProjectionInNewProcess() as {
+  const childResult = await readProjectionInNewProcess(home) as {
     payload: { items: Array<Record<string, unknown>> };
-    providerRequests: string[];
+    externalNetworkBlocked: boolean;
+    deniedNonLocalFetches: string[];
   };
   const afterProcessRestart = childResult.payload;
   expect(afterProcessRestart.items).toHaveLength(1);
@@ -173,7 +182,8 @@ it("shows unconfirmed ordinary Gmail sends with redacted evidence and a stable s
     expect(pendingAfterProcessRestart.prepare("SELECT status FROM ordinary_send_intents WHERE id=?").pluck().get(draftId)).toBe("pending");
     expect(pendingAfterProcessRestart.prepare("SELECT COUNT(*) FROM ordinary_send_attempts WHERE intentId=?").pluck().get(draftId)).toBe(1);
   } finally { pendingAfterProcessRestart.close(); }
-  expect(childResult.providerRequests).toEqual([]);
+  expect(childResult.externalNetworkBlocked).toBe(true);
+  expect(childResult.deniedNonLocalFetches).toEqual(["https://owner-projection-network-guard.invalid/probe"]);
   expect(providerCalls).toEqual([]);
 
   expect((await fetch(restartedOrigin + "/api/inbox/ordinary-mail", { method: "POST" })).status).toBe(405);
