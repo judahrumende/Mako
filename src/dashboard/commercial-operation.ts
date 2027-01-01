@@ -32,7 +32,7 @@ import { localReadOrMutation, readJsonBody, sendJson, type RouteHandler } from "
 import { venturePage, ventureSummary } from "../commerce/ventures.js";
 
 import {channelSelectionFor} from "../commerce/channel-selection.js";
-import { offerDecisionPage } from "../commerce/offer-validation.js";
+import { offerDecisionFor, offerDecisionPage } from "../commerce/offer-validation.js";
 import { bindIntroductionSeller, recordIntroductionPermission, revokeIntroductionPermission, introductionReview } from "../commerce/scoped-introductions.js";
 import { withSalesLock } from "../dispatch-lock.js";
 import { fleetDirectory } from "../fleet-paths.js";
@@ -43,7 +43,9 @@ function confirmation(binding:string,revision:number){
 }
 function offerReviewPage(offset=0,experimentId?:number){
   const page=offerDecisionPage(offset,experimentId);
-  return {...page,items:page.items.map(d=>({...d,channelSelection:channelSelectionFor(d.experimentId)}))};
+  // A saved decision is current only while it is still the one the validator
+  // would reproduce today; expired, withdrawn or superseded records are history.
+  return {...page,items:page.items.map(d=>({...d,current:offerDecisionFor(d.experimentId)?.checkedAt===d.checkedAt,channelSelection:channelSelectionFor(d.experimentId)}))};
 }
 
 function status(clockOnly:boolean){

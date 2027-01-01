@@ -339,6 +339,12 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
   const businessView = !!document.querySelector('meta[name="archipelago-business"]')?.content ||
     params.get("business") === "1";
   if (businessView) root.classList.add("coast-business-view");
+  const commercialEvidence = businessView ? panel("Permitted work and offer evidence") : null;
+  if (commercialEvidence) {
+    commercialEvidence.node.setAttribute("role", "region");
+    commercialEvidence.heading.id = "business-commercial-evidence-heading";
+    commercialEvidence.node.setAttribute("aria-labelledby", commercialEvidence.heading.id);
+  }
   const switcher = el("select", "business-switcher");
   switcher.setAttribute("aria-label", "Switch business");
   switcher.hidden = true;
@@ -552,10 +558,53 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
     if (scope.textContent !== notice) scope.textContent = notice;
   }
 
+  function renderCommercialEvidence() {
+    if (!commercialEvidence) return;
+    const current = value("commercial");
+    const isStale = stale("commercial");
+    if (!current || !current.readiness || !Array.isArray(current.readiness.items)) {
+      commercialEvidence.body.replaceChildren(meta(isStale
+        ? "Commercial scope and offer evidence are unavailable. Refresh to check the saved records."
+        : "Commercial scope and offer evidence could not be checked."));
+      return;
+    }
+    const operation = current.running === true ? "Active"
+      : current.enabled === true ? "Enabled · not running" : "Not active";
+    const content = [
+      meta(`Commercial operation · ${operation}${isStale ? " · Last confirmed" : ""}`),
+      isStale ? meta("Refresh unavailable. Showing the last confirmed scope and evidence.") : null,
+      el("h3", "owner-home-evidence-heading", "Saved scope evidence"),
+      rowList(current.readiness.items.map(item => {
+        const title = ({ seller: "Seller identity", receiving: "Receiving account", delivery: "Delivery scope", acquisition: "Acquisition scope" })[item.id] ?? "Scope evidence";
+        const level = ({ configured: "Configured", verified: "Verified", blocked: "Blocked", unknown: "Unknown" })[item.status] ?? "Unknown";
+        return row({ title, subtitle: [item.scope, item.reason].filter(Boolean).join(" · "), end: status(level, item.status, item.status === "verified" ? "ph ph-check-circle" : "ph ph-clock") });
+      }), "No scope evidence recorded."),
+    ];
+    const offerDecisions = current.offerDecisions?.items;
+    if (Array.isArray(offerDecisions) && offerDecisions.length) {
+      content.push(el("h3", "owner-home-evidence-heading", "Private offer research"));
+      content.push(rowList(offerDecisions.map(item => {
+        const assessed = recordedTime(item.checkedAt);
+        const isCurrent = item.current === true;
+        return row({
+          title: `Offer assessment · ${item.decision}`,
+          subtitle: [assessed ? `Assessed ${assessed}` : "Assessment date unavailable", isCurrent ? null : "Not current · expired, withdrawn or superseded",
+            item.reason, item.nextStep, "Research only · commitment not authorized"].filter(Boolean).join(" · "),
+          end: status(isCurrent ? "Private research" : "Not current", isCurrent ? "waiting" : "stale", "ph ph-magnifying-glass"),
+        });
+      }), "No offer decision recorded."));
+    } else {
+      content.push(el("h3", "owner-home-evidence-heading", "Current offer evidence"));
+      content.push(meta("No current offer decision is recorded. Saved scope alone does not verify buyer demand or authorize an offer."));
+    }
+    commercialEvidence.body.replaceChildren(...content.filter(Boolean));
+  }
+
   function render() {
     renderHeader();
     renderFinance();
     renderActivity();
+    renderCommercialEvidence();
     scheduleFreshness();
   }
 
@@ -663,6 +712,7 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
       const trendRead = refreshTrend();
       const reads = [
         fleetRead, trendRead,
+        ...(commercialEvidence ? [update("commercial", () => get("/api/commercial-operation"))] : []),
         update("purchases", () => get("/api/purchase-notifications")),
         update("readiness", () => get("/api/workspace-readiness")),
         readPause(),
@@ -677,7 +727,7 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
       }));
       reads.push(update("growth", () => get("/api/growth")));
       const mount = () => {
-        root.append(scope, setup, dashboard, recent.node, portfolio, businesses.node, orders.recent, more);
+        root.append(scope, setup, dashboard, recent.node, portfolio, businesses.node, commercialEvidence?.node, orders.recent, more);
         root.removeAttribute("data-screen-starting");
       };
       if (!dashboard.isConnected) {

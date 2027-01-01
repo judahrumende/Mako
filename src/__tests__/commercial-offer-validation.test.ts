@@ -81,13 +81,17 @@ it("records a dated offer decision in the commercial review and rejects unsuppor
     expect(offerDecisionFor(999)?.reason).toMatch(/cost floor/);
     await commercialTick();
     const base="http://127.0.0.1:"+address.port+"/api/commercial-operation/offer-decisions?experimentId=44";
-    expect((await (await fetch(base)).json()).total).toBe(1);
+    const before=await (await fetch(base)).json();
+    expect(before.total).toBe(1);
+    expect(before.items[0]).toMatchObject({decision:"test",current:true,checkedAt:expect.any(Number)});
     withSales(db=>db.prepare("INSERT INTO demand_observations(id,experimentId,kind,sourceUrl,evidence,recordedAt,details) VALUES ('withdrawn',44,'loss','https://example.invalid/csv','Buyer withdrew request',?,null)").run(Date.now()));
     expect(offerDecisionFor(44)).toBeUndefined();
     await commercialTick();
     const history=await (await fetch(base)).json();
     expect(history.total).toBe(2);
     expect(history.items[0].decision).toBe("defer");
+    // The new withdrawal-driven defer is the current assessment; the superseded test decision is not.
+    expect(history.items.map((item:{current:boolean})=>item.current)).toEqual([true,false]);
     for(const engine of [chromium,webkit]){
       const browser=await engine.launch();
       try{
