@@ -493,12 +493,13 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
       setup.replaceChildren();
     }
 
-    const purchases = stale("purchases") && !partial ? [] : value("purchases")?.pending ?? [];
-    const purchaseLinks = new Set(purchases.map(purchase => `/finance?tab=purchases&agent=${encodeURIComponent(purchase.agent)}`));
+    const purchaseRecords = value("purchases")?.pending ?? [];
+    const purchases = stale("purchases") && !partial ? [] : purchaseRecords;
+    const purchaseIds = new Set(purchases.map(purchase => purchase.id));
     const attention = (overview?.attention ?? []).flatMap(item => {
       const href = new URL(item.href, location.origin);
       const path = href.pathname + href.search + href.hash;
-      if (href.origin !== location.origin || purchaseLinks.has(path) && !stale("purchases")) return [];
+      if (href.origin !== location.origin || item.purchaseId && purchaseIds.has(item.purchaseId)) return [];
       const ownerId=item.agentId ?? /^\/agents\/([^/]+)/.exec(href.pathname)?.[1] ??
         (href.pathname.startsWith("/inbox/worker-proposals/")?"chief-of-staff":null);
       const agent=workers.find(a=>a.id===ownerId);

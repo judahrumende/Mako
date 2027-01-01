@@ -12,6 +12,27 @@ import { recordChiefActivity } from "../state/chief-activity.js";
 import { pauseFleet } from "../state/fleet-state.js";
 import { observeDispatcher } from "../state/dispatcher-observations.js";
 import { withWorkerLock } from "../dispatch-lock.js";
+import { withFinance } from "../manual-finance.js";
+
+it("carries exact pending purchase identity into the Chief owner overview", () => {
+  const home = mkdtempSync(path.join(tmpdir(), "archipelago-owner-purchase-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  try {
+    const id = "fieldnotes:purchase-1";
+    withFinance(finance => finance.propose({ id, agent: "fieldnotes", merchant: "First supplier",
+      checkout: "https://supplier.example.invalid/checkout", reason: "Owner review required",
+      amountCents: 10_000, expectedRevenueCents: 25_000 }));
+    const decision = chiefOverview().attention.find(item => item.title === "First supplier");
+    expect(decision).toMatchObject({
+      purchaseId: id,
+      href: "/finance?tab=purchases&agent=fieldnotes",
+      action: "Review purchase",
+    });
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 it("counts work independently of the list limit and separates historical, fresh and unavailable observations", async () => {
   const home = mkdtempSync(path.join(tmpdir(), "archipelago-activity-"));

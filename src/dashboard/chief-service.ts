@@ -115,7 +115,7 @@ export function chiefOverview(access?: CommandAccess) {
   const decisionLimits = { proposal: 30, sales: 20, purchase: 10 };
   for (const kind of ["proposal", "sales", "purchase"] as const) {
     attention.push(...decisions.rows.filter(row => row.kind === kind).slice(0, decisionLimits[kind])
-      .map(({ title, href, action }) => ({ title, href, action })));
+      .map(({ id, title, href, action }) => ({ title, href, action, ...(kind === "purchase" ? { purchaseId: id } : {}) })));
   }
   snapshot.summary.complete = !partial;
   let composerModels = null;
