@@ -36,12 +36,14 @@ completed pages, with 15 raw observations. The slow source reserved 3 and
 reported 2 for one page and one raw item. The fleet quota source reserved and
 reported 3 for one page and one raw item; two other Businesses were held at the
 one-page fleet allowance. Each of the three Businesses still completed one
-healthy page. In this run, Business-level measurement showed (raw, duplicate,
-relevant, qualified, contactable) counts of `(6, 1, 3, 3, 1)`, `(6, 1, 3, 3,
-1)` and `(5, 1, 2, 2, 1)`. Contactability is explicit: the report derives the
-unproven remainder from relevant minus contactable and does not treat unknown
-permission as permission to contact. Source-specific qualification is not
-attributed because the existing projection reports qualification by Business.
+healthy page. In the run recorded below, Business-level measurement showed
+(raw, duplicate, relevant, qualified, contactable) counts of `(6, 1, 3, 3, 1)`,
+`(5, 1, 2, 2, 1)` and `(6, 1, 3, 3, 1)`. The source rows separately attribute
+six healthy first-relevant/qualified buyers and three explicitly contactable
+buyers, one slow-source qualified buyer, and one quota-source qualified buyer.
+Contactability is explicit: unknown permission does not count as permission to
+contact. Same-time first-relevant ties remain unattributed and are shown as a
+separate count.
 
 The malformed paid reply had one synthetic cent reserved and no reported cost;
 it remained unresolved because a malformed result cannot prove whether a paid
@@ -198,3 +200,39 @@ runtime and RSS on each run because they depend on machine and disk load.
 [Worldwide discovery results and reproduction](global-discovery.md) cover
 four live feeds, 3,000 simulated business profiles, scoped ledger checks
 and a separate 100,000-record synthetic shared-index test.
+
+## Yield and source terms check, 1 January 2027
+
+The #384 target variants are 10,000 new, relevant buyers per active Business
+per UTC day (the earlier #247 target) and the later 100,000 target used above.
+At 3,000 active Businesses, these are 30 million and 300 million
+Business-specific first-relevant matches per day. They are target arithmetic,
+not an all-active capacity claim. The union of distinct buyers across the
+portfolio is measured separately, and repeated observations, permissionable
+contacts, contact attempts and paying outcomes are separate measures.
+
+One read-only public sample on 1 January 2027 fetched the bounded source
+inventory summarized in [the source terms and inventory note](finder-source-terms-2027-01-01.md).
+It normalized 4,143 notices and 2,933 buyer keys across 72 countries. A
+separate fixture-only assignment of 3,000 offer/country profiles yielded zero
+title candidates and zero first-relevant matches. Replaying the same inventory
+changed no result. Ingestion was 528 ms, routing 30 ms, and stored data was
+2,068,480 bytes in that run. These values describe one public inventory
+snapshot plus synthetic profiles, not future demand or a stable source yield.
+
+At that measured sample yield (0 first-relevant matches in 4,143 notices),
+there is no finite evidence-based raw-observation requirement for either daily
+target. The ratio is zero, so dividing either target by it is undefined. Do not
+present a positive attainable range or extrapolate a source feed from this
+sample. The next useful low-cost evidence is a repeat bounded sample on
+separate UTC days, with source-specific stable inventory, first-relevant,
+qualification, explicit contact permission, source status, quota and
+denomination recorded. Any later range must state those observed yields and
+limits and keep the target arithmetic separate.
+
+The Manager acquisition view now labels the UTC observation day, reports
+source-specific first-relevant/page, qualified and contactable counts when
+adapter evidence identifies a source, and marks same-time ambiguous source
+ties as unattributed. Source cost remains in cents with currency explicitly
+shown as unrecorded because current source scopes do not persist a currency.
+Qualification rows from before `adapterId` existed remain unattributed.

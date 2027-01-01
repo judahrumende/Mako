@@ -82,6 +82,8 @@ it.each([chromium,webkit])("requires owner activation, preserves launch and stop
     await panel.getByRole("checkbox").check();
     await launch.click();
     await panel.getByText("Stop commercial reviews").waitFor();
+    await panel.getByText("Customer Finders").click();
+    await panel.getByText(/UTC acquisition · observed \d{4}-\d{2}-\d{2} ·/).waitFor();
     const initial=await read();
     expect(initial.running).toBe(true);
     const exported=await post({action:"offer"});
@@ -112,6 +114,9 @@ it.each([chromium,webkit])("requires owner activation, preserves launch and stop
     await page.setViewportSize({width:375,height:812});
     await page.goto(origin+"/settings?theme=dark#commercial",{waitUntil:"domcontentloaded"});
     await page.locator("[data-owner-clock]").waitFor();
+    expect(await page.evaluate(()=>document.documentElement.dataset.theme)).toBe("dark");
+    await page.getByText("Customer Finders").click();
+    await page.getByText(/UTC acquisition · observed \d{4}-\d{2}-\d{2} ·/).waitFor();
     vi.mocked(sales.salesSearchStatus).mockImplementation(()=>{throw Error("Sales temporarily unavailable");});
     const degraded=await read();
     expect(degraded.enabled).toBe(true);

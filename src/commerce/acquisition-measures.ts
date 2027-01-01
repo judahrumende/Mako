@@ -136,19 +136,59 @@ export function managerAcquisition(businessId:string,managerId:string,now=Date.n
   const sources=discoveryCapacity(businessId,managerId,now,sourcesOverride);
   return operationStore(false,db=>{
     const c=cohort(db,businessId,now), result=pace(c,TARGET,now);
+    const sourceDay=dayBounds(now);
+    // A source gets first-relevant credit only when the earliest relevant
+    // admission has one source. Same-millisecond ties remain explicitly
+    // ambiguous instead of crediting the same buyer to multiple sources.
     const yieldRows=has(db,"acquisition_first")?db.prepare<[{business:string;start:number;end:number}],{sourceId:string;n:number}>(`
-      SELECT o.sourceId,count(DISTINCT o.buyer) n FROM acquisition_observations o
-      JOIN acquisition_first f ON f.business=o.business AND f.buyer=o.buyer AND f.at=o.at
-      WHERE o.business=@business AND o.at>=@start AND o.at<@end AND o.relevant=1 GROUP BY o.sourceId`)
-      .all({business:businessId,...dayBounds(now)}):[];
+      WITH firsts AS (SELECT business,buyer,at FROM acquisition_first
+        WHERE business=@business AND at>=@start AND at<@end),
+      first_sources AS (SELECT f.business,f.buyer,f.at,min(o.sourceId) sourceId,
+        count(DISTINCT o.sourceId) sourceCount FROM firsts f JOIN acquisition_observations o
+          ON o.business=f.business AND o.buyer=f.buyer AND o.at=f.at AND o.relevant=1
+        GROUP BY f.business,f.buyer,f.at)
+      SELECT sourceId,count(*) n FROM first_sources WHERE sourceCount=1 GROUP BY sourceId`)
+      .all({business:businessId,...sourceDay}):[];
+    const ambiguousRelevant=has(db,"acquisition_first")?db.prepare<[{business:string;start:number;end:number}],{n:number}>(`
+      SELECT count(*) n FROM (SELECT f.buyer FROM acquisition_first f JOIN acquisition_observations o
+        ON o.business=f.business AND o.buyer=f.buyer AND o.at=f.at AND o.relevant=1
+        WHERE f.business=@business AND f.at>=@start AND f.at<@end GROUP BY f.buyer,f.at
+        HAVING count(DISTINCT o.sourceId)>1)`).get({business:businessId,...sourceDay})?.n??0:0;
+    const qualifiedBySource=new Map<string,{qualified:number;contactable:number}>();
+    if(has(db,"finder_qualification_sources")&&has(db,"portfolio_buyers")){
+      const disposition=finderSourceDisposition(db,now);
+      db.function("acq_source_qualification",(businessId:string,raw:string,facts:string|null,suppressed:number)=>{
+        const p=JSON.parse(raw) as ProspectEvidence;
+        const evidence={...p,...disposition.changes(businessId,p,facts)};
+        const q=qualifyProspect(evidence,now);
+        return q.state==="qualified"?(q.contact==="allowed"&&!suppressed?2:1):0;
+      });
+      const rows=db.prepare<[string,number,number,string],{sourceId:string;qualified:number;contactable:number}>(`
+        WITH attributed AS (SELECT f.business,f.buyer,f.at,min(o.sourceId) sourceId,count(DISTINCT o.sourceId) sourceCount
+          FROM acquisition_first f JOIN acquisition_observations o ON o.business=f.business AND o.buyer=f.buyer
+            AND o.at=f.at AND o.relevant=1
+          WHERE f.business=? AND f.at>=? AND f.at<? GROUP BY f.business,f.buyer,f.at HAVING count(DISTINCT o.sourceId)=1)
+        SELECT json_extract(s.evidence,'$.adapterId') sourceId,
+          count(DISTINCT CASE WHEN acq_source_qualification(s.businessId,s.evidence,${disposition.facts},b.suppressed)>=1 THEN s.buyer END) qualified,
+          count(DISTINCT CASE WHEN acq_source_qualification(s.businessId,s.evidence,${disposition.facts},b.suppressed)=2 THEN s.buyer END) contactable
+        FROM finder_qualification_sources s JOIN attributed f ON f.business=s.businessId AND f.buyer=s.buyer
+          AND f.sourceId=json_extract(s.evidence,'$.adapterId')
+        JOIN portfolio_buyers b ON b.id=s.buyer AND b.review=0
+        WHERE s.businessId=? AND json_extract(s.evidence,'$.adapterId') IS NOT NULL
+          AND json_extract(s.evidence,'$.sourceKind') IN ('request','inbound') AND ${disposition.available}
+        GROUP BY json_extract(s.evidence,'$.adapterId')`).all(businessId,sourceDay.start,sourceDay.end,businessId);
+      for(const row of rows)qualifiedBySource.set(row.sourceId,{qualified:row.qualified,contactable:row.contactable});
+    }
     const capacity=sources.map(s=>{
       const yieldPerPage=s.completedPages? (yieldRows.find(r=>r.sourceId===s.id)?.n??0)/s.completedPages:null;
       const estimatedNew=yieldPerPage===null?null:Math.min(s.remaining??Infinity,Math.floor(s.usablePages*yieldPerPage));
-      return {...s,yieldPerPage,estimatedNew};
+      return {...s,...(qualifiedBySource.get(s.id)??{qualified:0,contactable:0}),yieldPerPage,estimatedNew,
+        currency:"not-recorded" as const,observationDayUTC:new Date(now).toISOString().slice(0,10)};
     });
     const projectedAdditional=capacity.reduce((sum,s)=>sum+(s.estimatedNew??0),0);
     const limitingSource=capacity.find(s=>s.reason)?.id??capacity[0]?.id??null;
-    return {...result,...outcomes(db,businessId,now),sources:capacity,
+    return {...result,...outcomes(db,businessId,now),sources:capacity,observationDayUTC:new Date(now).toISOString().slice(0,10),
+      ambiguousRelevant,
       ...sourceCosts(db,businessId,now),limitingSource,
       projectedAdditional,expectedShortfall:Math.max(0,result.shortfall-projectedAdditional),
       alternatives:capacity.filter(s=>s.id!==limitingSource && s.reason===null).map(s=>s.id)
@@ -159,7 +199,8 @@ export function portfolioAcquisition(now=Date.now()){
   dayBounds(now);
   return operationStore(false,db=>{
     const businesses=operatingCount(db);
-    return {...pace(cohort(db,null,now),businesses*TARGET,now),...outcomes(db,null,now),businesses};
+    return {...pace(cohort(db,null,now),businesses*TARGET,now),...outcomes(db,null,now),businesses,
+      observationDayUTC:new Date(now).toISOString().slice(0,10)};
   });
 }
 

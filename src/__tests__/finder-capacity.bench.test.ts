@@ -136,6 +136,11 @@ describe.runIf(process.env.ARCHIPELAGO_CAPACITY_BENCH==="1")("isolated Finder ca
           measuredCalls:total?.calls??rows.length,raw:total?.raw??null,
           reservedCents:rows.reduce((sum,row)=>sum+row.reserved,0),reportedCents:rows.reduce((sum,row)=>sum+(row.cost??0),0),
           completedPages:rows.filter(row=>row.state==="complete").length,
+          firstRelevant:outcomes.reduce((sum,{measures})=>sum+
+            (measures.sources.find(measured=>measured.id===source.id)?.yieldPerPage??0)*
+            (measures.sources.find(measured=>measured.id===source.id)?.completedPages??0),0),
+          qualified:outcomes.reduce((sum,{measures})=>sum+(measures.sources.find(measured=>measured.id===source.id)?.qualified??0),0),
+          contactable:outcomes.reduce((sum,{measures})=>sum+(measures.sources.find(measured=>measured.id===source.id)?.contactable??0),0),
           rejectedOrFailedPages:rows.filter(row=>row.state==="failed").length,
           unresolvedPages:rows.filter(row=>row.state==="uncertain").length};
       });
@@ -148,6 +153,7 @@ describe.runIf(process.env.ARCHIPELAGO_CAPACITY_BENCH==="1")("isolated Finder ca
       expect(outcomes.reduce((sum,{measures})=>sum+measures.irrelevant,0)).toBe(6);
       expect(outcomes.reduce((sum,{measures})=>sum+measures.qualified,0)).toBe(8);
       expect(outcomes.reduce((sum,{measures})=>sum+measures.contactable,0)).toBe(3);
+      expect(sourceRows.find(row=>row.sourceId==="fixture-healthy")).toMatchObject({firstRelevant:6,qualified:6,contactable:3});
       expect(attempts.filter(row=>row.sourceId==="fixture-quota" && row.state==="complete")).toHaveLength(1);
       expect(quotaStatus.filter(({source})=>source?.reason?.includes("allowance exhausted")).length).toBe(2);
       expect(attempts.filter(row=>row.sourceId==="fixture-malformed" && row.state==="uncertain")).toHaveLength(1);

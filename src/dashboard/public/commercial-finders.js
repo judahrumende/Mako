@@ -14,15 +14,18 @@ function acquisitionView(a){
   if(!a)return note("Acquisition measurements unavailable.");
   const n=v=>v===null||v===undefined?"Unknown":Number(v.toFixed(2)).toLocaleString();
   const view=stack();
-  view.append(note("UTC acquisition · "+n(a.distinctRelevant)+" / "+n(a.target)+" new relevant buyers"),
+  view.append(note("UTC acquisition · observed "+(a.observationDayUTC??"day unknown")+" · "+n(a.distinctRelevant)+" / "+n(a.target)+" new relevant buyers"),
     note("Raw "+n(a.raw)+" · Duplicates "+n(a.duplicates)+" · Irrelevant "+n(a.irrelevant)+" · Renewed intent "+n(a.renewed)),
     note("Currently qualified "+n(a.qualified)+" · Contactable "+n(a.contactable)+" · Contacted "+n(a.contacted)+" · Paying "+n(a.paying)),
     note("Actual "+n(a.actualPerHour)+"/hour · Target "+n(a.targetPerHour)+"/hour · "+n(a.hoursRemaining)+" hours left · Gap "+n(a.shortfall)));
+  if(a.ambiguousRelevant) view.append(note("Source attribution unavailable for "+n(a.ambiguousRelevant)+" same-time first-relevant match(es)."));
   if(a.expectedShortfall!==undefined){
     view.append(note("Estimated shortfall "+n(a.expectedShortfall)+" · Limiting source "+(a.limitingSource??"No eligible source")),
       note("Alternatives: "+a.alternatives.join(" · ")));
-    for(const s of a.sources)view.append(note(s.id+" · Remaining candidates "+n(s.remaining)+" · Available pages "+n(s.usablePages)+
-      " · Cost "+n(s.costTodayCents)+" / "+n(s.limitCents)+" cents · Estimated new "+n(s.estimatedNew)+(s.reason?" · "+s.reason:"")));
+    for(const s of a.sources)view.append(note(s.id+" · Observed "+(s.observationDayUTC??a.observationDayUTC??"UTC day unknown")+
+      " · First relevant "+n(s.yieldPerPage)+" / completed page · Qualified "+n(s.qualified)+" · Contactable "+n(s.contactable)+
+      " · Remaining candidates "+n(s.remaining)+" · Available pages "+n(s.usablePages)+
+      " · Cost "+n(s.costTodayCents)+" / "+n(s.limitCents)+" cents; currency not recorded · Estimated new "+n(s.estimatedNew)+(s.reason?" · "+s.reason:"")));
   }
   return view;
 }
