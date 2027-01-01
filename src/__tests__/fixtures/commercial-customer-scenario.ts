@@ -18,7 +18,8 @@ export async function exerciseCustomerOrders(fixture: BusinessSalesFixture) {
   // The journey spans several real minutes. Freeze only Date so its valid
   // current-month offer cannot age during a UTC month rollover; real timers,
   // request timeouts and browser polling continue normally.
-  const scenarioNow = new Date();
+  // Start on a whole second so reply timestamps stay in the selected UTC month.
+  const scenarioNow = Math.ceil(Date.now() / 1000) * 1000;
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(scenarioNow);
   try {
@@ -95,8 +96,8 @@ async function exerciseCustomerOrdersAtFixedClock(fixture: BusinessSalesFixture)
     expect((await (await post(initialTerms)).json()).id).toBe(invoice.id);
     expect((await post({ ...initialTerms, after: "sku,unit_price\nABC,13.00" })).status).toBe(400);
     const appendReply = async (id: string, text: string) => {
-      await new Promise(resolve => setTimeout(resolve, 10));
-      vi.setSystemTime(Date.now() + 10);
+      if (vi.isFakeTimers()) vi.setSystemTime(Date.now() + 10);
+      else await new Promise(resolve => setTimeout(resolve, 10));
       repeatReplies.push({ ...acceptance(), message_id: id, extracted_text: text, timestamp: new Date().toISOString() });
       const r = await post({ action: "check-replies" });
       expect(r.status, await r.text()).toBe(200);
@@ -122,6 +123,16 @@ async function exerciseCustomerOrdersAtFixedClock(fixture: BusinessSalesFixture)
     const monitoring = { ...initialTerms, offer: "monitoring", period: monitoringMonth, replyId: "<repeat-accept@example.net>" };
     expect((await post(monitoring)).status).toBe(400);
     const freshMonitoring = { ...monitoring, before: "sku,unit_price\nABC,12.50", after: "sku,unit_price\nABC,13.50" };
+    const acceptedAt = new Date();
+    const nextMonth = Date.UTC(acceptedAt.getUTCFullYear(), acceptedAt.getUTCMonth() + 1, 1);
+    const priorOrders = salesOrderHistory();
+    vi.setSystemTime(nextMonth);
+    try {
+      expect((await post(freshMonitoring)).status).toBe(400);
+      expect(salesOrderHistory()).toEqual(priorOrders);
+    } finally {
+      vi.setSystemTime(acceptedAt);
+    }
     const second = await (await post(freshMonitoring)).json();
     expect(second).toMatchObject({ amountCents: 24900, state: "awaiting_payment" });
     expect(second.id).not.toBe(invoice.id);
