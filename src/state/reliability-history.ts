@@ -20,6 +20,7 @@ export type ReliabilityIncident = {
   reproductionStatus?: "not-created" | "created" | "held";
   reproductionReason?: string | null;
   fixturePath?: string | null;
+  fixtureAvailability?: "available" | "expired" | "missing" | "unsafe" | "unavailable";
 };
 export type ReliabilityHistory =
   | { availability: "available"; records: ReliabilityIncident[]; identityAvailability?: "unavailable" }
@@ -105,8 +106,34 @@ function rowToIncident(row: Record<string, unknown>): ReliabilityIncident {
     evidenceKind: "observed-incident",
     ...(row.reproductionStatus ? { reproductionKind: "fixture" as const,
       reproductionStatus: row.reproductionStatus as ReliabilityIncident["reproductionStatus"],
-      reproductionReason: row.reproductionReason as string | null, fixturePath: row.fixturePath as string | null } : {}),
+      reproductionReason: row.reproductionReason as string | null, fixturePath: row.fixturePath as string | null,
+      ...(row.fixtureAvailability ? { fixtureAvailability: row.fixtureAvailability as ReliabilityIncident["fixtureAvailability"] } : {}) } : {}),
   };
+}
+
+function readFixtureAvailability(row: Record<string, unknown>, now = Date.now()): ReliabilityIncident["fixtureAvailability"] {
+  if (row.reproductionStatus !== "created") return undefined;
+  if (typeof row.expiresAt !== "number" || !Number.isSafeInteger(row.expiresAt)) return "unavailable";
+  if (row.expiresAt <= now) return "expired";
+  if (typeof row.fixturePath !== "string") return "unsafe";
+  const name = path.basename(row.fixturePath);
+  if (!/^[0-9a-f-]{36}\.json$/.test(name) || row.fixturePath !== path.join("reliability", "artifacts", name)) return "unsafe";
+
+  let directory: fs.Stats;
+  try { directory = fs.lstatSync(artifactDirectory()); }
+  catch (error) {
+    return error && typeof error === "object" && "code" in error && error.code === "ENOENT" ? "missing" : "unavailable";
+  }
+  if (!directory.isDirectory() || directory.isSymbolicLink() || directory.uid !== process.getuid?.() || (directory.mode & 0o077)) return "unsafe";
+
+  try {
+    const artifact = fs.lstatSync(path.join(artifactDirectory(), name));
+    if (!artifact.isFile() || artifact.isSymbolicLink() || artifact.nlink !== 1 ||
+        artifact.uid !== process.getuid?.() || (artifact.mode & 0o077)) return "unsafe";
+    return "available";
+  } catch (error) {
+    return error && typeof error === "object" && "code" in error && error.code === "ENOENT" ? "missing" : "unavailable";
+  }
 }
 
 export function readReliabilityHistory(): ReliabilityHistory {
@@ -123,9 +150,11 @@ export function readReliabilityHistory(): ReliabilityHistory {
       const rows = db.prepare(`SELECT i.*,
         (SELECT status FROM reliability_reproductions r WHERE r.incidentId=i.id ORDER BY createdAt DESC, r.rowid DESC LIMIT 1) AS reproductionStatus,
         (SELECT reason FROM reliability_reproductions r WHERE r.incidentId=i.id ORDER BY createdAt DESC, r.rowid DESC LIMIT 1) AS reproductionReason,
-        (SELECT fixturePath FROM reliability_reproductions r WHERE r.incidentId=i.id ORDER BY createdAt DESC, r.rowid DESC LIMIT 1) AS fixturePath
+        (SELECT fixturePath FROM reliability_reproductions r WHERE r.incidentId=i.id ORDER BY createdAt DESC, r.rowid DESC LIMIT 1) AS fixturePath,
+        (SELECT expiresAt FROM reliability_reproductions r WHERE r.incidentId=i.id ORDER BY createdAt DESC, r.rowid DESC LIMIT 1) AS expiresAt
         FROM reliability_incidents i ORDER BY lastConfirmedAt DESC, id`).all() as Record<string, unknown>[];
-      return { availability: "available", records: rows.map(rowToIncident), ...(identityUnavailable ? { identityAvailability: "unavailable" as const } : {}) };
+      return { availability: "available", records: rows.map(row => rowToIncident({ ...row, fixtureAvailability: readFixtureAvailability(row) })),
+        ...(identityUnavailable ? { identityAvailability: "unavailable" as const } : {}) };
     } finally { db.close(); }
   } catch { return { availability: "unavailable" }; }
 }

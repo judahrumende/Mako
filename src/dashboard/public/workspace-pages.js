@@ -477,9 +477,21 @@ export function mountWorkspaceView(root, route, background = false) {
             ? "The evidence belongs to a different part of Mako."
             : incident.reproductionReason === "artifact-storage-unavailable"
               ? "Private storage is unavailable."
-              : "Mako couldn’t confirm that all private details were removed.";
+              : incident.reproductionReason === "failure-class-not-reproducible"
+                ? "This failure class has no safe reproduction format."
+                : ["unclassified-evidence", "unclassified-field", "incomplete-safe-fixture"].includes(incident.reproductionReason)
+                  ? "Mako couldn’t confirm that all private details were removed."
+                  : "Mako couldn’t confirm why the fixture was held.";
           const reproduction = incident.reproductionStatus === "created"
-            ? el("p", "ws-meta", "Fixture reproduction created. The private artifact expires within seven days.")
+            ? incident.fixtureAvailability === "available"
+              ? el("p", "ws-meta", "Fixture reproduction created. The private artifact expires within seven days.")
+              : incident.fixtureAvailability === "expired"
+                ? el("p", "ws-meta", "Fixture reproduction expired. The artifact is no longer available.")
+                : incident.fixtureAvailability === "missing"
+                  ? el("p", "ws-meta", "Fixture reproduction unavailable. Its private artifact is missing.")
+                  : incident.fixtureAvailability === "unsafe"
+                    ? el("p", "ws-meta", "Fixture reproduction unavailable. The private artifact did not pass safety checks.")
+                    : el("p", "ws-meta", "Fixture reproduction unavailable. Its private storage could not be checked.")
             : incident.reproductionStatus === "held"
               ? el("p", "ws-meta", "Fixture reproduction held. " + heldReason) : null;
           return card(el("h3", "", `Incident · ${incident.scope}`),
