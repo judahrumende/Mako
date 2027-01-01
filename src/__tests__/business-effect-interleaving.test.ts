@@ -18,7 +18,18 @@ import {
 
 const subject = { kind: "thread", id: "same-fixture-thread" };
 const stale = "Business work claim is no longer authorized.";
-const recoverySeeds = [3, 6, 47, 83] as const;
+
+function recoverySeedSweep(initialSeed: number, count: number): number[] {
+  let state = initialSeed >>> 0;
+  return Array.from({ length: count }, () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return state >>> 0;
+  });
+}
+
+const recoverySeeds = [3, 6, 47, 83, ...recoverySeedSweep(0x381c7, 4)] as const;
 
 function seededRecoveryOrder(seed: number) {
   let state = seed >>> 0;
@@ -34,6 +45,10 @@ function seededRecoveryOrder(seed: number) {
 
 it("uses all four seeded recovery/peer-completion order combinations", () => {
   expect(new Set(recoverySeeds.map(seed => JSON.stringify(seededRecoveryOrder(seed)))).size).toBe(4);
+});
+
+it("derives a stable replayable sweep from the fixed seed 0x381c7", () => {
+  expect(recoverySeedSweep(0x381c7, 4)).toEqual([2001756826, 459340923, 2568773516, 1331104186]);
 });
 
 async function setup() {
