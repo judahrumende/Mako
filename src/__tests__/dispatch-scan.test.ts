@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { EventEmitter } from "node:events";
 import type { Worker } from "node:worker_threads";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -244,6 +244,94 @@ it("releases settled failed-worker termination bookkeeping across repeated scans
     await pool.close();
   } finally {
     await pool.close();
+  }
+});
+
+it("times out an unresponsive worker, ignores its late reply, and replaces it on the next scan", async () => {
+  vi.useFakeTimers();
+  const instances: Array<EventEmitter & { terminateCount: number; requestIds: number[] }> = [];
+  const pool = new DispatchScanPool(0, () => {
+    const workerIndex = instances.length;
+    const worker = Object.assign(new EventEmitter(), {
+      terminateCount: 0,
+      requestIds: [] as number[],
+      ref() { return this; },
+      unref() { return this; },
+      terminate() {
+        this.terminateCount++;
+        return Promise.resolve(1);
+      },
+      postMessage(message: DispatchScanWorkerRequest) {
+        this.requestIds.push(message.requestId);
+        if (workerIndex === 0) return;
+        queueMicrotask(() => this.emit("message", {
+          requestId: message.requestId,
+          result: { due: [], delayMs: 15_000, failures: [] },
+        }));
+      },
+    });
+    instances.push(worker);
+    return worker as unknown as Worker;
+  });
+
+  try {
+    const firstScan = pool.scan(["fixture"], { now: 0, openAiOnly: false, openAiConnected: true });
+    const scanOutcome = firstScan.then(() => "resolved", error => error);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await Promise.race([scanOutcome, Promise.resolve("pending")]))
+      .toMatchObject({ message: expect.stringContaining("timed out") });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(instances[0].terminateCount).toBe(1);
+
+    instances[0].emit("message", {
+      requestId: instances[0].requestIds[0],
+      result: { due: [{ id: "stale", at: 0, order: 0 }], delayMs: 15_000, failures: [] },
+    });
+    await expect(pool.scan(["fixture"], { now: 0, openAiOnly: false, openAiConnected: true }))
+      .resolves.toMatchObject({ ids: [], failures: [] });
+    expect(instances).toHaveLength(5);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    instances[0]?.emit("error", new Error("Test cleanup."));
+    await pool.close();
+    vi.useRealTimers();
+  }
+});
+
+it("rejects a pending scan when a worker exits during close", async () => {
+  const instances: EventEmitter[] = [];
+  const pool = new DispatchScanPool(0, () => {
+    const workerIndex = instances.length;
+    const worker = Object.assign(new EventEmitter(), {
+      ref() { return this; },
+      unref() { return this; },
+      terminate() { return Promise.resolve(1); },
+      postMessage(message: DispatchScanWorkerRequest) {
+        if (workerIndex === 0) return;
+        queueMicrotask(() => this.emit("message", {
+          requestId: message.requestId,
+          result: { due: [], delayMs: 15_000, failures: [] },
+        }));
+      },
+    });
+    instances.push(worker);
+    return worker as unknown as Worker;
+  });
+  const scan = pool.scan(["fixture"], { now: 0, openAiOnly: false, openAiConnected: true });
+  let scanError: unknown;
+  void scan.catch(error => { scanError = error; });
+  const closing = pool.close();
+
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    instances[0].emit("exit", 1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(scanError).toMatchObject({ message: expect.stringContaining("exited with code 1") });
+    await expect(scan).rejects.toThrow("exited with code 1");
+    await expect(closing).resolves.toBeUndefined();
+  } finally {
+    instances[0]?.emit("error", new Error("Test cleanup."));
+    await closing;
   }
 });
 
