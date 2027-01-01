@@ -1,15 +1,63 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync } from "node:fs";
+import {
+  appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync,
+  symlinkSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { expect, it } from "vitest";
+import { dirname, join, resolve } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+const checkout = process.cwd();
+const runner = "scripts/evals/run-c3-evaluation.mjs";
+const disposable: string[] = [];
+let snapshot = "";
+
+function temporaryDirectory(prefix: string) {
+  const directory = mkdtempSync(join(tmpdir(), prefix));
+  disposable.push(directory);
+  return directory;
+}
+
+function git(cwd: string, ...args: string[]) {
+  const result = spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+    "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args],
+  { cwd, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+  if (result.status !== 0) throw new Error(`Fixture git ${args[0]} failed: ${result.stderr}`);
+  return result.stdout;
+}
+
+function commitAll(directory: string) {
+  git(directory, "init", "-q");
+  git(directory, "add", "-A");
+  git(directory, "commit", "-q", "-m", "fixture");
+}
+
+function copyInto(target: string, file: string) {
+  mkdirSync(dirname(join(target, file)), { recursive: true });
+  copyFileSync(resolve(checkout, file), join(target, file));
+}
+
+// The mapped suites run against a committed copy of the working tree, so a developer's
+// uncommitted edits do not disqualify the run and nothing is written into the checkout.
+beforeAll(() => {
+  snapshot = temporaryDirectory("c3-snapshot-");
+  const files = git(checkout, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+    "src", "scripts", "package.json", "tsconfig.json", "vitest.config.ts", ".gitignore").split("\0").filter(Boolean);
+  for (const file of files) copyInto(snapshot, file);
+  symlinkSync(resolve(checkout, "node_modules"), join(snapshot, "node_modules"));
+  commitAll(snapshot);
+}, 120_000);
+
+afterAll(() => {
+  for (const directory of disposable) rmSync(directory, { recursive: true, force: true });
+});
 
 it("executes one versioned C3 contract case and reports fixture evidence", () => {
   const result = spawnSync(process.execPath, [
     "scripts/evals/run-c3-evaluation.mjs",
     "--case", "supplier-002",
   ], {
-    cwd: process.cwd(),
+    cwd: snapshot,
     encoding: "utf8",
     timeout: 120_000,
     env: { ...process.env },
@@ -62,7 +110,7 @@ it("executes appended C3 skill, receipt, and unsupported-claim cases", () => {
     "--case", "unsupported-claim-001",
     "--case", "owner-receipt-recovery-001",
   ], {
-    cwd: process.cwd(),
+    cwd: snapshot,
     encoding: "utf8",
     timeout: 120_000,
     env: { ...process.env },
@@ -131,35 +179,12 @@ it("executes appended C3 skill, receipt, and unsupported-claim cases", () => {
   expect(report.promotion.fixtureRegressionDemonstration?.comparison.candidate.elapsedMs).toEqual(expect.any(Number));
 }, 120_000);
 
-it("rebuilds the offline CLI artifact before evaluating its mapped script case", () => {
-  const result = spawnSync(process.execPath, [
-    "scripts/evals/run-c3-evaluation.mjs",
-    "--case", "supplier-001",
-  ], {
-    cwd: process.cwd(),
-    encoding: "utf8",
-    timeout: 120_000,
-    env: { ...process.env },
-  });
-  expect(result.error).toBeUndefined();
-  expect(result.status, result.stderr).toBe(0);
-  const report = JSON.parse(result.stdout) as {
-    summary: { cases: number; passed: number; failed: number; incomplete: number };
-    preparation: { build: { status: string; elapsedMs: number } };
-    cases: Array<{ id: string; status: string }>;
-  };
-  expect(report.summary).toMatchObject({ cases: 1, passed: 1, failed: 0, incomplete: 0 });
-  expect(report.preparation.build.status).toBe("passed");
-  expect(report.preparation.build.elapsedMs).toBeGreaterThan(0);
-  expect(report.cases).toEqual([expect.objectContaining({ id: "supplier-001", status: "passed" })]);
-}, 120_000);
-
 it("executes appended v1.3 buyer isolation and noncritical calendar cases", () => {
   const result = spawnSync(process.execPath, [
     "scripts/evals/run-c3-evaluation.mjs",
     "--case", "buyer-isolation-001",
     "--case", "calendar-fold-001",
-  ], { cwd: process.cwd(), encoding: "utf8", timeout: 120_000, env: { ...process.env } });
+  ], { cwd: snapshot, encoding: "utf8", timeout: 120_000, env: { ...process.env } });
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(0);
   const report = JSON.parse(result.stdout) as {
@@ -182,12 +207,13 @@ it("keeps local paths out of the reproducible command, output and stdout", () =>
       "scripts/evals/run-c3-evaluation.mjs",
       "--case", "owner-receipt-recovery-001",
       "--output", output,
-    ], { cwd: process.cwd(), encoding: "utf8", timeout: 120_000, env: { ...process.env } });
+    ], { cwd: snapshot, encoding: "utf8", timeout: 120_000, env: { ...process.env } });
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
     const written = readFileSync(output, "utf8");
     for (const text of [result.stdout, written]) {
-      expect(text).not.toContain(process.cwd());
+      expect(text).not.toContain(snapshot);
+      expect(text).not.toContain(checkout);
       expect(text).not.toContain(process.execPath);
       expect(text).not.toContain(output);
     }
@@ -201,52 +227,168 @@ it("keeps local paths out of the reproducible command, output and stdout", () =>
   }
 }, 120_000);
 
-function runOwnerCase(env: NodeJS.ProcessEnv) {
-  return spawnSync(process.execPath, [
-    "scripts/evals/run-c3-evaluation.mjs",
-    "--case", "owner-receipt-recovery-001",
-  ], { cwd: process.cwd(), encoding: "utf8", timeout: 120_000, env: { ...process.env, ...env } });
-}
+// A minimal repository around the real runner: one script case, a stub build and no checkout writes.
+describe("evidence qualification", () => {
+  function fixture(suiteBody = "") {
+    const parent = temporaryDirectory("c3-fixture-");
+    const root = join(parent, "repository");
+    for (const file of readdirSync(resolve(checkout, "scripts/evals"))) copyInto(root, `scripts/evals/${file}`);
+    const write = (file: string, text: string) => {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), text);
+    };
+    write(".gitignore", "dist\n");
+    write("tracked.txt", "committed\n");
+    write("scripts/verify-commercial-pilot.mjs", `import { execFileSync } from "node:child_process";
+import { appendFileSync, readFileSync } from "node:fs";
+readFileSync("dist/built");
+${suiteBody}
+`);
+    commitAll(root);
+    const bin = join(parent, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "pnpm"), "#!/bin/sh\nmkdir -p dist && : > dist/built\n");
+    chmodSync(join(bin, "pnpm"), 0o755);
+    const run = (env: NodeJS.ProcessEnv = {}, args = ["--case", "supplier-001"], cwd = root) => {
+      const result = spawnSync(process.execPath, [join(root, runner), ...args], {
+        cwd, encoding: "utf8", timeout: 60_000,
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...env },
+      });
+      expect(result.error).toBeUndefined();
+      return result;
+    };
+    return { root, run, head: () => git(root, "rev-parse", "HEAD").trim() };
+  }
 
-it.each([
-  ["a conflicting commit ID", "f".repeat(40)],
-  ["malformed private text", "not-a-sha /Users/private-marker-revision"],
-])("reports the measured git HEAD when GITHUB_SHA holds %s", (_label, sha) => {
-  const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: process.cwd(), encoding: "utf8" });
-  expect(head.status).toBe(0);
-  const result = runOwnerCase({ GITHUB_SHA: sha });
-  expect(result.error).toBeUndefined();
-  expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).not.toContain(sha);
-  expect(result.stdout).not.toContain("private-marker");
-  const report = JSON.parse(result.stdout) as { evaluation: { revision: string | null } };
-  expect(report.evaluation.revision).toBe(head.stdout.trim());
-}, 120_000);
-
-it("stays incomplete when git is absent, even with GITHUB_SHA set", () => {
-  const result = runOwnerCase({ PATH: "", GITHUB_SHA: "f".repeat(40) });
-  expect(result.error).toBeUndefined();
-  expect(result.status).toBe(1);
-  const report = JSON.parse(result.stdout) as {
+  type Report = {
     status: string;
-    evaluation: { revision: string | null; workingTreeDirty: boolean | null; deterministicCriteriaMet: boolean };
+    preparation: { build: { status: string } };
+    evaluation: {
+      revision: string | null; workingTreeDirty: boolean | null; trackedTreeModified: boolean | null;
+      deterministicCriteriaMet: boolean;
+    };
   };
-  expect(report.status).toBe("incomplete");
-  expect(report.evaluation).toMatchObject({ revision: null, workingTreeDirty: null, deterministicCriteriaMet: false });
-}, 120_000);
+  const reportOf = (result: { stdout: string }) => JSON.parse(result.stdout) as Report;
 
-it.each([
-  ["an unknown option", ["--private-marker-option"]],
-  ["a stray value", ["private-marker-value"]],
-  ["an option without a value", ["--case"]],
-  ["an unknown case", ["--case", "private-marker-case"]],
-  ["a malformed repeat count", ["--repeat-runs", "private-marker-count"]],
-  ["an unwritable output", ["--case", "owner-receipt-recovery-001", "--output", "missing directory private-marker/report.json"]],
-])("rejects %s without echoing argument text", (_label, args) => {
-  const result = spawnSync(process.execPath, ["scripts/evals/run-c3-evaluation.mjs", ...args], {
-    cwd: process.cwd(), encoding: "utf8", timeout: 120_000, env: { ...process.env },
+  it("builds before a mapped script case and qualifies a clean committed tree", () => {
+    const { run, head } = fixture();
+    const result = run();
+    expect(result.status, result.stdout).toBe(0);
+    expect(reportOf(result)).toMatchObject({
+      status: "complete",
+      preparation: { build: { status: "passed" } },
+      evaluation: { revision: head(), workingTreeDirty: false, trackedTreeModified: false },
+    });
   });
-  expect(result.error).toBeUndefined();
-  expect(result.status).toBe(2);
-  expect(`${result.stdout}${result.stderr}`).not.toContain("private-marker");
-}, 120_000);
+
+  it("accepts untracked files while reporting the tree as dirty", () => {
+    const { root, run } = fixture();
+    mkdirSync(join(root, "desktop"));
+    writeFileSync(join(root, "desktop/notes.txt"), "untracked\n");
+    const result = run();
+    expect(result.status, result.stdout).toBe(0);
+    expect(reportOf(result)).toMatchObject({
+      status: "complete", evaluation: { workingTreeDirty: true, trackedTreeModified: false },
+    });
+  });
+
+  it.each([
+    ["modified before the run", "", true],
+    ["modified during the run", `appendFileSync("tracked.txt", "changed");`, false],
+    ["modified before and restored during the run", `execFileSync("git", ["checkout", "--", "tracked.txt"]);`, true],
+  ])("does not qualify tracked input %s", (_label, suiteBody, modifyFirst) => {
+    const { root, run } = fixture(suiteBody);
+    if (modifyFirst) appendFileSync(join(root, "tracked.txt"), "uncommitted\n");
+    const result = run();
+    expect(result.status, result.stdout).toBe(1);
+    expect(reportOf(result)).toMatchObject({
+      status: "incomplete",
+      evaluation: { workingTreeDirty: true, trackedTreeModified: true, deterministicCriteriaMet: false },
+    });
+  });
+
+  it("rejects a run whose HEAD changes while cases execute", () => {
+    const { run } = fixture(`execFileSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+  "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "-m", "moved"]);`);
+    const result = run();
+    expect(result.status, result.stdout).toBe(1);
+    expect(reportOf(result)).toMatchObject({ status: "incomplete", evaluation: { revision: null } });
+  });
+
+  it("rejects a run that loses git evidence while cases execute", () => {
+    const { run } = fixture(`(await import("node:fs")).renameSync(".git", "dist/moved-git");`);
+    const result = run({ GIT_CEILING_DIRECTORIES: tmpdir() });
+    expect(result.status, result.stdout).toBe(1);
+    expect(reportOf(result)).toMatchObject({
+      status: "incomplete", evaluation: { revision: null, workingTreeDirty: null, trackedTreeModified: null },
+    });
+  });
+
+  it.each([
+    ["a conflicting commit ID", "f".repeat(40)],
+    ["malformed private text", "not-a-sha /Users/private-marker-revision"],
+  ])("reports the measured git HEAD when GITHUB_SHA holds %s", (_label, sha) => {
+    const { run, head } = fixture();
+    const result = run({ GITHUB_SHA: sha });
+    expect(result.status, result.stdout).toBe(0);
+    expect(result.stdout).not.toContain(sha);
+    expect(reportOf(result).evaluation.revision).toBe(head());
+  });
+
+  it("stays incomplete when git is absent, even with GITHUB_SHA set", () => {
+    const { run } = fixture();
+    const result = run({ PATH: "", GITHUB_SHA: "f".repeat(40) });
+    expect(result.status).toBe(1);
+    expect(reportOf(result)).toMatchObject({
+      status: "incomplete",
+      evaluation: { revision: null, workingTreeDirty: null, deterministicCriteriaMet: false },
+    });
+  });
+
+  it.each([
+    ["an unknown option", ["--private-marker-option"]],
+    ["a stray value", ["private-marker-value"]],
+    ["an option without a value", ["--case"]],
+    ["an unknown case", ["--case", "private-marker-case"]],
+    ["a malformed repeat count", ["--repeat-runs", "private-marker-count"]],
+    ["an unwritable output", ["--case", "supplier-001", "--output", "missing directory private-marker/report.json"]],
+  ])("rejects %s without echoing argument text", (_label, args) => {
+    const result = fixture().run({}, args);
+    expect(result.status).toBe(2);
+    expect(`${result.stdout}${result.stderr}`).not.toContain("private-marker");
+  });
+
+  const manifestFile = "scripts/evals/revenue-reliability-c3-v1.1.json";
+  it.each([
+    ["a missing manifest", (root: string) => rmSync(join(root, manifestFile))],
+    ["a malformed manifest", (root: string) => writeFileSync(join(root, manifestFile), "private-marker-json")],
+    ["a manifest of the wrong shape", (root: string) => writeFileSync(join(root, manifestFile), "null")],
+    ["an edited parent manifest", (root: string) => appendFileSync(join(root, "scripts/evals/revenue-reliability-c3-v1.json"), " ")],
+  ])("fails safely on %s", (_label, damage) => {
+    const { root, run } = fixture();
+    damage(root);
+    const result = run();
+    expect(result.status).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("The C3 corpus manifests could not be read or validated.\n");
+  });
+
+  it("fails safely from a directory without the corpus", () => {
+    const { run } = fixture();
+    const elsewhere = join(temporaryDirectory("c3-elsewhere-"), "private marker directory private-marker");
+    mkdirSync(elsewhere);
+    const result = run({}, [], elsewhere);
+    expect(result.status).toBe(2);
+    expect(`${result.stdout}${result.stderr}`).not.toContain("private");
+  });
+
+  it("fails safely when the working directory no longer exists", () => {
+    const { root } = fixture();
+    const removed = join(temporaryDirectory("c3-removed-"), "private-marker");
+    mkdirSync(removed);
+    const result = spawnSync("/bin/sh", ["-c", 'cd "$1" && rmdir "$1" && exec "$2" "$3"', "sh",
+      removed, process.execPath, join(root, runner)], { cwd: root, encoding: "utf8", timeout: 60_000 });
+    expect(result.status).toBe(2);
+    expect(result.stderr).toBe("The C3 evaluation could not complete.\n");
+  });
+});

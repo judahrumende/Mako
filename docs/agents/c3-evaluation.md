@@ -16,14 +16,21 @@ The command prints a JSON report. `--case <id>` selects cases and
 `--repeat-runs <count>` repeats deterministic fixture checks from 1 to 10.
 `--output <path>` writes the same report to a local file; that path is local
 and is omitted from the reported command. The reported command uses `node` and
-a repository-relative script path with only case and repeat options. Error text
-and report fields replace local repository, home, temporary, and absolute
-paths. Invalid options, unknown case IDs and output write failures exit with
-status 2 and a fixed message that does not repeat the argument. The revision is
-always the `git rev-parse HEAD` result measured in the checkout; `GITHUB_SHA`
-and other environment values never supply it. If `git` cannot report the revision or working-tree state, the report is
-`incomplete`, `deterministicCriteriaMet` is false, the dirty state is `null`,
-and the process exits nonzero. The runner builds the
+a repository-relative script path with only case and repeat options.
+
+The runner exits with status 2 and a fixed message for invalid options, unknown
+case IDs, unreadable or invalid manifests, an unusable working directory,
+output write failures and any other unexpected error. The message does not
+repeat paths, manifest contents or argument text.
+
+The runner reads `git rev-parse HEAD` and `git status` before and after the
+cases run. The report is `incomplete`, `deterministicCriteriaMet` is false and
+the process exits 1 if either reading is missing, HEAD differs between them
+(`revision` is then `null`), or a tracked file has uncommitted changes in either
+reading (`trackedTreeModified`). Untracked files do not disqualify a run but set
+`workingTreeDirty`. `GITHUB_SHA` and other environment values never supply the
+revision. An edit made and reverted entirely while cases run is not detected.
+Commit your changes before a qualifying run. The runner builds the
 offline CLI artifact before evaluating a mapped script case. It runs Vitest
 cases by their recorded test names and reports missing, skipped, failed, timed
 out, or otherwise incomplete evidence without counting it as a pass.

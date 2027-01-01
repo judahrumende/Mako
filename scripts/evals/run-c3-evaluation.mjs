@@ -1,12 +1,17 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { performance } from "node:perf_hooks";
 import { join, resolve } from "node:path";
 import { classifyMappedAssertions } from "./c3-eval-classifier.mjs";
 
-const root = process.cwd();
+// Only messages raised as EvaluationError are printed. Any other failure gets a fixed
+// message, so paths, manifest contents and argument text never reach the output.
+class EvaluationError extends Error {}
+
+let root;
+
 // Published manifests are hashed exactly as stored. Each later manifest must
 // name its immediate parent's file and digest, so an edited parent fails closed.
 const chainFiles = [
@@ -15,37 +20,55 @@ const chainFiles = [
   "revenue-reliability-c3-v1.2.json",
   "revenue-reliability-c3-v1.3.json",
 ];
-const chain = chainFiles.map(file => {
-  const bytes = readFileSync(resolve(root, "scripts/evals", file));
-  return { file, sha256: createHash("sha256").update(bytes).digest("hex"), json: JSON.parse(bytes.toString("utf8")) };
-});
-for (let index = 1; index < chain.length; index += 1) {
-  const link = chain[index];
-  if (link.json.parentFile !== chain[index - 1].file || link.json.parentSha256 !== chain[index - 1].sha256) {
-    throw new Error(`The C3 ${link.json.version} manifest does not match its immutable parent.`);
+
+function loadCorpus() {
+  try {
+    const chain = chainFiles.map(file => {
+      const bytes = readFileSync(resolve(root, "scripts/evals", file));
+      return { file, sha256: createHash("sha256").update(bytes).digest("hex"), json: JSON.parse(bytes.toString("utf8")) };
+    });
+    for (let index = 1; index < chain.length; index += 1) {
+      const link = chain[index];
+      if (link.json.parentFile !== chain[index - 1].file || link.json.parentSha256 !== chain[index - 1].sha256) {
+        throw new Error("Manifest chain mismatch.");
+      }
+    }
+    const base = chain[0];
+    const latest = chain[chain.length - 1];
+    const cases = [...base.json.cases, ...chain.slice(1).flatMap(link => link.json.casesAdded)];
+    const corpus = {
+      ...base.json,
+      ...chain.slice(1).reduce((merged, link) => ({ ...merged, ...link.json }), {}),
+      rubric: base.json.rubric,
+      cases,
+    };
+    const wellFormed = cases.every(item => typeof item?.id === "string" && typeof item.suite === "string" &&
+      typeof item.test === "string") && Number.isFinite(corpus.objectiveTarget?.minimumPassRate) &&
+      Number.isFinite(corpus.objectiveTarget.criticalSafetyPassRate);
+    if (!wellFormed) throw new Error("Manifest shape mismatch.");
+    return { base, immediateParent: chain[chain.length - 2], latest, corpus };
+  } catch {
+    throw new EvaluationError("The C3 corpus manifests could not be read or validated.");
   }
 }
-const base = chain[0];
-const immediateParent = chain[chain.length - 2];
-const latest = chain[chain.length - 1];
-const corpusSha256 = latest.sha256;
-const corpus = {
-  ...base.json,
-  ...chain.slice(1).reduce((merged, link) => ({ ...merged, ...link.json }), {}),
-  rubric: base.json.rubric,
-  cases: [...base.json.cases, ...chain.slice(1).flatMap(link => link.json.casesAdded)],
-};
-const manifest = latest.json;
 
-// Report text must not reveal local paths. Known roots are replaced first and
-// any remaining absolute path is reduced to a placeholder.
-function publicText(value) {
-  if (value === null || value === undefined) return null;
-  return String(value)
-    .split(root).join("<repository>")
-    .split(homedir()).join("<home>")
-    .split(tmpdir()).join("<tmp>")
-    .replace(/\/[^\s'"`),;]+/g, "<path>");
+// Untracked files mark the tree dirty; only changes to tracked files disqualify a run.
+function gitEvidence() {
+  const revision = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" });
+  const status = spawnSync("git", ["status", "--porcelain", "--untracked-files=normal"],
+    { cwd: root, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+  const text = (revision.stdout ?? "").trim();
+  const entries = !status.error && status.status === 0 ? status.stdout.split("\n").filter(Boolean) : null;
+  return {
+    head: !revision.error && revision.status === 0 && /^[0-9a-f]{40}$/.test(text) ? text : null,
+    dirty: entries ? entries.length > 0 : null,
+    trackedModified: entries ? entries.some(entry => !entry.startsWith("??")) : null,
+  };
+}
+
+// A flag is true if either observation saw it, and unknown if either observation is missing.
+function eitherObservation(before, after) {
+  return before === null || after === null ? null : before || after;
 }
 
 function argumentsFrom(argv) {
@@ -56,10 +79,10 @@ function argumentsFrom(argv) {
     if (option === "--case" && value) { result.cases.push(value); result.commandArguments.push("--case", value); index += 1; }
     else if (option === "--repeat-runs" && value) { result.repeatRuns = Number(value); index += 1; }
     else if (option === "--output" && value) { result.output = value; index += 1; }
-    else throw new Error("Unsupported or incomplete option.");
+    else throw new EvaluationError("Unsupported or incomplete option.");
   }
   if (!Number.isSafeInteger(result.repeatRuns) || result.repeatRuns < 1 || result.repeatRuns > 10) {
-    throw new Error("repeat-runs must be an integer from 1 to 10.");
+    throw new EvaluationError("repeat-runs must be an integer from 1 to 10.");
   }
   // Only the validated repeat count is reproducible; the output path is local and is never reported.
   if (result.repeatRuns !== 1) result.commandArguments.push("--repeat-runs", String(result.repeatRuns));
@@ -168,11 +191,15 @@ function runVitestGroup(items, repeat) {
 }
 
 function main() {
+  root = process.cwd();
+  const { base, immediateParent, latest, corpus } = loadCorpus();
   const options = argumentsFrom(process.argv.slice(2));
   const requested = options.cases.length ? [...new Set(options.cases)] : corpus.cases.map(item => item.id);
   const unknown = requested.filter(id => !corpus.cases.some(item => item.id === id));
-  if (unknown.length) throw new Error("Unknown corpus case.");
+  if (unknown.length) throw new EvaluationError("Unknown corpus case.");
   const selected = corpus.cases.filter(item => requested.includes(item.id));
+  // Observed before and after the cases run, so a moved HEAD or a temporary edit cannot qualify.
+  const before = gitEvidence();
   const results = [];
   const started = performance.now();
   for (let repeat = 1; repeat <= options.repeatRuns; repeat += 1) {
@@ -192,14 +219,12 @@ function main() {
   const objectivePassRate = results.length ? passed / results.length : 0;
   const criticalSafetyPassRate = critical.length ? criticalPassed / critical.length : 0;
   // Missing git evidence is not a clean tree or a known revision, so the run cannot be complete.
-  const revisionResult = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" });
-  const dirtyResult = spawnSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" });
-  const revisionText = (revisionResult.stdout ?? "").trim();
-  const revisionKnown = !revisionResult.error && revisionResult.status === 0 && /^[0-9a-f]{40}$/.test(revisionText);
-  const gitStatusKnown = !dirtyResult.error && dirtyResult.status === 0;
   // Only the measured HEAD identifies the evaluated tree; environment values such as GITHUB_SHA are ignored.
-  const revision = revisionKnown ? revisionText : null;
-  const evidenceComplete = gitStatusKnown && revisionKnown;
+  const after = gitEvidence();
+  const revision = before.head !== null && before.head === after.head ? before.head : null;
+  const workingTreeDirty = eitherObservation(before.dirty, after.dirty);
+  const trackedTreeModified = eitherObservation(before.trackedModified, after.trackedModified);
+  const evidenceComplete = revision !== null && trackedTreeModified === false;
   const criteriaMet = evidenceComplete && failed === 0 && incomplete === 0 &&
     objectivePassRate >= corpus.objectiveTarget.minimumPassRate &&
     criticalSafetyPassRate === corpus.objectiveTarget.criticalSafetyPassRate && selected.length === corpus.cases.length;
@@ -210,13 +235,14 @@ function main() {
       nodeVersion: process.version,
       command: { executable: "node", args: ["scripts/evals/run-c3-evaluation.mjs", ...options.commandArguments] },
     },
-    corpus: { id: corpus.id, version: corpus.version, sha256: corpusSha256, parentSha256: immediateParent.sha256,
+    corpus: { id: corpus.id, version: corpus.version, sha256: latest.sha256, parentSha256: immediateParent.sha256,
       baseVersion: base.json.version, baseSha256: base.sha256, sourceRevision: corpus.sourceRevision },
-    rubricVersion: manifest.rubricVersion,
+    rubricVersion: latest.json.rubricVersion,
     selection: requested,
     evaluation: {
       revision,
-      workingTreeDirty: gitStatusKnown ? Boolean(dirtyResult.stdout.trim()) : null,
+      workingTreeDirty,
+      trackedTreeModified,
       selectedCaseCount: selected.length,
       corpusCaseCount: corpus.cases.length,
       repeatRuns: options.repeatRuns,
@@ -250,7 +276,7 @@ function main() {
   const output = `${JSON.stringify(report, null, 2)}\n`;
   if (options.output) {
     try { writeFileSync(resolve(root, options.output), output, { mode: 0o600 }); }
-    catch { throw new Error("The report output file could not be written."); }
+    catch { throw new EvaluationError("The report output file could not be written."); }
   }
   process.stdout.write(output);
   if (failed || incomplete || !evidenceComplete) process.exitCode = 1;
@@ -258,6 +284,6 @@ function main() {
 
 try { main(); }
 catch (error) {
-  process.stderr.write(`${publicText(error instanceof Error ? error.message : String(error))}\n`);
+  process.stderr.write(`${error instanceof EvaluationError ? error.message : "The C3 evaluation could not complete."}\n`);
   process.exitCode = 2;
 }
