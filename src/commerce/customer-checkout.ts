@@ -11,7 +11,7 @@ import type {Proposal} from "./service-proposals.js";
 
 type Provider="stripe"|"paypal"|"bank"|"onlinepay";
 type Mode="test"|"live";
-type State="creating"|"open"|"authorised"|"captured"|"settled"|"held"|"refunded"|"disputed"|"reversed"|"unverified";
+type State="creating"|"open"|"expired"|"authorised"|"captured"|"settled"|"held"|"refunded"|"disputed"|"reversed"|"unverified";
 type Binding={reference:string;business:string;experimentId:number;leadId:string;seller:Proposal["seller"];buyer:string;inputFingerprint:string;
   scope:string;revision:number;amountCents:number;currency:"AUD"|"USD";fulfilment:string;expiresAt:number;acceptedAt:number};
 type Checkout={reference:string;binding:Binding;bindingHash:string;provider:Provider;mode:Mode|"manual";
@@ -253,7 +253,8 @@ export async function reconcileCustomerCheckout(reference:string){
     await verifyAccount(c);
     const session=await stripe(c.key,"checkout/sessions/"+encodeURIComponent(row.sessionId));
     checkedSession(session,row,c);
-    let state:State="open";
+    let state:State=session.status==="expired" && session.payment_status==="unpaid" && session.payment_intent==null
+      ?"expired":"open";
     let paymentId:string|undefined, balanceId:string|undefined;
     let payment:Record<string,unknown>|undefined;
     if(session.payment_intent){

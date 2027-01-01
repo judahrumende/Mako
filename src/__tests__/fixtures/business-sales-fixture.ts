@@ -61,7 +61,7 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
   let acceptanceAt = "";
   let proposalOutput = "Review complete.";
   let providerCalls = 0;
-  const checkoutStates=new Map<string,{settled:boolean;refundCents:number;paidAt:number}>();
+  const checkoutStates=new Map<string,{settled:boolean;expired:boolean;refundCents:number;paidAt:number}>();
   const checkoutSessions=new Map<string,Record<string,unknown>>();
   const providerInputs:string[]=[];
   const externalInbound:Record<string,unknown>[]=[];
@@ -98,8 +98,8 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
       const n=/([0-9]+)$/.exec(url.pathname)?.[1],session=n?checkoutSessions.get(n):undefined;
       if(!n || !session)throw Error("Unknown isolated checkout");
       const reference=(session.metadata as {reference:string}).reference;
-      const {settled,refundCents,paidAt}=checkoutStates.get(reference)??{settled:false,refundCents:0,paidAt:0};
-      if(url.pathname.startsWith("/v1/checkout/sessions/"))return reply({...session,status:settled?"complete":"open",
+      const {settled,expired,refundCents,paidAt}=checkoutStates.get(reference)??{settled:false,expired:false,refundCents:0,paidAt:0};
+      if(url.pathname.startsWith("/v1/checkout/sessions/"))return reply({...session,status:settled?"complete":expired?"expired":"open",
         payment_status:settled?"paid":"unpaid",payment_intent:settled?"pi_fixture"+n:null});
       if(url.pathname.startsWith("/v1/payment_intents/"))return reply({object:"payment_intent",id:"pi_fixture"+n,livemode:true,
         amount:session.amount_total,amount_received:session.amount_total,currency:"usd",metadata:session.metadata,
@@ -262,7 +262,12 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
       setCheckoutState(reference:string,settled:boolean,refundCents=0){
         if(![...checkoutSessions.values()].some(s=>(s.metadata as {reference:string}).reference===reference))
           throw Error("Unknown checkout reference");
-        checkoutStates.set(reference,{settled,refundCents,paidAt:checkoutStates.get(reference)?.paidAt||(settled?Date.now():0)});
+        checkoutStates.set(reference,{settled,expired:false,refundCents,paidAt:checkoutStates.get(reference)?.paidAt||(settled?Date.now():0)});
+      },
+      expireCheckout(reference:string){
+        if(![...checkoutSessions.values()].some(s=>(s.metadata as {reference:string}).reference===reference))
+          throw Error("Unknown checkout reference");
+        checkoutStates.set(reference,{settled:false,expired:true,refundCents:0,paidAt:0});
       },
       receive(message:import("../../integrations/business-sales.js").BusinessInbound){
         externalInbound.push({message_id:message.id,thread_id:message.threadId,labels:["received"],from:message.from,

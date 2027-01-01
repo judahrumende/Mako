@@ -81,8 +81,9 @@ function stripeFixture(){
     }
     if(path.startsWith("/v1/checkout/sessions/"))return response({...session,
       ...(wrong==="session"?{id:"cs_live_other"}:{}),
-      ...(wrong==="order"?{client_reference_id:"OTHER"}:{}),status:state==="open"?"open":"complete",
-      payment_status:state==="open"?"unpaid":"paid",payment_intent:state==="open"?null:"pi_fixture"});
+      ...(wrong==="order"?{client_reference_id:"OTHER"}:{}),status:state==="expired"?"expired":state==="open"?"open":"complete",
+      payment_status:state==="open"||state==="expired"?"unpaid":"paid",
+      payment_intent:state==="open"||state==="expired"?null:"pi_fixture"});
     if(path==="/v1/payment_intents/pi_fixture")return response({object:"payment_intent",id:"pi_fixture",livemode:live,
       amount:session!.amount_total,amount_received:session!.amount_total,currency:session!.currency,
       metadata:session!.metadata,status:state==="authorised"?"requires_capture":"succeeded",latest_charge:"ch_fixture"});
@@ -124,6 +125,19 @@ it("recovers creation with one identity, verifies capture separately and suspend
   expect(activeCustomerSettlement(reference)).toMatchObject({reference,paymentId:"pi_fixture",amountCents:4900,currency:"AUD"});
   f.state("disputed");
   expect(await reconcileCustomerCheckout(reference)).toMatchObject({state:"disputed"});
+  expect(activeCustomerSettlement(reference)).toBeNull();
+});
+
+it("records provider-confirmed checkout expiry without inventing a receipt or delivery",async()=>{
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_KEY","sk_live_fixture");
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_LIVE","1");
+  const f=stripeFixture(),reference=order();
+  await startCustomerCheckout({reference,provider:"stripe",approved:true});
+  f.state("expired");
+  const expired=await reconcileCustomerCheckout(reference);
+  expect(expired).toMatchObject({state:"expired",paymentId:null});
+  expect(activeCustomerSettlement(reference)).toBeNull();
+  expect((await reconcileCustomerCheckout(reference)).state).toBe("expired");
   expect(activeCustomerSettlement(reference)).toBeNull();
 });
 
