@@ -116,11 +116,15 @@ function bankEvidence(payment:CustomerPayment,now:number):BankEvidence{
   return result??empty(false,"Bank payment records are unavailable.");
 }
 
+// Internal chronological key (request start for checkout polls). Not part of the public record.
+const orderKeys=new WeakMap<CustomerPaymentTrailRecord,number>();
 function addRecord(records:CustomerPaymentTrailRecord[],input:Omit<CustomerPaymentTrailRecord,"id"|"reference"> &
-  {sourceIdentity:unknown;referenceKind:string}){
-  const {sourceIdentity,referenceKind,...fields}=input;
+  {sourceIdentity:unknown;referenceKind:string;orderAt?:number}){
+  const {sourceIdentity,referenceKind,orderAt,...fields}=input;
   const id=safeReference(referenceKind,sourceIdentity);
-  records.push({...fields,id,reference:id});
+  const record={...fields,id,reference:id};
+  records.push(record);
+  if(orderAt!==undefined)orderKeys.set(record,orderAt);
   return id;
 }
 
@@ -178,50 +182,82 @@ function adapterRecords(payment:CustomerPayment,source:ReturnType<typeof custome
   }
 }
 
-function checkoutRecords(payment:CustomerPayment,source:ReturnType<typeof customerSources>,records:CustomerPaymentTrailRecord[]){
-  const observations=source?.checkout.filter(row=>row.reference===payment.reference).sort((a,b)=>a.id-b.id)??[];
-  let captureId:string|undefined,refund=0,reversed=0,reversalId:string|undefined,fee:number|null=null,feeId:string|undefined;
-  const settlements=new Set<string>();
-  for(const row of observations){
-    const data=validObject(row.evidence) as CheckoutDetail|null;
+type CheckoutEntry={row:CheckoutObservation;data:CheckoutDetail;key:number};
+// Chronology comes from the request start that the poll recorded (the same freshness the writer uses),
+// falling back to the recording time only for rows without one. Explicitly superseded rows are skipped.
+// Same-start rows with identical material payloads count once; differing payloads are a conflict, not a guess.
+function orderedCheckoutEntries(payment:CustomerPayment,source:ReturnType<typeof customerSources>){
+  const groups=new Map<number,{entries:CheckoutEntry[];digests:Set<string>;observedAt:number}>();
+  for(const row of source?.checkout.filter(row=>row.reference===payment.reference)??[]){
+    const data=validObject(row.evidence) as (CheckoutDetail & {requestStartedAt?:unknown})|null;
     if(!data || data.superseded || data.paymentId!==payment.paymentId || !data.payment)continue;
-    const current=data.payment;
+    const started=data.requestStartedAt;
+    const key=typeof started==="number" && Number.isSafeInteger(started)?started:row.at;
+    const material=digest([row.state,data.balanceId??null,data.payment]);
+    const group=groups.get(key)??{entries:[],digests:new Set<string>(),observedAt:row.at};
+    group.entries.push({row,data:data as CheckoutDetail,key});
+    group.digests.add(material);
+    group.observedAt=Math.max(group.observedAt,row.at);
+    groups.set(key,group);
+  }
+  const applied:CheckoutEntry[]=[],conflicts:Array<{key:number;observedAt:number}>=[];
+  for(const key of [...groups.keys()].sort((a,b)=>a-b)){
+    const group=groups.get(key)!;
+    if(group.digests.size>1)conflicts.push({key,observedAt:group.observedAt});
+    else applied.push(group.entries[0]!);
+  }
+  return {applied,conflicts};
+}
+
+function checkoutRecords(payment:CustomerPayment,source:ReturnType<typeof customerSources>,records:CustomerPaymentTrailRecord[]){
+  const {applied,conflicts}=orderedCheckoutEntries(payment,source);
+  for(const conflict of conflicts){
+    addRecord(records,{orderAt:conflict.key,kind:"conflict",source:"Payment provider",business:payment.business,currency:payment.currency,
+      amountCents:null,effectiveAt:null,observedAt:conflict.observedAt,status:"Conflicting checkout observations need review.",
+      movement:"none",referenceKind:"CONFLICT",sourceIdentity:["checkout-conflict",payment.paymentId,conflict.key]});
+  }
+  let captureId:string|undefined,refund=0,refundId:string|undefined,reversed=0,reversalId:string|undefined,
+    fee:number|null=null,feeId:string|undefined;
+  const settlements=new Set<string>();
+  for(const {row,data,key} of applied){
+    const current=data.payment!;
+    const push=(input:Parameters<typeof addRecord>[1])=>addRecord(records,{...input,orderAt:key});
     const sourceLabel=providerName(row.provider);
     const state=statusLabel(row.state);
     if(captureId===undefined && current.paidAt!==null){
-      captureId=addRecord(records,{kind:"capture",source:sourceLabel,business:payment.business,currency:payment.currency,
+      captureId=push({kind:"capture",source:sourceLabel,business:payment.business,currency:payment.currency,
         amountCents:payment.amountCents,effectiveAt:current.paidAt,observedAt:row.at,status:state,movement:"customer",
         referenceKind:"CAP",sourceIdentity:[row.provider,payment.paymentId,"capture"]});
     }
     if(current.feeCents!==null && current.feeCents!==fee){
       const delta=fee===null?current.feeCents:current.feeCents-fee;
-      feeId=addRecord(records,{kind:fee===null?"provider-fee":"provider-fee-correction",source:sourceLabel,
+      feeId=push({kind:fee===null?"provider-fee":"provider-fee-correction",source:sourceLabel,
         business:payment.business,currency:payment.currency,amountCents:-delta,effectiveAt:current.settledAt??null,
         observedAt:row.at,status:state,movement:"customer",referenceKind:"FEE",
-        ...(fee===null?{}:{correctionOf:feeId}),sourceIdentity:[row.provider,payment.paymentId,"fee",row.id]});
+        ...(fee===null?{}:{correctionOf:feeId}),sourceIdentity:[row.provider,payment.paymentId,"fee",key]});
       fee=current.feeCents;
     }
     if(current.settlementCents!==undefined && current.settlementCents!==null && data.balanceId &&
       !settlements.has(data.balanceId)){
       settlements.add(data.balanceId);
-      addRecord(records,{kind:"provider-settlement",source:sourceLabel,business:payment.business,currency:payment.currency,
+      push({kind:"provider-settlement",source:sourceLabel,business:payment.business,currency:payment.currency,
         amountCents:current.settlementCents,effectiveAt:current.settledAt??null,observedAt:row.at,status:state,movement:"none",
         referenceKind:"SET",sourceIdentity:[row.provider,data.balanceId]});
     }
     if(current.refundedCents!==refund){
       const delta=current.refundedCents-refund;
-      addRecord(records,{kind:delta>0?"customer-refund":"customer-refund-correction",source:sourceLabel,business:payment.business,
+      refundId=push({kind:delta>0?"customer-refund":"customer-refund-correction",source:sourceLabel,business:payment.business,
         currency:payment.currency,amountCents:-delta,effectiveAt:null,observedAt:row.at,status:state,movement:"customer",
-        correctionOf:captureId,referenceKind:"REF",sourceIdentity:[row.provider,payment.paymentId,"refund",row.id]});
+        correctionOf:refundId??captureId,referenceKind:"REF",sourceIdentity:[row.provider,payment.paymentId,"refund",key]});
       refund=current.refundedCents;
     }
     const currentReversal=row.state==="reversed"?payment.amountCents-current.refundedCents:0;
     if(currentReversal!==reversed){
       const delta=currentReversal-reversed;
-      reversalId=addRecord(records,{kind:delta>0?"customer-reversal":"customer-reversal-correction",source:sourceLabel,
+      reversalId=push({kind:delta>0?"customer-reversal":"customer-reversal-correction",source:sourceLabel,
         business:payment.business,currency:payment.currency,amountCents:-delta,effectiveAt:null,observedAt:row.at,
         status:row.state==="reversed"?"Reversed":"Reversal corrected",movement:"customer",
-        correctionOf:reversalId??captureId,referenceKind:"REV",sourceIdentity:[row.provider,payment.paymentId,"reversal",row.id]});
+        correctionOf:reversalId??captureId,referenceKind:"REV",sourceIdentity:[row.provider,payment.paymentId,"reversal",key]});
       reversed=currentReversal;
     }
   }
@@ -271,7 +307,8 @@ function buildTrail(payment:CustomerPayment,now:number):CustomerPaymentTrail{
   checkoutRecords(payment,source,records);
   const bank=bankRecords(payment,now,records);
   // Stable sort: records with no effective time keep their chronological build order, so corrections follow the entries they correct.
-  records.sort((a,b)=>(a.effectiveAt??a.observedAt??Number.MAX_SAFE_INTEGER)-(b.effectiveAt??b.observedAt??Number.MAX_SAFE_INTEGER));
+  // Stable: same-key records keep their source build order; checkout polls use request start, not recording time.
+  records.sort((a,b)=>(orderKeys.get(a)??a.effectiveAt??a.observedAt??Number.MAX_SAFE_INTEGER)-(orderKeys.get(b)??b.effectiveAt??b.observedAt??Number.MAX_SAFE_INTEGER));
   const review=readCustomerPaymentLedger(now,payment.reference).review.map(item=>item.reason);
   const status=payment.state==="unverified" && review.length?"Conflict needs review":statusLabel(payment.state);
   return {id,reference:safeReference("ORDER",[payment.provider,payment.reference]),business:payment.business,currency:payment.currency,

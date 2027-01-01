@@ -550,3 +550,93 @@ it("keeps every reversal cycle once and rebuilds it identically from out-of-orde
   expect(cycle[1]?.correctionOf).toBe(cycle[0]?.id);
   expect(cycle[2]?.correctionOf).toBe(cycle[1]?.id);
 });
+
+type CheckoutSeedRow={at:number;state:string;evidence:Record<string,unknown>};
+const checkoutDay=86_400_000;
+const checkoutAcceptedAt=Date.UTC(2026,11,20,1);
+function seedCheckoutRows(prefix:string,rows:CheckoutSeedRow[]){
+  disposableHome(prefix);
+  const reference="SYNTH-ORDER-594-CHECKOUT-ORDER";
+  const paymentId="pi_checkout_order_594";
+  const binding={reference,business:"Checkout Order Fixture",experimentId:594,seller:{abn:"51824753556"},
+    amountCents:42_000,currency:"AUD",acceptedAt:checkoutAcceptedAt};
+  const bindingJson=JSON.stringify(binding);
+  const bindingHash=createHash("sha256").update(bindingJson).digest("hex");
+  withSales(db=>db.exec(`CREATE TABLE customer_checkouts(
+    reference TEXT PRIMARY KEY,binding TEXT NOT NULL,bindingHash TEXT NOT NULL,provider TEXT NOT NULL,
+    mode TEXT NOT NULL,sellerAccount TEXT NOT NULL,state TEXT NOT NULL,paymentId TEXT);
+    CREATE TABLE customer_checkout_observations(
+      id INTEGER PRIMARY KEY,reference TEXT NOT NULL,at INTEGER NOT NULL,state TEXT NOT NULL,evidence TEXT NOT NULL);`));
+  withSales(db=>{
+    db.prepare("INSERT INTO customer_checkouts VALUES(?,?,?,?,?,?,?,?)")
+      .run(reference,bindingJson,bindingHash,"stripe","live","acct_fixture","settled",paymentId);
+    for(const row of rows) db.prepare("INSERT INTO customer_checkout_observations(reference,at,state,evidence) VALUES(?,?,?,?)")
+      .run(reference,row.at,row.state,JSON.stringify({paymentId,balanceId:"bal_checkout_order_594",...row.evidence}));
+  });
+  return {now:checkoutAcceptedAt+30*checkoutDay};
+}
+// A poll snapshot: cumulative provider state as of a request that started at `started`.
+function checkoutSnapshot(started:number,refundedCents=0,extra:Record<string,unknown>={}){
+  return {requestStartedAt:started,payment:{paidAt:checkoutAcceptedAt,refundedCents,feeCents:1_200,
+    settlementAvailable:true,settlementCents:40_800,settledAt:checkoutAcceptedAt+checkoutDay},...extra};
+}
+function checkoutTrail(now:number){
+  const summary=customerPaymentTrail(now).payments[0]!;
+  return customerPaymentTrailDetail(summary.id,now)!;
+}
+
+it("orders reordered checkout observations by request start and replays them to the same history", () => {
+  const day=(n:number)=>checkoutAcceptedAt+n*checkoutDay;
+  // The slow poll (started day 3) was recorded after the day-4 and day-5 polls.
+  const capture={at:day(2),state:"settled",evidence:checkoutSnapshot(day(2))};
+  const reversalOne={at:day(6),state:"reversed",evidence:checkoutSnapshot(day(3))};
+  const correction={at:day(4),state:"settled",evidence:checkoutSnapshot(day(4))};
+  const reversalTwo={at:day(5),state:"reversed",evidence:checkoutSnapshot(day(5))};
+
+  const scrambled=seedCheckoutRows("checkout-order-scrambled-",[reversalTwo,reversalOne,capture,correction]);
+  const chronological=seedCheckoutRows("checkout-order-chronological-",[capture,reversalOne,correction,reversalTwo]);
+  const trail=checkoutTrail(scrambled.now);
+  const replay=checkoutTrail(chronological.now);
+
+  expect(trail.records).toEqual(replay.records);
+  const cycle=trail.records.filter(record=>record.kind.startsWith("customer-reversal"));
+  // History follows request start (day 3, 4, 5), not recording time (day 6, 4, 5).
+  expect(cycle.map(record=>[record.kind,record.amountCents])).toEqual([
+    ["customer-reversal",-42_000],["customer-reversal-correction",42_000],["customer-reversal",-42_000],
+  ]);
+  expect(cycle.map(record=>record.observedAt)).toEqual([day(6),day(4),day(5)]);
+  expect(cycle[1]?.correctionOf).toBe(cycle[0]?.id);
+  expect(cycle[2]?.correctionOf).toBe(cycle[1]?.id);
+  expect(trail.customerNetCents).toBe(0);
+});
+
+it("counts duplicate checkout observations once and ignores explicitly superseded ones", () => {
+  const day=(n:number)=>checkoutAcceptedAt+n*checkoutDay;
+  const reversal={at:day(3),state:"reversed",evidence:checkoutSnapshot(day(3))};
+  const { now } = seedCheckoutRows("checkout-order-duplicate-",[
+    {at:day(2),state:"settled",evidence:checkoutSnapshot(day(2))},
+    reversal,
+    reversal,
+    {at:day(4),state:"settled",evidence:checkoutSnapshot(day(4),4_000,{superseded:true})},
+    {at:day(5),state:"settled",evidence:checkoutSnapshot(day(5))},
+  ]);
+  const trail=checkoutTrail(now);
+  expect(trail.records.filter(record=>record.kind.startsWith("customer-reversal")).map(record=>[record.kind,record.amountCents])).toEqual([
+    ["customer-reversal",-42_000],["customer-reversal-correction",42_000],
+  ]);
+  expect(trail.records.some(record=>record.kind.startsWith("customer-refund"))).toBe(false);
+  expect(trail.customerNetCents).toBe(42_000);
+});
+
+it("keeps same-start checkout observations with different payloads as a conflict instead of guessing an order", () => {
+  const day=(n:number)=>checkoutAcceptedAt+n*checkoutDay;
+  const { now } = seedCheckoutRows("checkout-order-tie-",[
+    {at:day(2),state:"settled",evidence:checkoutSnapshot(day(2))},
+    {at:day(3),state:"settled",evidence:checkoutSnapshot(day(3),0)},
+    {at:day(3),state:"settled",evidence:checkoutSnapshot(day(3),4_000)},
+  ]);
+  const trail=checkoutTrail(now);
+  expect(trail.records.map(record=>record.kind)).toContain("conflict");
+  expect(trail.records.some(record=>record.kind.startsWith("customer-refund"))).toBe(false);
+  expect(trail.records.filter(record=>record.kind==="capture")).toHaveLength(1);
+});
