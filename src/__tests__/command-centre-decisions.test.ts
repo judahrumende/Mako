@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { chromium, webkit } from "playwright";
 import { createConfiguredAgent } from "../local-config.js";
 import { withFinance } from "../manual-finance.js";
 import { createDashboardServer } from "../dashboard/server.js";
@@ -98,8 +99,38 @@ it("shows five verified observations in three chats as one review after a restar
   const [{ id, reviewPath }] = inbox.items;
   expect(reviewPath).toBe("/inbox?group=funding&review=" + id);
   const detail = await api("inbox/funding/" + id);
+  expect(detail.ownerDecision).toMatchObject({
+    cause: "funding-gap", scope: { businessId: "studio", beneficiaryId: "printer", commitmentId: "order-1" },
+    verifiedAt: detail.observedAt, affected: [
+      { kind: "beneficiary", id: "printer" }, { kind: "business", id: "studio" }, { kind: "commitment", id: "order-1" },
+    ],
+  });
+  expect(typeof detail.ownerDecision.groupId).toBe("string");
   expect(detail.evidence).toHaveLength(5);
   expect(new Set(detail.evidence.map((item: { conversationId: string }) => item.conversationId))).toEqual(new Set(chats));
+  for (const engine of [chromium, webkit]) {
+    const browser = await engine.launch({ headless: true });
+    try {
+      const context = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
+      await context.addCookies([{ name: "fixture", value: "owner", url: origin }]);
+      const page = await context.newPage();
+      for (const theme of ["light", "dark"]) {
+        await page.goto(origin + reviewPath + "&theme=" + theme);
+        await page.getByRole("heading", { name: "Owner decision", exact: true }).waitFor();
+        expect(await page.locator("html").getAttribute("data-theme")).toBe(theme);
+        for (const label of ["Last verified", "Risk", "Affected", "Reservation", "Current authority", "Reconciliation"])
+          await page.getByText(label, { exact: true }).waitFor();
+        await page.getByText("Reservation details are not present in this decision record.", { exact: true }).waitFor();
+        expect(await page.locator("a").count()).toBeGreaterThan(0);
+        await page.getByRole("link", { name: "Back to Inbox" }).focus();
+        await page.keyboard.press("Enter");
+        await page.waitForURL(origin + "/inbox");
+      }
+      await context.close();
+    } finally {
+      await browser.close();
+    }
+  }
   for (const chat of chats) {
     const { messages } = await api("chief/conversations/" + chat);
     expect(messages.flatMap((item: { funding: unknown[] }) => item.funding ?? [])).toMatchObject([{ id, reviewPath }]);
@@ -175,7 +206,8 @@ it("holds only the affected commitment through seven Perth days and distinguishe
   const recovery = { ...obligation, decisionId: id, expectedRevision: current.revision, observedAt: ++now,
     sourceEventId: randomUUID(), outcome: "permitted_alternative" as const };
   withConversationAgent("chief-of-staff", db => db.transaction(() => resolveFunding(db, recovery)).immediate());
-  expect(await api(path)).toMatchObject({ state: "resolved", held: false, reason: expect.stringMatching(/alternative/i) });
+  expect(await api(path)).toMatchObject({ state: "resolved", held: false, reason: expect.stringMatching(/alternative/i),
+    ownerDecision: { verifiedAt: now, risk: expect.stringMatching(/no allocation is approved/i) } });
   expect((await api("inbox/funding")).items).toEqual([]);
   recordFundingObservation(first);
   recordFundingObservation({ ...first, sourceEventId: randomUUID(), observedAt: now - 10 });

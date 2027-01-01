@@ -282,12 +282,24 @@ export function mountWorkspaceView(root, route, background = false) {
       subtitle: new Date(entry.observedAt).toLocaleString("en-AU", { dateStyle: "medium", timeStyle: "short", timeZone: "Australia/Perth" }) + " AWST",
       href: chiefLink(entry),
     }));
+    const decision = item.ownerDecision;
+    const decisionDetails = decision ? rowList([
+      row({ title: "Last verified", subtitle: new Date(decision.verifiedAt).toLocaleString("en-AU", {
+        dateStyle: "medium", timeStyle: "short", timeZone: "Australia/Perth",
+      }) + " AWST" }),
+      row({ title: "Risk", subtitle: decision.risk }),
+      row({ title: "Affected", subtitle: decision.affected.map(ref => `${ref.kind} · ${ref.id}`).join(" · ") }),
+      row({ title: "Reservation", subtitle: decision.reservation }),
+      row({ title: "Current authority", subtitle: decision.authority }),
+      row({ title: "Reconciliation", subtitle: decision.reconciliation }),
+    ], "Owner decision details unavailable.") : rowList([], "Owner decision details unavailable.");
     const active = root.contains(document.activeElement);
     const back = link("Back to Inbox", "/inbox");
     show(heading(item.title, item.action, back),
       card(el("h2", "", item.state === "open" ? "Needs review" : item.state === "resolved" ? "Resolved" : "Declined"),
         status, item.state === "open" ? el("div", "ws-actions", link("Open Pay", "/pay"),
           item.allocationChat ? proposal && link("Review or cancel in Chief", chiefLink(proposal)) : decline) : null),
+      card(el("h2", "", "Owner decision"), decisionDetails),
       card(el("h2", "", "Recent evidence"), rowList(evidence, "No evidence available.")));
     if (active) back.focus({ preventScroll: true });
   }

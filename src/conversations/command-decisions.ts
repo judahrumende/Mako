@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { CommandRejection, localCommandsEnabled } from "./command-records.js";
 import { readConversationAgent, withConversationAgent } from "./conversation-records.js";
+import { projectOwnerDecisions } from "../owner-decision-projection.js";
 
 const chief = "chief-of-staff";
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -34,13 +35,33 @@ function keyOf({ ownerRef, businessId, beneficiaryId, commitmentId }: FundingObl
 }
 
 function summary(row: Decision) {
-  const { businessId, beneficiaryId, commitmentId, shortfallCents, observedAt, allocationChat }:
+  const { ownerRef, businessId, beneficiaryId, commitmentId, shortfallCents, observedAt, allocationChat }:
     Observation & { allocationChat?: string } = JSON.parse(row.canonicalArgs);
   const value = "A$" + (shortfallCents / 100).toLocaleString("en-AU", { minimumFractionDigits: shortfallCents % 100 ? 2 : 0 });
+  const reviewPath = "/inbox?group=funding&review=" + row.id;
+  const verifiedAt = row.state === "resolved" ? row.updatedAt : observedAt;
+  const ownerDecision = projectOwnerDecisions([{
+    sourceId: row.id, cause: "funding-gap",
+    scope: JSON.stringify([ownerRef, businessId, beneficiaryId, commitmentId]), kind: "funding",
+    verifiedAt,
+    affected: [
+      ...(businessId ? [{ kind: "business", id: businessId }] : []),
+      { kind: "beneficiary", id: beneficiaryId }, { kind: "commitment", id: commitmentId },
+    ],
+    risk: row.state === "resolved" ? `Funding gap · ${value}. Current domain evidence recorded recovery; no allocation is approved.`
+      : `Funding gap · ${value}. Dependent work remains held.`,
+    reservation: "Reservation details are not present in this decision record.",
+    authority: allocationChat ? "Allocation still needs its separate existing confirmation." : "Review is limited to this funding obligation.",
+    reconciliation: row.reason ?? "No funding recovery has been recorded.",
+    action: { label: "Review funding", href: reviewPath },
+  }])[0]!;
   return {
     id: row.id, revision: row.revision, state: row.state, held: row.state !== "resolved", unresolvedAt: row.createdAt, observedAt,
     businessId, beneficiaryId, commitmentId, shortfallCents, reason: row.reason,
-    impactCode: "authority" as const, reviewPath: "/inbox?group=funding&review=" + row.id,
+    impactCode: "authority" as const, reviewPath,
+    ownerDecision: {
+      ...ownerDecision, groupId: ownerDecision.id, scope: { businessId, beneficiaryId, commitmentId },
+    },
     title: "Funding gap · " + value, allocationChat,
     action: allocationChat ? "Owner wallet · Operating budget" : [businessId ?? "Portfolio", beneficiaryId, commitmentId].join(" · "),
   };
