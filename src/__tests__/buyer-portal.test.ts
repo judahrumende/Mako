@@ -103,6 +103,61 @@ it("keeps buyer status private and permits safe retrieval after settlement",asyn
   }finally{await stop(server);}
 });
 
+it("accepts buyer delivery only after the settled file is transmitted",async()=>{
+  const {reference,token}=issueServiceOrder(request);
+  const server=createDeliveryServer("https://buyer.example.invalid");
+  const base=await listen(server);
+  const post=(path:string,body:object)=>fetch(base+path,{
+    method:"POST",headers:{"content-type":"application/json",origin:"https://buyer.example.invalid"},
+    body:JSON.stringify({token,...body})
+  });
+  try{
+    expect((await post("/order/accept",{version:1})).status).toBe(404);
+    expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:null,accepted:false});
+
+    confirmServicePayment(settle(reference)); fulfilServiceOrders();
+    expect((await post("/order/accept",{version:1})).status).toBe(404);
+    expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:null,accepted:false});
+
+    const download=await post("/download",{});
+    expect(download.status).toBe(200);
+    expect(await download.text()).toContain("Perth");
+    await vi.waitFor(()=>expect(serviceOrders()[0].transmittedAt).toEqual(expect.any(Number)));
+    expect((await post("/order/accept",{version:1})).status).toBe(200);
+    expect((await (await post("/order/status",{})).json()).acceptance).toBe("accepted");
+  }finally{await stop(server);}
+});
+
+it("refuses delivery acceptance for a downloaded order whose settlement is reversed before acceptance",async()=>{
+  const {reference,token}=issueServiceOrder(request);
+  confirmServicePayment(settle(reference)); fulfilServiceOrders();
+  const server=createDeliveryServer("https://buyer.example.invalid");
+  const base=await listen(server);
+  const post=(path:string,body:object)=>fetch(base+path,{
+    method:"POST",headers:{"content-type":"application/json",origin:"https://buyer.example.invalid"},
+    body:JSON.stringify({token,...body})
+  });
+  const order=()=>serviceOrders().find(o=>o.reference===reference);
+  try{
+    const download=await post("/download",{});
+    expect(download.status).toBe(200);
+    expect(await download.text()).toContain("Perth");
+    await vi.waitFor(()=>expect(order()?.transmittedAt).toEqual(expect.any(Number)));
+    reverseServicePayment({reference,approved:true,reason:"Fixture reversal"});
+    expect(()=>acceptBuyerDelivery(token,1)).toThrow("Active service payment required.");
+    for(let attempt=0;attempt<2;attempt++){
+      expect((await post("/order/accept",{version:1})).status).toBe(404);
+      expect(order()).toMatchObject({buyerAcceptance:null,accepted:false,reversed:true});
+    }
+    expect((await (await post("/order/status",{})).json()).acceptance).toBe("pending");
+    const recorded=withSales(db=>
+      db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='buyer_delivery_acceptance'").get()
+        ? db.prepare<[string],{n:number}>("SELECT COUNT(*) n FROM buyer_delivery_acceptance WHERE reference=?").get(reference)?.n
+        : 0);
+    expect(recorded).toBe(0);
+  }finally{await stop(server);}
+});
+
 it("records explicit buyer acceptance once and retains it as historical evidence after reversal",()=>{
   const {reference,token}=issueServiceOrder(request);
   confirmServicePayment(settle(reference)); fulfilServiceOrders();
