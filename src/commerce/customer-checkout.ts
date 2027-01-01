@@ -58,10 +58,13 @@ export async function cancelCustomerCheckout(reference:string,token:string){
   let result=await reconcileCustomerCheckout(reference);
   let cancelled=false;
   if(result.state==="open"){
+    const requestedSessionId=result.sessionId;
+    let expireAttempted=false;
     const c=config(result.binding);
     try{
       if(c.mode!==result.mode || c.account!==result.sellerAccount)throw Error("Stripe configuration changed.");
       await verifyAccount(c);
+      expireAttempted=true;
       const expired=await stripe(c.key,"checkout/sessions/"+encodeURIComponent(result.sessionId!)+"/expire",new URLSearchParams(),
         "mako-customer-cancel-"+hash(reference+"\0"+result.sessionId));
       checkedSession(expired,result,c);
@@ -73,7 +76,17 @@ export async function cancelCustomerCheckout(reference:string,token:string){
         result=customerCheckout(reference)!;
       }else result=await reconcileCustomerCheckout(reference);
     }catch{
-      try{result=await reconcileCustomerCheckout(reference);}catch{return {state:"unverified" as const,cancelled:false};}
+      try{
+        result=await reconcileCustomerCheckout(reference);
+        const current=customerCheckout(reference);
+        if(expireAttempted && result.state==="expired" && result.paymentId===null && result.sessionId===requestedSessionId && current?.sessionId===requestedSessionId){
+          saveObservation(reference,"expired",{buyerCancellation:true,sessionId:requestedSessionId,requestStartedAt:Date.now()},{sessionId:requestedSessionId});
+          withSales(db=>db.prepare("UPDATE customer_checkout_cancellation_tokens SET confirmedAt=? WHERE reference=? AND tokenHash=?")
+            .run(Date.now(),reference,hash(token)));
+          cancelled=true;
+          result=customerCheckout(reference)!;
+        }
+      }catch{return {state:"unverified" as const,cancelled:false};}
     }
   }
   return {state:result.state,cancelled};
