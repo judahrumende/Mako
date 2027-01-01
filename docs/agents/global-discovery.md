@@ -17,6 +17,41 @@ details, two at a time. It requires an eight-digit organisation identifier,
 open tender period and matching notice ID. The start of bidding is the
 observation date used for freshness. Neither feed is an exhaustive census.
 
+## What each feed can prove about a notice
+
+Record IDs carry a feed prefix. Dates become UTC epoch milliseconds. Each
+status rule is an admission filter: a record that fails it is dropped
+before publication.
+
+| Feed | Native ID | Publication date | Deadline | Admitted only when |
+| --- | --- | --- | --- | --- |
+| world | `id` (`wb:`) | `noticedate`, date only, read as UTC | Submission date and time. No zone, so UTC+14 is assumed | Selected notice types with `notice_status` `Published` |
+| europe | `publication-number` (`ted:`) | `publication-date`, start of day | Earliest lot deadline, start of day | `notice-type` `cn-standard` |
+| americas | `id_del_proceso`, a process ID (`co-secop:`) | `fecha_de_publicacion_del` at UTC-05:00 | `fecha_de_recepcion_de` at UTC-05:00 | Accepting offers and `Abierto` |
+| canada | `referenceNumber` (`ca-canadabuys:`) | `publicationDate`, start of day at a fixed UTC-05:00 | Closing time at a fixed UTC-05:00 | Status `Open` |
+| brazil | `numeroControlePNCP` (`br-pncp:`) | `dataPublicacaoPncp` at UTC-03:00 | `dataEncerramentoProposta` at UTC-03:00 | `situacaoCompraId` 1 and proposals opened |
+| france | `idweb` (`fr-boamp:`) | `dateparution`, start of day at a fixed UTC+01:00 | `datelimitereponse` with its own offset | `FNS` or `MAPA`, `APPEL_OFFRE`, `INITIAL` |
+| poland | `objectId` (`pl-bzp:`) | `publicationDate` with its own offset | `submittingOffersDate` | `ContractNotice` not marked `outdated` |
+| ukraine | Tender `id` (`ua-prozorro:`) | `tenderPeriod.startDate`, the start of bidding | `tenderPeriod.endDate` | `active.tendering` |
+
+These adapters do not establish the following:
+
+- None emits `withdrawn`, `renewed` or `renewedAt`. A notice that a feed
+  stops admitting before its deadline is recorded as `sample-omission` and
+  reads as `unconfirmed`. The reason is not recorded. Treat it as neither a
+  cancellation nor a renewal.
+- The history accepts authoritative withdrawal and renewal records, but no
+  live source mapping supplies them. Add one only from a documented source
+  field. Do not infer it from a title, a missing row or a changed date.
+- No identity is shared between feeds, so the same tender in two feeds has
+  two records. No adapter links a follow-up notice to its original.
+- Buyer keys for world, canada and france come from names and stay
+  provisional.
+
+The organisation buyer index skips withdrawn and expired rows. Publication
+history still records them. Skipping a row leaves any earlier organisation
+entry and its recorded permission unchanged; it does not delete that entry.
+
 ## Configure the fleet
 
 An active funded team with a bound service trial researches the assigned

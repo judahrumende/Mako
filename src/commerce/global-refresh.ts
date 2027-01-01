@@ -57,7 +57,9 @@ export async function refreshGlobalDiscovery(signal:AbortSignal){
     if(!signal.aborted && Object.keys(input).length && procurementResearchActive()){
       await publishPublicFeeds(input,signal);
       if(!signal.aborted && procurementResearchActive())for(const [feed,rows] of Object.entries(input)){
-        indexPublicBuyers("procurement:"+feed,rows);
+        // History keeps withdrawn and expired notices. The buyer index only takes live ones.
+        const now=Date.now();
+        indexPublicBuyers("procurement:"+feed,rows.filter(row=>row.status!=="withdrawn"&&row.deadline>now));
       }
     }
   });
