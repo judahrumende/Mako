@@ -34,6 +34,7 @@ import * as mandate from "../commerce/commercial-mandate.js";
 import {serviceQuoteSchema,serviceQuote} from "../commerce/service-quotes.js";
 import {initializeProposal,latestProposal,reviseServiceProposal,acceptedProposalFor,checkProposal} from "../commerce/service-proposals.js";
 import {issueServiceOrder,serviceInvoice} from "../commerce/service-orders.js";
+import {correctiveControlCopyTemplateHash} from "../commerce/commercial-corrective-experiment.js";
 import {offerReviewContext,recordOfferReviewEvidence} from "../commerce/offer-validation.js";
 import {saveOfferReviewEvidence} from "../commerce/offer-review-evidence.js";
 
@@ -84,7 +85,7 @@ it("applies and stamps only the active persisted corrective copy on a fresh prop
       CREATE TABLE portfolio_buyers(id TEXT,owner TEXT,review INTEGER,suppressed INTEGER);`);
     const baselineBuyerIds=["buyer-fixture",...Array.from({length:9},(_,i)=>"buyer-"+i)];
     const plan={variable:"message",corrective:{id:"corrective-fixture-1",businessId:"b1",trialId:2,status:"selected",
-      market:"AU",channel:"inbound",offerVersion:"standard",startedAt:now-1,
+      market:"AU",channel:"inbound",offerVersion:"standard",controlCopyTemplateHash:correctiveControlCopyTemplateHash,startedAt:now-1,
       endsAt:now+48*60*60_000,baselineBuyerIds}};
     db.prepare("INSERT INTO discovery_trial_bindings VALUES('b1',2,'csv-cleanup',1,?,1)").run(now-10);
     db.prepare("INSERT INTO portfolio_buyers VALUES('buyer-fixture','b1',0,0)").run();
@@ -105,7 +106,8 @@ it("freezes the trial identity and exact default proposal copy on baseline draft
   draft();
   const proposal=withSales(db=>latestProposal(db,"draft"));
   expect(proposal?.commercialIdentity).toMatchObject({market:"AU",channel:"inbound",offerVersion:"standard",
-    controlCopyVersion:"proposal-default-v1",controlCopyHash:createHash("sha256").update(proposal?.body??"").digest("hex")});
+    controlCopyVersion:"proposal-default-v1",controlCopyTemplateHash:correctiveControlCopyTemplateHash,
+    controlCopyHash:createHash("sha256").update(proposal?.body??"").digest("hex")});
 });
 it("does not send changed copy to a recipient outside the frozen corrective cohort",()=>{
   draft(false);
@@ -122,7 +124,8 @@ it("does not send changed copy to a recipient outside the frozen corrective coho
       .run(createHash("sha256").update("email:buyer@example.invalid").digest("hex"));
     db.prepare("INSERT INTO commercial_experiments VALUES('b1',?,?)").run(new Date(now).toISOString().slice(0,10),
       JSON.stringify({variable:"message",corrective:{id:"corrective-outside-cohort",businessId:"b1",trialId:2,
-        status:"selected",market:"AU",channel:"inbound",offerVersion:"standard",startedAt:now-1,
+        status:"selected",market:"AU",channel:"inbound",offerVersion:"standard",
+        controlCopyTemplateHash:correctiveControlCopyTemplateHash,startedAt:now-1,
         endsAt:now+48*60*60_000,baselineBuyerIds:["another-buyer"]}}));
   });
   withSales(db=>{
@@ -148,7 +151,8 @@ it("holds changed copy when the current trial no longer matches the frozen offer
       .run(createHash("sha256").update("email:buyer@example.invalid").digest("hex"));
     db.prepare("INSERT INTO commercial_experiments VALUES('b1',?,?)").run(new Date(now).toISOString().slice(0,10),
       JSON.stringify({variable:"message",corrective:{id:"corrective-changed-trial",businessId:"b1",trialId:2,
-        status:"selected",market:"NZ",channel:"inbound",offerVersion:"standard",startedAt:now-1,
+        status:"selected",market:"NZ",channel:"inbound",offerVersion:"standard",
+        controlCopyTemplateHash:correctiveControlCopyTemplateHash,startedAt:now-1,
         endsAt:now+48*60*60_000,baselineBuyerIds}}));
   });
   withSales(db=>{

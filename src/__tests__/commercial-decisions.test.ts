@@ -3,6 +3,7 @@ import {decisionSchedule, evaluateDecision,commercialAccessForCohorts,chooseCoho
   recordCorrectiveEvidence,attestCorrectiveEvidence,readCorrectiveEvidence} from "../commerce/commercial-decisions.js";
 import {selectCorrectiveExperiment,assessCorrectiveExperiment,correctiveReviewRemainsCurrent}
   from "../commerce/commercial-corrective-experiment.js";
+import {correctiveControlCopyTemplateHash} from "../commerce/commercial-corrective-experiment.js";
 import {verifyCorrectiveBaseline} from "../commerce/commercial-decisions.js";
 import {createHash} from "node:crypto";
 import Database from "better-sqlite3";
@@ -15,7 +16,7 @@ it("verifies a complete equal-duration baseline only from exact sent proposals a
       CREATE TABLE portfolio_buyers(id TEXT,owner TEXT,review INTEGER,suppressed INTEGER);
       CREATE TABLE acquisition_observations(business TEXT,buyer TEXT,sourceId TEXT,at INTEGER,relevant INTEGER);`);
     sales.exec(`CREATE TABLE service_proposals(messageId TEXT,revision INTEGER,terms TEXT,leadId TEXT,experimentId INTEGER);
-      CREATE TABLE sales_messages(id TEXT,leadId TEXT,state TEXT,sentAt INTEGER,account TEXT,threadId TEXT);
+      CREATE TABLE sales_messages(id TEXT,leadId TEXT,state TEXT,sentAt INTEGER,account TEXT,threadId TEXT,subject TEXT,body TEXT);
       CREATE TABLE sales_leads(id TEXT,email TEXT);
       CREATE TABLE sales_replies(id TEXT,leadId TEXT,"from" TEXT,receivedAt INTEGER);
       CREATE TABLE sales_reply_lineage(replyId TEXT,account TEXT,threadId TEXT);
@@ -29,14 +30,17 @@ it("verifies a complete equal-duration baseline only from exact sent proposals a
       operations.prepare("INSERT INTO portfolio_buyer_keys VALUES(?,?)").run(key,buyerIds[i]);
       operations.prepare("INSERT INTO acquisition_observations VALUES('b1',?,?,?,1)").run(buyerIds[i],"requests",sentAt-1);
       sales.prepare("INSERT INTO sales_leads VALUES(?,?)").run(lead,email);
-      sales.prepare("INSERT INTO sales_messages VALUES(?,?,'sent',?,'seller@example.invalid',?)").run(`message-${i}`,lead,sentAt,thread);
       const body="Original approved proposal copy";
+      const subject=`Proposal ${i}`;
+      sales.prepare("INSERT INTO sales_messages VALUES(?,?,'sent',?,'seller@example.invalid',?,?,?)")
+        .run(`message-${i}`,lead,sentAt,thread,subject,body);
       sales.prepare("INSERT INTO service_proposals VALUES(?,1,?,?,41)").run(`message-${i}`,
         JSON.stringify({body,commercialIdentity:{market:"AU",channel:"buyer-requests",offerVersion:"standard",
-          controlCopyVersion:"proposal-default-v1",controlCopyHash:createHash("sha256").update(body).digest("hex")}}),lead);
+          controlCopyVersion:"proposal-default-v1",controlCopyTemplateHash:correctiveControlCopyTemplateHash,
+          controlCopyHash:createHash("sha256").update(body).digest("hex")}}),lead);
       sales.prepare("INSERT INTO communication_effects VALUES('b1','seller@example.invalid',?,?,'sent',?,?,?,?)").run(email,
         `proposal:message-${i}`,sentAt,JSON.stringify({threadId:thread}),
-        JSON.stringify({businessId:"b1",seller:"seller@example.invalid",recipient:email}),
+        JSON.stringify({businessId:"b1",seller:"seller@example.invalid",recipient:email,subject,body}),
         JSON.stringify({introduction:{buyerId:buyerIds[i],permissionRevision:1,permissionExpiresAt:sentAt+60000,sellerBindingRevision:1}}));
       if(i<2){
         sales.prepare("INSERT INTO sales_replies VALUES(?,?,?,?)").run(`reply-${i}`,lead,email,sentAt+10);
@@ -45,9 +49,18 @@ it("verifies a complete equal-duration baseline only from exact sent proposals a
     }
     const baseline={operations,sales,businessId:"b1",trialId:41,source:"requests",
       startedAt:1000,endsAt:1100,now:1200,feedbackWindowMs:100,variable:"message" as const,
-      market:"AU",channel:"buyer-requests",offerVersion:"standard"};
+      market:"AU",channel:"buyer-requests",offerVersion:"standard",
+      controlCopyTemplateHash:correctiveControlCopyTemplateHash};
     expect(verifyCorrectiveBaseline(baseline))
       .toEqual({verified:true,buyerIds,response:2});
+    sales.prepare("UPDATE sales_messages SET body='different sent message body' WHERE id='message-0'").run();
+    expect(verifyCorrectiveBaseline(baseline).verified).toBe(false);
+    sales.prepare("UPDATE sales_messages SET body='Original approved proposal copy' WHERE id='message-0'").run();
+    const sentEffect=sales.prepare("SELECT spec FROM communication_effects WHERE slot='proposal:message-0'").get() as {spec:string};
+    const mismatchedEffect={...JSON.parse(sentEffect.spec),body:"different effect body"};
+    sales.prepare("UPDATE communication_effects SET spec=? WHERE slot='proposal:message-0'").run(JSON.stringify(mismatchedEffect));
+    expect(verifyCorrectiveBaseline(baseline).verified).toBe(false);
+    sales.prepare("UPDATE communication_effects SET spec=? WHERE slot='proposal:message-0'").run(sentEffect.spec);
     const terms=sales.prepare("SELECT terms FROM service_proposals WHERE messageId='message-0'").get() as {terms:string};
     sales.prepare("UPDATE service_proposals SET terms=? WHERE messageId='message-0'")
       .run(JSON.stringify({...JSON.parse(terms.terms),commercialIdentity:{market:"NZ",channel:"buyer-requests",
@@ -58,6 +71,11 @@ it("verifies a complete equal-duration baseline only from exact sent proposals a
     const tampered={...JSON.parse(terms.terms),commercialIdentity:{...JSON.parse(terms.terms).commercialIdentity,
       controlCopyHash:"0".repeat(64)}};
     sales.prepare("UPDATE service_proposals SET terms=? WHERE messageId='message-0'").run(JSON.stringify(tampered));
+    expect(verifyCorrectiveBaseline(baseline).verified).toBe(false);
+    sales.prepare("UPDATE service_proposals SET terms=? WHERE messageId='message-0'").run(terms.terms);
+    const mixedTemplate={...JSON.parse(terms.terms),commercialIdentity:{...JSON.parse(terms.terms).commercialIdentity,
+      controlCopyTemplateHash:"f".repeat(64)}};
+    sales.prepare("UPDATE service_proposals SET terms=? WHERE messageId='message-0'").run(JSON.stringify(mixedTemplate));
     expect(verifyCorrectiveBaseline(baseline).verified).toBe(false);
     sales.prepare("UPDATE service_proposals SET terms=? WHERE messageId='message-0'").run(terms.terms);
     const versioned={...JSON.parse(terms.terms),commercialIdentity:{...JSON.parse(terms.terms).commercialIdentity,
@@ -71,12 +89,14 @@ it("verifies a complete equal-duration baseline only from exact sent proposals a
     operations.prepare("INSERT INTO portfolio_buyer_keys VALUES(?,?)")
       .run(createHash("sha256").update("email:"+alias).digest("hex"),"buyer-0");
     sales.prepare("INSERT INTO sales_leads VALUES('alias-lead',?)").run(alias);
-    sales.prepare("INSERT INTO sales_messages VALUES('alias-message','alias-lead','sent',1050,'seller@example.invalid','alias-thread')").run();
+    sales.prepare("INSERT INTO sales_messages VALUES('alias-message','alias-lead','sent',1050,'seller@example.invalid','alias-thread','Alias proposal','Original approved proposal copy')").run();
     sales.prepare("INSERT INTO service_proposals VALUES('alias-message',1,?,'alias-lead',41)")
-      .run(JSON.stringify({body:"Original approved proposal copy"}));
+      .run(JSON.stringify({body:"Original approved proposal copy",commercialIdentity:{market:"AU",channel:"buyer-requests",
+        offerVersion:"standard",controlCopyVersion:"proposal-default-v1",controlCopyTemplateHash:correctiveControlCopyTemplateHash,
+        controlCopyHash:createHash("sha256").update("Original approved proposal copy").digest("hex")}}));
     sales.prepare("INSERT INTO communication_effects VALUES('b1','seller@example.invalid',?,'proposal:alias-message','sent',1050,?,?,?)")
       .run(alias,JSON.stringify({threadId:"alias-thread"}),
-        JSON.stringify({businessId:"b1",seller:"seller@example.invalid",recipient:alias}),
+        JSON.stringify({businessId:"b1",seller:"seller@example.invalid",recipient:alias,subject:"Alias proposal",body:"Original approved proposal copy"}),
         JSON.stringify({introduction:{buyerId:"buyer-0",permissionRevision:1,permissionExpiresAt:1150,sellerBindingRevision:1}}));
     expect(verifyCorrectiveBaseline(baseline))
       .toMatchObject({verified:false,buyerIds:[],response:0});

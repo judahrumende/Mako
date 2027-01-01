@@ -7,6 +7,7 @@ import { createConfiguredAgent, agentDirectory, stateFile } from "../local-confi
 import { withFinanceDatabase } from "../manual-finance.js";
 import { pauseFleet } from "../state/fleet-state.js";
 import { commercialJobAllowed, dispatchTeams, teamRoster } from "../commerce/team-dispatch.js";
+import { operationStore } from "../commerce/commercial-mandate.js";
 import { work } from "../agent/worker.js";
 import { JobStore } from "../state/jobs.js";
 
@@ -46,6 +47,14 @@ it("coordinates real queues once and keeps private agent content scoped across r
       });
     }
     const tick=()=>dispatchTeams(Date.now());
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE commercial_decisions(key TEXT PRIMARY KEY,at INTEGER NOT NULL,report TEXT NOT NULL)");
+      const statuses=["selected","held","failed","inconclusive"];
+      const report={at:123,deadline:456,pivots:[{businessId:"method-9-plan-1-v1",stage:"payment",
+        action:{variable:"payment"},feasibility:{shortfallCents:300,limitingFactor:"cash",nextTest:"Check one settlement"}}],
+        experiments:statuses.map(status=>({businessId:"method-9-plan-1-v1",corrective:{status}}))};
+      db.prepare("INSERT INTO commercial_decisions VALUES('decision-1',123,?)").run(JSON.stringify(report));
+    });
     expect(teamRoster()).toEqual([{businessId:"method-9-plan-1-v1",managerId:"mira",agentIds:["lee"]}]);
     expect(tick().queued).toEqual([]);
     gate.enabled=true;
@@ -54,6 +63,10 @@ it("coordinates real queues once and keeps private agent content scoped across r
     pauseFleet(false);
     const [manager]=tick().queued;
     expect(manager).toMatch(/^commercial-team-/);
+    const managerPrompt=use("mira",jobs=>jobs.get(manager)?.prompt??"");
+    expect(managerPrompt).toContain("Persisted commercial decision for this Business.");
+    expect(managerPrompt).toContain("shortfallCents");
+    for(const status of ["selected","held","failed","inconclusive"])expect(managerPrompt).toContain(status);
     expect(tick().queued).toEqual([]);
     expect(commercialJobAllowed("mira",manager)).toBe(true);
     expect(commercialJobAllowed("lee",manager)).toBe(false);

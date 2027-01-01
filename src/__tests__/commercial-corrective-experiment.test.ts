@@ -1,5 +1,6 @@
 import {expect,it} from "vitest";
-import {selectCorrectiveExperiment,assessCorrectiveExperiment,correctiveReviewRemainsCurrent}
+import {selectCorrectiveExperiment,assessCorrectiveExperiment,correctiveReviewRemainsCurrent,
+  correctiveControlCopyTemplateHash}
   from "../commerce/commercial-corrective-experiment.js";
 
 it("freezes a linked single-copy change, prediction, exposure target and equal feedback window",()=>{
@@ -12,7 +13,7 @@ it("freezes a linked single-copy change, prediction, exposure target and equal f
     changedValue:"Here is the scope and price for your requested work.",prediction:expect.any(String),
     targetExposures:12,startedAt:1000+96*60*60_000,endsAt:1000+144*60*60_000,
     feedbackEndsAt:1000+192*60*60_000,evidenceRecoveryEndsAt:1000+192*60*60_000+7*24*60*60_000,
-    status:"selected"});
+    status:"selected",controlCopyTemplateHash:correctiveControlCopyTemplateHash});
   expect(experiment.id).toEqual(expect.any(String));
 });
 

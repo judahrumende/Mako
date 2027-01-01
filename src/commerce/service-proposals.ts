@@ -9,7 +9,7 @@ import {approvedServiceIds} from "./service-mandate.js";
 import {brandForTrial} from "./business-copies.js";
 import {quotedEdition, requestedEdition} from "./service-quotes.js";
 import {commercialDraftExperiment,commercialDraftVariant} from "./commercial-offer-policy.js";
-import {correctiveControlCopyVersion} from "./commercial-corrective-experiment.js";
+import {correctiveControlCopyTemplateHash,correctiveControlCopyVersion} from "./commercial-corrective-experiment.js";
 import {assertServiceAvailable} from "./service-quarantine.js";
 import {buyerOfferReviewContext} from "./offer-validation.js";
 
@@ -27,7 +27,8 @@ export type Proposal={messageId:string;revision:number;leadId:string;experimentI
       floorCents:number;minutes:number;validUntil:number;evidence:string}};
   expiresAt:number;acceptance:string;body:string;exceptionId?:number;experimentVariant?:"message"|"next step";
   commercialExperimentId?:string;
-  commercialIdentity?:{market:string;channel:string;offerVersion:string;controlCopyVersion?:string;controlCopyHash?:string}};
+  commercialIdentity?:{market:string;channel:string;offerVersion:string;controlCopyVersion?:string;
+    controlCopyTemplateHash?:string;controlCopyHash?:string}};
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
 const has=(db:DB,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
 function commercialIdentity(db:DB,experimentId:number,controlCopy:boolean){
@@ -38,7 +39,8 @@ function commercialIdentity(db:DB,experimentId:number,controlCopy:boolean){
     "SELECT market,channel,offerVersion FROM demand_experiments WHERE id=?").get(experimentId);
   if(!row || !row.market?.trim() || !row.channel?.trim() || !row.offerVersion?.trim())return undefined;
   return {market:row.market,channel:row.channel,offerVersion:row.offerVersion,
-    ...(controlCopy?{controlCopyVersion:correctiveControlCopyVersion}:{})};
+    ...(controlCopy?{controlCopyVersion:correctiveControlCopyVersion,
+      controlCopyTemplateHash:correctiveControlCopyTemplateHash}:{})};
 }
 export function proposalSchema(db:DB){
   db.exec(`CREATE TABLE IF NOT EXISTS proposal_capacity(

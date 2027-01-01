@@ -3,6 +3,18 @@ import {createHash} from "node:crypto";
 export type CorrectiveVariable="message"|"next step";
 export type CorrectiveStatus="selected"|"held"|"failed"|"inconclusive";
 export const correctiveControlCopyVersion="proposal-default-v1";
+// Canonical structural template for the unchanged proposal copy. Dynamic
+// business, buyer and offer values fill these slots; changing the body layout
+// or its fixed copy requires a new version and template hash.
+export const correctiveControlCopyTemplateHash=createHash("sha256").update(JSON.stringify([
+  "proposal-default-v1",
+  "{brand?}{serviceName} · {currency} ${price}",
+  "Proposal {revision} · Seller: {sellerName} · ABN {sellerAbn} · {sellerContact}",
+  "Scope: {scope}","Inputs: {inputs}","{editionOrAuthorizedInputInstruction}","Exclusions: {exclusions}",
+  "{optionalMilestones}","{deliveryTerms}",
+  "Acceptance requires the exact first line below. The delivered file must meet the scope and input specification.",
+  "{acceptance}","Valid until {expiresAt} (UTC). Reply stop to opt out.",
+])).digest("hex");
 export const correctiveEvidenceGraceMs=7*24*60*60_000;
 export type CorrectiveExperiment={
   id:string;businessId:string;trialId:number;source:string;variable:CorrectiveVariable|null;
@@ -10,6 +22,7 @@ export type CorrectiveExperiment={
   usdRateCents:number|null;fxEvidence:string|null;
   attributableCostCents:number;costCurrency:"AUD";
   originalValue:"default proposal copy";changedValue:string|null;prediction:string;targetExposures:number;
+  controlCopyTemplateHash:string;
   startedAt:number;endsAt:number;feedbackEndsAt:number;evidenceRecoveryEndsAt:number;feedbackWindowMs:number;
   baselineStartedAt:number;baselineEndsAt:number;
   baselineWindowVerified:boolean;baselineExposure:number;baselineResponse:number;
@@ -69,6 +82,7 @@ export function selectCorrectiveExperiment(input:CorrectiveInput):CorrectiveExpe
     usdRateCents:input.usdRateCents??null,fxEvidence:input.fxEvidence?.trim()??null,
     attributableCostCents:input.attributableCostCents??0,costCurrency:"AUD",
     originalValue:"default proposal copy",changedValue:variable?values[variable]:null,
+    controlCopyTemplateHash:correctiveControlCopyTemplateHash,
     prediction:variable==="message"?"Increase buyer replies per unique sent proposal.":
       variable==="next step"?"Increase accepted proposals per unique sent proposal.":"No prediction is selected for an unsupported change.",
     targetExposures:Math.max(10,input.baselineExposure),startedAt:input.at,endsAt:input.at+input.feedbackWindowMs,

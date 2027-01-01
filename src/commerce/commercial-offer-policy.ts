@@ -4,12 +4,14 @@ import {createHash} from "node:crypto";
 import type Database from "better-sqlite3";
 import {fleetDirectory} from "../fleet-paths.js";
 import {operationStore} from "./commercial-store.js";
+import {correctiveControlCopyTemplateHash} from "./commercial-corrective-experiment.js";
 
 const has=(db:import("better-sqlite3").Database,name:string)=>
   !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(name);
 type Experiment={variable:string};
 type DraftExperiment={variable:string;corrective?:{id:string;businessId:string;trialId:number;status:string;
-  startedAt:number;endsAt:number;market:string;channel:string;offerVersion:string;baselineBuyerIds:string[]}};
+  startedAt:number;endsAt:number;market:string;channel:string;offerVersion:string;controlCopyTemplateHash:string;
+  baselineBuyerIds:string[]}};
 const emailHash=(email:string,legacy=false)=>{
   const key="email:"+email.trim().toLowerCase();
   return createHash("sha256").update(legacy?"email:"+key:key).digest("hex");
@@ -71,7 +73,7 @@ export function commercialDraftExperiment(trialId:number,recipient:string,
     const c=experiment.corrective;
     if(c)return c.trialId===trialId && c.businessId===row.businessId && c.status==="selected" &&
       !!currentIdentity && c.market===currentIdentity.market && c.channel===currentIdentity.channel &&
-      c.offerVersion===currentIdentity.offerVersion &&
+      c.offerVersion===currentIdentity.offerVersion && c.controlCopyTemplateHash===correctiveControlCopyTemplateHash &&
       Number.isSafeInteger(c.startedAt) && Number.isSafeInteger(c.endsAt) &&
       c.startedAt<=now && now<c.endsAt && c.id &&
       (experiment.variable==="message"||experiment.variable==="next step") &&

@@ -7,7 +7,8 @@ import {commercialEnabled, operationStore} from "./commercial-mandate.js";
 import {readCommercialProofProjection} from "./commercial-proof-projection.js";
 import {readCommercialFunnel,readScopedCommercialBuyerExposureEvidence,type FunnelCohort} from "./commercial-funnel.js";
 import {assessCorrectiveExperiment,correctiveReviewRemainsCurrent,selectCorrectiveExperiment,shareCorrectiveExperiment,
-  correctiveControlCopyVersion,type CorrectiveExperiment,type CorrectiveObservation} from "./commercial-corrective-experiment.js";
+  correctiveControlCopyTemplateHash,correctiveControlCopyVersion,type CorrectiveExperiment,type CorrectiveObservation}
+  from "./commercial-corrective-experiment.js";
 import {readCustomerPaymentLedger} from "./customer-payment-ledger.js";
 import {readSales} from "../sales-store.js";
 import {serviceOrders} from "./service-orders.js";
@@ -417,7 +418,8 @@ function correctiveObservations(db:import("better-sqlite3").Database,experiment:
 }
 export function verifyCorrectiveBaseline(input:{operations:import("better-sqlite3").Database;sales:import("better-sqlite3").Database;
   businessId:string;trialId:number;source:string;startedAt:number;endsAt:number;now:number;
-  feedbackWindowMs:number;variable:"message"|"next step";market:string;channel:string;offerVersion:string}):
+  feedbackWindowMs:number;variable:"message"|"next step";market:string;channel:string;offerVersion:string;
+  controlCopyTemplateHash:string}):
   {verified:boolean;buyerIds:string[];response:number}{
   const {operations,sales}=input;
   if(input.endsAt-input.startedAt!==input.feedbackWindowMs || input.endsAt+input.feedbackWindowMs>input.now ||
@@ -432,8 +434,10 @@ export function verifyCorrectiveBaseline(input:{operations:import("better-sqlite
     .all(input.businessId,input.source,input.endsAt,input.businessId).map(row=>row.buyer));
   const rows=sales.prepare<[string,number,number,number],{terms:string;sentAt:number|null;email:string;leadId:string;
     messageId:string;account:string|null;threadId:string|null;effectAt:number|null;effectReceipt:string|null;
-    effectSpec:string|null;effectEvidence:string|null;effectSeller:string|null;effectRecipient:string|null}>(`
-    SELECT p.terms,m.sentAt,l.email,m.leadId,m.id messageId,m.account,m.threadId,e.claimedAt effectAt,e.receipt effectReceipt,
+    effectSpec:string|null;effectEvidence:string|null;effectSeller:string|null;effectRecipient:string|null;
+    messageSubject:string|null;messageBody:string|null}>(`
+    SELECT p.terms,m.sentAt,l.email,m.leadId,m.id messageId,m.account,m.threadId,m.subject messageSubject,m.body messageBody,
+      e.claimedAt effectAt,e.receipt effectReceipt,
       e.spec effectSpec,e.evidence effectEvidence,e.seller effectSeller,e.recipient effectRecipient
     FROM service_proposals p JOIN sales_messages m ON m.id=p.messageId JOIN sales_leads l ON l.id=m.leadId
     LEFT JOIN communication_effects e ON e.slot='proposal:'||m.id AND e.state='sent' AND e.businessId=?
@@ -461,7 +465,10 @@ export function verifyCorrectiveBaseline(input:{operations:import("better-sqlite
     if(!proposal || proposal.experimentVariant!==undefined || proposal.commercialExperimentId!==undefined ||
       typeof proposal.body!=="string" || !identity || identity.market!==input.market || identity.channel!==input.channel ||
       identity.offerVersion!==input.offerVersion || identity.controlCopyVersion!==correctiveControlCopyVersion ||
+      identity.controlCopyTemplateHash!==input.controlCopyTemplateHash || input.controlCopyTemplateHash!==correctiveControlCopyTemplateHash ||
       typeof identity.controlCopyHash!=="string" || identity.controlCopyHash!==createHash("sha256").update(proposal.body).digest("hex"))
+      return {verified:false,buyerIds:[],response:0};
+    if(!row.messageSubject || row.messageBody!==proposal.body || effect.subject!==row.messageSubject || effect.body!==proposal.body)
       return {verified:false,buyerIds:[],response:0};
     const email=row.email.trim().toLowerCase();
     if(seenEmails.has(email))return {verified:false,buyerIds:[],response:0};
@@ -559,7 +566,8 @@ function readInputs(launch:number,now:number):Input{
     const baseline=c.trialId!==null && c.source?readSales(sales=>sales?operationStore(false,db=>
       verifyCorrectiveBaseline({operations:db,sales,businessId:c.businessId,trialId:c.trialId!,source:c.source!,
         startedAt:baselineStartedAt,endsAt:baselineEndsAt,now,feedbackWindowMs,variable:baselineVariable,
-        market:c.market??"",channel:c.channel??"",offerVersion:c.offerVersion??""}))
+        market:c.market??"",channel:c.channel??"",offerVersion:c.offerVersion??"",
+        controlCopyTemplateHash:correctiveControlCopyTemplateHash}))
       :{verified:false,buyerIds:[],response:0})??{verified:false,buyerIds:[],response:0}
       :{verified:false,buyerIds:[],response:0};
     return {...c,buyerIds:buyerEvidence?.complete?buyerEvidence.buyerIds:[],...trial,
@@ -643,7 +651,8 @@ export function runCommercialDecisions(now=Date.now()){
               source:corrective.source,startedAt:corrective.baselineStartedAt,
               endsAt:corrective.baselineEndsAt,now,feedbackWindowMs:corrective.feedbackWindowMs,
               variable:corrective.variable==="next step"?"next step":"message",market:corrective.market,
-              channel:corrective.channel,offerVersion:corrective.offerVersion})
+              channel:corrective.channel,offerVersion:corrective.offerVersion,
+              controlCopyTemplateHash:corrective.controlCopyTemplateHash})
             :{verified:false,buyerIds:[],response:0})??{verified:false,buyerIds:[],response:0}
             :{verified:false,buyerIds:[],response:0};
           return assessCorrectiveExperiment({...corrective,baselineWindowVerified:baseline.verified,
@@ -809,7 +818,11 @@ export function managerCommercialDecisionContext(businessId:string){
     const experiments=(report.experiments??[]).filter(e=>e.businessId===businessId);
     if(!pivots.length && !experiments.length)return "";
     return JSON.stringify({at:report.at??null,deadline:report.deadline??null,
-      pivots,experiments:experiments.map(e=>({...e,corrective:e.corrective?shareCorrectiveExperiment(e.corrective as CorrectiveExperiment):undefined})),
+      pivots,experiments:experiments.map(e=>{
+        const corrective=recordValue(e.corrective);
+        return {businessId:e.businessId,test:e.test,variable:e.variable,costCents:e.costCents,costCurrency:e.costCurrency,
+          corrective:corrective?{id:corrective.id,status:corrective.status,result:corrective.result}:null};
+      }),
       authorizesSpending:false});
   });}catch{return "";}
 }
