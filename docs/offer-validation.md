@@ -24,3 +24,7 @@ supplier comparison identifies price changes. It cannot establish savings
 or margin exposure without validated quantities and costs. The next step is
 to ask a willing purchasing buyer for those inputs, a deadline and price
 acceptance. No live send, payment or publication is performed by validation.
+
+The issue #368 research proposal and its Owner-gated terms are recorded in
+[the proposed B1 offer pilot](offer-validation-pilot.md). Its status is
+proposed and not started; it creates no customer contact or commercial authority.
