@@ -1,3 +1,4 @@
+import { installBusinessEvidenceSchema } from "./commercial-store.js";
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { BusinessEffectBinding, WorkClaim } from "./work-claims.js";
@@ -140,29 +141,7 @@ export function readStoredBusinessWorkReference(db:Database.Database,outcomeId:s
 }
 
 export function createBusinessWorkEvidenceStore(db:Database.Database) {
-  db.exec(`CREATE TABLE IF NOT EXISTS business_work_evidence_references (
-    version INTEGER NOT NULL CHECK(version=1),
-    status TEXT NOT NULL CHECK(status='unverified-evidence-reference'),
-    outcome_id TEXT PRIMARY KEY,
-    effect_id TEXT NOT NULL UNIQUE,
-    generation INTEGER NOT NULL CHECK(generation>0),
-    job_id TEXT NOT NULL,
-    work_key TEXT NOT NULL,
-    business_id TEXT NOT NULL,
-    reference TEXT NOT NULL,
-    operation_id TEXT NOT NULL,
-    reservation_id TEXT,
-    provider TEXT NOT NULL CHECK(provider<>'fixture'),
-    account TEXT NOT NULL,
-    executor_id TEXT NOT NULL,
-    intent_hash TEXT NOT NULL,
-    scope_digest TEXT NOT NULL,
-    quality_digest TEXT NOT NULL,
-    evidence_digest TEXT NOT NULL,
-    UNIQUE(provider,account,operation_id),
-    UNIQUE(provider,account,reference)
-  )`);
-
+  installBusinessEvidenceSchema(db);
   const conflictingRows=db.prepare(`${selectReference} WHERE effect_id=? OR
     (provider=? AND account=? AND operation_id=?) OR (provider=? AND account=? AND reference=?)`);
   const insert=db.prepare(`INSERT INTO business_work_evidence_references (

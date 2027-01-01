@@ -1,3 +1,4 @@
+import { businessWorkPaymentIntentHash } from "./business-work-payment-link.js";
 import { createHash } from "node:crypto";
 import { customerCheckout, customerVerificationMaxAge } from "./customer-checkout.js";
 import { readCustomerPaymentLedger, type CustomerPayment } from "./customer-payment-ledger.js";
@@ -19,18 +20,6 @@ export type BusinessWorkPaymentEvidence =
 
 const reject=(reason:Extract<BusinessWorkPaymentEvidence,{status:"rejected"}>["reason"]):BusinessWorkPaymentEvidence=>({status:"rejected",reason});
 
-// The intent binds an existing checkout to a specific Business operation without
-// changing the accepted order or its provider metadata. A digest is not authorization.
-export function businessWorkPaymentIntentHash(work: Pick<BusinessWorkEvidenceReference,
-  "businessId"|"workKey"|"generation"|"effectId"|"jobId"|"executorId"|"scopeDigest"|"reservationId"|
-  "reference"|"provider"|"account"|"operationId">, checkoutBindingHash:string):string {
-  return createHash("sha256").update(JSON.stringify([
-    "customer-payment-settlement",1,work.businessId,work.workKey,work.generation,work.effectId,work.jobId,
-    work.executorId,work.scopeDigest,work.reservationId,work.reference,work.provider,work.account,
-    work.operationId,checkoutBindingHash,
-  ])).digest("hex");
-}
-
 export function readBusinessWorkPaymentEvidence(
   now:number,
   reference:BusinessWorkEvidenceReference,
@@ -42,7 +31,12 @@ export function readBusinessWorkPaymentEvidence(
   let checkout:ReturnType<typeof customerCheckout>;
   let ledger:ReturnType<typeof readCustomerPaymentLedger>;
   try {
-    const saved=operationStore(false,db=>readStoredBusinessWorkReference(db,reference.outcomeId));
+    const {saved,link}=operationStore(false,db=>db.transaction(()=>({
+      saved:readStoredBusinessWorkReference(db,reference.outcomeId),
+      link:db.prepare<[string,string,string,string],{paymentIntentHash:string}>(
+        "SELECT paymentIntentHash FROM business_work_payment_links WHERE effectId=? AND provider=? AND account=? AND paymentId=?")
+        .get(reference.effectId,operation.provider,operation.account,operation.operationId),
+    }))());
     if(!saved)return reject("inaccessible");
     if(!isDeepStrictEqual(saved,reference))return reject("mismatch");
     checkout=customerCheckout(reference.reference);
@@ -54,7 +48,7 @@ export function readBusinessWorkPaymentEvidence(
     if(checkout.binding.reference!==reference.reference ||
       createHash("sha256").update(JSON.stringify(checkout.binding)).digest("hex")!==checkout.bindingHash)
       return reject("mismatch");
-    if(businessWorkPaymentIntentHash(saved,checkout.bindingHash)!==saved.intentHash)return reject("mismatch");
+    if(!link || businessWorkPaymentIntentHash(saved,checkout.bindingHash)!==link.paymentIntentHash)return reject("mismatch");
     // A reference-filtered lookup misses duplicate payment identities on other orders.
     ledger=readCustomerPaymentLedger(now);
   } catch {

@@ -1,5 +1,4 @@
 import { seedPaymentReference } from "./helpers/business-work-payment-reference.js";
-import { businessWorkPaymentIntentHash } from "../commerce/business-work-payment-evidence.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,12 +35,11 @@ const binding = { reference, business: "Store", experimentId: 1, seller: { abn: 
   amountCents: 4900, currency: "AUD", acceptedAt: now - 10_000 };
 const bindingJson = JSON.stringify(binding);
 const bindingHash = createHash("sha256").update(bindingJson).digest("hex");
-evidenceReference.intentHash = businessWorkPaymentIntentHash(evidenceReference, bindingHash);
 
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "business-work-acceptance-evidence-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
-  seedPaymentReference(evidenceReference);
+  seedPaymentReference(evidenceReference, bindingHash);
 });
 afterEach(() => {
   vi.unstubAllEnvs();

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { withSales } from "../sales-store.js";
-import { businessWorkPaymentIntentHash, readBusinessWorkPaymentEvidence } from "../commerce/business-work-payment-evidence.js";
+import { readBusinessWorkPaymentEvidence } from "../commerce/business-work-payment-evidence.js";
 import type { BusinessWorkEvidenceReference } from "../commerce/business-work-evidence-binding.js";
 
 let home:string;
@@ -23,12 +23,11 @@ const operation={type:"customer-payment-settlement" as const,operationId,provide
 const binding={reference,business:"Store",experimentId:1,seller:{abn:"51824753556"},amountCents:4900,currency:"AUD",acceptedAt:now-10_000};
 const bindingJson=JSON.stringify(binding);
 const bindingHash=createHash("sha256").update(bindingJson).digest("hex");
-evidenceReference.intentHash = businessWorkPaymentIntentHash(evidenceReference, bindingHash);
 
 beforeEach(()=>{
   home=mkdtempSync(join(tmpdir(),"business-work-payment-evidence-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);
-  seedPaymentReference(evidenceReference);
+  seedPaymentReference(evidenceReference, bindingHash);
 });
 afterEach(()=>{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});});
 
@@ -148,4 +147,10 @@ it("rejects a stored reference reassigned to a different Business after the inte
   const changed={...evidenceReference,businessId:"another-store"};
   operationStore(true,db=>db.prepare("UPDATE business_work_evidence_references SET business_id=?").run(changed.businessId));
   expect(readBusinessWorkPaymentEvidence(now,changed,operation)).toEqual({status:"rejected",reason:"mismatch"});
+});
+
+it("cannot attach a checkout retrospectively to work without a payment link",()=>{
+  seed();
+  operationStore(true,db=>db.exec("DELETE FROM business_work_payment_links"));
+  expect(readBusinessWorkPaymentEvidence(now,evidenceReference,operation)).toEqual({status:"rejected",reason:"mismatch"});
 });
