@@ -44,7 +44,23 @@ it("verifies a complete equal-duration baseline only from exact sent proposals a
     expect(verifyCorrectiveBaseline({operations,sales,businessId:"b1",trialId:41,source:"requests",
       startedAt:1000,endsAt:1100,now:1200,feedbackWindowMs:100,variable:"message"}))
       .toEqual({verified:true,buyerIds,response:2});
-    operations.prepare("DELETE FROM acquisition_observations WHERE buyer='buyer-9'").run();
+    const alias="shared@example.invalid";
+    operations.prepare("INSERT INTO portfolio_buyer_keys VALUES(?,?)")
+      .run(createHash("sha256").update("email:"+alias).digest("hex"),"buyer-0");
+    sales.prepare("INSERT INTO sales_leads VALUES('alias-lead',?)").run(alias);
+    sales.prepare("INSERT INTO sales_messages VALUES('alias-message','alias-lead','sent',1050,'seller@example.invalid','alias-thread')").run();
+    sales.prepare("INSERT INTO service_proposals VALUES('alias-message',1,?,'alias-lead',41)")
+      .run(JSON.stringify({body:"Original approved proposal copy"}));
+    sales.prepare("INSERT INTO communication_effects VALUES('b1','seller@example.invalid',?,'proposal:alias-message','sent',1050,?,?,?)")
+      .run(alias,JSON.stringify({threadId:"alias-thread"}),
+        JSON.stringify({businessId:"b1",seller:"seller@example.invalid",recipient:alias}),
+        JSON.stringify({introduction:{buyerId:"buyer-0",permissionRevision:1,permissionExpiresAt:1150,sellerBindingRevision:1}}));
+    expect(verifyCorrectiveBaseline({operations,sales,businessId:"b1",trialId:41,source:"requests",
+      startedAt:1000,endsAt:1100,now:1200,feedbackWindowMs:100,variable:"message"}))
+      .toMatchObject({verified:false,buyerIds:[],response:0});
+    sales.prepare("DELETE FROM service_proposals WHERE messageId='alias-message'").run();
+    operations.prepare("UPDATE acquisition_observations SET relevant=0 WHERE buyer='buyer-9'").run();
+    operations.prepare("INSERT INTO acquisition_observations VALUES('b1','buyer-9','requests',1011,1)").run();
     expect(verifyCorrectiveBaseline({operations,sales,businessId:"b1",trialId:41,source:"requests",
       startedAt:1000,endsAt:1100,now:1200,feedbackWindowMs:100,variable:"message"}))
       .toMatchObject({verified:false,buyerIds:[],response:0});

@@ -468,9 +468,10 @@ export function verifyCorrectiveBaseline(input:{operations:import("better-sqlite
       .all(emailHash(row.email),emailHash(row.email,true),input.businessId).filter(b=>sourceBuyers.has(b.id));
     if(matches.length!==1 || introduction.buyerId!==matches[0]?.id)return {verified:false,buyerIds:[],response:0};
     if(!operations.prepare<[string,string,string,number],unknown>(`SELECT 1 FROM acquisition_observations
-      WHERE business=? AND buyer=? AND sourceId=? AND at<=? LIMIT 1`)
+      WHERE business=? AND buyer=? AND sourceId=? AND at<=? AND relevant=1 LIMIT 1`)
       .get(input.businessId,matches[0].id,input.source,row.sentAt))
       return {verified:false,buyerIds:[],response:0};
+    if(exposures.has(matches[0].id))return {verified:false,buyerIds:[],response:0};
     exposures.set(matches[0].id,row);
   }
   if(exposures.size<10)return {verified:false,buyerIds:[],response:0};
