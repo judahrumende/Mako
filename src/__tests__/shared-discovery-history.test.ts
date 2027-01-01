@@ -397,3 +397,103 @@ it("keeps matching revisions out of source history",()=>disposable(async home=>{
   expect(db.prepare("SELECT fingerprint FROM notices").get()).toEqual({fingerprint:first.fingerprint});
   db.close();
 }),20000);
+
+const rows=<T=Record<string,unknown>>(home:string,sql:string)=>{
+  const db=new Database(join(home,"shared-discovery.db"),{readonly:true});
+  try{return db.prepare(sql).all() as T[];}finally{db.close();}
+};
+
+it("records an unchanged legacy publication as reobserved, once",()=>disposable(async home=>{
+  const now=Date.parse("2027-01-01T00:00:00Z"),observed=now-day;
+  legacyStore(home,observed);
+  const same:GlobalNotice={id:"legacy-0",buyerId:"registry:0",buyer:"Public buyer",country:"AU",title:"Legacy request",
+    url:"https://projects.worldbank.org/notices/legacy-0",published:observed-1000,deadline:observed+500*day};
+  for(const at of [now,now+1])await publishPublicFeeds({world:[same]},signal,at);
+  expect(publicSourceHistory("world",same.id,10,now+1).changes.map(c=>[c.kind,c.priorEvidence]))
+    .toEqual([["reobserved","unavailable"],["baseline","unavailable"]]);
+}));
+
+it("looks up mirror publication and renewal evidence by index",()=>disposable(async home=>{
+  const now=Date.parse("2027-01-01T00:00:00Z");
+  const batch=Array.from({length:200},(_,i)=>notice("plan-"+i,now,"CSV cleanup"));
+  await publishPublicFeeds({world:batch},signal,now);
+  const prepare=vi.spyOn(Database.prototype,"prepare");
+  await publishPublicFeeds({world:batch.map(n=>({...n,title:"CSV cleanup amended"}))},signal,now+1);
+  const lookups=[...new Set(prepare.mock.calls.map(call=>String(call[0]))
+    .filter(sql=>/FROM source_changes\s+WHERE nativeId=\?/.test(sql)))];
+  prepare.mockRestore();
+  expect(lookups).toHaveLength(2);
+  const db=new Database(join(home,"shared-discovery.db"),{readonly:true});
+  try{
+    for(const sql of lookups){
+      const plan=(db.prepare("EXPLAIN QUERY PLAN "+sql).all("plan-1") as {detail:string}[]).map(r=>r.detail).join(";");
+      expect(plan).toMatch(/SEARCH source_changes USING INDEX \S+ \(nativeId=\?/);
+    }
+  }finally{db.close();}
+}),20000);
+
+it("admits nothing stamped after the reading clock and refetches to repair it",()=>disposable(async()=>{
+  const now=Date.parse("2027-01-01T00:00:00Z"),record=notice("future-1",now-1000,"CSV cleanup");
+  await publishPublicFeeds({world:[record]},signal,now);
+  const early=now-1,profiles=new Map([["one",profile]]);
+  expect([publicPage(profile,0,early).length,routeProfiles(profiles,early).size,candidateCounts(profiles,early).get("one"),
+    currentNotices(profile,early).size]).toEqual([0,0,0,0]);
+  expect(feedsDue(early)).toContain("world");
+  await publishPublicFeeds({world:[record]},signal,early);
+  expect(publicPage(profile,0,early)).toHaveLength(1);
+}));
+
+it("does not let a future legacy observation extend retention",()=>disposable(async home=>{
+  const now=Date.parse("2027-01-01T00:00:00Z");
+  legacyStore(home,now+300*day);
+  feedsDue(now);
+  feedsDue(Date.UTC(2028,0,1));
+  expect(rows(home,"SELECT id FROM notices")).toEqual([]);
+  expect(rows(home,"SELECT nativeId FROM source_changes")).toEqual([]);
+}));
+
+it("refetches an upgraded unverified feed at once but keeps failed-fetch backoff",()=>disposable(async home=>{
+  const now=Date.parse("2027-01-01T00:00:00Z");
+  await publishPublicFeeds({world:[]},signal,now);
+  const [{revision}]=rows<{revision:string}>(home,"SELECT revision FROM sources");
+  rmSync(join(home,"shared-discovery.db"));
+  legacyStore(home,now);
+  const db=new Database(join(home,"shared-discovery.db"));
+  db.prepare("UPDATE sources SET revision=?").run(revision);
+  db.close();
+  expect(feedsDue(now+1)).toContain("world");
+  backoffFeed("world",now+2);
+  expect(feedsDue(now+3)).not.toContain("world");
+  expect(feedsDue(now+2+300000)).toContain("world");
+  await publishPublicFeeds({world:[]},signal,now+400000);
+  expect(feedsDue(now+400001)).not.toContain("world");
+}));
+
+it("drops notice titles and excerpts after 90 days even when the catalogue rematched them",()=>disposable(async home=>{
+  const now=Date.parse("2027-01-01T00:00:00Z"),record={...notice("title-1",now,"CSV cleanup request"),deadline:now+200*day};
+  await publishPublicFeeds({world:[record]},signal,now);
+  const dated="SELECT observed,retentionUntil FROM notices";
+  const before=rows(home,dated);
+  vi.resetModules();
+  vi.doMock("../commerce/research-match.js",async load=>({...await load<object>(),researchMatchRevision:"next-revision"}));
+  try{
+    const next=await import("../commerce/shared-discovery.js");
+    await next.publishPublicFeeds({world:[record]},signal,now+20*day);
+    expect(next.publicPage(profile,0,now+20*day)).toHaveLength(1);
+    expect(rows(home,dated)).toEqual(before);
+    next.feedsDue(now+90*day-1);
+    expect(rows(home,"SELECT title FROM notices")).toHaveLength(1);
+    next.feedsDue(now+90*day);
+  }finally{vi.doUnmock("../commerce/research-match.js");vi.resetModules();}
+  expect(rows(home,"SELECT title FROM notices")).toEqual([]);
+  expect(rows(home,"SELECT excerpt FROM source_changes WHERE excerpt IS NOT NULL")).toEqual([]);
+}),20000);
+
+it("removes expired titles during refresh maintenance while research is inactive",()=>disposable(async home=>{
+  const then=Date.now()-91*day;
+  await publishPublicFeeds({world:[notice("idle-1",then,"CSV cleanup request")]},signal,then);
+  const {refreshGlobalDiscovery}=await import("../commerce/global-refresh.js");
+  await refreshGlobalDiscovery(signal);
+  expect(rows(home,"SELECT title FROM notices")).toEqual([]);
+  expect(rows(home,"SELECT excerpt FROM source_changes WHERE excerpt IS NOT NULL")).toEqual([]);
+}),60000);

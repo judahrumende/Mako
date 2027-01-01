@@ -62,6 +62,7 @@ function store<T>(write:boolean,fn:(db:Database.Database)=>T,now=Date.now()){
         safeUrl TEXT,excerpt TEXT,excerptUntil INTEGER NOT NULL,metadataUntil INTEGER NOT NULL,
         recordedAt INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS source_changes_subject ON source_changes(feed,nativeId,seq DESC);
+      CREATE INDEX IF NOT EXISTS source_changes_native ON source_changes(nativeId,publishedAt);
       CREATE INDEX IF NOT EXISTS source_changes_retention ON source_changes(metadataUntil,seq);
       CREATE TABLE IF NOT EXISTS shared_discovery_migrations(version INTEGER PRIMARY KEY,appliedAt INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS source_change_checkpoints(
@@ -92,7 +93,10 @@ function migrateSourceHistory(db:Database.Database,now:number){
   add("notices","renewedFeed","TEXT");
   add("notices","matchRevision","TEXT");
   add("source_changes","renewedAt","INTEGER");
-  db.exec("CREATE INDEX IF NOT EXISTS notice_retention ON notices(retentionUntil)");
+  db.exec(`CREATE INDEX IF NOT EXISTS notice_retention ON notices(retentionUntil);
+    CREATE INDEX IF NOT EXISTS notice_observed ON notices(observed)`);
+  // A legacy observation stamped ahead of this clock must not buy extra retention.
+  db.prepare("UPDATE notices SET observed=? WHERE publicationVerified=0 AND observed>?").run(now,now);
   if(!applied(db,initialSourceHistoryVersion)){
     const rows=db.prepare<[],{feed:Feed;id:string;fingerprint:string;observed:number;deadline:number;url:string;title:string;
       refreshed:number|null}>(`SELECT n.feed,n.id,n.fingerprint,n.observed,n.deadline,n.url,n.title,s.refreshed
@@ -119,8 +123,13 @@ function migrateSourceHistory(db:Database.Database,now:number){
 function purgeSourceHistory(db:Database.Database,now:number){
   db.prepare("UPDATE source_changes SET excerpt=NULL WHERE excerpt IS NOT NULL AND excerptUntil<=?").run(now);
   db.prepare("DELETE FROM source_changes WHERE metadataUntil<=?").run(now);
-  const removed=db.prepare("DELETE FROM notices WHERE retentionUntil IS NOT NULL AND retentionUntil<=?").run(now);
+  // A notice title is an excerpt. The row is long out of its publication window by then.
+  const removed=db.prepare("DELETE FROM notices WHERE observed<=? OR retentionUntil<=?").run(now-90*day,now);
   if(removed.changes){db.prepare("INSERT OR REPLACE INTO generation VALUES(1,?)").run(randomUUID());recent=undefined;}
+}
+// Expiry must not wait for research to be active.
+export function maintainPublicSources(now=Date.now()){
+  if(existsSync(path()))store(true,()=>{},now);
 }
 // A readonly snapshot: it never creates, migrates or purges, and works while a writer holds the store.
 function read<T>(fn:(db:Database.Database)=>T){
@@ -221,9 +230,15 @@ export async function publishPublicFeeds(input:Partial<Record<Feed,GlobalNotice[
     }
   }
   const existing=store(true,db=>new Map(db.prepare<[],{id:string;fingerprint:string;publicationVerified:number;
-    matchRevision:string|null}>("SELECT id,fingerprint,publicationVerified,matchRevision FROM notices").all().map(r=>[r.id,r])),now);
+    matchRevision:string|null;observed:number}>("SELECT id,fingerprint,publicationVerified,matchRevision,observed FROM notices")
+    .all().map(r=>[r.id,r])),now);
+  // Same evidence under a new catalogue is rematched in place, keeping its observation and retention dates.
+  const sameEvidence=(id:string,fingerprint:string)=>{
+    const prior=existing.get(id);
+    return !!prior?.publicationVerified&&prior.fingerprint===fingerprint&&prior.observed<=now;
+  };
   const changed=[...unique.values()].filter(x=>{
-    const prior=existing.get(x.n.id);return !prior?.publicationVerified||prior.fingerprint!==x.fingerprint||prior.matchRevision!==version;
+    return !sameEvidence(x.n.id,x.fingerprint)||existing.get(x.n.id)!.matchRevision!==version;
   });
   const {workers,offers}=await parallelOffers(changed.map(x=>x.n),signal);
   signal.throwIfAborted();
@@ -273,7 +288,8 @@ export async function publishPublicFeeds(input:Partial<Record<Feed,GlobalNotice[
         if(next.fingerprint!==prior.fingerprint||!prior.publicationVerified){
           const previous=ensurePriorChange(db,feed,prior,now);
           const isRenewal=next.n.status==="renewed"&&next.n.renewedAt!>next.n.published;
-          const kind=isRenewal?"renewal":next.fingerprint===prior.fingerprint?"reobserved":"correction";
+          // Without verified prior evidence there is nothing known to have corrected.
+          const kind=isRenewal?"renewal":prior.publicationVerified?"correction":"reobserved";
           appendChange(db,{feed,nativeId:prior.id,kind,
             priorEvidence:prior.publicationVerified?"known":"unavailable",previousSeq:previous.seq,fingerprint:next.fingerprint,
             publishedAt:next.n.published,renewedAt:next.n.renewedAt??prior.renewedAt,observedAt:now,
@@ -319,7 +335,9 @@ export async function publishPublicFeeds(input:Partial<Record<Feed,GlobalNotice[
       }
       refresh.run(feed,now,now+refreshInterval,version);
     }
+    const rematch=db.prepare("UPDATE notices SET offer=?,matchRevision=? WHERE id=? AND fingerprint=?");
     changed.forEach(({feed,n,fingerprint},i)=>{
+      if(sameEvidence(n.id,fingerprint)&&rematch.run(offers[i]??null,version,n.id,fingerprint).changes)return;
       const publication=earliestVerifiedPublication(db,n.id,{feed,published:n.published});
       const renewal=latestVerifiedRenewal(db,n.id,n.status==="renewed"&&n.renewedAt?{feed,renewedAt:n.renewedAt}:null);
       remove.run(n.id);
@@ -440,9 +458,15 @@ export function publicSourceHistory(feed:Feed,nativeId:string,limit=25,now=Date.
 
 export function feedsDue(now:number){
   return store(true,db=>{
-    const get=db.prepare<[string],{retry:number;revision:string}>("SELECT retry,revision FROM sources WHERE feed=?");
+    const get=db.prepare<[string],{refreshed:number;retry:number;revision:string}>(
+      "SELECT refreshed,retry,revision FROM sources WHERE feed=?");
+    const unverified=db.prepare("SELECT 1 FROM notices WHERE feed=? AND publicationVerified=0 LIMIT 1");
     return (Object.keys(hosts) as Feed[]).filter(feed=>{
-      const row=get.get(feed);return !row || row.revision!==version || row.retry<=now;
+      const row=get.get(feed);
+      if(!row||row.retry<=now)return true;
+      // A failed fetch keeps its backoff. A successful one is repeated early only to repair what cannot be read.
+      if(row.retry!==row.refreshed+refreshInterval)return false;
+      return row.revision!==version||row.refreshed>now||!!unverified.get(feed);
     });
   },now);
 }
@@ -459,8 +483,8 @@ export function backoffFeed(feed:Feed,now=Date.now()){
   }).immediate(),now);
 }
 const filterLive=` CROSS JOIN sources s ON n.feed=s.feed WHERE n.publicationVerified=1 AND s.revision=@version
-  AND s.refreshed>@fresh AND n.deadline>@now AND n.retentionUntil>@now
-  AND coalesce(n.renewedAt,n.published)>=@now-(${publicationWindowSql})*86400000 AND n.offer IS NOT NULL`;
+  AND s.refreshed>@fresh AND s.refreshed<=@now AND n.observed<=@now AND n.deadline>@now AND n.retentionUntil>@now
+  AND coalesce(n.renewedAt,n.published) BETWEEN @now-(${publicationWindowSql})*86400000 AND @now AND n.offer IS NOT NULL`;
 const live=" FROM notices n"+filterLive;
 const params=(now:number)=>({now,fresh:now-day,version});
 
