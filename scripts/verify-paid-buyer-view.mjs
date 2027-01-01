@@ -62,8 +62,8 @@ try{
     await panel.getByText(/Payment terms · Upfront/).waitFor();
     assert.deepEqual(reads,[]);
     assert.equal(await panel.getByRole("button",{name:"Record acceptance"}).count(),0);
-    await open("Record costs");
-    assert(await panel.getByRole("button",{name:"Save costs"}).isVisible());
+    await open("Record delivery cash cost");
+    assert(await panel.getByRole("button",{name:"Save delivery cost"}).isVisible());
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.waitForLoadState("networkidle");
     // A quote can retain its accepted recipient without an observation.
