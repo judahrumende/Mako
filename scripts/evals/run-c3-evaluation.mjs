@@ -11,18 +11,26 @@ const parentPath = resolve(root, "scripts/evals/revenue-reliability-c3-v1.json")
 const parentBytes = readFileSync(parentPath);
 const parentSha256 = createHash("sha256").update(parentBytes).digest("hex");
 const parentCorpus = JSON.parse(parentBytes.toString("utf8"));
-const corpusPath = resolve(root, "scripts/evals/revenue-reliability-c3-v1.1.json");
+const middlePath = resolve(root, "scripts/evals/revenue-reliability-c3-v1.1.json");
+const middleBytes = readFileSync(middlePath);
+const middleSha256 = createHash("sha256").update(middleBytes).digest("hex");
+const middleManifest = JSON.parse(middleBytes.toString("utf8"));
+if (middleManifest.parentFile !== "revenue-reliability-c3-v1.json" || middleManifest.parentSha256 !== parentSha256) {
+  throw new Error("The C3 v1.1 manifest does not match its immutable v1 parent.");
+}
+const corpusPath = resolve(root, "scripts/evals/revenue-reliability-c3-v1.2.json");
 const corpusBytes = readFileSync(corpusPath);
 const corpusSha256 = createHash("sha256").update(corpusBytes).digest("hex");
 const manifest = JSON.parse(corpusBytes.toString("utf8"));
-if (manifest.parentFile !== "revenue-reliability-c3-v1.json" || manifest.parentSha256 !== parentSha256) {
-  throw new Error("The C3 v1.1 manifest does not match its immutable v1 parent.");
+if (manifest.parentFile !== "revenue-reliability-c3-v1.1.json" || manifest.parentSha256 !== middleSha256) {
+  throw new Error("The C3 v1.2 manifest does not match its immutable v1.1 parent.");
 }
 const corpus = {
   ...parentCorpus,
+  ...middleManifest,
   ...manifest,
   rubric: parentCorpus.rubric,
-  cases: [...parentCorpus.cases, ...manifest.casesAdded],
+  cases: [...parentCorpus.cases, ...middleManifest.casesAdded, ...manifest.casesAdded],
 };
 
 function argumentsFrom(argv) {
@@ -177,7 +185,8 @@ function main() {
       nodeVersion: process.version,
       command: { executable: process.execPath, args: process.argv.slice(1) },
     },
-    corpus: { id: corpus.id, version: corpus.version, sha256: corpusSha256, parentSha256, sourceRevision: corpus.sourceRevision },
+    corpus: { id: corpus.id, version: corpus.version, sha256: corpusSha256, parentSha256: middleSha256,
+      baseVersion: parentCorpus.version, baseSha256: parentSha256, sourceRevision: corpus.sourceRevision },
     rubricVersion: manifest.rubricVersion,
     selection: requested,
     evaluation: {

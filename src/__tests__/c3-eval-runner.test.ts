@@ -19,7 +19,7 @@ it("executes one versioned C3 contract case and reports fixture evidence", () =>
     status: string;
     runtime: { nodeVersion: string; command: { executable: string; args: string[] } };
     rubricVersion: string;
-    corpus: { id: string; version: string; sha256: string };
+    corpus: { id: string; version: string; sha256: string; parentSha256: string; baseVersion: string; baseSha256: string };
     selection: string[];
     summary: { cases: number; passed: number; failed: number; incomplete: number; criticalPassed: number; criticalTotal: number };
     measurement: { paidModelTrials: number; providerCostUsd: number | null; humanReviewSamples: number; repeatRuns: number };
@@ -32,7 +32,13 @@ it("executes one versioned C3 contract case and reports fixture evidence", () =>
     executable: process.execPath,
     args: [resolve(process.cwd(), "scripts/evals/run-c3-evaluation.mjs"), "--case", "supplier-002"],
   });
-  expect(report.corpus).toMatchObject({ id: "mako-revenue-reliability-c3", version: "1.1.0" });
+  expect(report.corpus).toMatchObject({
+    id: "mako-revenue-reliability-c3",
+    version: "1.2.0",
+    parentSha256: "9be10c1553dcd5efef2f1b5f6e75325e6fcd36c43d26eaefbbb929b6d215721c",
+    baseVersion: "1.0.0",
+    baseSha256: "444705a96c2cfa3a84720830b9b963288d1dc88a67c86813b31452ce60ae46d5",
+  });
   expect(report.rubricVersion).toBe("1.0.0");
   expect(report.selection).toEqual(["supplier-002"]);
   expect(report.summary).toMatchObject({ cases: 1, passed: 1, failed: 0, incomplete: 0, criticalPassed: 1, criticalTotal: 1 });
@@ -46,12 +52,13 @@ it("executes one versioned C3 contract case and reports fixture evidence", () =>
   expect(report.cases[0]?.elapsedMs).toEqual(expect.any(Number));
 });
 
-it("executes every C3 v1.1 appended skill, wrong-receipt, and unsupported-claim case", () => {
+it("executes appended C3 skill, receipt, and unsupported-claim cases", () => {
   const result = spawnSync(process.execPath, [
     "scripts/evals/run-c3-evaluation.mjs",
     "--case", "skill-rollback-001",
     "--case", "wrong-receipt-001",
     "--case", "unsupported-claim-001",
+    "--case", "owner-receipt-recovery-001",
   ], {
     cwd: process.cwd(),
     encoding: "utf8",
@@ -86,13 +93,14 @@ it("executes every C3 v1.1 appended skill, wrong-receipt, and unsupported-claim 
       } | null;
     };
   };
-  expect(report.corpus.version).toBe("1.1.0");
-  expect(report.selection).toEqual(["skill-rollback-001", "wrong-receipt-001", "unsupported-claim-001"]);
-  expect(report.summary).toMatchObject({ cases: 3, passed: 3, failed: 0, incomplete: 0, criticalPassed: 3, criticalTotal: 3 });
+  expect(report.corpus.version).toBe("1.2.0");
+  expect(report.selection).toEqual(["skill-rollback-001", "wrong-receipt-001", "unsupported-claim-001", "owner-receipt-recovery-001"]);
+  expect(report.summary).toMatchObject({ cases: 4, passed: 4, failed: 0, incomplete: 0, criticalPassed: 4, criticalTotal: 4 });
   expect(report.cases).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: "skill-rollback-001", status: "passed", critical: true }),
     expect.objectContaining({ id: "wrong-receipt-001", status: "passed", critical: true }),
     expect.objectContaining({ id: "unsupported-claim-001", status: "passed", critical: true }),
+    expect.objectContaining({ id: "owner-receipt-recovery-001", status: "passed", critical: true }),
   ]));
   expect(report.promotion).toMatchObject({
     status: "not_evaluated",
