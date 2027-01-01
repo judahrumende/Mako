@@ -9,7 +9,7 @@ import Database from "better-sqlite3";
 import { agentDirectory, fleetDirectory, loadAgent, stateFile } from "../local-config.js";
 import { withExecutionSlot, withProviderAccount, withWorkerLock, type WorkerLease } from "../dispatch-lock.js";
 import { createDatabase } from "../state/database.js";
-import { JobStore, type JobState } from "../state/jobs.js";
+import { JobStore, jobWorkerHeartbeatMs, type JobState } from "../state/jobs.js";
 import { InferenceStop } from "../inference/client.js";
 import { approvedModelSpending, type ApprovedModelSpending } from "../inference/approved-model-spending.js";
 import { openAiStatus } from "../inference/openai-session.js";
@@ -166,7 +166,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
             if (!hostCurrent()) { clearInterval(heartbeat); return; }
             observationJobs.observe(job);
           } catch { /* Missing telemetry must not change execution. */ }
-        }, 5_000);
+        }, jobWorkerHeartbeatMs);
         heartbeat.unref();
       } catch { /* Execution does not depend on telemetry availability. */ }
       const deadline = job.leaseUntil ?? now;

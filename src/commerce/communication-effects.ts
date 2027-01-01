@@ -217,7 +217,7 @@ export async function dispatchCommunicationEffect(
       });
     }
     assertSalesLease(lease);
-    const receipt = await send(effect.spec, id, permit);
+    const receipt = permit ? await send(effect.spec, id, permit) : await send(effect.spec, id);
     validateReceipt(receipt,effect.spec);
     if (permit && !hostFence) await assertRuntimeHostPermitCurrent(permit);
     return finish(id,receipt,permit);

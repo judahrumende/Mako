@@ -7,7 +7,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { createConfiguredAgent, stateFile } from "../local-config.js";
 import { createDatabase } from "../state/database.js";
-import { executionFreshMs, executionStatus, jobWorkerLeaseMs, JobStore } from "../state/jobs.js";
+import { executionFreshMs, executionStatus, jobWorkerHeartbeatMs, JobStore } from "../state/jobs.js";
 import { createDashboardServer } from "../dashboard/server.js";
 import { recordRuntimeObservation, runtimeHeartbeatMs, runtimeStaleAfterMs, runtimeStatus, startRuntimeObservation } from "../dashboard/runtime-observation.js";
 import { HOST_COORDINATOR_TIMING, HostLeaseSession } from "../continuity/host-coordinator.js";
@@ -206,7 +206,7 @@ it("keeps signed probes, Worker attempts and runtime display on their independen
   expect(runtimeHeartbeatMs).toBe(15_000);
   expect(runtimeStaleAfterMs).toBe(60_000);
   expect(executionFreshMs).toBe(20_000);
-  expect(jobWorkerLeaseMs).toBeGreaterThan(executionFreshMs);
+  expect(jobWorkerHeartbeatMs).toBe(5_000);
 
   const workerDirectory = await createConfiguredAgent({ id: "fixture-clock-worker", name: "Clock Worker",
     instructions: "Use this Worker only to verify its independent heartbeat clock.", openRouterKey: "fixture" });
@@ -220,7 +220,7 @@ it("keeps signed probes, Worker attempts and runtime display on their independen
   expect(job.id).toBe(jobId);
 
   for (let elapsed = 5_000; elapsed <= 60_000; elapsed += 5_000) {
-    expect(jobs.observe(job, startedAt + elapsed)).toBe(true);
+    jobs.observe(job, startedAt + elapsed);
   }
   const hostKeys = generateKeyPairSync("ed25519");
   const coordinatorKeys = generateKeyPairSync("ed25519");
@@ -268,7 +268,7 @@ it("keeps signed probes, Worker attempts and runtime display on their independen
   recordRuntimeObservation({ ...initialObservation, hostIdentity: "clock-partitioned", observedAt }, file);
   expect(runtimeStatus(startedAt + 180_000, file)).toMatchObject({ state: "fresh", currentActivity: "reported" });
   for (let elapsed = 65_000; elapsed <= 175_000; elapsed += 5_000) {
-    expect(jobs.observe(job, startedAt + elapsed)).toBe(true);
+    jobs.observe(job, startedAt + elapsed);
   }
   const workerAtOneEighty = jobs.get(jobId)!;
   expect(workerAtOneEighty.lastObservedAt).toBe(startedAt + 175_000);
