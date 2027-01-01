@@ -423,7 +423,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
         clockOffset=8*86400000;
         const dated=await snapshot(order.token);
         expect(dated.scoreboard.milestones[0]).toMatchObject({
-          days:7,state:"elapsed",status:"missed",originalCents:250000,correctedCents:250000});
+          days:7,state:"elapsed",status:"missed",originalCents:500000,correctedCents:500000});
       }
       fixture.setCheckoutState(order.reference,true);
       await restartReconcile(order.reference);
@@ -513,6 +513,9 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       .toHaveLength(reversedBeforeRelease.services.orders.length);
     fixture.setCheckoutState(second.reference,true);
     await restartReconcile(second.reference);
+    await api("/api/portfolio-scoreboard/independence",{reference:second.reference,
+      buyerIdentity:"Second Business fixture buyer",evidence:"Verified separate fixture organization for the second Business",
+      independent:true,approved:true,supersedes:null});
     const recoveredSecond=await snapshot(second.token,{SNAPSHOT_BUSINESS:finders[1].businessId});
     expect(recoveredSecond.buyer).toMatchObject({availability:"available",version:1,acceptance:"pending"});
     expect(secondOwner(recoveredSecond)).toMatchObject({reference:second.reference,reversed:false,paid:true,
@@ -551,8 +554,8 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     const final=await settle(repeat,"Sydney",true);
     expect(final.live.orders).toHaveLength(3);
     expect(final.scoreboard.customer).toMatchObject({netCents:750000,refundedCents:0});
-    expect(final.scoreboard.milestones[0]).toMatchObject({days:7,status:"missed",originalCents:250000,correctedCents:250000});
-    expect(final.scoreboard.milestones[1]).toMatchObject({days:30,status:"upcoming",originalCents:500000,correctedCents:500000});
+    expect(final.scoreboard.milestones[0]).toMatchObject({days:7,status:"missed",originalCents:500000,correctedCents:500000});
+    expect(final.scoreboard.milestones[1]).toMatchObject({days:30,status:"upcoming",originalCents:750000,correctedCents:750000});
     await api(servicesPath,{action:"cost",reference:repeat.reference,cents:0,evidence:"Fixture repeat costs confirmed",approved:true});
     await reconcile();
     const sendsAtEnd=fixture.sends,checkoutsAtEnd=fixture.checkouts;
@@ -611,7 +614,7 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     const partial=await snapshot(repeat.token);
     expect(partial.live.orders).toHaveLength(3);
     expect(partial.live.orders).toContainEqual(expect.objectContaining({cents:250000,refunds:50000}));
-    expect(partial.scoreboard.customer).toMatchObject({netCents:450000,refundedCents:50000});
+    expect(partial.scoreboard.customer).toMatchObject({netCents:700000,refundedCents:50000});
     expect((await (await actualFetch(origin+servicesPath)).json()).retention.links)
       .toContainEqual(expect.objectContaining({reference:repeat.reference,repeatCents:200000}));
     const beforeReversal=partial.services.orders.find((o:{reference:string})=>o.reference===repeat.reference);
@@ -632,8 +635,8 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     expect(afterReversal.services.orders).toHaveLength(reversed.services.orders.length);
     clockOffset=31*86400000;
     const month=await snapshot(repeat.token);
-    expect(month.scoreboard.milestones[0]).toMatchObject({days:7,status:"missed",originalCents:250000,correctedCents:250000});
-    expect(month.scoreboard.milestones[1]).toMatchObject({days:30,state:"elapsed",status:"missed",originalCents:250000,correctedCents:250000});
+    expect(month.scoreboard.milestones[0]).toMatchObject({days:7,status:"missed",originalCents:500000,correctedCents:500000});
+    expect(month.scoreboard.milestones[1]).toMatchObject({days:30,state:"elapsed",status:"missed",originalCents:500000,correctedCents:500000});
     expect(month.scoreboard.customer).toMatchObject({netCents:500000,refundedCents:250000});
     expect(month.buyer.availability).toBe("suspended");
     const controlHome=mkdtempSync(join(tmpdir(),"mako-proof-control-"));
