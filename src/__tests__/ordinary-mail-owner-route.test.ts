@@ -2,6 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
+import { fork, type ChildProcess } from "node:child_process";
+import { request as httpRequest } from "node:http";
+import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { afterEach, expect, it, vi } from "vitest";
 import { chromium, webkit } from "playwright";
@@ -15,6 +18,7 @@ const homes: string[] = [];
 const servers: ReturnType<typeof createDashboardServer>[] = [];
 const originalFetch = globalThis.fetch;
 const providerCalls: string[] = [];
+const projectionChildren = new Set<ChildProcess>();
 vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   if (url.hostname !== "127.0.0.1") providerCalls.push(url.origin + url.pathname);
@@ -24,6 +28,12 @@ vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit)
 afterEach(async () => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  for (const child of projectionChildren) {
+    if (child.exitCode === null && child.signalCode === null) {
+      await new Promise<void>(resolve => { child.once("exit", () => resolve()); child.kill("SIGKILL"); });
+    }
+  }
+  projectionChildren.clear();
   await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => {
     server.close(() => resolve());
     server.closeAllConnections();
@@ -31,6 +41,40 @@ afterEach(async () => {
   for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true });
   providerCalls.length = 0;
 });
+
+function readProjectionInNewProcess(): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const child = fork(fileURLToPath(new URL("./fixtures/ordinary-mail-owner-projection-child.ts", import.meta.url)), [], {
+      execArgv: ["--import", "tsx"], silent: true,
+      env: { ...process.env, ARCHIPELAGO_ALLOW_PAID: "0" },
+    });
+    projectionChildren.add(child);
+    child.stdout?.resume();
+    child.stderr?.resume();
+    const timer = setTimeout(() => reject(new Error("Timed out waiting for child owner projection.")), 15_000);
+    child.on("message", (value: unknown) => {
+      const result = value as Record<string, unknown>;
+      if (result.type === "error") { clearTimeout(timer); reject(new Error(String(result.error))); }
+      if (result.type === "projection") { clearTimeout(timer); resolve(result); }
+    });
+    child.once("error", error => { clearTimeout(timer); reject(error); });
+    child.once("exit", code => {
+      if (code !== 0) { clearTimeout(timer); reject(new Error(`Projection child exited with ${code}.`)); }
+    });
+  });
+}
+
+function requestWithHost(origin: string, host: string): Promise<number> {
+  const url = new URL(origin + "/api/inbox/ordinary-mail");
+  return new Promise((resolve, reject) => {
+    const request = httpRequest({ hostname: url.hostname, port: Number(url.port), path: url.pathname, headers: { host } }, response => {
+      response.resume();
+      response.once("end", () => resolve(response.statusCode ?? 0));
+    });
+    request.once("error", reject);
+    request.end();
+  });
+}
 
 async function start() {
   const server = createDashboardServer();
@@ -107,6 +151,33 @@ it("shows unconfirmed ordinary Gmail sends with redacted evidence and a stable s
   expect(afterRestart.items[0].intentId).toBe(draftId);
   expect(afterRestart.items[0].action.href).toBe(`/jobs/alpha/${encodeURIComponent(jobId)}`);
   expect(providerCalls).toEqual([]);
+
+  const childResult = await readProjectionInNewProcess() as {
+    payload: { items: Array<Record<string, unknown>> };
+    providerRequests: string[];
+  };
+  const afterProcessRestart = childResult.payload;
+  expect(afterProcessRestart.items).toHaveLength(1);
+  expect(afterProcessRestart.items[0]).toMatchObject({
+    id: decision.id, intentId: draftId, jobId,
+    affected: [{ kind: "effect", id: draftId }, { kind: "job", id: jobId }],
+    sourceIds: decision.sourceIds,
+    action: { href: `/jobs/alpha/${encodeURIComponent(jobId)}` },
+  });
+  expect(JSON.stringify(afterProcessRestart)).not.toContain(mailbox);
+  expect(JSON.stringify(afterProcessRestart)).not.toContain(recipient);
+  expect(JSON.stringify(afterProcessRestart)).not.toContain(subject);
+  expect(JSON.stringify(afterProcessRestart)).not.toContain(body);
+  const pendingAfterProcessRestart = new Database(path.join(home, "ordinary-mail.db"));
+  try {
+    expect(pendingAfterProcessRestart.prepare("SELECT status FROM ordinary_send_intents WHERE id=?").pluck().get(draftId)).toBe("pending");
+    expect(pendingAfterProcessRestart.prepare("SELECT COUNT(*) FROM ordinary_send_attempts WHERE intentId=?").pluck().get(draftId)).toBe(1);
+  } finally { pendingAfterProcessRestart.close(); }
+  expect(childResult.providerRequests).toEqual([]);
+  expect(providerCalls).toEqual([]);
+
+  expect((await fetch(restartedOrigin + "/api/inbox/ordinary-mail", { method: "POST" })).status).toBe(405);
+  expect(await requestWithHost(restartedOrigin, "remote.invalid")).toBe(403);
 
   for (const engine of [chromium, webkit]) {
     const browser = await engine.launch({ headless: true });
