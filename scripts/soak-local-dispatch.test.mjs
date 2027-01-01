@@ -30,6 +30,10 @@ test("bounded fixture soak runs scheduled and operator work across a supervisor 
     assert.equal(report.failedCycles, 0);
     assert.ok(report.processRestarts >= 1);
     assert.equal(report.scheduledWork.status, "observed");
+    assert.equal(report.scheduledWork.count, 1);
+    assert.equal(report.scheduledWork.completedCount, 1);
+    assert.equal(report.scheduledWork.failedCount, 0);
+    assert.equal(report.scheduledWork.unfinishedCount, 0);
     assert.equal(report.duplicateProviderAttempts, 0);
     assert.ok(report.providerAttempts >= 2);
     assert.equal(report.effectEvidence.fixtureProviderAttempts, report.providerAttempts);

@@ -397,6 +397,19 @@ export async function runSoak(options) {
     await stopProcess(supervisor);
     supervisor = undefined;
     const stableJobs = readJobs(stateFile);
+    const scheduledJobs = stableJobs.filter(job => job.scheduleId === "soak-recurring");
+    const completedScheduledJobs = scheduledJobs.filter(job => job.state === "succeeded").length;
+    const failedScheduledJobs = scheduledJobs.filter(job => job.state === "failed").length;
+    scheduledWork = scheduledJobs.length
+      ? {
+          status: "observed",
+          count: scheduledJobs.length,
+          completedCount: completedScheduledJobs,
+          failedCount: failedScheduledJobs,
+          unfinishedCount: scheduledJobs.length - completedScheduledJobs - failedScheduledJobs,
+        }
+      : { status: "unresolved", count: 0, completedCount: 0, failedCount: 0, unfinishedCount: 0,
+          reason: "The native five-minute recurring-work seam did not produce a job during this run." };
     const sourceDigest = createHash("sha256").update(JSON.stringify(stableJobs)).digest("hex");
     const projectedBackupBytes = treeBytes(home) + treeBytes(scratch) + 2 * treeBytes(home);
     const sampleBackupResources = async () => {
@@ -433,7 +446,6 @@ export async function runSoak(options) {
         : "Conservative source plus backup plus restore estimate exceeded the disk limit." };
       stopReason = Date.now() >= deadlineAt ? "deadline-before-backup-restore" : "disk-limit-before-backup-restore";
     }
-    if (!observedScheduled) scheduledWork = { status: "unresolved", count: 0, reason: "The native five-minute recurring-work seam did not produce a job during this run." };
     const usages = providerUsage(stateFile);
     const actualDurationMs = Date.now() - startedAt;
     const report = {
