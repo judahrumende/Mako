@@ -76,6 +76,7 @@ function stripeFixture(){
           client_reference_id:data.get("client_reference_id"),customer_email:data.get("customer_email"),
           amount_total:Number(data.get("line_items[0][price_data][unit_amount]")),currency:data.get("line_items[0][price_data][currency]"),
           metadata:{reference:data.get("metadata[reference]"),binding:data.get("metadata[binding]")},
+          cancel_url:data.get("cancel_url"),
           url:"https://checkout.stripe.com/c/pay/fixture",status:"open",payment_status:"unpaid",payment_intent:null};
       }
       if(loseAck){loseAck=false;throw Error("lost acknowledgement");}

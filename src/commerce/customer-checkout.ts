@@ -1,5 +1,5 @@
 import {paypalConfig,createPaypal,inspectPaypal} from "./customer-paypal.js";
-import {createHash} from "node:crypto";
+import {createHash,randomBytes} from "node:crypto";
 import type Database from "better-sqlite3";
 import {customerOnlinePayConfig,customerOnlinePayRequest,onlinePayLookupPath,onlinePayCheckoutUrl} from "../dashboard/onlinepay.js";
 import {readCustomerPaymentLedger} from "./customer-payment-ledger.js";
@@ -11,7 +11,7 @@ import type {Proposal} from "./service-proposals.js";
 
 type Provider="stripe"|"paypal"|"bank"|"onlinepay";
 type Mode="test"|"live";
-type State="creating"|"open"|"authorised"|"captured"|"settled"|"held"|"refunded"|"disputed"|"reversed"|"unverified";
+type State="creating"|"open"|"expired"|"authorised"|"captured"|"settled"|"held"|"refunded"|"disputed"|"reversed"|"unverified";
 type Binding={reference:string;business:string;experimentId:number;leadId:string;seller:Proposal["seller"];buyer:string;inputFingerprint:string;
   scope:string;revision:number;amountCents:number;currency:"AUD"|"USD";fulfilment:string;expiresAt:number;acceptedAt:number};
 type Checkout={reference:string;binding:Binding;bindingHash:string;provider:Provider;mode:Mode|"manual";
@@ -32,10 +32,64 @@ function schema(db:Database.Database){
       id INTEGER PRIMARY KEY,reference TEXT NOT NULL,at INTEGER NOT NULL,state TEXT NOT NULL,evidence TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS customer_checkout_polls(reference TEXT PRIMARY KEY,attemptedAt INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS customer_checkout_creation_claims(reference TEXT PRIMARY KEY,claimedAt INTEGER NOT NULL);`);
+  db.exec(`CREATE TABLE IF NOT EXISTS customer_checkout_cancellation_tokens(reference TEXT PRIMARY KEY,tokenHash TEXT NOT NULL,createdAt INTEGER NOT NULL,confirmedAt INTEGER);`);
 }
 function decode(row:Row):Checkout{return {...row,binding:JSON.parse(row.binding) as Binding};}
 function rowFor(db:Database.Database,reference:string){
   return exists(db,"customer_checkouts")?db.prepare<[string],Row>("SELECT * FROM customer_checkouts WHERE reference=?").get(reference):undefined;
+}
+function saveCancellationToken(reference:string,token:string){
+  withSales(db=>db.transaction(()=>{
+    schema(db);
+    db.prepare("INSERT INTO customer_checkout_cancellation_tokens(reference,tokenHash,createdAt,confirmedAt) VALUES(?,?,?,NULL) ON CONFLICT(reference) DO UPDATE SET tokenHash=excluded.tokenHash")
+      .run(reference,hash(token),Date.now());
+  }).immediate());
+}
+export async function cancelCustomerCheckout(reference:string,token:string){
+  if(!/^[a-f0-9]{64}$/.test(token))throw Error("Checkout cancellation is unavailable.");
+  const valid=readSales(db=>{
+    schema(db);
+    const stored=db.prepare<[string],{tokenHash:string;confirmedAt:number|null}>("SELECT tokenHash,confirmedAt FROM customer_checkout_cancellation_tokens WHERE reference=?").get(reference);
+    const row=rowFor(db,reference);
+    return stored && row && row.provider==="stripe" && stored.tokenHash===hash(token)?{confirmedAt:stored.confirmedAt}:null;
+  });
+  if(!valid)throw Error("Checkout cancellation is unavailable.");
+  if(valid.confirmedAt)return {state:"expired" as const,cancelled:true};
+  let result=await reconcileCustomerCheckout(reference);
+  let cancelled=false;
+  if(result.state==="open"){
+    const requestedSessionId=result.sessionId;
+    let expireAttempted=false;
+    const c=config(result.binding);
+    try{
+      if(c.mode!==result.mode || c.account!==result.sellerAccount)throw Error("Stripe configuration changed.");
+      await verifyAccount(c);
+      expireAttempted=true;
+      const expired=await stripe(c.key,"checkout/sessions/"+encodeURIComponent(result.sessionId!)+"/expire",new URLSearchParams(),
+        "mako-customer-cancel-"+hash(reference+"\0"+result.sessionId));
+      checkedSession(expired,result,c);
+      if(expired.status==="expired" && expired.payment_status==="unpaid" && expired.payment_intent==null){
+        saveObservation(reference,"expired",{buyerCancellation:true,sessionId:result.sessionId,requestStartedAt:Date.now()},{sessionId:result.sessionId});
+        withSales(db=>db.prepare("UPDATE customer_checkout_cancellation_tokens SET confirmedAt=? WHERE reference=? AND tokenHash=?")
+          .run(Date.now(),reference,hash(token)));
+        cancelled=true;
+        result=customerCheckout(reference)!;
+      }else result=await reconcileCustomerCheckout(reference);
+    }catch{
+      try{
+        result=await reconcileCustomerCheckout(reference);
+        const current=customerCheckout(reference);
+        if(expireAttempted && result.state==="expired" && result.paymentId===null && result.sessionId===requestedSessionId && current?.sessionId===requestedSessionId){
+          saveObservation(reference,"expired",{buyerCancellation:true,sessionId:requestedSessionId,requestStartedAt:Date.now()},{sessionId:requestedSessionId});
+          withSales(db=>db.prepare("UPDATE customer_checkout_cancellation_tokens SET confirmedAt=? WHERE reference=? AND tokenHash=?")
+            .run(Date.now(),reference,hash(token)));
+          cancelled=true;
+          result=customerCheckout(reference)!;
+        }
+      }catch{return {state:"unverified" as const,cancelled:false};}
+    }
+  }
+  return {state:result.state,cancelled};
 }
 export function customerCheckout(reference:string):Checkout|null{
   return readSales(db=>{const row=rowFor(db,reference);return row?decode(row):null;})??null;
@@ -108,6 +162,11 @@ function saveObservation(reference:string,state:State,evidence:Record<string,unk
     schema(db);
     const row=rowFor(db,reference);
     if(!row)throw Error("Unknown checkout.");
+    if(row.state==="expired" && (state==="open" || state==="unverified")){
+      db.prepare("INSERT INTO customer_checkout_observations(reference,at,state,evidence) VALUES(?,?,?,?)")
+        .run(reference,Date.now(),state,JSON.stringify({...evidence,superseded:true,reason:"A confirmed expiry is terminal."}));
+      return;
+    }
     // Concurrent polls may finish in the opposite order. Retain their evidence
     // without allowing an older request to replace a newer verification.
     const started=evidence.requestStartedAt;
@@ -214,8 +273,9 @@ export async function startCustomerCheckout(input:{reference:string;provider:Pro
   // creation needs manual provider investigation before any new request.
   if(Date.now()-row.createdAt>=23*3600000 || Date.now()>=row.expiresAt)throw Error("Creation needs manual reconciliation.");
   const origin=publicOrigin(), b=row.binding;
+  const cancelToken=randomBytes(32).toString("hex");
   const data=new URLSearchParams({
-    mode:"payment",success_url:origin+"/payment-return",cancel_url:origin+"/payment-return",
+    mode:"payment",success_url:origin+"/payment-return",cancel_url:origin+"/payment-return?reference="+encodeURIComponent(row.reference)+"&cancel_token="+cancelToken,
     client_reference_id:b.reference,customer_email:b.buyer,expires_at:String(Math.floor(row.expiresAt/1000)),
     "payment_method_types[0]":"card","line_items[0][quantity]":"1",
     "line_items[0][price_data][currency]":b.currency.toLowerCase(),
@@ -226,6 +286,12 @@ export async function startCustomerCheckout(input:{reference:string;provider:Pro
   });
   const session=await stripe(c.key,"checkout/sessions",data,"mako-customer-"+row.bindingHash);
   checkedSession(session,row,c);
+  let returnedCancel:URL;
+  try{returnedCancel=new URL(session.cancel_url);}catch{throw Error("Invalid checkout cancellation URL.");}
+  const returnedToken=returnedCancel.searchParams.get("cancel_token");
+  if(returnedCancel.origin!==origin || returnedCancel.pathname!=="/payment-return" || returnedCancel.searchParams.get("reference")!==row.reference || !returnedToken || !/^[a-f0-9]{64}$/.test(returnedToken))
+    throw Error("Checkout cancellation identity mismatch.");
+  saveCancellationToken(row.reference,returnedToken);
   if(typeof session.url!=="string" || new URL(session.url).origin!=="https://checkout.stripe.com")throw Error("Invalid hosted checkout URL.");
   saveObservation(row.reference,"open",{sessionId:session.id},{sessionId:session.id,hostedUrl:session.url});
   return customerCheckout(row.reference)!;
@@ -253,7 +319,8 @@ export async function reconcileCustomerCheckout(reference:string){
     await verifyAccount(c);
     const session=await stripe(c.key,"checkout/sessions/"+encodeURIComponent(row.sessionId));
     checkedSession(session,row,c);
-    let state:State="open";
+    let state:State=session.status==="expired" && session.payment_status==="unpaid" && session.payment_intent==null
+      ?"expired":session.status==="open" && session.payment_status==="unpaid" && session.payment_intent==null?"open":"held";
     let paymentId:string|undefined, balanceId:string|undefined;
     let payment:Record<string,unknown>|undefined;
     if(session.payment_intent){

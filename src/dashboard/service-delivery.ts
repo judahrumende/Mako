@@ -10,6 +10,7 @@ import { readJsonBody } from "./dashboard-http.js";
 import { buyerMilestoneStatus,requestMilestoneCorrection,downloadServiceOrder } from "../commerce/service-orders.js";
 import { buyerPortalRequest } from "./buyer-portal-route.js";
 import { downloadBuyerOrder } from "../commerce/buyer-portal.js";
+import {cancelCustomerCheckout} from "../commerce/customer-checkout.js";
 
 export function deliveryOrigin(){
   try{
@@ -54,11 +55,20 @@ export function createDeliveryServer(origin:string){
         res.end(page.body);
         return;
       }
-      if(req.method==="GET" && req.url==="/payment-return"){
+      if(req.method==="GET" && req.url?.startsWith("/payment-return")){
+        const returned=new URL(req.url,"https://buyer.invalid");
+        if(returned.pathname!=="/payment-return")throw Error();
+        let message="The seller will verify your payment independently. Keep your checkout receipt and contact the seller if you need help.";
+        if(returned.searchParams.has("cancel_token")){
+          try{
+            const outcome=await cancelCustomerCheckout(returned.searchParams.get("reference")??"",returned.searchParams.get("cancel_token")??"");
+            message=outcome.cancelled?"Your unpaid checkout was cancelled.":"Payment status could not confirm cancellation. The seller will verify the order.";
+          }catch{message="Payment status could not confirm cancellation. The seller will verify the order.";}
+        }
         res.writeHead(200,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store",
           "Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
           "Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","X-Robots-Tag":"noindex, nofollow"});
-        res.end("<!doctype html><html lang='en'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Payment return</title><main><h1>Payment return</h1><p>The seller will verify your payment independently. Keep your checkout receipt and contact the seller if you need help.</p></main></html>");
+        res.end("<!doctype html><html lang='en'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Payment return</title><main><h1>Payment return</h1><p>"+message+"</p></main></html>");
         return;
       }
       if(req.method==="GET" && req.url==="/download"){
