@@ -115,7 +115,8 @@ export function recordOwnerUsageReconciliation(db: Database.Database, agentId: s
     throw new Error("Invalid provider usage reconciliation record.");
   }
   db.prepare(`INSERT INTO owner_usage_reconciliations(agent_id,attempt_id,attempted_at,outcome)
-    VALUES (?,?,?,?) ON CONFLICT(agent_id,attempt_id) DO UPDATE SET attempted_at=excluded.attempted_at,outcome=excluded.outcome`)
+    VALUES (?,?,?,?) ON CONFLICT(agent_id,attempt_id) DO UPDATE SET attempted_at=excluded.attempted_at,outcome=excluded.outcome
+    WHERE owner_usage_reconciliations.outcome NOT IN ('confirmed-charge','confirmed-no-charge')`)
     .run(agentId, attemptId, attemptedAt, outcome);
 }
 
@@ -210,7 +211,8 @@ export function ownerProviderUsageDecisions(db: Database.Database, agentId: stri
       reservation: reservationText,
       authority: "Existing Owner provider usage review only; no new spending or approval authority is granted.",
       reconciliation: reconciliationText,
-      evidenceNeeded: "Check the provider usage for this exact attempt and enter the confirmed charge. Enter zero only when the provider confirms no charge.",
+      evidenceNeeded: reconciled ? "No further provider check is needed for this recorded outcome."
+        : "Check the provider usage for this exact attempt and enter the confirmed charge. Enter zero only when the provider confirms no charge.",
       action: { label: `Review usage for ${agentName}`, href: `/agents/${agentId}?tab=jobs#reviews` },
       agentId, agentName, attemptId: attempt.attemptId, jobId: attempt.jobId, provider: attempt.provider,
       startedAt: attempt.startedAt,

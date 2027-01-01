@@ -36,13 +36,14 @@ it("records only fixed Owner reconciliation outcomes on the stable agent and att
   const { db } = fixture();
   try {
     const attemptedAt = Date.now() - 1_000;
-    const before = ownerProviderUsageDecisions(db.raw, "alpha", "Alex", Date.now())[0]?.id;
     recordOwnerUsageReconciliation(db.raw, "alpha", "attempt-1", "confirmed-no-charge", attemptedAt);
+    const confirmed = ownerProviderUsageDecisions(db.raw, "alpha", "Alex", Date.now())[0]?.id;
     recordOwnerUsageReconciliation(db.raw, "alpha", "attempt-1", "inconclusive", attemptedAt + 1);
     expect(ownerProviderUsageDecisions(db.raw, "alpha", "Alex", Date.now())[0]).toMatchObject({
-      id: before,
-      cause: "provider-usage-unverified",
-      reconciliation: `Last Owner check: could not confirm the charge (${new Date(attemptedAt + 1).toISOString()}).`,
+      id: confirmed,
+      cause: "provider-usage-reconciled",
+      reconciliation: `Last Owner check: confirmed no charge (${new Date(attemptedAt).toISOString()}).`,
+      evidenceNeeded: "No further provider check is needed for this recorded outcome.",
     });
     expect(db.raw.prepare("SELECT COUNT(*) AS count FROM owner_usage_reconciliations").get()).toEqual({ count: 1 });
   } finally { db.close(); }

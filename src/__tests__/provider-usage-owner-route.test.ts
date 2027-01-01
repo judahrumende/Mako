@@ -42,6 +42,13 @@ afterEach(async () => {
 
 it("records Owner-only reconciliation outcomes without adding provider activity", async () => {
   await expect(agentOperation("alpha", "reconcile", { attemptId: "attempt-1", costNanos: 0 })).resolves.toEqual({ ok: true });
+  await expect(agentOperation("alpha", "reconcile", { attemptId: "attempt-1", costNanos: 0 }))
+    .rejects.toThrow("No unresolved usage with that attempt ID.");
+  const afterDuplicate = await (await fetch(origin + "/api/inbox/provider-usage")).json();
+  expect(afterDuplicate.items).toMatchObject([{
+    attemptId: "attempt-1", outcome: "confirmed-no-charge", attemptedAt: expect.any(Number),
+    reconciliation: expect.stringContaining("confirmed no charge"),
+  }]);
   let db = createDatabase(stateFile(agentDirectory("alpha")));
   try {
     expect(db.raw.prepare("SELECT agent_id AS agentId,attempt_id AS attemptId,outcome FROM owner_usage_reconciliations")
@@ -60,9 +67,12 @@ it("records Owner-only reconciliation outcomes without adding provider activity"
   } finally { db.close(); }
   const decisions = await (await fetch(origin + "/api/inbox/provider-usage")).json();
   expect(decisions.items).toEqual(expect.arrayContaining([
-    expect.objectContaining({ attemptId: "attempt-1", outcome: "confirmed-no-charge", reconciliation: expect.stringContaining("confirmed no charge") }),
+    expect.objectContaining({ attemptId: "attempt-1", outcome: "confirmed-no-charge",
+      reconciliation: expect.stringContaining("confirmed no charge"),
+      evidenceNeeded: "No further provider check is needed for this recorded outcome." }),
     expect.objectContaining({ attemptId: "attempt-2", outcome: "confirmed-charge", attemptedAt: chargeTime,
       reconciliation: expect.stringContaining(new Date(chargeTime).toISOString()),
+      evidenceNeeded: "No further provider check is needed for this recorded outcome.",
       risk: "The Owner recorded a provider-confirmed charge; this does not assert Job completion." }),
   ]));
   expect((await getAgentDetail("alpha"))?.usageReviews).toEqual(expect.arrayContaining([
