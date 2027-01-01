@@ -1,4 +1,7 @@
 import {expect,it,vi} from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const fixture=vi.hoisted(()=>{
   const day=86400000,now=1_800_000_000_000;
@@ -66,6 +69,10 @@ vi.mock("../commerce/commercial-feasibility.js",()=>({readCommercialFeasibility:
 vi.mock("../commerce/subscriptions.js",()=>({subscriptionRetention:()=>({cohorts:[]})}));
 
 import {readCommercialGrowthPlan} from "../commerce/commercial-growth-evidence.js";
+import {ownerProgress} from "../commerce/owner-progress.js";
+import {growthAccounting} from "../growth-accounting.js";
+import {growthCostFingerprint} from "../growth-cost-sources.js";
+import {withFinanceDatabase} from "../manual-finance.js";
 
 it("rehearses ten accepted sales across repeat buyers and excludes pending, reversed and cancelled orders",()=>{
   const read=()=>readCommercialGrowthPlan(fixture.now).plans[0].plan;
@@ -90,6 +97,41 @@ it("rehearses ten accepted sales across repeat buyers and excludes pending, reve
     expect(plan.authorizesSpending).toBe(false);
   }finally{
     fixture.payments=payments;
+  }
+});
+
+it("keeps the ten-sale reinvestment signal separate from canonical Owner payable",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"growth-owner-payable-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",dir);
+  const launch=fixture.now-60*fixture.day;
+  try{
+    const plan=readCommercialGrowthPlan(fixture.now).plans[0].plan;
+    expect(plan.evidence).toMatchObject({deliveredOrders:10,netReceiptsCents:38500});
+    expect(plan.policy.growthAvailableCents).toBe(1000);
+
+    withFinanceDatabase((db,finance)=>{
+      finance.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:25,minimumReturnPercent:200});
+      for(const order of fixture.orders.slice(0,10)){
+        const paidAt=fixture.payments.find(payment=>payment.reference===order.reference)!.paidAt;
+        finance.confirm({reference:order.reference,agent:"chief-of-staff",statementId:`BANK-${order.reference}`,
+          amountCents:order.priceCents,receivedAt:paidAt});
+        growthAccounting(db).accept({reference:order.reference,customerId:fixture.buyerForReference(order.reference),
+          kind:"audit",period:null,evidence:"Accepted ten-sale rehearsal order",acceptedAt:launch+1,
+          deliveryCostCents:0,gstCents:0});
+      }
+      const accounting=growthAccounting(db);
+      accounting.reconcile({evidence:"Fixture costs",cashExpensesCents:1000,laborCents:1000,
+        holdsCents:0,otherCommitmentsCents:0,reconciledAt:fixture.now,
+        sourceFingerprint:growthCostFingerprint()!,usdRateCents:160});
+    });
+
+    const owner=ownerProgress(launch,fixture.now);
+    expect(owner.available).toBe(true);
+    expect(owner).toMatchObject({revenueCents:38500,payableCents:36500});
+    expect(plan.policy.growthAvailableCents).toBe(1000);
+  }finally{
+    vi.unstubAllEnvs();
+    rmSync(dir,{recursive:true,force:true});
   }
 });
 
