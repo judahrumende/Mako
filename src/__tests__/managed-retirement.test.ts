@@ -19,7 +19,8 @@ import {cloneRequests,cloneWorkload} from "../commerce/clone-requests.js";
 import {cloneDecisions} from "../commerce/clone-decisions.js";
 import {provisionApprovedClone,reconcileCloneProvisioning} from "../commerce/clone-provisioning.js";
 import {businessWorkMember,withCommercialJobs} from "../commerce/team-dispatch.js";
-import {offerBusinessWork,dispatchBusinessWork,businessWorkClaims,withdrawBusinessWork,startBusinessWork,beginBusinessEffect} from "../commerce/work-claims.js";
+import {offerBusinessWork as persistBusinessWork,dispatchBusinessWork,businessWorkClaims,withdrawBusinessWork,startBusinessWork,beginBusinessEffect} from "../commerce/work-claims.js";
+import {offerQualifiedBusinessWork,qualifyBusinessWork} from "./helpers/qualified-business-work.js";
 import {managedCapacityAllowsAdmission,beginManagedDrain,readManagedDrain,proposeManagedRetirement,decideManagedRetirement,executeManagedRetirement,reconcileManagedDrains,proposeManagedHandover,acknowledgeManagedHandover} from "../commerce/managed-retirement.js";
 
 vi.mock("../commerce/commercial-mandate.js",async orig=>({...await orig<typeof import("../commerce/commercial-mandate.js")>(),commercialEnabled:()=>true}));
@@ -27,6 +28,10 @@ vi.mock("../commerce/growth-service.js",async orig=>({...await orig<typeof impor
 vi.mock("../inference/openai-session.js",async orig=>({...await orig<typeof import("../inference/openai-session.js")>(),openAiStatus:()=>({connected:true}),openAiKey:()=>"fixture"}));
 
 vi.mock("../inference/chatgpt-session.js",async orig=>({...await orig<typeof import("../inference/chatgpt-session.js")>(),chatGptStatus:()=>({connected:true})}));
+
+function offerBusinessWork(managerId:string,workOffer:Parameters<typeof persistBusinessWork>[1]){
+  return offerQualifiedBusinessWork(managerId,workOffer);
+}
 
 const week=7*86400000;
 function afterProcessRestart(source:string){
@@ -551,13 +556,15 @@ it("restores a draining clone from scoped demand and hands over a safe case on s
       withdrawBusinessWork("retail",w,"Demand resolved",now+2);
     const subject={kind:"order",id:"owned-order"};
     const work=offerBusinessWork("retail",{businessId:business,subject,action:"review",revision:"r1",
-      eligible:[clone.id],ownerId:clone.id,prompt:"Review order",dueAt:now+10000});
+      eligible:[clone.id,peer],ownerId:clone.id,prompt:"Review order",dueAt:now+10000});
     beginManagedDrain("retail",business,clone.id,now+3);
-    expect(()=>proposeManagedHandover("retail",business,clone.id,"retail",subject,now+3)).toThrow();
+    const handover=proposeManagedHandover("retail",business,clone.id,peer,subject,now+3);
+    acknowledgeManagedHandover(peer,business,handover,now+4);
     await reconcileManagedCapacity(now+4);
     expect(dispatchBusinessWork(business,clone.id,now+5)).toBeUndefined();
-    expect(businessWorkClaims(business).find(w=>w.key===work.key)?.eligible).toEqual([clone.id]);
+    expect(businessWorkClaims(business).find(w=>w.key===work.key)?.eligible).toContain(peer);
     await reconcileManagedCapacity(now+6);
+    qualifyBusinessWork(peer,businessWorkClaims(business).find(w=>w.key===work.key)!);
     const claim=dispatchBusinessWork(business,peer,now+7);
     expect(claim).toMatchObject({key:work.key,effectId:work.effectId,claimant:peer});
     expect(dispatchBusinessWork(business,clone.id,now+8)).toBeUndefined();

@@ -14,8 +14,16 @@ import {recordBusinessOperatingEvidence} from "../commerce/team-staffing-assessm
 import {reconcileSpecialistHires} from "../commerce/specialist-hiring.js";
 import {managedAgents,managedAgentId,provisionManagedAgent,managedHireReconciliation} from "../commerce/managed-agent.js";
 import {teamRoster,withCommercialJobs} from "../commerce/team-dispatch.js";
-import {dispatchAvailableBusinessWork,businessWorkAllowed} from "../commerce/work-claims.js";
+import {dispatchAvailableBusinessWork,businessWorkAllowed,businessWorkClaims} from "../commerce/work-claims.js";
+import {qualifyBusinessWork} from "./helpers/qualified-business-work.js";
 import {work} from "../agent/worker.js";
+
+function dispatchQualifiedFixtureWork(now:number){
+  dispatchAvailableBusinessWork(now);
+  for(const team of teamRoster())for(const item of businessWorkClaims(team.businessId))
+    for(const agentId of item.eligible)qualifyBusinessWork(agentId,item);
+  return dispatchAvailableBusinessWork(now);
+}
 
 const gate=vi.hoisted(()=>({enabled:true,publicationFailure:"" as ""|"before"|"after"}));
 vi.mock("../local-config.js",async orig=>{
@@ -80,11 +88,11 @@ it("hires one Inventory Manager, runs the dated stock review, and replays withou
     const peer=hire.agentId!;
     expect(managedAgents()).toMatchObject([{id:peer,role:"inventory-manager",state:"active",managerId:"retail"}]);
     expect(teamRoster()).toMatchObject([{managerId:"retail",agentIds:[peer]}]);
-    const [claim]=dispatchAvailableBusinessWork(now);
+    const [claim]=dispatchQualifiedFixtureWork(now);
     expect(claim.claimant).toBe(peer);
     expect(withCommercialJobs(peer,j=>j.get(claim.jobId)?.prompt,true)).toContain(new Date(now+86400000).toISOString());
     expect((await reconcileSpecialistHires(now+1))[0].agentId).toBe(peer);
-    expect(dispatchAvailableBusinessWork(now+1)).toEqual([]);
+    expect(dispatchQualifiedFixtureWork(now+1).map(item=>item.jobId)).toEqual([claim.jobId]);
     const fetchSpy=vi.fn(async(input:RequestInfo|URL)=>{
       if(String(input).endsWith("/input_tokens"))return Response.json({input_tokens:40});
       if(!String(input).endsWith("/v1/responses"))throw Error("Unexpected network");
@@ -97,7 +105,7 @@ it("hires one Inventory Manager, runs the dated stock review, and replays withou
     expect(await work(peer,true)).toMatchObject({state:"succeeded",jobId:claim.jobId});
     expect(withCommercialJobs(peer,j=>j.get(claim.jobId)?.output,true)).toContain("Stock shortage review");
     recordBusinessOperatingEvidence(business,"retail",1,{...facts,needs:[]},now+2);
-    expect(dispatchAvailableBusinessWork(now+2)).toEqual([]);
+    expect(dispatchQualifiedFixtureWork(now+2)).toEqual([]);
     expect(await reconcileSpecialistHires(now+2)).toEqual([]);
     expect(managedAgents()).toHaveLength(1);
   }finally{vi.unstubAllGlobals();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
@@ -172,7 +180,7 @@ it("denies queued work as soon as the underlying need is withdrawn",async()=>{
         revision:"1",observedAt:now,dueAt:now+1000,reason:"Stock shortage",result:"Review shortage"}]};
     recordBusinessOperatingEvidence(business,"retail",0,facts,now);
     await reconcileSpecialistHires(now);
-    const [claim]=dispatchAvailableBusinessWork(now);
+    const [claim]=dispatchQualifiedFixtureWork(now);
     expect(businessWorkAllowed(claim.claimant!,claim.jobId,now)).toBe(true);
     recordBusinessOperatingEvidence(business,"retail",1,{...facts,needs:[]},now+1);
     expect(businessWorkAllowed(claim.claimant!,claim.jobId,now+1)).toBe(false);
@@ -224,8 +232,9 @@ it.each(["before","after"] as const)("recovers the same funded hire after interr
     expect((await reconcileSpecialistHires(now+1))[0]).toMatchObject({state:"offered",agentId:pending.id});
     expect(managedHireReconciliation(business,"retail")).toEqual({
       intents:1,confirmed:1,reservedNanos:20000000,unresolved:[]});
-    expect(dispatchAvailableBusinessWork(now+1)).toHaveLength(1);
-    expect(dispatchAvailableBusinessWork(now+2)).toEqual([]);
+    const [first]=dispatchQualifiedFixtureWork(now+1);
+    const replay=dispatchQualifiedFixtureWork(now+2);
+    expect(replay.map(item=>item.jobId)).toEqual([first.jobId]);
   }finally{gate.publicationFailure="";vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
 

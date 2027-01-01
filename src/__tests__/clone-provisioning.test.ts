@@ -15,9 +15,17 @@ import {cloneDecisions} from "../commerce/clone-decisions.js";
 import {provisionApprovedClone,reconcileCloneProvisioning} from "../commerce/clone-provisioning.js";
 import * as managed from "../commerce/managed-agent.js";
 import {businessWorkMember,withCommercialJobs} from "../commerce/team-dispatch.js";
-import {dispatchAvailableBusinessWork,dispatchBusinessWork,offerBusinessWork,startBusinessWork,completeBusinessWork,businessWorkClaims,businessWorkAllowed,withdrawBusinessWork} from "../commerce/work-claims.js";
+import {dispatchAvailableBusinessWork,dispatchBusinessWork,offerBusinessWork as persistBusinessWork,startBusinessWork,completeBusinessWork,businessWorkClaims,businessWorkAllowed,withdrawBusinessWork,reconcileBusinessWork} from "../commerce/work-claims.js";
+import {offerQualifiedBusinessWork,qualifyBusinessWork} from "./helpers/qualified-business-work.js";
 import {pauseFleet} from "../state/fleet-state.js";
 import {work} from "../agent/worker.js";
+
+function offerBusinessWork(managerId:string,workOffer:Parameters<typeof persistBusinessWork>[1]){
+  return offerQualifiedBusinessWork(managerId,workOffer);
+}
+function qualifyExistingWork(businessId:string){
+  for(const item of businessWorkClaims(businessId))for(const agentId of item.eligible)qualifyBusinessWork(agentId,item);
+}
 import {operationStore} from "../commerce/commercial-store.js";
 import {agentDirectory} from "../fleet-paths.js";
 
@@ -113,11 +121,12 @@ it("recovers the original independently funded peer and offers one private rehea
     expect(withCommercialJobs(peer,j=>j.get("pending-0"),true)).toBeUndefined();
     expect(()=>offerBusinessWork("retail",{businessId:"other-business",subject:{kind:"review",id:"x"},
       action:"review",revision:"r1",eligible:[peer],prompt:"Private",dueAt:now})).toThrow();
+    qualifyExistingWork(business);
     const claims=dispatchAvailableBusinessWork(now);
     expect(claims).toHaveLength(1);
     expect(claims[0].claimant).toBe(peer);
     expect(await reconcileCloneProvisioning(now)).toMatchObject([{state:"active",peerId:peer}]);
-    expect(dispatchAvailableBusinessWork(now)).toEqual([]);
+    expect(dispatchAvailableBusinessWork(now).map(claim=>claim.jobId)).toEqual([claims[0].jobId]);
     vi.stubGlobal("fetch",vi.fn(async(input:RequestInfo|URL)=>{
       if(String(input).endsWith("/input_tokens"))return Response.json({input_tokens:40});
       if(!String(input).endsWith("/v1/responses"))throw Error("Unexpected network");
@@ -312,7 +321,7 @@ it("reserves the last affordable peer for only one approval and replays the same
   }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 },30000);
 
-it("automatically provisions a peer from measured queue demand and divides forty results",async()=>{
+it("automatically provisions an independently qualified peer and divides explicitly authorized work",async()=>{
   const home=mkdtempSync(join(tmpdir(),"clone-queue-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);
   vi.stubEnv("ARCHIPELAGO_ALLOW_PAID","1");
@@ -320,8 +329,8 @@ it("automatically provisions a peer from measured queue demand and divides forty
   try{
     const {business,source}=await fleet(now);
     const scope={businessId:business,requesterId:source,role:"delivery-coordinator"};
-    const offer=(id:string,dueAt:number)=>offerBusinessWork("retail",{businessId:business,
-      subject:{kind:"review",id},action:"review",revision:"v1",eligible:[source],
+    const offer=(id:string,dueAt:number,eligible=[source],revision="v1")=>offerBusinessWork("retail",{businessId:business,
+      subject:{kind:"review",id},action:"review",revision,eligible,
       prompt:"Review independent private item "+id,dueAt});
     let clock=now-100000;
     const timer=vi.spyOn(Date,"now").mockImplementation(()=>clock);
@@ -341,9 +350,12 @@ it("automatically provisions a peer from measured queue demand and divides forty
       eligible:[source],prompt:"Review private serial item.",dueAt:now+5000});
     const serialStart=clock;
     for(let i=0;i<40;i++){
-      const run=begin(source)!;
+      const run=begin(source);
+      expect(run,`serial fixture ${i} should retain its original qualified dispatch identity`).toBeTruthy();
       clock+=1000;
-      end(run);
+      end(run!);
+      if(i===19)qualifyBusinessWork(source,{businessId:business,subject:{kind:"serial-check",id:"serial-reassessment"},
+        action:"serial-review",revision:"v1",prompt:"Review private serial item."});
     }
     const serialElapsed=clock-serialStart;
     clock=now-20000;
@@ -366,17 +378,24 @@ it("automatically provisions a peer from measured queue demand and divides forty
     const result=await provisionApprovedClone("retail",business,request.id,now);
     expect(result.state).toBe("active");
     const peer=result.peerId!;
+    for(const id of ids){
+      const changed=offer(id,now+5000,[source,peer],"v2");
+      expect(changed.state).toBe("blocked");
+      reconcileBusinessWork("retail",changed,{kind:"retry-safe",evidence:"Approved Agent and eligibility revision; original queued work never dispatched."},now);
+    }
+    qualifyExistingWork(business);
     const after=cloneWorkload.read(source,scope,now);
     expect(after.windows[0].totalMs).toBeGreaterThan(before.windows[0].totalMs);
-    const parallelStart=clock;
+    const scopedStart=clock;
     for(let i=0;i<42;i++){
       const a=begin(source),b=begin(peer);
+      if(i===0)expect(b,`the explicitly eligible, independently qualified peer must admit its own work: ${JSON.stringify(businessWorkClaims(business))}`).toBeTruthy();
       if(!a&&!b)break;
       clock+=1000;
       if(a)end(a);
       if(b)end(b);
     }
-    expect(clock-parallelStart).toBeLessThan(serialElapsed);
+    expect(clock-scopedStart).toBeLessThan(serialElapsed);
     const results=businessWorkClaims(business).filter(w=>w.subject.kind==="review"&&w.subject.id!=="sample");
     expect(results).toHaveLength(40);
     expect(results.every(w=>w.state==="completed")).toBe(true);
@@ -395,8 +414,8 @@ it("keeps a private clone rehearsal out of transferable demand and service sampl
   try{
     const {business,source}=await fleet(now,100,"inventory-manager");
     const scope={businessId:business,requesterId:source,role:"inventory-manager"};
-    const offer=(id:string)=>offerBusinessWork("retail",{businessId:business,
-      subject:{kind:"review",id},action:"review",revision:"v1",eligible:[source],
+    const offer=(id:string,eligible=[source],revision="v1")=>offerBusinessWork("retail",{businessId:business,
+      subject:{kind:"review",id},action:"review",revision,eligible,
       prompt:"Review "+id,dueAt:now+250000});
     clock.mockReturnValue(now-10000);
     offer("sample");
@@ -407,7 +426,7 @@ it("keeps a private clone rehearsal out of transferable demand and service sampl
     withCommercialJobs(source,j=>j.complete(job,"Measured review"));
     completeBusinessWork(sample,"Measured review",now);
     const ids=Array.from({length:40},(_,i)=>"unit-"+i);
-    ids.forEach(offer);
+    ids.forEach(id=>offer(id));
     const before=cloneWorkload.read(source,scope,now);
     expect(before.windows[0],JSON.stringify(before)).toMatchObject({units:40,gapUnits:15});
     const request=cloneRequests.submit(source,scope,now)!;
@@ -415,6 +434,12 @@ it("keeps a private clone rehearsal out of transferable demand and service sampl
     const [active]=await reconcileCloneProvisioning(now);
     expect(active.state).toBe("active");
     const peer=active.peerId!;
+    for(const id of ids){
+      const changed=offer(id,[source,peer],"v2");
+      expect(changed.state).toBe("blocked");
+      reconcileBusinessWork("retail",changed,{kind:"retry-safe",evidence:"Approved Agent and eligibility revision; original queued work never dispatched."},now);
+    }
+    qualifyExistingWork(business);
     const allocation=()=>operationStore(false,db=>db.prepare(
       "SELECT agent,ceiling FROM managed_allocations WHERE manager=? ORDER BY agent").all("retail"));
     const funded=allocation();

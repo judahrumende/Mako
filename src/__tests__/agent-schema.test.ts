@@ -27,6 +27,7 @@ it("installs every agent domain once and upgrades a version 11 subset without lo
     expect(initial.map(row => row.name)).toEqual(expect.arrayContaining([
       "agent_jobs", "provider_usage", "chief_conversations", "work_sessions", "chief_delegations",
       "conversation_file_operations", "conversation_mail_operations", "conversation_subagents", "learned_workflows",
+      "agent_capability_scopes", "agent_capability_outcomes", "business_work_helper_attempts",
     ]));
     initializeAgentDomains(db);
     expect(schema()).toEqual(initial);
@@ -40,6 +41,70 @@ it("installs every agent domain once and upgrades a version 11 subset without lo
     expect(new JobStore(db, false).get(id)?.prompt).toBe("Keep my existing work.");
   } finally {
     connection.close();
+  }
+});
+
+it.each([
+  { version: 17, layout: "neither" },
+  { version: 18, layout: "helpers" },
+  { version: 18, layout: "capabilities" },
+])("preserves queued work and $layout evidence across a v$version upgrade and restart", ({ version, layout }) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "mako-agent-upgrade-"));
+  const file = path.join(home, "state.sqlite");
+  try {
+    const fixture = createDatabase(file);
+    let id: string;
+    try {
+      const db = fixture.raw;
+      id = new JobStore(db, false).enqueue("Keep this queued Job.");
+      db.prepare("DELETE FROM schema_version WHERE version > ?").run(version);
+      if (layout === "helpers") {
+        db.prepare(`INSERT INTO business_work_helper_attempts
+          (helperId,businessId,workKey,claimant,generation,jobId,taskId,taskSha256,state,startedAt)
+          VALUES ('helper','business','work','agent',1,?,'task','digest','running',100)`).run(id);
+      } else {
+        db.exec("DROP TABLE business_work_helper_attempts");
+      }
+      if (layout === "capabilities") {
+        db.exec(`INSERT INTO agent_capability_scopes(scope_hash,scope_json,status,updated_at)
+          VALUES ('scope','{}','suspended',100)`);
+      } else {
+        db.exec(`DROP TABLE agent_capability_run_cases;
+          DROP TABLE agent_capability_assessment_runs;
+          DROP TABLE agent_capability_failures;
+          DROP TABLE agent_capability_events;
+          DROP TABLE agent_capability_corpus_trust;
+          DROP TABLE agent_capability_lifecycle;
+          DROP TABLE agent_capability_outcomes;
+          DROP TABLE agent_capability_results;
+          DROP TABLE agent_capability_assessments;
+          DROP TABLE agent_capability_cases;
+          DROP TABLE agent_capability_scopes;
+          ALTER TABLE agent_jobs DROP COLUMN execution_origin;
+          ALTER TABLE agent_jobs DROP COLUMN capability_scope_json;`);
+      }
+      expect(agentSchemaVersion(db)).toBe(version);
+    } finally {
+      fixture.close();
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      const connection = createDatabase(file);
+      try {
+        const db = connection.raw;
+        expect(agentSchemaVersion(db)).toBe(SCHEMA_VERSION);
+        expect(new JobStore(db, false).get(id)?.prompt).toBe("Keep this queued Job.");
+        expect(db.prepare("SELECT capability_scope_json, execution_origin FROM agent_jobs WHERE id=?").get(id))
+          .toEqual({ capability_scope_json: null, execution_origin: null });
+        expect(db.prepare("SELECT scope_hash,status FROM agent_capability_scopes").all())
+          .toEqual(layout === "capabilities" ? [{ scope_hash: "scope", status: "suspended" }] : []);
+        expect(db.prepare("SELECT jobId,state FROM business_work_helper_attempts").all())
+          .toEqual(layout === "helpers" ? [{ jobId: id, state: "running" }] : []);
+      } finally {
+        connection.close();
+      }
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });
 

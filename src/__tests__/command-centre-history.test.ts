@@ -100,8 +100,8 @@ function expectUpgradedOnReopen() {
   try {
     const before = observer.pragma("data_version", { simple: true });
     expect(readAgentSnapshot(chief, agentSchemaVersion)).toBe(SCHEMA_VERSION);
-    expect(observer.prepare("SELECT version FROM schema_version WHERE version BETWEEN 14 AND 17 ORDER BY version").pluck().all())
-      .toEqual([14, 15, 16, 17]);
+    expect(observer.prepare("SELECT version FROM schema_version WHERE version >= 14 ORDER BY version").pluck().all())
+      .toEqual(Array.from({ length: SCHEMA_VERSION - 13 }, (_, i) => i + 14));
     expect(observer.prepare("SELECT name FROM sqlite_master").pluck().all()).toEqual(expect.arrayContaining([
       "conversation_attachments", "conversation_attachment_position", "conversation_attachment_stage",
       "conversation_file_versions", "chief_stop_requests", "cc_turns", "cc_turn_history", "cc_operations", "cc_events",

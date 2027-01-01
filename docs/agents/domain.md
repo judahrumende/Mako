@@ -15,6 +15,11 @@ and decisions are resolved.
 Use a single context with a root `GLOSSARY.md`
 and shared `docs/adr/` directory.
 
+Agent database changes belong in `src/state/database.ts` migrations and must
+advance `src/state/schema.ts`. The separate `commercial-operation.db` uses
+`operation_schema_version` migrations owned by `src/commerce/commercial-store.ts`;
+domain modules must not add compatibility columns when opening their tables.
+
 ## Use the glossary's vocabulary
 
 Use the glossary's defined terms in issues, proposals,

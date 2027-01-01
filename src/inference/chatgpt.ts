@@ -182,6 +182,13 @@ function createResponses(options: ResponseOptions, paid?: MonthlyBudget, fallbac
           reservedCostNanos: reserved, reservedTokens: paid ? estimatedInput + outputLimit : null, fallbackReason } };
       }, Boolean(paid));
       try {
+        options.beforeDispatch?.();
+      } catch (error) {
+        ledger.reject(attempt);
+        if (paid) releaseManagedSpend(attempt);
+        throw error;
+      }
+      try {
         const timeout = AbortSignal.timeout(90_000);
         const response = await transport("https://api.openai.com/v1/responses", {
           method: "POST", redirect: "error", headers,
