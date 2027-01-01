@@ -126,7 +126,46 @@ export type ProviderUsageOwnerDecision = OwnerDecision & {
   jobId: string | null;
   provider: string;
   startedAt: string;
+  outcome?: OwnerUsageReconciliationOutcome;
+  attemptedAt?: number;
+  costNanos: number | null;
 };
+
+export type OwnerUsageReview = {
+  attemptId: string;
+  jobId: string | null;
+  startedAt: string;
+  status: AttemptStatus;
+  provider: string;
+  reservedCostNanos: number | null;
+  costNanos: number | null;
+  outcome?: OwnerUsageReconciliationOutcome;
+  attemptedAt?: number;
+};
+
+export function ownerUsageReviews(db: Database.Database, agentId: string,
+  current?: { id: string; startedAt: number | null }): OwnerUsageReview[] {
+  const history = new Map(db.prepare<[string], { attemptId: string; outcome: OwnerUsageReconciliationOutcome; attemptedAt: number }>(
+    "SELECT attempt_id AS attemptId,outcome,attempted_at AS attemptedAt FROM owner_usage_reconciliations WHERE agent_id=?")
+    .all(agentId).map(item => [item.attemptId, item]));
+  const open = usageToReview(db, current).map(attempt => ({
+    ...attempt,
+    reservedCostNanos: db.prepare<[string], { value: number | null }>(
+      "SELECT reserved_cost_nanos AS value FROM provider_usage WHERE attempt_id=?").get(attempt.attemptId)?.value ?? null,
+    costNanos: db.prepare<[string], { value: number | null }>(
+      "SELECT cost_nanos AS value FROM provider_usage WHERE attempt_id=?").get(attempt.attemptId)?.value ?? null,
+    ...history.get(attempt.attemptId),
+  }));
+  const completed = db.prepare<[string], OwnerUsageReview>(`SELECT u.attempt_id AS attemptId,u.job_id AS jobId,
+      u.started_at AS startedAt,u.status,u.provider,u.reserved_cost_nanos AS reservedCostNanos,u.cost_nanos AS costNanos,
+      r.outcome,r.attempted_at AS attemptedAt
+    FROM owner_usage_reconciliations r JOIN provider_usage u ON u.attempt_id=r.attempt_id
+    WHERE r.agent_id=? AND r.outcome IN ('confirmed-charge','confirmed-no-charge')
+      AND u.status='actual' AND u.cost_nanos IS NOT NULL ORDER BY r.attempted_at DESC`).all(agentId);
+  const byAttempt = new Map<string, OwnerUsageReview>();
+  for (const item of [...open, ...completed]) byAttempt.set(item.attemptId, item);
+  return [...byAttempt.values()];
+}
 
 const reconciliationLabel: Record<OwnerUsageReconciliationOutcome, string> = {
   "confirmed-charge": "confirmed a charge",
@@ -139,16 +178,18 @@ export function ownerProviderUsageDecisions(db: Database.Database, agentId: stri
   checkedAt = Date.now(), current?: { id: string; startedAt: number | null }): ProviderUsageOwnerDecision[] {
   if (!/^[a-z][a-z0-9-]{0,31}$/.test(agentId) || !agentName.trim() ||
       !Number.isSafeInteger(checkedAt) || checkedAt < 0) return [];
-  const records = usageToReview(db, current).map(attempt => {
+  const records = ownerUsageReviews(db, agentId, current).map(attempt => {
     const reservation = db.prepare<[string], { reservedCostNanos: number | null }>(
       "SELECT reserved_cost_nanos AS reservedCostNanos FROM provider_usage WHERE attempt_id=?").get(attempt.attemptId);
-    const reconciliation = db.prepare<[string, string], { attemptedAt: number; outcome: OwnerUsageReconciliationOutcome }>(
-      "SELECT attempted_at AS attemptedAt,outcome FROM owner_usage_reconciliations WHERE agent_id=? AND attempt_id=?")
-      .get(agentId, attempt.attemptId);
-    const cause = "provider-usage-unverified";
+    const reconciliation = attempt.outcome ? { attemptedAt: attempt.attemptedAt!, outcome: attempt.outcome } : undefined;
+    const reconciled = attempt.outcome === "confirmed-charge" || attempt.outcome === "confirmed-no-charge";
+    const cause = reconciled ? "provider-usage-reconciled" : "provider-usage-unverified";
     const scope = JSON.stringify([agentId, attempt.attemptId]);
     const reserved = reservation?.reservedCostNanos;
-    const reservationText = Number.isSafeInteger(reserved) && reserved! >= 0 && reserved! <= 1_000_000_000_000
+    const reservationText = reconciled && attempt.outcome === "confirmed-charge"
+      ? `The Owner recorded a confirmed charge of USD ${((attempt.costNanos ?? 0) / 1_000_000_000).toFixed(9)}.`
+      : reconciled ? "The Owner recorded provider-confirmed no charge."
+      : Number.isSafeInteger(reserved) && reserved! >= 0 && reserved! <= 1_000_000_000_000
       ? `Up to USD ${(reserved! / 1_000_000_000).toFixed(9)} was reserved; the actual charge is unverified.`
       : "Reservation amount is unavailable in the local usage record.";
     const reconciliationText = reconciliation
@@ -161,7 +202,9 @@ export function ownerProviderUsageDecisions(db: Database.Database, agentId: stri
         ...(attempt.jobId ? [{ kind: "job", id: attempt.jobId }] : []),
         { kind: "attempt", id: attempt.attemptId },
       ],
-      risk: attempt.status === "unresolved" ? "Provider usage is unknown. Do not infer zero cost or successful completion."
+      risk: reconciled ? attempt.outcome === "confirmed-no-charge" ? "The Owner recorded a provider-confirmed no-charge result."
+        : "The Owner recorded a provider-confirmed charge; this does not assert Job completion."
+        : attempt.status === "unresolved" ? "Provider usage is unknown. Do not infer zero cost or successful completion."
         : attempt.status === "pending" ? "Provider usage is still pending. Do not infer zero cost or successful completion."
           : "Usage was recorded, but the provider charge is unverified.",
       reservation: reservationText,
@@ -171,6 +214,9 @@ export function ownerProviderUsageDecisions(db: Database.Database, agentId: stri
       action: { label: `Review usage for ${agentName}`, href: `/agents/${agentId}?tab=jobs#reviews` },
       agentId, agentName, attemptId: attempt.attemptId, jobId: attempt.jobId, provider: attempt.provider,
       startedAt: attempt.startedAt,
+      outcome: attempt.outcome,
+      attemptedAt: attempt.attemptedAt,
+      costNanos: attempt.costNanos,
     };
   });
   const projected = projectOwnerDecisions(records);
@@ -178,7 +224,8 @@ export function ownerProviderUsageDecisions(db: Database.Database, agentId: stri
   return projected.flatMap(decision => {
     const source = bySource.get(decision.sourceIds[0] ?? "");
     return source ? [{ ...decision, agentId, agentName, attemptId: source.attemptId, jobId: source.jobId,
-      provider: source.provider, startedAt: source.startedAt }] : [];
+      provider: source.provider, startedAt: source.startedAt, outcome: source.outcome,
+      attemptedAt: source.attemptedAt, costNanos: source.costNanos }] : [];
   });
 }
 

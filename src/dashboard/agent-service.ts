@@ -2,7 +2,7 @@ import type Database from "better-sqlite3";
 import { readFinanceRecords } from "../manual-finance.js";
 import { agentDirectory, agentIds, isAgentId } from "../fleet-paths.js";
 import { canRunUnattended, loadAgent, type NewAgentInput, type ProviderId } from "../local-config.js";
-import { readUsage, usageToReview, ownerProviderUsageDecisions, type jobAttempts, type ProviderUsageOwnerDecision } from "../state/provider-usage.js";
+import { readUsage, usageToReview, ownerUsageReviews, ownerProviderUsageDecisions, type jobAttempts, type ProviderUsageOwnerDecision } from "../state/provider-usage.js";
 import { OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { chatGptStatus } from "../inference/chatgpt-session.js";
 import { approvedModelSpending, reviewedJobProvider } from "../inference/approved-model-spending.js";
@@ -108,7 +108,7 @@ export interface AgentDetail {
   approvedPlanLimitNanos?: number;
   jobs: AgentJob[];
   reviews: AgentJob[];
-  usageReviews: ReturnType<typeof usageToReview>;
+  usageReviews: ReturnType<typeof ownerUsageReviews>;
   missingPrimaryKey: ProviderId | null;
   skills: ReturnType<LearnedSkills["list"]>;
   roleLearning: ReturnType<typeof readRoleLearning>;
@@ -355,7 +355,7 @@ export async function getAgentDetail(id: string): Promise<AgentDetail | undefine
         ...(policy.monetary?.provider === "openai" ? policy.monetary.budget : {}),
         jobs: jobs.recent().map(toView),
         reviews: jobs.reviews().map(toView),
-        usageReviews: usageToReview(db, execution === "fresh" ? running : undefined),
+        usageReviews: ownerUsageReviews(db, id, execution === "fresh" ? running : undefined),
         missingPrimaryKey: !running ? missing?.provider ?? null : null,
         skills: new LearnedSkills(db, false).list(),
         roleLearning: readRoleLearning(db, id),

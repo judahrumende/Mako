@@ -406,6 +406,15 @@ function renderReviews(agent) {
   for (const usage of agent.usageReviews) {
     const row = element("div", undefined, "agent-action");
     const provider = providerLabels[usage.provider] ?? usage.provider;
+    if (usage.outcome === "confirmed-charge" || usage.outcome === "confirmed-no-charge") {
+      const result = usage.outcome === "confirmed-no-charge"
+        ? "Owner recorded a provider-confirmed no-charge result."
+        : `Owner recorded a provider-confirmed charge: USD ${(usage.costNanos / 1_000_000_000).toFixed(9)}.`;
+      row.append(element("strong", provider), element("span", result),
+        element("small", `Checked ${new Date(usage.attemptedAt).toLocaleString("en-AU", { dateStyle: "medium", timeStyle: "short", timeZone: "Australia/Perth" })} AWST`));
+      list.append(row);
+      continue;
+    }
     row.append(element("strong", provider), button("Check charge", () => openQuickInput({
       title: "Check charge",
       hint: usage.provider === "chatgpt"

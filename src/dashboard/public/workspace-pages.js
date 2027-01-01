@@ -326,13 +326,14 @@ export function mountWorkspaceView(root, route, background = false) {
     const usageRows = contains("charges") ? (providerUsage?.items ?? []).map(item => {
       const when = value => new Date(value).toLocaleString("en-AU", { dateStyle: "medium", timeStyle: "short", timeZone: "Australia/Perth" }) + " AWST";
       return row({
-        title: `Provider usage · ${item.agentName} · unverified`,
+        title: `Provider usage · ${item.agentName} · ${item.outcome ? "reconciled" : "unverified"}`,
         subtitle: el("span", "ws-decision-reason",
           `Job ${item.jobId ?? "not linked"} · Attempt ${item.attemptId} · ${item.provider} · Started ${when(item.startedAt)}`,
           el("span", "", item.risk), el("span", "", item.reservation),
           el("span", "", item.authority), el("span", "", item.reconciliation), el("span", "", item.evidenceNeeded),
           el("span", "", `Last checked locally ${when(providerUsage.checkedAt)}`)),
-        href: item.action.href, end: badge("Unknown cost", "attention"),
+        href: item.action.href, end: badge(item.outcome === "confirmed-no-charge" ? "No charge confirmed"
+          : item.outcome === "confirmed-charge" ? "Charge confirmed" : "Unknown cost", item.outcome ? "success" : "attention"),
       });
     }) : [];
     const groups = [
