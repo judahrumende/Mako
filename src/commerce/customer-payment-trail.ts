@@ -11,7 +11,7 @@ type CheckoutObservation={id:number;reference:string;at:number;state:string;evid
 type CheckoutDetail={paymentId?:string|null;balanceId?:string|null;superseded?:boolean;
   payment?:{paidAt:number|null;refundedCents:number;feeCents:number|null;settlementAvailable:boolean;
     settlementCents?:number|null;settledAt?:number|null}|null};
-type AdapterSnapshot={paymentId:string;eventId:string;revision:number;paidAt:number;eventAt?:number;state:string;
+type AdapterSnapshot={paymentId:string;mode:string;terms?:{sellerAbn?:string};eventId:string;revision:number;paidAt:number;eventAt?:number;state:string;
   capturedCents:number;refundedCents:number;reversedCents:number;feeCents:number|null;
   settlement?:{id:string;amountCents:number;effectiveAt:number}};
 
@@ -134,27 +134,37 @@ function adapterRecords(payment:CustomerPayment,source:ReturnType<typeof custome
   let previousCapture=0,previousRefund=0,previousReversal=0,previousFee:number|null=null;
   let captureId:string|undefined,lastRefundId:string|undefined,lastReversalId:string|undefined,lastFeeId:string|undefined;
   const settlementIds=new Set<string>();
+  // Revision order is causal. Missing or older timestamps must not sort a later revision ahead of what it follows.
+  let lifecycleAt=0,feeAt=0;
   for(const event of events){
     const raw=validObject(event.payload) as (AdapterSnapshot & {settlement?:AdapterSnapshot["settlement"]})|null;
-    if(!raw || raw.paymentId!==payment.paymentId)continue;
+    if(!raw || raw.paymentId!==payment.paymentId || raw.mode!=="live" ||
+      raw.terms?.sellerAbn!==payment.sellerAbn)continue;
     const state=statusLabel(raw.state);
     const base={source:providerName(event.provider),business:payment.business,currency:payment.currency,
       observedAt:event.observedAt,status:state,movement:"customer" as const,sourceIdentity:[event.provider,event.eventKey]};
+    const lifecycle=(input:Parameters<typeof addRecord>[1])=>{
+      lifecycleAt=Math.max(lifecycleAt,input.effectiveAt??event.observedAt);
+      return addRecord(records,{...input,orderAt:lifecycleAt});
+    };
     if(raw.capturedCents>0 && previousCapture===0){
-      captureId=addRecord(records,{...base,kind:"capture",referenceKind:"CAP",amountCents:raw.capturedCents,
+      captureId=lifecycle({...base,kind:"capture",referenceKind:"CAP",amountCents:raw.capturedCents,
         effectiveAt:raw.paidAt,sourceIdentity:[event.provider,event.eventKey,"capture"]});
     }else if(raw.capturedCents!==previousCapture){
-      captureId=addRecord(records,{...base,kind:"capture-correction",referenceKind:"CAP",amountCents:raw.capturedCents-previousCapture,
+      captureId=lifecycle({...base,kind:"capture-correction",referenceKind:"CAP",amountCents:raw.capturedCents-previousCapture,
         effectiveAt:raw.eventAt??null,correctionOf:captureId,sourceIdentity:[event.provider,event.eventKey,"capture"]});
     }
     previousCapture=raw.capturedCents;
     if(raw.feeCents!==null && raw.feeCents!==previousFee){
       const delta=previousFee===null?raw.feeCents:raw.feeCents-previousFee;
-      lastFeeId=addRecord(records,{...base,kind:previousFee===null?"provider-fee":"provider-fee-correction",
-        referenceKind:"FEE",amountCents:-delta,effectiveAt:raw.settlement?.effectiveAt??raw.eventAt??null,
+      const effectiveAt=raw.settlement?.effectiveAt??raw.eventAt??null;
+      feeAt=Math.max(feeAt,effectiveAt??Math.max(lifecycleAt,event.observedAt));
+      lastFeeId=addRecord(records,{...base,orderAt:feeAt,kind:previousFee===null?"provider-fee":"provider-fee-correction",
+        referenceKind:"FEE",amountCents:-delta,effectiveAt,
         ...(previousFee===null?{}:{correctionOf:lastFeeId}),sourceIdentity:[event.provider,raw.settlement?.id??event.eventKey,"fee",event.revision]});
     }
-    previousFee=raw.feeCents;
+    // A snapshot that omits the fee does not withdraw the last known one.
+    previousFee=raw.feeCents??previousFee;
     if(raw.settlement && !settlementIds.has(raw.settlement.id)){
       settlementIds.add(raw.settlement.id);
       addRecord(records,{...base,kind:"provider-settlement",referenceKind:"SET",amountCents:raw.settlement.amountCents,
@@ -162,14 +172,14 @@ function adapterRecords(payment:CustomerPayment,source:ReturnType<typeof custome
     }
     if(raw.refundedCents!==previousRefund){
       const delta=raw.refundedCents-previousRefund;
-      lastRefundId=addRecord(records,{...base,kind:delta>0?"customer-refund":"customer-refund-correction",referenceKind:"REF",
+      lastRefundId=lifecycle({...base,kind:delta>0?"customer-refund":"customer-refund-correction",referenceKind:"REF",
         amountCents:-delta,effectiveAt:raw.eventAt??null,correctionOf:lastRefundId??captureId,
         sourceIdentity:[event.provider,event.eventKey,"refund"]});
       previousRefund=raw.refundedCents;
     }
     if(raw.reversedCents!==previousReversal){
       const delta=raw.reversedCents-previousReversal;
-      lastReversalId=addRecord(records,{...base,kind:delta>0?"customer-reversal":"customer-reversal-correction",referenceKind:"REV",
+      lastReversalId=lifecycle({...base,kind:delta>0?"customer-reversal":"customer-reversal-correction",referenceKind:"REV",
         amountCents:-delta,effectiveAt:raw.eventAt??null,correctionOf:lastReversalId??captureId,
         sourceIdentity:[event.provider,event.eventKey,"reversal"]});
       previousReversal=raw.reversedCents;

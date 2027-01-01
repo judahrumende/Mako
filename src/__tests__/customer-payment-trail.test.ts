@@ -680,3 +680,66 @@ it("reports same-start conflicts identically in both arrival orders and never ap
   expect(forward.list.payments[0]).toMatchObject({ state: "unverified", netCents: 0, status: "Needs review" });
   expect(forward.detail.review).toContain("Conflicting checkout observations require review.");
 });
+
+async function recordAdapterEvent(event: VerifiedCustomerObservation) {
+  return recordVerifiedCustomerPayment({ provider: "fixture-pay", verify: async () => event }, event.terms.reference);
+}
+
+function adapterTrailRecords() {
+  const [payment] = customerPaymentTrail().payments;
+  return customerPaymentTrailDetail(payment!.id)!.records;
+}
+
+it("keeps test and other-seller adapter events out of a live payment trail", async () => {
+  disposableHome();
+  await recordAdapterEvent(observation());
+  await recordAdapterEvent(observation({ mode: "test", eventId: "evt_test_refund", revision: 2,
+    state: "refunded", refundedCents: 4_000 }));
+  // The recorder rejects a second seller on one live order, so seed an inconsistent store directly.
+  withSales(db => {
+    const row = db.prepare("SELECT payload FROM customer_adapter_events WHERE json_extract(payload,'$.mode')='live'")
+      .get() as { payload: string };
+    const other = JSON.parse(row.payload);
+    other.terms.sellerAbn = "53004085616";
+    Object.assign(other, { eventId: "evt_other_seller", revision: 3, state: "refunded", refundedCents: 5_000 });
+    db.prepare("INSERT INTO customer_adapter_events VALUES(?,?,?,?,?,?,?)").run("other-seller-event",
+      "other-seller-payment", "fixture-pay", other.terms.reference, 3, Date.now(), JSON.stringify(other));
+  });
+
+  const records = adapterTrailRecords();
+
+  expect(records.map(record => record.kind)).toEqual(["capture", "provider-fee", "provider-settlement"]);
+});
+
+it("retains the last known provider fee across a snapshot that omits it", async () => {
+  disposableHome();
+  await recordAdapterEvent(observation());
+  await recordAdapterEvent(observation({ eventId: "evt_fee_unknown", revision: 2, feeCents: null }));
+  await recordAdapterEvent(observation({ eventId: "evt_fee_returned", revision: 3 }));
+
+  const fees = adapterTrailRecords().filter(record => record.kind.startsWith("provider-fee"));
+
+  expect(fees.map(record => [record.kind, record.amountCents])).toEqual([["provider-fee", -1_200]]);
+});
+
+it("keeps corrections after their originals when revisions arrive reversed without event times", async () => {
+  disposableHome();
+  const clock = vi.spyOn(Date, "now");
+  const untimed = (change: Partial<VerifiedCustomerObservation>) =>
+    observation({ eventAt: undefined, settlement: undefined, state: "refunded", ...change });
+  clock.mockReturnValue(Date.UTC(2026, 11, 21));
+  await recordAdapterEvent(observation({ settlement: undefined }));
+  clock.mockReturnValue(Date.UTC(2026, 11, 23));
+  await recordAdapterEvent(untimed({ eventId: "evt_r3", revision: 3, refundedCents: 1_000, feeCents: 900 }));
+  clock.mockReturnValue(Date.UTC(2026, 11, 24));
+  await recordAdapterEvent(untimed({ eventId: "evt_r2", revision: 2, refundedCents: 4_000, feeCents: 1_100 }));
+  clock.mockRestore();
+
+  const records = adapterTrailRecords();
+
+  expect(records.map(record => [record.kind, record.amountCents])).toEqual([
+    ["capture", 42_000], ["provider-fee", -1_200],
+    ["provider-fee-correction", 100], ["customer-refund", -4_000],
+    ["provider-fee-correction", 200], ["customer-refund-correction", 3_000],
+  ]);
+});
