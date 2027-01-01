@@ -35,6 +35,7 @@ async function fixture(){
 
 import { handoffProspect } from "../commerce/customer-finder.js";
 import { managerAcquisition, portfolioAcquisition } from "../commerce/acquisition-measures.js";
+import { operationStore } from "../commerce/commercial-mandate.js";
 
 it("credits distinct relevant buyers once per UTC day and unions overlapping Businesses",async()=>{
   const home=mkdtempSync(join(tmpdir(),"acquisition-"));
@@ -54,7 +55,8 @@ it("credits distinct relevant buyers once per UTC day and unions overlapping Bus
     handoffProspect(a.businessId,a.id,{...p,identity:"other",source:"irrelevant",fitEvidence:"unsuitable"});
     const m=managerAcquisition(a.businessId,a.managerId,time);
     expect(m).toMatchObject({raw:3,distinctRelevant:1,qualified:1,contactable:0,contacted:0,paying:0,duplicates:1,target:100000});
-    expect(portfolioAcquisition(time)).toMatchObject({distinctRelevant:1,target:200000});
+    expect(portfolioAcquisition(time)).toMatchObject({distinctRelevant:1,target:200000,
+      observationDayUTC:new Date(time).toISOString().slice(0,10)});
     expect(()=>managerAcquisition(a.businessId,b.managerId,time)).toThrow();
     time=midnight+day+1000;
     handoffProspect(a.businessId,a.id,{...p,source:"request-3",intentKey:"third",observedAt:time});
@@ -81,9 +83,57 @@ it("reports low inventory and exhausted allowance without borrowing tomorrow's b
     const measuredAt=Date.now();
     const m=managerAcquisition(a.businessId,a.managerId,measuredAt,[source]);
     expect(m).toMatchObject({distinctRelevant:1,contactable:0,contacted:0,paying:0,shortfall:99999,
-      expectedShortfall:99999,limitingSource:"isolated"});
+      expectedShortfall:99999,limitingSource:"isolated",observationDayUTC:new Date(measuredAt).toISOString().slice(0,10),
+      ambiguousRelevant:0});
     expect(m.sources[0]).toMatchObject({remaining:1,usablePages:0,costTodayCents:2,
-      reason:expect.stringContaining("allowance")});
+      reason:expect.stringContaining("allowance"),qualified:1,contactable:0,currency:"not-recorded",
+      observationDayUTC:new Date(measuredAt).toISOString().slice(0,10),yieldPerPage:1});
     expect(portfolioAcquisition(measuredAt).paying).toBe(0);
+  }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("does not double-attribute a same-time first-relevant tie to source rows",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"acquisition-source-tie-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a]}=await fixture();
+    const clock=vi.spyOn(Date,"now").mockImplementation(()=>now);
+    const source=(id:string):DiscoverySource=>({id,kind:"requests",candidates:()=>[a.businessId],
+      inventory:()=>({key:"tie-v1",permission:"Fixture only",dailyPages:1,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      async read(){return {nextCursor:null,costCents:0,prospects:[{identity:"same-buyer",source:"request:"+id,
+        observedAt:now-100,fit:"Matches",need:"Request",contact:"allowed",sourceKind:"request",
+        fitEvidence:"supported",offerId:"csv-cleanup"}]};}});
+    await runDiscoverySchedules(now,[source("tie-a"),source("tie-b")]);
+    const measure=managerAcquisition(a.businessId,a.managerId,now,[source("tie-a"),source("tie-b")]);
+    expect(measure).toMatchObject({distinctRelevant:1,ambiguousRelevant:1});
+    expect(measure.sources.map(s=>({id:s.id,yieldPerPage:s.yieldPerPage,qualified:s.qualified,contactable:s.contactable})))
+      .toEqual([{id:"tie-a",yieldPerPage:0,qualified:0,contactable:0},{id:"tie-b",yieldPerPage:0,qualified:0,contactable:0}]);
+    clock.mockRestore();
+  }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("keeps legacy qualification without an adapter unattributed instead of reporting zero",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"acquisition-legacy-source-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders:[a]}=await fixture();
+    vi.spyOn(Date,"now").mockImplementation(()=>now);
+    const source:DiscoverySource={id:"legacy-adapter",kind:"requests",
+      inventory:()=>({key:"legacy-v1",permission:"Fixture only",dailyPages:1,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      async read(){return {nextCursor:"next",costCents:0,prospects:[{identity:"domain:legacy.example",
+        source:"legacy-source",observedAt:now-1,fit:"Supported",need:"CSV cleanup",contact:"unknown" as const,
+        sourceKind:"request" as const,offerId:"csv-cleanup",fitEvidence:"supported" as const}]};}};
+    await runDiscoverySchedules(now,[source]);
+    operationStore(true,db=>{
+      const row=db.prepare<[string],{businessId:string;buyer:string;evidence:string}>(
+        "SELECT businessId,buyer,evidence FROM finder_qualification_sources WHERE businessId=?").get(a.businessId)!;
+      const evidence=JSON.parse(row.evidence) as Record<string,unknown>;
+      delete evidence.adapterId;
+      db.prepare("UPDATE finder_qualification_sources SET evidence=? WHERE businessId=? AND buyer=?")
+        .run(JSON.stringify(evidence),row.businessId,row.buyer);
+    });
+    const measured=managerAcquisition(a.businessId,a.managerId,now,[source]);
+    expect(measured).toMatchObject({sourceQualificationUnknown:1});
+    expect(measured.sources[0]).toMatchObject({yieldPerPage:1,qualified:null,contactable:null});
   }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });

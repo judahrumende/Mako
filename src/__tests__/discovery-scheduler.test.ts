@@ -263,6 +263,77 @@ it("backs off a failed free page and resumes the same cursor after restart",asyn
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
 
+it("keeps cursor, replay, malformed, stale, quota and outage evidence across UTC rollover",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"discovery-integrated-recovery-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const {now,finders}=await fixture();
+    const midnight=Math.floor(now/86400000)*86400000;
+    const dayOne=midnight+12*3600000;
+    let key="scope-v1";
+    const calls:(string|null)[]=[];
+    const pages:DiscoverySource={id:"integrated-pages",kind:"requests",candidates:()=>[finders[0].businessId],
+      retainCursor:()=>true,
+      inventory:()=>({key,permission:"Fixture public page",dailyPages:2,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      async read({cursor}){
+        calls.push(cursor);
+        if(cursor===null)return {nextCursor:"cursor-one",costCents:0,prospects:[
+          {identity:"canonical-buyer",source:"page-one",observedAt:now-100,fit:"Matches",need:"Request",contact:"unknown",
+            sourceKind:"request",fitEvidence:"supported",offerId:"csv-cleanup"},
+          {identity:"old-buyer",source:"stale",observedAt:now-31*86400000,fit:"Matches",need:"Old request",contact:"unknown",
+            sourceKind:"request",fitEvidence:"supported",offerId:"csv-cleanup"}]};
+        if(cursor==="cursor-one")return {nextCursor:"cursor-two",costCents:0,prospects:[
+          {identity:"alias-buyer",aliases:["canonical-buyer"],source:"page-two-alias",observedAt:now-90,fit:"Matches",need:"Replay",contact:"unknown",
+            sourceKind:"request",fitEvidence:"supported",offerId:"csv-cleanup"}]};
+        return {nextCursor:null,costCents:0,prospects:[]};
+      }};
+    await runDiscoverySchedules(dayOne,[pages]);
+    await runDiscoverySchedules(dayOne+1000,[pages]);
+    expect(discoveryScheduleStatus(finders[0].businessId,finders[0].managerId,dayOne+1000,[pages]).sources[0])
+      .toMatchObject({cursor:"cursor-two",completedPages:2,state:"ready"});
+    expect(managerProspects(finders[0].businessId,finders[0].managerId)).toHaveLength(2);
+    key="scope-v2";
+    const dayTwo=midnight+86400000+1000;
+    await runDiscoverySchedules(dayTwo,[pages]);
+    expect(calls).toEqual([null,"cursor-one","cursor-two"]);
+    expect(discoveryScheduleStatus(finders[0].businessId,finders[0].managerId,dayTwo,[pages]).sources[0])
+      .toMatchObject({cursor:null,state:"ready"});
+    const durable=operationStore(false,db=>({
+      attempts:db.prepare<[string,string],{n:number}>("SELECT count(*) n FROM discovery_attempts WHERE businessId=? AND sourceId=? AND state='complete'")
+        .get(finders[0].businessId,pages.id)!.n,
+      observations:db.prepare<[string],{n:number}>("SELECT count(*) n FROM acquisition_observations WHERE business=?").get(finders[0].businessId)!.n,
+      firsts:db.prepare<[string],{n:number}>("SELECT count(*) n FROM acquisition_first WHERE business=?").get(finders[0].businessId)!.n
+    }));
+    expect(durable).toEqual({attempts:3,observations:3,firsts:1});
+
+    const broken:DiscoverySource={id:"integrated-malformed",kind:"signals",candidates:()=>[finders[0].businessId],
+      inventory:()=>({key:"paid-v1",permission:"Fixture reservation",dailyPages:1,dailyCostCents:2,pageCostCents:2,intervalMs:1000}),
+      async read(){return {nextCursor:"invalid",costCents:3,prospects:[]};}};
+    const outage:DiscoverySource={id:"integrated-outage",kind:"requests",candidates:()=>[finders[1].businessId],
+      inventory:()=>({key:"free-v1",permission:"Fixture public page",dailyPages:1,dailyCostCents:0,pageCostCents:0,intervalMs:1000}),
+      async read(){throw Error("fixture outage");}};
+    await runDiscoverySchedules(dayTwo,[broken,outage]);
+    expect(discoveryScheduleStatus(finders[0].businessId,finders[0].managerId,dayTwo,[broken]).sources[0])
+      .toMatchObject({state:"review",pagesToday:1});
+    expect(discoveryScheduleStatus(finders[1].businessId,finders[1].managerId,dayTwo,[outage]).sources[0])
+      .toMatchObject({state:"ready",pagesToday:1,reason:expect.stringContaining("unavailable")});
+    const unsettled=operationStore(false,db=>db.prepare<[string],{state:string;cost:number|null;reserved:number}>(
+      "SELECT state,cost,reserved FROM discovery_attempts WHERE sourceId=?").get(broken.id));
+    expect(unsettled).toMatchObject({state:"uncertain",cost:null,reserved:2});
+    expect(calls).toContain("cursor-two");
+    const quotaCalls:string[]=[];
+    const quota:DiscoverySource={id:"integrated-quota",kind:"directory",candidates:()=>finders.map(f=>f.businessId),
+      inventory:()=>({key:"quota-v1",permission:"Fixture shared cap",dailyPages:2,dailyCostCents:0,pageCostCents:0,
+        fleetDailyPages:1,intervalMs:1000}),
+      async read({businessId}){quotaCalls.push(businessId);return {nextCursor:"held",costCents:0,prospects:[]};}};
+    await runDiscoverySchedules(dayTwo,[quota]);
+    await runDiscoverySchedules(dayTwo+1000,[quota]);
+    expect(quotaCalls).toHaveLength(1);
+    expect(finders.map(f=>discoveryScheduleStatus(f.businessId,f.managerId,dayTwo,[quota]).sources[0].pagesToday)
+      .reduce((sum,n)=>sum+n,0)).toBe(1);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
 it("binds recorded approved trials to one Business and rejects stale or mismatched requests",async()=>{
   const home=mkdtempSync(join(tmpdir(),"discovery-recorded-"));
   vi.stubEnv("ARCHIPELAGO_HOME",home);
