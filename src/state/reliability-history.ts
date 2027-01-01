@@ -55,12 +55,12 @@ function ensurePrivateFile(file: string) {
   } finally { fs.closeSync(fd); }
 }
 
-function openHistory() {
+function openHistory(busyTimeoutMs = 50) {
   const file = historyFile();
   ensurePrivateFile(file);
   const db = new Database(file);
   try {
-    db.pragma("busy_timeout = 50");
+    db.pragma(`busy_timeout = ${busyTimeoutMs}`);
     db.pragma("journal_mode = DELETE");
     db.exec(`CREATE TABLE IF NOT EXISTS reliability_incidents (
       id TEXT PRIMARY KEY,
@@ -212,8 +212,38 @@ export function observeJobFailure(
     }
     identityUnavailable = false;
     const fingerprint = "sha256:" + createHash("sha256").update(`job-runtime:${origin}:${kind ?? "internal"}`).digest("hex");
-    observeIncident({ scope: "job-runtime", fingerprint, ...identity });
+    const incident = observeIncident({ scope: "job-runtime", fingerprint, ...identity });
+    classifyObservedIncident(incident, kind ?? "internal");
   } catch { /* Reliability observation cannot change the Job transition result. */ }
+}
+
+/**
+ * Passive caller for synthetic reproduction. It runs only on the Job failure write path, never on reads.
+ * Each incident identity is classified once: later identical observations reuse the recorded decision,
+ * so repeated failures add no artifacts. Only typed failure classes reach the fixture; others are held.
+ * The decision check and its write share one IMMEDIATE transaction on one connection, so concurrent
+ * processes observing the same incident cannot both decide "undecided" and create duplicate fixtures.
+ */
+function classifyObservedIncident(incident: ReliabilityIncident, failureKind: string): void {
+  const db = openHistory(decisionBusyTimeoutMs);
+  const written: WrittenArtifact = {};
+  try {
+    db.transaction(() => {
+      const decided = db.prepare("SELECT 1 FROM reliability_reproductions WHERE incidentId=? LIMIT 1").get(incident.id);
+      if (decided) return;
+      if (!safeFailureKinds.has(failureKind)) {
+        insertHeld(db, incident.id, incident.sourceDigest, "failure-class-not-reproducible", Date.now());
+        return;
+      }
+      reproduceInTransaction(db, {
+        incidentId: incident.id, sourceDigest: incident.sourceDigest, synthetic: true,
+        evidence: { scope: incident.scope, failureKind },
+      }, written);
+    }).immediate();
+  } catch (error) {
+    if (written.file) fs.rmSync(written.file, { force: true });
+    throw error;
+  } finally { db.close(); }
 }
 
 const sensitiveKey = /customer|prompt|credential|secret|account|payment|path|content|email|token|password|authorization/i;
@@ -242,11 +272,14 @@ export function pruneExpiredSyntheticArtifacts(now = Date.now()): number {
   const file = historyFile();
   if (!fs.existsSync(file) || !isPrivateFile(file) || !Number.isSafeInteger(now)) return 0;
   let db: Database.Database;
-  try { db = new Database(file, { readonly: true, fileMustExist: true }); } catch { return 0; }
+  try {
+    db = new Database(file, { fileMustExist: true });
+    db.pragma(`busy_timeout = ${decisionBusyTimeoutMs}`);
+  } catch { return 0; }
   let removed = 0;
   try {
-    const rows = db.prepare(`SELECT fixturePath FROM reliability_reproductions
-      WHERE status='created' AND expiresAt IS NOT NULL AND expiresAt<=?`).all(now) as { fixturePath: string }[];
+    const rows = db.prepare(`SELECT id,fixturePath FROM reliability_reproductions
+      WHERE status='created' AND expiresAt IS NOT NULL AND expiresAt<=?`).all(now) as { id: string; fixturePath: string }[];
     const directory = artifactDirectory();
     let info: fs.Stats;
     try { info = fs.lstatSync(directory); } catch { return 0; }
@@ -255,46 +288,56 @@ export function pruneExpiredSyntheticArtifacts(now = Date.now()): number {
       const name = path.basename(row.fixturePath);
       if (!/^[0-9a-f-]{36}\.json$/.test(name) || row.fixturePath !== path.join("reliability", "artifacts", name)) continue;
       const target = path.join(directory, name);
+      let gone = false;
       try {
         const artifact = fs.lstatSync(target);
         if (!artifact.isFile() || artifact.isSymbolicLink() || artifact.nlink !== 1 ||
             artifact.uid !== process.getuid?.() || (artifact.mode & 0o077)) continue;
         fs.unlinkSync(target);
         removed++;
-      } catch { /* Already removed or unavailable; retain the safe historical record. */ }
+        gone = true;
+      } catch (error) {
+        gone = Boolean(error && typeof error === "object" && "code" in error && error.code === "ENOENT");
+      }
+      // Retire the record with its file so reads never label an expired fixture as created. Incident history is kept.
+      if (gone) db.prepare("DELETE FROM reliability_reproductions WHERE id=?").run(row.id);
     }
     return removed;
   } catch { return removed; }
   finally { db.close(); }
 }
 
-export function prepareSyntheticReproduction(input: {
-  incidentId: string; sourceDigest: string; evidence: unknown; synthetic: true; now?: number;
-}): ReproductionResult {
-  if (input.synthetic !== true) return { status: "held", reason: "synthetic-fixture-required" };
+type ReproductionInput = { incidentId: string; sourceDigest: string; evidence: unknown; synthetic: true; now?: number };
+/** Artifact written by the current transaction; cleared once its row is the only record that matters. */
+type WrittenArtifact = { file?: string };
+const decisionBusyTimeoutMs = 2_000;
+
+function insertHeld(db: Database.Database, incidentId: string, sourceDigest: string, reason: string, createdAt: number) {
+  db.prepare(`INSERT INTO reliability_reproductions(id,incidentId,sourceDigest,status,reason,createdAt)
+    VALUES(?,?,?,'held',?,?)`).run(randomUUID(), incidentId, sourceDigest, reason, createdAt);
+}
+
+/**
+ * Decides and, when safe, writes one fixture. The caller must own the IMMEDIATE transaction on `db`, so the
+ * decision row and any fixture commit together. `written` reports a created file so the caller can remove it
+ * if the transaction fails to commit.
+ */
+function reproduceInTransaction(db: Database.Database, input: ReproductionInput, written: WrittenArtifact): ReproductionResult {
   if (!/^[a-z0-9-]{1,64}$/.test(input.incidentId) || !digestPattern.test(input.sourceDigest))
     return { status: "held", reason: "incident-identity-unavailable" };
   const classified = classifyFixture(input.evidence);
   const createdAt = input.now ?? Date.now();
   if (!Number.isSafeInteger(createdAt) || createdAt <= 0 || createdAt > Date.now() + 60_000)
     return { status: "held", reason: "fixture-time-unavailable" };
-  const db = openHistory();
   const incident = db.prepare("SELECT id,sourceDigest,scope FROM reliability_incidents WHERE id=?").get(input.incidentId) as
     { id: string; sourceDigest: string; scope: IncidentScope } | undefined;
-  if (!incident || incident.sourceDigest !== input.sourceDigest) {
-    db.close();
+  if (!incident || incident.sourceDigest !== input.sourceDigest)
     return { status: "held", reason: "incident-identity-unavailable" };
-  }
   const hold = (reason: string): ReproductionResult => {
-    try {
-      db.prepare(`INSERT INTO reliability_reproductions(id,incidentId,sourceDigest,status,reason,createdAt)
-        VALUES(?,?,?,'held',?,?)`).run(randomUUID(), input.incidentId, input.sourceDigest, reason, createdAt);
-    } finally { db.close(); }
+    insertHeld(db, input.incidentId, input.sourceDigest, reason, createdAt);
     return { status: "held", reason };
   };
-  if (classified.status === "held") {
-    return hold(classified.reason);
-  }
+  if (classified.status === "held") return hold(classified.reason);
   if (classified.fields.scope !== incident.scope) return hold("incident-scope-mismatch");
   const expiresAt = createdAt + 7 * 24 * 60 * 60 * 1000;
   const directory = artifactDirectory();
@@ -321,14 +364,28 @@ export function prepareSyntheticReproduction(input: {
     createdAt, expiresAt, label: "fixture", evidence: classified.fields });
   try {
     const fd = fs.openSync(file, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW, 0o600);
+    written.file = file;
     try { fs.writeFileSync(fd, data, "utf8"); } finally { fs.closeSync(fd); }
     db.prepare(`INSERT INTO reliability_reproductions(id,incidentId,sourceDigest,status,fixturePath,createdAt,expiresAt)
       VALUES(?,?,?,'created',?,?,?)`).run(randomUUID(), input.incidentId, input.sourceDigest, relativePath, createdAt, expiresAt);
   } catch {
-    fs.rmSync(file, { force: true });
+    // Remove only a file this call created; an O_EXCL collision belongs to someone else.
+    if (written.file === file) fs.rmSync(file, { force: true });
+    written.file = undefined;
     return hold("artifact-storage-unavailable");
   }
-  db.close();
   return { status: "created", artifact: { path: relativePath, incidentId: input.incidentId,
     sourceDigest: input.sourceDigest, createdAt, expiresAt, label: "fixture" } };
+}
+
+export function prepareSyntheticReproduction(input: ReproductionInput): ReproductionResult {
+  if (input.synthetic !== true) return { status: "held", reason: "synthetic-fixture-required" };
+  const db = openHistory(decisionBusyTimeoutMs);
+  const written: WrittenArtifact = {};
+  try {
+    return db.transaction(() => reproduceInTransaction(db, input, written)).immediate();
+  } catch (error) {
+    if (written.file) fs.rmSync(written.file, { force: true });
+    throw error;
+  } finally { db.close(); }
 }

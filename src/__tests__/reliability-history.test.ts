@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
+import { execFileSync, spawn } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   observeIncident,
@@ -18,6 +18,7 @@ import { installedSourceIdentity } from "../state/reliability-history.js";
 
 const digest = (value: string) => `sha256:${value.repeat(64).slice(0, 64)}`;
 let home: string;
+const historyFilePath = () => path.join(home, "reliability", "history.db");
 
 beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "mako-reliability-"));
@@ -272,7 +273,145 @@ describe("Reliability history", () => {
     expect(fs.existsSync(artifact)).toBe(true);
     expect(pruneExpiredSyntheticArtifacts(result.artifact.expiresAt)).toBe(1);
     expect(fs.existsSync(artifact)).toBe(false);
-    expect(readReliabilityHistory()).toMatchObject({ records: [{ reproductionStatus: "created" }] });
+    // The expired fixture is retired with its file: it is not labelled created, and incident history is kept.
+    const after = readReliabilityHistory();
+    expect(after).toMatchObject({ records: [{ scope: "job-runtime", observationCount: 1 }] });
+    expect(after.availability === "available" && after.records[0]).not.toHaveProperty("reproductionStatus");
+  });
+
+  describe("passive Job failure classification", () => {
+    const failInterrupted = (kind: "internal" | "auth", label: string) => {
+      const database = createDatabase(":memory:");
+      try {
+        const jobs = new JobStore(database.raw);
+        const id = jobs.enqueue(`synthetic ${label} prompt`);
+        const job = jobs.claim(Date.now(), Date.now() + 5_000);
+        expect(job?.id).toBe(id);
+        expect(jobs.interrupt(job!, { kind, description: `synthetic ${label} detail` }, "fail")).toBe("failed");
+      } finally { database.close(); }
+    };
+    const artifactsDir = () => path.join(home, "reliability", "artifacts");
+    const artifactCount = () => fs.existsSync(artifactsDir()) ? fs.readdirSync(artifactsDir()).length : 0;
+
+    it("creates one scoped, sanitized fixture for a normal failure and keeps its raw text out of storage", () => {
+      const database = createDatabase(":memory:");
+      try {
+        const jobs = new JobStore(database.raw);
+        jobs.failBeforeStart(jobs.enqueue("synthetic prompt text"), "synthetic private error detail");
+      } finally { database.close(); }
+      const result = readReliabilityHistory();
+      if (result.availability !== "available") throw new Error("Expected available history.");
+      expect(result.records).toHaveLength(1);
+      const [record] = result.records;
+      expect(record).toMatchObject({ scope: "job-runtime", reproductionStatus: "created", reproductionKind: "fixture" });
+      expect(artifactCount()).toBe(1);
+      const stored = fs.readFileSync(path.join(home, record.fixturePath!), "utf8");
+      expect(JSON.parse(stored)).toMatchObject({ incidentId: record.id, sourceDigest: record.sourceDigest,
+        evidence: { scope: "job-runtime", failureKind: "internal" } });
+      expect(stored).not.toContain("synthetic private error detail");
+      expect(fs.readFileSync(historyFilePath()).includes(Buffer.from("synthetic prompt text"))).toBe(false);
+    });
+
+    it("holds a failure class that cannot be reproduced safely and creates no artifact", () => {
+      failInterrupted("auth", "auth");
+      expect(artifactCount()).toBe(0);
+      expect(readReliabilityHistory()).toMatchObject({ records: [{ reproductionStatus: "held",
+        reproductionReason: "failure-class-not-reproducible", fixturePath: null }] });
+    });
+
+    it("coalesces identical replayed observations after classification without artifact spam", () => {
+      for (let attempt = 0; attempt < 5; attempt++) failInterrupted("internal", `replay ${attempt}`);
+      expect(artifactCount()).toBe(1);
+      const result = readReliabilityHistory();
+      if (result.availability !== "available") throw new Error("Expected available history.");
+      expect(result.records).toHaveLength(1);
+      expect(result.records[0]).toMatchObject({ observationCount: 5, reproductionStatus: "created" });
+      const db = new Database(historyFilePath(), { readonly: true });
+      try { expect(db.prepare("SELECT COUNT(*) FROM reliability_reproductions").pluck().get()).toBe(1); }
+      finally { db.close(); }
+    });
+
+    it("does not classify an incident on read and keeps held decisions across repeated failures", () => {
+      observeIncident({ scope: "job-runtime", fingerprint: digest("7"), sourceDigest: digest("b"), buildIdentity: "mako@0.2.1" });
+      expect(readReliabilityHistory()).toMatchObject({ records: [{ observationCount: 1 }] });
+      expect(readReliabilityHistory()).not.toHaveProperty("records.0.reproductionStatus");
+      expect(artifactCount()).toBe(0);
+      failInterrupted("auth", "first");
+      failInterrupted("auth", "second");
+      expect(artifactCount()).toBe(0);
+      const result = readReliabilityHistory();
+      if (result.availability !== "available") throw new Error("Expected available history.");
+      expect(result.records.filter(r => r.reproductionStatus === "held")).toHaveLength(1);
+    });
+
+    it("recreates a fixture for a recurring incident only after the previous one has expired and been removed", () => {
+      failInterrupted("internal", "before expiry");
+      const result = readReliabilityHistory();
+      if (result.availability !== "available") throw new Error("Expected available history.");
+      const [record] = result.records;
+      const expiresAt = JSON.parse(fs.readFileSync(path.join(home, record.fixturePath!), "utf8")).expiresAt as number;
+      expect(pruneExpiredSyntheticArtifacts(expiresAt - 1)).toBe(0);
+      expect(artifactCount()).toBe(1);
+      expect(pruneExpiredSyntheticArtifacts(expiresAt)).toBe(1);
+      expect(artifactCount()).toBe(0);
+      failInterrupted("internal", "after expiry");
+      expect(artifactCount()).toBe(1);
+      expect(readReliabilityHistory()).toMatchObject({ records: [{ observationCount: 2, reproductionStatus: "created" }] });
+    });
+
+    it("creates one fixture when Job failures in concurrent processes reach the same incident at once", async () => {
+      const source = fileURLToPath(new URL("../state/reliability-history.ts", import.meta.url));
+      const repoRoot = path.resolve(path.dirname(source), "../..");
+      const gate = path.join(home, "gate");
+      fs.mkdirSync(gate);
+      const script = `
+        const fs = await import("node:fs");
+        const path = await import("node:path");
+        const { observeJobFailure } = await import(${JSON.stringify(pathToFileURL(source).href)});
+        const gate = ${JSON.stringify(gate)};
+        fs.writeFileSync(path.join(gate, "ready-" + process.pid), "");
+        const deadline = Date.now() + 25_000;
+        while (!fs.existsSync(path.join(gate, "go"))) {
+          if (Date.now() > deadline) throw Error("Observer gate timed out.");
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+        }
+        observeJobFailure("internal", "before-start", () => ({ sourceDigest: ${JSON.stringify(digest("b"))}, buildIdentity: "mako@0.2.1" }));
+      `;
+      const childCount = 4;
+      const children = Array.from({ length: childCount }, () => {
+        const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
+          cwd: repoRoot, env: { ...process.env, ARCHIPELAGO_HOME: home }, stdio: ["ignore", "ignore", "pipe"],
+        });
+        let stderr = "";
+        child.stderr.on("data", chunk => { stderr += String(chunk); });
+        const exit = new Promise<number | null>((resolve, reject) => {
+          child.once("error", reject);
+          child.once("close", code => resolve(code));
+        });
+        return { exit, stderr: () => stderr };
+      });
+      // Release all children together so their first decisions overlap instead of running one after another.
+      const deadline = Date.now() + 20_000;
+      while (fs.readdirSync(gate).length < childCount) {
+        if (Date.now() > deadline) throw new Error("Concurrent observers did not reach the start gate.");
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      fs.writeFileSync(path.join(gate, "go"), "");
+      const codes = await Promise.all(children.map(child => child.exit));
+      for (const child of children) expect(child.stderr()).toBe("");
+      expect(codes).toEqual(Array(childCount).fill(0));
+
+      expect(artifactCount()).toBe(1);
+      const db = new Database(historyFilePath(), { readonly: true });
+      try {
+        expect(db.prepare("SELECT status, COUNT(*) AS n FROM reliability_reproductions GROUP BY status").all())
+          .toEqual([{ status: "created", n: 1 }]);
+      } finally { db.close(); }
+      const result = readReliabilityHistory();
+      if (result.availability !== "available") throw new Error("Expected available history.");
+      expect(result.records).toHaveLength(1);
+      expect(result.records[0]).toMatchObject({ scope: "job-runtime", reproductionStatus: "created" });
+    }, 60_000);
   });
 
   it("does not mutate saved evidence when Reliability history is read", () => {
@@ -291,7 +430,8 @@ describe("Reliability history", () => {
     expect(readReliabilityHistory()).toMatchObject({ availability: "available", identityAvailability: "unavailable" });
     observeJobFailure("internal", "before-start", () => ({ sourceDigest: digest("a"), buildIdentity: "mako@0.2.1" }));
     expect(readReliabilityHistory()).toMatchObject({ availability: "available", records: [{ sourceDigest: digest("a"), evidenceKind: "observed-incident" }] });
-    expect(readReliabilityHistory().records[0]).not.toHaveProperty("reproductionKind");
+    // The passive failure is classified once on the write path; the observed incident itself stays observed-incident.
+    expect(readReliabilityHistory().records[0]).toMatchObject({ reproductionKind: "fixture", reproductionStatus: "created" });
     expect(readReliabilityHistory()).not.toHaveProperty("identityAvailability");
   });
 });
