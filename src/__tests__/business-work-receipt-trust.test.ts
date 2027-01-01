@@ -9,6 +9,7 @@ import { withFinanceDatabase } from "../manual-finance.js";
 import { growthAccounting } from "../growth-accounting.js";
 import { createGrowthPilotStore } from "../growth-pilots.js";
 import { commercialChecks, decideOperation } from "../commerce/commercial-mandate.js";
+import { readBusinessWorkProviderCosts } from "../commerce/business-work-provider-costs.js";
 import { operationStore } from "../commerce/commercial-store.js";
 import { withCommercialJobs } from "../commerce/team-dispatch.js";
 import { capabilityScopeDigest, type CapabilityScope } from "../commerce/agent-capabilities.js";
@@ -146,4 +147,8 @@ it("records only an identity-bound unverified reference for a fully matched rece
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({ status: "unverified-evidence-reference", job_id: claim.jobId });
   expect(JSON.stringify(rows)).not.toContain("299000000000");
+  const costs = operationStore(false, operations => withCommercialJobs("mira", (_, agent) =>
+    readBusinessWorkProviderCosts(operations, agent, first!.outcomeId), true));
+  expect(costs).toMatchObject({ status: "provider-subtotal", currency: "USD",
+    providerSubtotal: { status: "unrecorded", totalNanos: null, knownConfirmedNanos: null } });
 });

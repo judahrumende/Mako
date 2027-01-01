@@ -135,6 +135,10 @@ const selectReference=`SELECT version,status,outcome_id,effect_id,generation,job
   operation_id,reservation_id,provider,account,executor_id,intent_hash,scope_digest,quality_digest,evidence_digest
   FROM business_work_evidence_references`;
 
+export function readStoredBusinessWorkReference(db:Database.Database,outcomeId:string) {
+  return parseReference(db.prepare(`${selectReference} WHERE outcome_id=?`).get(outcomeId));
+}
+
 export function createBusinessWorkEvidenceStore(db:Database.Database) {
   db.exec(`CREATE TABLE IF NOT EXISTS business_work_evidence_references (
     version INTEGER NOT NULL CHECK(version=1),
@@ -159,7 +163,6 @@ export function createBusinessWorkEvidenceStore(db:Database.Database) {
     UNIQUE(provider,account,reference)
   )`);
 
-  const getRow=db.prepare(`${selectReference} WHERE outcome_id=?`);
   const conflictingRows=db.prepare(`${selectReference} WHERE effect_id=? OR
     (provider=? AND account=? AND operation_id=?) OR (provider=? AND account=? AND reference=?)`);
   const insert=db.prepare(`INSERT INTO business_work_evidence_references (
@@ -189,7 +192,7 @@ export function createBusinessWorkEvidenceStore(db:Database.Database) {
       }).immediate();
     },
     get(outcomeId:string):BusinessWorkEvidenceReference|undefined {
-      return parseReference(getRow.get(outcomeId));
+      return readStoredBusinessWorkReference(db,outcomeId);
     },
   };
 }
