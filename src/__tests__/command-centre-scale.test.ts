@@ -20,7 +20,7 @@ let server: ReturnType<typeof createDashboardServer>, origin: string, home: stri
 const outgoing: string[] = [];
 
 async function start() {
-  server = createDashboardServer({ allocationAuthority: {
+  server = createDashboardServer({ disableBackgroundRuntime: true, allocationAuthority: {
     read: request => request.headers.cookie !== cookie ? undefined : {
       localOwner: true, ownerRef: "fixture-owner", sessionRef: "fixture-session", sessionValid: true,
       authorityRevision: "initial", scope: { kind: "portfolio" }, limitCents: 100_000,
@@ -114,6 +114,18 @@ it("shows the Owner complete assessments separately from missing costs in a larg
   expect(chat.messages).toMatchObject([{ command: answer }, { command: refreshed }]);
   expect((await api("chief/commands", ask("What are my operating funds?"))).operationType).toBe("operating_funds");
   expect(await api("jobs?group=all")).toMatchObject({ jobs: [], partial: [] });
+});
+
+it("does not start the background runtime when a test server opts out", async () => {
+  const onStartupReviewComplete = vi.fn();
+  const isolated = createDashboardServer({ disableBackgroundRuntime: true, onStartupReviewComplete });
+  try {
+    await new Promise<void>(resolve => isolated.listen(0, "127.0.0.1", resolve));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(onStartupReviewComplete).not.toHaveBeenCalled();
+  } finally {
+    await new Promise<void>(resolve => isolated.close(() => resolve()));
+  }
 });
 
 it("pages a single assessment and demands a refresh for a changed cost outside the first page", () => {

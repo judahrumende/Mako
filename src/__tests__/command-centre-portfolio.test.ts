@@ -38,7 +38,7 @@ function portfolio(count = 1) {
       businessId TEXT PRIMARY KEY,managerId TEXT UNIQUE,trial INTEGER UNIQUE,copyId TEXT UNIQUE,
       template TEXT,version TEXT,scope TEXT UNIQUE,openedAt INTEGER,closedAt INTEGER,
       purpose TEXT,place INTEGER UNIQUE,predecessor TEXT UNIQUE,enabled INTEGER);
-      CREATE TABLE business_performance(businessId TEXT,day TEXT,revision INTEGER,
+      CREATE TABLE IF NOT EXISTS business_performance(businessId TEXT,day TEXT,revision INTEGER,
         reviewedAt INTEGER,body TEXT,PRIMARY KEY(businessId,day,revision));`);
     const insert = db.prepare("INSERT INTO portfolio_admissions VALUES(?,?,?,?,'audit','v1',?,?,NULL,'initial',?,NULL,1)");
     for (let i = 1; i <= count; i++) insert.run("b" + i, "m" + i, i, "copy" + i, "private" + i, start, i);
@@ -176,7 +176,7 @@ it("separates Perth opportunity trials from replacements, closed history and ver
   review("b1", Array(7).fill(10_000));
   review("b2", Array(7).fill(10_000));
   operationStore(true, db => {
-    db.exec("CREATE TABLE business_performance_closures(businessId TEXT PRIMARY KEY, day TEXT, recordedAt INTEGER)");
+    db.exec("CREATE TABLE IF NOT EXISTS business_performance_closures(businessId TEXT PRIMARY KEY, day TEXT, recordedAt INTEGER)");
     db.prepare("INSERT INTO business_performance_closures VALUES('b1','2026-12-07',?)").run(now);
     db.prepare("UPDATE portfolio_admissions SET purpose='replacement',predecessor='b1',openedAt=? WHERE businessId='b3'").run(now);
     db.exec("UPDATE portfolio_admissions SET enabled=0 WHERE businessId='b2'");
