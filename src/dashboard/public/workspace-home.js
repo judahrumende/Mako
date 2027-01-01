@@ -79,13 +79,13 @@ function performancePanel(root, params) {
     pageLabel.textContent=`${state.page+1} of ${pages}`;
     const counts=data.counts ?? {};
     notice.textContent=`${counts.retained ?? 0} qualified · ${counts.observing ?? 0} evaluating · ${counts.improving ?? 0} improving · ${counts.unresolved ?? 0} unresolved · ${data.overdue ?? 0} overdue review${data.overdue===1?"":"s"}`;
-    const returnTo=encodeURIComponent(location.pathname+location.search);
     list.replaceChildren(...rows.slice(state.page*pageSize,(state.page+1)*pageSize).map(item=>{
       const recovery=item.state==="improving"&&item.recovery&&item.weeklyNetCents!==null
         ? `${Math.max(0,Math.ceil((Date.parse(item.recovery.dueOn+"T00:00:00+08:00")-Date.parse(data.latestCompletedDay+"T00:00:00+08:00"))/86400000))} improvement days left · ${aud(Math.max(0,70000-item.weeklyNetCents))} shortfall`
         : item.reason;
-      return row({title:"Business · "+item.businessId,subtitle:recovery,end:item.weeklyNetCents===null?"Net unavailable":aud(item.weeklyNetCents),
-        href:"/workspace?business=1&return="+returnTo});
+      const mapping = "Business destination unavailable. This filtered list is unchanged.";
+      return row({title:"Business · "+item.businessId,subtitle:`${recovery} · ${mapping}`,
+        end:item.weeklyNetCents===null?"Net unavailable":aud(item.weeklyNetCents)});
     }),...(rows.length?[]:[meta("No Businesses in this classification.")]));
   }
   filter.addEventListener("change",()=>{state.filter=filter.value;state.page=0;saveListState();render();});
@@ -741,6 +741,7 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
         update("purchases", () => get("/api/purchase-notifications")),
         update("readiness", () => get("/api/workspace-readiness")),
         readPause(),
+        performance.refresh(),
       ];
       reads.push(update("orders", async () => {
         const data = await get("/api/work");
