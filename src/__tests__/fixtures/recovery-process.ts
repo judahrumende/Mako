@@ -5,7 +5,7 @@ import { createDatabase } from "../../state/database.js";
 import { JobStore } from "../../state/jobs.js";
 import { createOpenRouter } from "../../inference/openrouter.js";
 import { createOpenAi } from "../../inference/chatgpt.js";
-import { ProviderUsageLedger } from "../../state/provider-usage.js";
+import { ProviderUsageLedger, reconcileUsage } from "../../state/provider-usage.js";
 import { privateWrite } from "../../inference/chatgpt-session.js";
 import { withSalesLock } from "../../dispatch-lock.js";
 import { dispatchCommunicationEffect, reconcileCommunicationEffect } from "../../commerce/communication-effects.js";
@@ -16,6 +16,21 @@ const record = (value: unknown) => {
   entries.push(value);
   fs.writeFileSync(ledgerPath, JSON.stringify(entries));
 };
+
+if (mode === "manager-reconcile-after-shared-settlement-crash") {
+  const db = createDatabase(dbPath).raw;
+  try {
+    db.function("mako_fixture_crash_reconcile", () => process.kill(process.pid, "SIGKILL"));
+    db.exec(`CREATE TEMP TRIGGER crash_after_shared_manager_settlement
+      BEFORE UPDATE OF status ON provider_usage
+      BEGIN SELECT mako_fixture_crash_reconcile(); END;`);
+    reconcileUsage(db, effectId, 1_505_000);
+    process.stdout.write("reconciled\n");
+  } finally {
+    db.close();
+  }
+  process.exit(0);
+}
 
 if (mode === "provider-accept-and-crash" || mode === "provider-restart") {
   const db = createDatabase(dbPath).raw;

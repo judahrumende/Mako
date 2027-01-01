@@ -365,11 +365,29 @@ it("keeps Manager headroom held after a locked settlement until the Owner confir
       managerLock.close();
     }
 
+    const reconciliationCrash = await run("manager-reconcile-after-shared-settlement-crash", dbPath,
+      fixtureLedger, attempt.attempt_id, root);
+    expect(reconciliationCrash.signal, reconciliationCrash.output).toBe("SIGKILL");
+    expect(JSON.parse(fs.readFileSync(fixtureLedger, "utf8")).filter((entry: { kind: string }) => entry.kind === "accepted"))
+      .toHaveLength(1);
+    expect(db.prepare("SELECT status,cost_nanos FROM provider_usage WHERE attempt_id=?").get(attempt.attempt_id))
+      .toEqual({ status: "unresolved", cost_nanos: 1_505_000 });
+    expect(db.prepare("SELECT COUNT(*) FROM usage_reconciliations WHERE attempt_id=?").pluck().get(attempt.attempt_id)).toBe(0);
+    expect(operationStore(false, shared => shared.prepare(
+      "SELECT amount FROM managed_spend WHERE attempt=?").pluck().get(attempt.attempt_id))).toBe(1_505_000);
+    expect(operationStore(false, shared => shared.prepare(
+      "SELECT COUNT(*) FROM managed_spend WHERE attempt=?").pluck().get(attempt.attempt_id))).toBe(1);
+    expect(operationStore(false, shared => shared.prepare(
+      "SELECT 1 FROM managed_inflight WHERE manager=?").get("manager"))).toBeUndefined();
+
     await agentOperation("recovery-agent", "reconcile", { attemptId: attempt.attempt_id, costNanos: 1_505_000 });
     expect(db.prepare("SELECT status,cost_nanos FROM provider_usage WHERE attempt_id=?").get(attempt.attempt_id))
       .toEqual({ status: "actual", cost_nanos: 1_505_000 });
+    expect(db.prepare("SELECT COUNT(*) FROM usage_reconciliations WHERE attempt_id=?").pluck().get(attempt.attempt_id)).toBe(1);
     expect(operationStore(false, shared => shared.prepare(
       "SELECT amount FROM managed_spend WHERE attempt=?").pluck().get(attempt.attempt_id))).toBe(1_505_000);
+    expect(operationStore(false, shared => shared.prepare(
+      "SELECT COUNT(*) FROM managed_spend WHERE attempt=?").pluck().get(attempt.attempt_id))).toBe(1);
     expect(operationStore(false, shared => shared.prepare(
       "SELECT 1 FROM managed_inflight WHERE manager=?").get("manager"))).toBeUndefined();
     expect(new JobStore(db, false).get(jobId)?.state).toBe("needs_review");
