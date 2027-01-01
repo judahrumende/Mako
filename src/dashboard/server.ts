@@ -2,6 +2,7 @@ import { commandSourceRoute } from "./command-source-route.js";
 import { restrictForwardedChief } from "./command-clients.js";
 import {commercialProofRoute} from "./commercial-proof-route.js";
 import {privateExperimentRoute, type PrivateExperimentScopeResolver} from "./private-experiment-route.js";
+import {privateExperimentScopeResolver, type PinnedBusinessScope} from "./private-experiment-scope.js";
 import {subscriptionRoute} from "./subscription-routes.js";
 import {dealExceptionRoutes} from "./deal-exception-routes.js";
 import { scoreboardRoute } from "./portfolio-scoreboard-route.js";
@@ -35,7 +36,10 @@ import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { upgradeFinanceHistory } from "../manual-finance.js";
 
 export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthority; allocationAuthority?: AllocationAuthority;
-  privateExperimentScopeResolver?:PrivateExperimentScopeResolver; onStartupReviewComplete?:(errors:unknown[])=>void}) {
+  privateExperimentScopeResolver?:PrivateExperimentScopeResolver; privateExperimentBusiness?: PinnedBusinessScope;
+  onStartupReviewComplete?:(errors:unknown[])=>void}) {
+  const privateExperimentScope = options?.privateExperimentScopeResolver ?? privateExperimentScopeResolver({
+    allocationAuthority: options?.allocationAuthority, reviewAuthority: options?.reviewAuthority, business: options?.privateExperimentBusiness });
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
@@ -45,14 +49,14 @@ export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthorit
     if (restrictForwardedChief(context.pathname, context.request.headers))
       return sendJson(context.response, 403, { error: "Review on your Mac. Use your paired device for Chief chat." });
     for (const route of routes) if (await route(context) !== false) return;
-    await pageRoutes(context);
+    await pageRoutes(context, privateExperimentScope);
   }
   const server = createServer((request, response) => {
     const { pathname, searchParams } = new URL(request.url ?? "/", "http://127.0.0.1");
     void handleRequest({ request, response, pathname, searchParams, reviewAuthority: options?.reviewAuthority,
       decisionOwner: () => fundingDecisionOwner({ request, authority: options?.allocationAuthority }) });
   });
-  routes.unshift(commandSourceRoute, commercialProofRoute, privateExperimentRoute(options?.privateExperimentScopeResolver), subscriptionRoute,
+  routes.unshift(commandSourceRoute, commercialProofRoute, privateExperimentRoute(privateExperimentScope), subscriptionRoute,
     dealExceptionRoutes, scoreboardRoute, makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
   server.once("close", sandbox.close);
   startDashboardRuntime(server, pendingUpgrades,options?.onStartupReviewComplete, options?.reviewAuthority);

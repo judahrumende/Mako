@@ -1,7 +1,7 @@
 // Disposable browser proof for the private experiment summary and detail on the
 // Businesses page (#623). Uses a throwaway ARCHIPELAGO_HOME, no provider calls,
 // and intercepts the experiment read route to exercise populated, empty, failed
-// and unverified states. Nothing is saved or sent.
+// and unverified states. Only disposable records are saved.
 import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -18,7 +18,6 @@ console.log(`Evidence: ${out}`);
 
 const browserFixture = await createBrowserFixture({ prefix: "mako-private-experiments-ui-", allowPaid: "1", openRouterKeyProbe: true });
 const scope = { workspaceId: "main", businessId: "business-a" };
-const scopeMeta = `<meta name="archipelago-private-experiment-scope" content='${JSON.stringify(scope)}'>`;
 const base = {
   workspaceId: "main", businessId: "business-a", requestId: "req-1", exclusions: ["No customer contact", "No provider spend"],
   successMeasure: "Three qualified buyer replies", stopCondition: "Stop after fourteen days without a reply", costCeilingMinor: 5000,
@@ -36,21 +35,34 @@ const experiments = [
     evidenceLevel: null, actualCostMinor: null, exclusions: [], evidenceRefs: [], rehearsal: null },
 ];
 // Home needs one fleet read to leave the empty-fleet setup layout; the private experiment
-// reads themselves are fixtures. Nothing here is written or sent.
+// reads themselves are fixtures. No external actions are permitted.
 const fleetAgent = { id: "chief-of-staff", name: "Chief of Staff", state: "idle", avatar: "penguin" };
 const listed = { availability: "available", experiments };
 
-const withScope = async route => {
-  const response = await route.fetch();
-  const body = (await response.text()).replace("</head>", `${scopeMeta}</head>`);
-  await route.fulfill({ response, body });
-};
-
 const errors = [];
 try {
+  let signedIn = false;
   const origin = await browserFixture.listen(
-    (await import(pathToFileURL(join(root, "src/dashboard/server.ts")))).createDashboardServer());
+    (await import(pathToFileURL(join(root, "src/dashboard/server.ts")))).createDashboardServer({
+      privateExperimentBusiness: { ...scope, businessReference: "fixture-business" },
+      allocationAuthority: { read: () => signedIn ? {
+        ownerRef: "owner", sessionRef: "session", authorityRevision: "revision-1", localOwner: true,
+        sessionValid: true, lockdownClear: true, activeExecutor: true, enabled: true, limitCents: 0,
+        validUntil: Date.now() + 60_000, scope: { kind: "portfolio" },
+      } : undefined },
+      reviewAuthority: { owner: () => signedIn ? "owner" : undefined,
+        canRead: (_, id) => signedIn && id === scope.businessId,
+        allows: (_, id) => signedIn && id === scope.businessId },
+    }));
   const browser = await browserFixture.launchBrowser(launcher, { channel: process.env.PLAYWRIGHT_CHANNEL, headless: true });
+  async function openBusiness(page) {
+    // Enter from a same-origin document. Direct address-bar visits have no trusted referrer.
+    await page.goto(origin + "/settings");
+    await Promise.all([
+      page.waitForURL(origin + "/workspace?business=1"),
+      page.evaluate(() => { location.assign("/workspace?business=1"); }),
+    ]);
+  }
   const themes = ["light", "dark"];
   const viewports = { desktop: { width: 1440, height: 900 }, narrow: { width: 320, height: 720 } };
 
@@ -63,13 +75,41 @@ try {
     page.on("request", request => { if (request.url().includes("/api/private-experiments")) requests.push(request.url()); });
     await page.route("**/api/agents", route => route.request().method() === "GET"
       ? route.fulfill({ json: { agents: [fleetAgent] } }) : route.continue());
-    await page.goto(origin + "/workspace?business=1");
+    await openBusiness(page);
     await page.getByRole("heading", { level: 2, name: "Private experiments" }).waitFor();
     await page.getByText("Private experiments need a verified Business scope", { exact: false }).waitFor();
     assert.equal(requests.length, 0, "unverified page must not request experiment records");
     await page.screenshot({ path: join(out, "unverified-desktop.png"), fullPage: false });
     console.log("Unverified state verified: no scope, no experiment request.");
     await context.close();
+  }
+
+  // Use the server-rendered scope, real experiment API and disposable store.
+  signedIn = true;
+  {
+    const context = await browserFixture.newContext(origin, { viewport: viewports.desktop, reducedMotion: "reduce" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    page.on("pageerror", error => errors.push(error.stack ?? error.message));
+    await page.route("**/api/agents", route => route.fulfill({ json: { agents: [fleetAgent] } }));
+    const saved = await fetch(origin + "/api/private-experiments", {
+      method: "POST", headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ ...scope, requestId: "actual-plan", hypothesis: "Classify synthetic rows.",
+        exclusions: ["No network"], successMeasure: "All rows match.", stopCondition: "Stop on mismatch.",
+        costCeilingMinor: 0, currency: "AUD", expiresAt: Date.now() + 86_400_000 }),
+    });
+    assert.equal(saved.status, 201);
+    await openBusiness(page);
+    await page.getByRole("button", { name: "View plan: Classify synthetic rows." }).click();
+    const panel = page.locator("#private-experiments");
+    await panel.getByText("All rows match.").waitFor();
+    signedIn = false;
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await panel.getByText("Private experiment records are unavailable for this Business.").waitFor();
+    assert.equal(await panel.getByText("All rows match.").count(), 0);
+    await context.close();
+    signedIn = true;
+    console.log("Server-rendered scope, saved plan and session revocation verified.");
   }
 
   for (const theme of themes) {
@@ -79,11 +119,10 @@ try {
       page.on("pageerror", error => errors.push(error.stack ?? error.message));
       page.setDefaultTimeout(7500);
       await context.addInitScript(value => localStorage.setItem("archipelago.theme", value), theme);
-      await page.route("**/workspace?business=1", withScope);
       await page.route("**/api/agents", route => route.request().method() === "GET"
         ? route.fulfill({ json: { agents: [fleetAgent] } }) : route.continue());
       await page.route("**/api/private-experiments?**", route => route.fulfill({ json: listed }));
-      await page.goto(origin + "/workspace?business=1");
+      await openBusiness(page);
       const section = page.locator("#private-experiments");
       await section.getByRole("heading", { level: 2, name: "Private experiments" }).waitFor();
       assert.equal(await section.locator(".private-experiment-item").count(), 2, `${theme}/${name}: two summaries`);
@@ -124,11 +163,10 @@ try {
     const page = await context.newPage();
     page.on("pageerror", error => errors.push(error.stack ?? error.message));
     page.setDefaultTimeout(7500);
-    await page.route("**/workspace?business=1", withScope);
     await page.route("**/api/agents", route => route.request().method() === "GET"
       ? route.fulfill({ json: { agents: [fleetAgent] } }) : route.continue());
     await page.route("**/api/private-experiments?**", route => route.fulfill({ status: 500, json: { error: "boom" } }));
-    await page.goto(origin + "/workspace?business=1");
+    await openBusiness(page);
     await page.getByText("couldn’t be checked", { exact: false }).waitFor();
     await page.unroute("**/api/private-experiments?**");
     await page.route("**/api/private-experiments?**", route => route.fulfill({ status: 403, json: { error: "Verified Owner and Business scope required." } }));
@@ -159,7 +197,6 @@ try {
     const page = await context.newPage();
     page.on("pageerror", error => errors.push(error.stack ?? error.message));
     page.setDefaultTimeout(7500);
-    await page.route("**/workspace?business=1", withScope);
     await page.route("**/api/agents", route => route.request().method() === "GET"
       ? route.fulfill({ json: { agents: [fleetAgent] } }) : route.continue());
     const state = { drift: 0, holdA: false, holdB: false, mismatch: false, releaseA: null, releaseB: null };
@@ -185,7 +222,7 @@ try {
     }, json);
     const rowOpen = () => section.getByRole("button", { name: "View plan: Sell a checklist to dental clinics" });
 
-    await page.goto(origin + "/workspace?business=1");
+    await openBusiness(page);
     await rowOpen().waitFor();
     await rowOpen().focus();
     await page.keyboard.press("Enter");
