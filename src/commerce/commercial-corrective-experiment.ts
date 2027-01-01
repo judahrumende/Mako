@@ -2,6 +2,7 @@ import {createHash} from "node:crypto";
 
 export type CorrectiveVariable="message"|"next step";
 export type CorrectiveStatus="selected"|"held"|"failed"|"inconclusive";
+export const correctiveControlCopyVersion="proposal-default-v1";
 export const correctiveEvidenceGraceMs=7*24*60*60_000;
 export type CorrectiveExperiment={
   id:string;businessId:string;trialId:number;source:string;variable:CorrectiveVariable|null;

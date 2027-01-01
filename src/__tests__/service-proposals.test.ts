@@ -2,6 +2,7 @@ import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {createHash} from "node:crypto";
 import {withFinance} from "../manual-finance.js";
 import {withSales} from "../sales-store.js";
 import {demandStore} from "../sales-demand.js";
@@ -78,10 +79,17 @@ it("applies and stamps only the active persisted corrective copy on a fresh prop
   operationStore(true,db=>{
     db.exec(`CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,serviceId TEXT,enabled INTEGER,approvedAt INTEGER,revision INTEGER);
       CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT);
-      CREATE TABLE commercial_experiment_stops(businessId TEXT,day TEXT,reason TEXT,at INTEGER);`);
-    const plan={variable:"message",corrective:{id:"corrective-fixture-1",trialId:2,status:"selected",startedAt:now-1,
-      endsAt:now+48*60*60_000}};
+      CREATE TABLE commercial_experiment_stops(businessId TEXT,day TEXT,reason TEXT,at INTEGER);
+      CREATE TABLE portfolio_buyer_keys(key TEXT,buyer TEXT);
+      CREATE TABLE portfolio_buyers(id TEXT,owner TEXT,review INTEGER,suppressed INTEGER);`);
+    const baselineBuyerIds=["buyer-fixture",...Array.from({length:9},(_,i)=>"buyer-"+i)];
+    const plan={variable:"message",corrective:{id:"corrective-fixture-1",businessId:"b1",trialId:2,status:"selected",
+      market:"AU",channel:"inbound",offerVersion:"standard",startedAt:now-1,
+      endsAt:now+48*60*60_000,baselineBuyerIds}};
     db.prepare("INSERT INTO discovery_trial_bindings VALUES('b1',2,'csv-cleanup',1,?,1)").run(now-10);
+    db.prepare("INSERT INTO portfolio_buyers VALUES('buyer-fixture','b1',0,0)").run();
+    db.prepare("INSERT INTO portfolio_buyer_keys VALUES(?, 'buyer-fixture')")
+      .run(createHash("sha256").update("email:buyer@example.invalid").digest("hex"));
     db.prepare("INSERT INTO commercial_experiments VALUES('b1',?,?)").run(new Date(now).toISOString().slice(0,10),JSON.stringify(plan));
   });
   const expiry=withSales(db=>{
@@ -92,6 +100,62 @@ it("applies and stamps only the active persisted corrective copy on a fresh prop
   expect(expiry).toBeGreaterThan(now);
   expect(withSales(db=>latestProposal(db,"draft"))).toMatchObject({experimentVariant:"message",
     commercialExperimentId:"corrective-fixture-1",body:expect.stringContaining("Here is the scope and price for your requested work.")});
+});
+it("freezes the trial identity and exact default proposal copy on baseline drafts",()=>{
+  draft();
+  const proposal=withSales(db=>latestProposal(db,"draft"));
+  expect(proposal?.commercialIdentity).toMatchObject({market:"AU",channel:"inbound",offerVersion:"standard",
+    controlCopyVersion:"proposal-default-v1",controlCopyHash:createHash("sha256").update(proposal?.body??"").digest("hex")});
+});
+it("does not send changed copy to a recipient outside the frozen corrective cohort",()=>{
+  draft(false);
+  const now=Date.now();
+  operationStore(true,db=>{
+    db.exec(`CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,serviceId TEXT,enabled INTEGER,approvedAt INTEGER,revision INTEGER);
+      CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT);
+      CREATE TABLE commercial_experiment_stops(businessId TEXT,day TEXT,reason TEXT,at INTEGER);
+      CREATE TABLE portfolio_buyer_keys(key TEXT,buyer TEXT);
+      CREATE TABLE portfolio_buyers(id TEXT,owner TEXT,review INTEGER,suppressed INTEGER);`);
+    db.prepare("INSERT INTO discovery_trial_bindings VALUES('b1',2,'csv-cleanup',1,?,1)").run(now-10);
+    db.prepare("INSERT INTO portfolio_buyers VALUES('buyer-fixture','b1',0,0)").run();
+    db.prepare("INSERT INTO portfolio_buyer_keys VALUES(?, 'buyer-fixture')")
+      .run(createHash("sha256").update("email:buyer@example.invalid").digest("hex"));
+    db.prepare("INSERT INTO commercial_experiments VALUES('b1',?,?)").run(new Date(now).toISOString().slice(0,10),
+      JSON.stringify({variable:"message",corrective:{id:"corrective-outside-cohort",businessId:"b1",trialId:2,
+        status:"selected",market:"AU",channel:"inbound",offerVersion:"standard",startedAt:now-1,
+        endsAt:now+48*60*60_000,baselineBuyerIds:["another-buyer"]}}));
+  });
+  withSales(db=>{
+    const quote=db.prepare("SELECT expiresAt FROM service_quotes WHERE messageId='draft'").get() as {expiresAt:number};
+    initializeProposal(db,"draft","buyer",2,"csv-cleanup",quote.expiresAt);
+  });
+  expect(withSales(db=>latestProposal(db,"draft"))).not.toHaveProperty("commercialExperimentId");
+  expect(withSales(db=>latestProposal(db,"draft"))).not.toHaveProperty("experimentVariant");
+});
+it("holds changed copy when the current trial no longer matches the frozen offer identity",()=>{
+  draft(false);
+  const now=Date.now();
+  operationStore(true,db=>{
+    db.exec(`CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,serviceId TEXT,enabled INTEGER,approvedAt INTEGER,revision INTEGER);
+      CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT);
+      CREATE TABLE commercial_experiment_stops(businessId TEXT,day TEXT,reason TEXT,at INTEGER);
+      CREATE TABLE portfolio_buyer_keys(key TEXT,buyer TEXT);
+      CREATE TABLE portfolio_buyers(id TEXT,owner TEXT,review INTEGER,suppressed INTEGER);`);
+    const baselineBuyerIds=["buyer-fixture",...Array.from({length:9},(_,i)=>"buyer-"+i)];
+    db.prepare("INSERT INTO discovery_trial_bindings VALUES('b1',2,'csv-cleanup',1,?,1)").run(now-10);
+    db.prepare("INSERT INTO portfolio_buyers VALUES('buyer-fixture','b1',0,0)").run();
+    db.prepare("INSERT INTO portfolio_buyer_keys VALUES(?, 'buyer-fixture')")
+      .run(createHash("sha256").update("email:buyer@example.invalid").digest("hex"));
+    db.prepare("INSERT INTO commercial_experiments VALUES('b1',?,?)").run(new Date(now).toISOString().slice(0,10),
+      JSON.stringify({variable:"message",corrective:{id:"corrective-changed-trial",businessId:"b1",trialId:2,
+        status:"selected",market:"NZ",channel:"inbound",offerVersion:"standard",startedAt:now-1,
+        endsAt:now+48*60*60_000,baselineBuyerIds}}));
+  });
+  withSales(db=>{
+    const quote=db.prepare("SELECT expiresAt FROM service_quotes WHERE messageId='draft'").get() as {expiresAt:number};
+    initializeProposal(db,"draft","buyer",2,"csv-cleanup",quote.expiresAt);
+  });
+  expect(withSales(db=>latestProposal(db,"draft"))).not.toHaveProperty("commercialExperimentId");
 });
 it("does not stamp a correction that belongs to another trial",()=>{
   draft(false);

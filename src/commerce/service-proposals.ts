@@ -9,6 +9,7 @@ import {approvedServiceIds} from "./service-mandate.js";
 import {brandForTrial} from "./business-copies.js";
 import {quotedEdition, requestedEdition} from "./service-quotes.js";
 import {commercialDraftExperiment,commercialDraftVariant} from "./commercial-offer-policy.js";
+import {correctiveControlCopyVersion} from "./commercial-corrective-experiment.js";
 import {assertServiceAvailable} from "./service-quarantine.js";
 import {buyerOfferReviewContext} from "./offer-validation.js";
 
@@ -25,9 +26,20 @@ export type Proposal={messageId:string;revision:number;leadId:string;experimentI
     capacity:{revision:number;recordedAt:number;availableMinutes:number;usedMinutes:number;availableSlots:number;
       floorCents:number;minutes:number;validUntil:number;evidence:string}};
   expiresAt:number;acceptance:string;body:string;exceptionId?:number;experimentVariant?:"message"|"next step";
-  commercialExperimentId?:string};
+  commercialExperimentId?:string;
+  commercialIdentity?:{market:string;channel:string;offerVersion:string;controlCopyVersion?:string;controlCopyHash?:string}};
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
 const has=(db:DB,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name);
+function commercialIdentity(db:DB,experimentId:number,controlCopy:boolean){
+  if(!has(db,"demand_experiments"))return undefined;
+  const columns=new Set(db.prepare<[],{name:string}>("PRAGMA table_info(demand_experiments)").all().map(r=>r.name));
+  if(!["market","channel","offerVersion"].every(name=>columns.has(name)))return undefined;
+  const row=db.prepare<[number],{market:string;channel:string;offerVersion:string}>(
+    "SELECT market,channel,offerVersion FROM demand_experiments WHERE id=?").get(experimentId);
+  if(!row || !row.market?.trim() || !row.channel?.trim() || !row.offerVersion?.trim())return undefined;
+  return {market:row.market,channel:row.channel,offerVersion:row.offerVersion,
+    ...(controlCopy?{controlCopyVersion:correctiveControlCopyVersion}:{})};
+}
 export function proposalSchema(db:DB){
   db.exec(`CREATE TABLE IF NOT EXISTS proposal_capacity(
     revision INTEGER PRIMARY KEY,serviceId TEXT NOT NULL,terms TEXT NOT NULL,recordedAt INTEGER NOT NULL);
@@ -145,6 +157,7 @@ function build(db:DB, messageId:string, leadId:string, experimentId:number, serv
     "SELECT COALESCE(MAX(revision),0) n FROM service_proposals WHERE leadId=?").get(leadId)!.n)+1;
   const edition=quotedEdition(db,messageId);
   const brand=brandForTrial(db,experimentId,!edition);
+  const commercialSnapshot=commercialIdentity(db,experimentId,!variant && !commercialExperimentId);
   const exclusions="One specified deliverable only. No additional work, custom guarantees or changes to the agreed scope.";
   const base={messageId,revision,leadId,experimentId,serviceId,seller:identity,brand,recipient:lead.email,
     currency,priceCents,floorCents,...(currency==="USD"?{taxEvidence:c.taxEvidence!,
@@ -171,7 +184,10 @@ function build(db:DB, messageId:string, leadId:string, experimentId:number, serv
   const offer=buyerOfferReviewContext(db,experimentId,leadId,checkedAt);
   const quoteEvidence={checkedAt,offer,capacity:{revision:capacityRevision,recordedAt,availableMinutes:c.availableMinutes,
     usedMinutes:used,availableSlots,floorCents,minutes:c.minutes,validUntil:c.validUntil,evidence:c.evidence}};
-  return {...base,acceptance,body,quoteEvidence,...(milestones?{milestones}:{}),...(variant?{experimentVariant:variant}:{}),
+  return {...base,acceptance,body,quoteEvidence,...(milestones?{milestones}:{}),
+    ...(commercialSnapshot?{commercialIdentity:{...commercialSnapshot,
+      ...(commercialSnapshot.controlCopyVersion?{controlCopyHash:hash(body)}:{})}}:{}),
+    ...(variant?{experimentVariant:variant}:{}),
     ...(commercialExperimentId?{commercialExperimentId}:{})};
 }
 function save(db:DB,p:Proposal){
@@ -187,7 +203,9 @@ export function initializeProposal(db:DB,messageId:string,leadId:string,experime
   try{
     const {c}=capacity(db,serviceId,messageId);
     const service=allServices.find(s=>s.id===serviceId)!;
-    const corrective=commercialDraftExperiment(experimentId);
+    const recipient=db.prepare<[string],{email:string}>("SELECT email FROM sales_leads WHERE id=?").get(leadId)?.email??"";
+    const trialIdentity=commercialIdentity(db,experimentId,false);
+    const corrective=commercialDraftExperiment(experimentId,recipient,trialIdentity);
     const variant=corrective?.state==="selected"?corrective.variable:
       corrective?.state==="held"?null:commercialDraftVariant(experimentId);
     p=build(db,messageId,leadId,experimentId,serviceId,Math.min(expiresAt,c.validUntil),service.priceCents,c.turnaroundHours,
