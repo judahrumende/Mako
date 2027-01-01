@@ -30,6 +30,7 @@ import {
 import { compareOrderExports } from "../skills/supplier-export.js";
 import { catalogCurrency, supplierContract } from "../skills/catalog-report.js";
 import { orderOperations } from "../order-operations.js";
+import { dispatchedSalesDeliveries } from "../sales-deliveries.js";
 import { withFinance, readFinanceProjection } from "../manual-finance.js";
 import { createLinkedCheckout, linkedCheckoutStatus } from "./onlinepay.js";
 
@@ -94,8 +95,27 @@ async function checkReplies(lease: SalesLease, force = false) {
   return added;
 }
 
+// A crash can separate the saved email receipt from the paid order's delivery
+// record. Conflicts and reversed payments stay held for the owner.
+async function recoverSentDeliveries() {
+  const sent = dispatchedSalesDeliveries().filter(delivery => delivery.state === "sent");
+  if (!sent.length) return;
+  const unrecorded = new Set((await reports.list())
+    .filter(order => order.state === "delivering" && order.connectorId === "manual").map(order => order.id));
+  for (const { orderId } of sent) {
+    if (!unrecorded.has(orderId)) continue;
+    try { await reports.recoverSalesDelivery(orderId); }
+    catch { /* One held order must not stop the others. */ }
+  }
+}
+
 async function checkSentDraft(input: Record<string, unknown>, lease: SalesLease) {
   const id = salesText(input.id, "message ID", 80);
+  const sent = dispatchedSalesDeliveries().find(delivery => delivery.messageId === id && delivery.state === "sent");
+  if (sent) {
+    await reports.recoverSalesDelivery(sent.orderId);
+    return { id: sent.providerId, threadId: sent.threadId };
+  }
   const account = chooseMailbox(salesMailAccount(id));
   const draft = unconfirmedSalesMail(id, account.email);
   const effect=proposalDeliveryEffect(id);
@@ -273,6 +293,7 @@ async function issueAcceptedInvoice(id: string, input: Record<string, unknown>) 
 export async function salesTick() {
   if (fleetPaused() || process.env.ARCHIPELAGO_FIXTURE_URL) return;
   await withSalesLock(fleetDirectory(), async lease => {
+    await recoverSentDeliveries().catch(() => {});
     if (!hasEligibleDiscoverySources()) await discoverSalesLeads(lease).catch(() => {});
     let inboxReady=false;
     try {
