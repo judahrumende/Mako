@@ -1,10 +1,12 @@
-import {copyFileSync,mkdirSync,mkdtempSync,rmSync} from "node:fs";
+import {spawn} from "node:child_process";
+import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {expect,it,vi} from "vitest";
 import Database from "better-sqlite3";
-import {advancePublicSourceChangeCheckpoint,backoffFeed,publicChangePage,publicPage,publicSourceChangeBatch,
-  publicSourceChangeCheckpoint,publicSourceHistory,publishPublicFeeds} from "../commerce/shared-discovery.js";
+import {advancePublicSourceChangeCheckpoint,backoffFeed,candidateCounts,currentNotices,demandNotices,feedsDue,
+  publicChangePage,publicPage,publicSourceChangeBatch,publicSourceChangeCheckpoint,publicSourceHistory,publishPublicFeeds,
+  routeProfiles} from "../commerce/shared-discovery.js";
 import type {GlobalNotice} from "../commerce/global-notice.js";
 
 async function disposable(test:(home:string)=>Promise<void>){
@@ -144,7 +146,7 @@ it("keeps exact procurement age, refresh and deadline boundaries and does not le
 
   await publishPublicFeeds({world:[atBoundary,freshSource]},signal,now+1);
   expect(publicPage(profile,0,now+1).map(row=>row.id)).toEqual(["fresh-source"]);
-  expect(publicSourceHistory("world",atBoundary.id,10,now+1).changes[0].kind).toBe("sample-omission");
+  expect(publicSourceHistory("world",atBoundary.id,10,now+1).changes[0].kind).toBe("aged-out");
 }));
 
 it("records a source-reported deadline correction as expiry",()=>disposable(async()=>{
@@ -179,10 +181,10 @@ it("purges excerpts and inactive public metadata when a restored store is opened
   expect(page.historyGap).toBe(true);
   expect(page.nextCursor).toBeGreaterThan(0);
   expect(publicPage(profile,0,oneYearLater.getTime())).toEqual([]);
+  advancePublicSourceChangeCheckpoint(0,page.nextCursor,oneYearLater.getTime());
   const restoredDb=new Database(join(restored,"shared-discovery.db"));
   expect(restoredDb.prepare("SELECT count(*) n FROM notices WHERE id=?").get(record.id)).toEqual({n:0});
   restoredDb.close();
-  advancePublicSourceChangeCheckpoint(0,page.nextCursor,oneYearLater.getTime());
   expect(publicSourceChangeCheckpoint()).toBe(page.nextCursor);
 }));
 
@@ -229,3 +231,169 @@ it("keeps the earliest publication when mirrors arrive in the same feed batch",(
   });
   expect(publicSourceHistory("canada","batch-mirror-1",10,now+1000).changes[0].kind).toBe("sample-omission");
 }));
+
+const legacySchema=`CREATE TABLE sources(feed TEXT PRIMARY KEY,refreshed INTEGER,retry INTEGER,revision TEXT);
+  CREATE TABLE generation(id INTEGER PRIMARY KEY,token TEXT);
+  CREATE TABLE notices(seq INTEGER PRIMARY KEY AUTOINCREMENT,feed TEXT NOT NULL,id TEXT NOT NULL UNIQUE,
+    buyerId TEXT NOT NULL,buyer TEXT NOT NULL,country TEXT NOT NULL,title TEXT NOT NULL,url TEXT NOT NULL,
+    published INTEGER NOT NULL,deadline INTEGER NOT NULL,fingerprint TEXT NOT NULL,offer TEXT,observed INTEGER NOT NULL);
+  INSERT INTO generation VALUES(0,'epoch'),(1,'generation');`;
+function legacyStore(home:string,observed:number,count=1){
+  const db=new Database(join(home,"shared-discovery.db"));
+  db.exec(legacySchema);
+  db.prepare("INSERT INTO sources VALUES(?,?,?,?)").run("world",observed,observed+3600000,"legacy-version");
+  const insert=db.prepare(`INSERT INTO notices(feed,id,buyerId,buyer,country,title,url,published,deadline,fingerprint,offer,observed)
+    VALUES('world',?,?,'Public buyer','AU','Legacy request',?,?,?,'legacy','csv-cleanup',?)`);
+  db.transaction(()=>{for(let i=0;i<count;i++)insert.run("legacy-"+i,"registry:"+i,
+    "https://projects.worldbank.org/notices/legacy-"+i,observed-1000,observed+500*day,observed);})();
+  db.close();
+}
+function readAll(now:number){
+  const profiles=new Map([["one",profile]]);
+  return {page:publicPage(profile,0,now),routes:routeProfiles(profiles,now).size,counts:candidateCounts(profiles,now).get("one"),
+    current:currentNotices(profile,now).size,demand:demandNotices(now).length,changes:publicChangePage(0,10,now).items.length,
+    batch:publicSourceChangeBatch(10,now).items.length,checkpoint:publicSourceChangeCheckpoint(),
+    history:publicSourceHistory("world","legacy-0",10,now).currentState};
+}
+
+it("reads a legacy store as unverified without migrating it",()=>disposable(async home=>{
+  const now=Date.parse("2027-01-01T00:00:00Z");
+  legacyStore(home,now);
+  const before=readFileSync(join(home,"shared-discovery.db"));
+  expect(readAll(now)).toEqual({page:[],routes:0,counts:0,current:0,demand:0,changes:0,batch:0,checkpoint:0,history:"unavailable"});
+  expect(readFileSync(join(home,"shared-discovery.db")).equals(before)).toBe(true);
+}));
+
+it("serves passive reads while another writer holds the store and never purges on read",()=>disposable(async home=>{
+  const now=Date.parse("2027-01-01T00:00:00Z"),record=notice("locked-1",now,"CSV cleanup request");
+  await publishPublicFeeds({world:[record]},signal,now);
+  const writer=new Database(join(home,"shared-discovery.db"));
+  try{
+    writer.exec("BEGIN IMMEDIATE");
+    expect(readAll(now)).toMatchObject({routes:1,counts:1,current:1,demand:1,changes:1,batch:1,checkpoint:0});
+    const later=Date.parse("2028-01-01T00:00:00Z");
+    expect(publicChangePage(0,10,later)).toMatchObject({items:[],historyGap:true});
+    expect(publicSourceHistory("world",record.id,10,later)).toMatchObject({currentState:"unavailable",changes:[]});
+    expect(publicPage(profile,0,later)).toEqual([]);
+    writer.exec("ROLLBACK");
+    expect(writer.prepare("SELECT (SELECT count(*) FROM notices) notices,(SELECT count(*) FROM source_changes) changes").get())
+      .toEqual({notices:1,changes:1});
+    feedsDue(later);
+    expect(writer.prepare("SELECT (SELECT count(*) FROM notices) notices,(SELECT count(*) FROM source_changes) changes").get())
+      .toEqual({notices:0,changes:0});
+  }finally{writer.close();}
+}),20000);
+
+it("dates legacy retention from the observation, so restoring an old copy extends nothing",()=>disposable(async home=>{
+  const now=Date.parse("2027-01-01T00:00:00Z"),observed=now-100*day;
+  legacyStore(home,observed);
+  feedsDue(now);
+  expect(publicChangePage(0,10,now).items[0]).toMatchObject({kind:"baseline",observedAt:observed,excerpt:null});
+  const aYearAfterObservation=Date.UTC(2027,8,23);
+  expect(publicSourceHistory("world","legacy-0",10,aYearAfterObservation-1).changes).toHaveLength(1);
+  expect(publicSourceHistory("world","legacy-0",10,aYearAfterObservation).changes).toEqual([]);
+  rmSync(join(home,"shared-discovery.db"));
+  legacyStore(home,now-400*day);
+  feedsDue(now);
+  expect(publicChangePage(0,10,now).items).toEqual([]);
+}));
+
+it("writes one baseline per legacy row when several processes upgrade at once",()=>disposable(async home=>{
+  const now=Date.now(),count=3000,go=join(home,"go");
+  legacyStore(home,now-day,count);
+  const script=join(home,"upgrade.mts");
+  writeFileSync(script,`import {existsSync,writeFileSync} from "node:fs";
+    const {feedsDue}=await import(${JSON.stringify(new URL("../commerce/shared-discovery.ts",import.meta.url).href)});
+    writeFileSync(process.argv[2],"");
+    while(!existsSync(${JSON.stringify(go)}))await new Promise(r=>setTimeout(r,1));
+    feedsDue(Date.now());`);
+  const ready=Array.from({length:4},(_,i)=>join(home,"ready-"+i));
+  const done=ready.map(file=>new Promise<void>((resolve,reject)=>{
+    const child=spawn(process.execPath,["--import","tsx",script,file],{env:{...process.env,ARCHIPELAGO_HOME:home}});
+    let error="";child.stderr.on("data",chunk=>error+=chunk);
+    child.on("exit",code=>code===0?resolve():reject(Error(error)));
+  }));
+  while(!ready.every(file=>existsSync(file)))await new Promise(r=>setTimeout(r,10));
+  writeFileSync(go,"");
+  await Promise.all(done);
+  const db=new Database(join(home,"shared-discovery.db"),{readonly:true});
+  expect(db.prepare("SELECT count(*) n FROM source_changes WHERE kind='baseline'").get()).toEqual({n:count});
+  db.close();
+}),60000);
+
+const kinds=(feed:"world"|"canada",id:string,now:number)=>publicSourceHistory(feed,id,20,now).changes.map(c=>c.kind);
+
+it("appends nothing for a repeated withdrawal, expiry or failed fetch",()=>disposable(async()=>{
+  const now=Date.parse("2027-01-01T00:00:00Z"),gone=notice("gone-1",now),late={...notice("late-1",now),deadline:now+10};
+  await publishPublicFeeds({world:[gone,late]},signal,now);
+  for(const at of [now+20,now+30])
+    await publishPublicFeeds({world:[{...gone,status:"withdrawn"},late]},signal,at);
+  expect(kinds("world",gone.id,now+30)).toEqual(["withdrawal","observed"]);
+  expect(kinds("world",late.id,now+30)).toEqual(["expiry","observed"]);
+
+  const total=()=>publicChangePage(0,250,now+60).items.filter(c=>c.kind==="fetch-failure").length;
+  backoffFeed("world",now+40);
+  backoffFeed("world",now+50);
+  expect(total()).toBe(1);
+  await publishPublicFeeds({world:[]},signal,now+55);
+  backoffFeed("world",now+60);
+  expect(total()).toBe(2);
+}));
+
+it("records a mirror withdrawal once, without first calling it a sample omission",()=>disposable(async()=>{
+  const now=Date.parse("2027-01-01T00:00:00Z"),world=notice("both-1",now);
+  const canada={...world,published:now-500,url:"https://www.merx.com/notices/both-1"};
+  await publishPublicFeeds({world:[world],canada:[canada]},signal,now);
+  for(const at of [now+1,now+2])await publishPublicFeeds({canada:[{...canada,status:"withdrawn"}]},signal,at);
+  expect(kinds("canada",world.id,now+2)).toEqual(["withdrawal","observed"]);
+}));
+
+it("does not append history when mirrors refresh in turn with unchanged evidence",()=>disposable(async()=>{
+  const now=Date.parse("2027-01-01T00:00:00Z"),world=notice("turns-1",now);
+  const canada={...world,url:"https://www.merx.com/notices/turns-1"};
+  await publishPublicFeeds({world:[world]},signal,now);
+  await publishPublicFeeds({canada:[canada]},signal,now+1);
+  await publishPublicFeeds({world:[world]},signal,now+2);
+  await publishPublicFeeds({canada:[canada]},signal,now+3);
+  expect(publicChangePage(0,20,now+3).items.map(c=>c.feed)).toEqual(["world","canada"]);
+}));
+
+it("records ageing out of a still-listed notice separately from sample omission",()=>disposable(async()=>{
+  const now=Date.parse("2027-01-01T00:00:00Z");
+  const listed={...notice("aged-1",now),published:now-29*day,deadline:now+90*day};
+  const dropped={...listed,id:"omitted-1",url:listed.url+"b"};
+  await publishPublicFeeds({world:[listed,dropped]},signal,now);
+  for(const at of [now+2*day,now+2*day+1])await publishPublicFeeds({world:[listed]},signal,at);
+  expect(kinds("world",listed.id,now+2*day+1)).toEqual(["aged-out","observed"]);
+  expect(kinds("world",dropped.id,now+2*day+1)).toEqual(["sample-omission","observed"]);
+  expect(publicSourceHistory("world",listed.id,10,now+2*day+1).currentState).toBe("unconfirmed");
+}));
+
+it("does not report stale or aged evidence as open",()=>disposable(async()=>{
+  const now=Date.parse("2027-01-01T00:00:00Z");
+  const record={...notice("stale-1",now),deadline:now+90*day};
+  const aging={...record,id:"aging-1",published:now-30*day+10};
+  await publishPublicFeeds({world:[record,aging]},signal,now);
+  expect(publicSourceHistory("world",aging.id,10,now+10).currentState).toBe("open");
+  expect(publicSourceHistory("world",aging.id,10,now+11).currentState).toBe("unconfirmed");
+  expect(publicSourceHistory("world",record.id,10,now+day-1).currentState).toBe("open");
+  expect(publicSourceHistory("world",record.id,10,now+day)).toMatchObject({currentState:"unconfirmed",coverage:"stale"});
+}));
+
+it("keeps matching revisions out of source history",()=>disposable(async home=>{
+  const now=Date.parse("2027-01-01T00:00:00Z"),record=notice("rematch-1",now,"CSV cleanup request");
+  await publishPublicFeeds({world:[record]},signal,now);
+  const first=publicChangePage(0,10,now).items[0];
+  vi.resetModules();
+  vi.doMock("../commerce/research-match.js",async load=>({...await load<object>(),researchMatchRevision:"next-revision"}));
+  try{
+    const next=await import("../commerce/shared-discovery.js");
+    expect(next.feedsDue(now+1)).toContain("world");
+    expect(await next.publishPublicFeeds({world:[record]},signal,now+1)).toMatchObject({changed:1});
+    expect(next.publicPage(profile,0,now+1)).toHaveLength(1);
+    expect(next.publicChangePage(0,10,now+1).items).toEqual([first]);
+  }finally{vi.doUnmock("../commerce/research-match.js");vi.resetModules();}
+  const db=new Database(join(home,"shared-discovery.db"),{readonly:true});
+  expect(db.prepare("SELECT fingerprint FROM notices").get()).toEqual({fingerprint:first.fingerprint});
+  db.close();
+}),20000);

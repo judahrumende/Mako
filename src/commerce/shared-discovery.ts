@@ -24,7 +24,8 @@ const publicationWindowSql=`CASE COALESCE(n.renewedFeed,n.publicationFeed) ${Obj
   .map(([feed,days])=>`WHEN '${feed}' THEN ${days}`).join(" ")} ELSE 30 END`;
 export type Profile=Segment & {offers:string[];countries:string[]};
 type Row=GlobalNotice & {observed:number;seq:number;offer:string;feed:Feed};
-type ChangeKind="observed"|"baseline"|"reobserved"|"correction"|"renewal"|"withdrawal"|"expiry"|"sample-omission"|"fetch-failure";
+type ChangeKind="observed"|"baseline"|"reobserved"|"correction"|"renewal"|"withdrawal"|"expiry"|"aged-out"|"sample-omission"|"fetch-failure";
+const listed=new Set<ChangeKind>(["observed","reobserved","correction","renewal"]);
 type ChangeRow={seq:number;feed:Feed;nativeId:string|null;kind:ChangeKind;priorEvidence:"known"|"unavailable";
   previousSeq:number|null;fingerprint:string|null;publishedAt:number|null;renewedAt:number|null;observedAt:number|null;
   checkedAt:number|null;deadline:number|null;safeUrl:string|null;excerpt:string|null;recordedAt:number};
@@ -37,6 +38,7 @@ function addUtcMonths(timestamp:number,months:number){
   return Date.UTC(year,targetMonth,Math.min(source.getUTCDate(),lastDay),source.getUTCHours(),source.getUTCMinutes(),
     source.getUTCSeconds(),source.getUTCMilliseconds());
 }
+// Writers create, migrate and purge. Passive reads go through read().
 function store<T>(write:boolean,fn:(db:Database.Database)=>T,now=Date.now()){
   if(write)mkdirSync(fleetDirectory(),{recursive:true,mode:0o700});
   const db=new Database(path(),{readonly:!write,fileMustExist:!write,timeout:3000});
@@ -64,53 +66,54 @@ function store<T>(write:boolean,fn:(db:Database.Database)=>T,now=Date.now()){
       CREATE TABLE IF NOT EXISTS shared_discovery_migrations(version INTEGER PRIMARY KEY,appliedAt INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS source_change_checkpoints(
         consumer TEXT PRIMARY KEY,cursor INTEGER NOT NULL,updatedAt INTEGER NOT NULL);`);
-    if(write){migrateSourceHistory(db,now);purgeSourceHistory(db,now);}
+    // One write lock covers each version check and the work it guards.
+    if(write)db.transaction(()=>{migrateSourceHistory(db,now);purgeSourceHistory(db,now);}).immediate();
     return fn(db);
   }finally{db.close();}
 }
+function columns(db:Database.Database,table:string){
+  return new Set(db.prepare<[],{name:string}>(`PRAGMA table_info(${table})`).all().map(row=>row.name));
+}
+function applied(db:Database.Database,migration:number){
+  return columns(db,"shared_discovery_migrations").size>0&&
+    !!db.prepare("SELECT 1 FROM shared_discovery_migrations WHERE version=?").get(migration);
+}
+function recordMigration(db:Database.Database,migration:number,now:number){
+  db.prepare("INSERT OR IGNORE INTO shared_discovery_migrations VALUES(?,?)").run(migration,now);
+}
 function migrateSourceHistory(db:Database.Database,now:number){
-  db.transaction(()=>{
-    const hasColumn=(table:string,column:string)=>db.prepare<[],{name:string}>(
-      `PRAGMA table_info(${table})`).all().some(row=>row.name===column);
-    if(!hasColumn("notices","renewedAt"))db.exec("ALTER TABLE notices ADD COLUMN renewedAt INTEGER");
-    if(!hasColumn("notices","retentionUntil"))db.exec("ALTER TABLE notices ADD COLUMN retentionUntil INTEGER");
-    if(!hasColumn("notices","publicationVerified"))db.exec("ALTER TABLE notices ADD COLUMN publicationVerified INTEGER NOT NULL DEFAULT 0");
-    if(!hasColumn("notices","publicationFeed"))db.exec("ALTER TABLE notices ADD COLUMN publicationFeed TEXT");
-    if(!hasColumn("notices","renewedFeed"))db.exec("ALTER TABLE notices ADD COLUMN renewedFeed TEXT");
-    if(!hasColumn("source_changes","renewedAt"))db.exec("ALTER TABLE source_changes ADD COLUMN renewedAt INTEGER");
-    db.exec("CREATE INDEX IF NOT EXISTS notice_retention ON notices(retentionUntil)");
-  }).immediate();
-  if(!db.prepare("SELECT 1 FROM shared_discovery_migrations WHERE version=?").get(initialSourceHistoryVersion)){
-    db.transaction(()=>{
-      const insert=db.prepare(`INSERT INTO source_changes
-        (feed,nativeId,kind,priorEvidence,previousSeq,fingerprint,publishedAt,renewedAt,observedAt,checkedAt,deadline,
-          safeUrl,excerpt,excerptUntil,metadataUntil,recordedAt)
-        SELECT n.feed,n.id,'baseline','unavailable',NULL,n.fingerprint,NULL,NULL,n.observed,
-          CASE WHEN s.refreshed>0 AND s.refreshed<=? THEN s.refreshed ELSE NULL END,
-          n.deadline,n.url,n.title,?,?,?
-        FROM notices n LEFT JOIN sources s ON s.feed=n.feed`);
-      insert.run(now,now+90*day,addUtcMonths(now,12),now);
-      db.prepare("INSERT OR IGNORE INTO source_change_checkpoints VALUES('opportunity-radar',0,?)").run(now);
-      db.prepare("INSERT OR IGNORE INTO shared_discovery_migrations VALUES(?,?)").run(initialSourceHistoryVersion,now);
-    }).immediate();
+  const add=(table:string,column:string,type:string)=>{
+    if(!columns(db,table).has(column))db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  };
+  add("notices","renewedAt","INTEGER");
+  add("notices","retentionUntil","INTEGER");
+  add("notices","publicationVerified","INTEGER NOT NULL DEFAULT 0");
+  add("notices","publicationFeed","TEXT");
+  add("notices","renewedFeed","TEXT");
+  add("notices","matchRevision","TEXT");
+  add("source_changes","renewedAt","INTEGER");
+  db.exec("CREATE INDEX IF NOT EXISTS notice_retention ON notices(retentionUntil)");
+  if(!applied(db,initialSourceHistoryVersion)){
+    const rows=db.prepare<[],{feed:Feed;id:string;fingerprint:string;observed:number;deadline:number;url:string;title:string;
+      refreshed:number|null}>(`SELECT n.feed,n.id,n.fingerprint,n.observed,n.deadline,n.url,n.title,s.refreshed
+        FROM notices n LEFT JOIN sources s ON s.feed=n.feed ORDER BY n.seq`).all();
+    for(const row of rows)appendChange(db,{feed:row.feed,nativeId:row.id,kind:"baseline",priorEvidence:"unavailable",
+      previousSeq:null,fingerprint:row.fingerprint,publishedAt:null,observedAt:row.observed,
+      checkedAt:row.refreshed&&row.refreshed<=now?row.refreshed:null,deadline:row.deadline,safeUrl:row.url,
+      excerpt:row.title,recordedAt:now},Math.min(row.observed,now));
+    recordMigration(db,initialSourceHistoryVersion,now);
   }
-  if(!db.prepare("SELECT 1 FROM shared_discovery_migrations WHERE version=?").get(sourceRenewalVersion))
-    db.prepare("INSERT OR IGNORE INTO shared_discovery_migrations VALUES(?,?)").run(sourceRenewalVersion,now);
+  recordMigration(db,sourceRenewalVersion,now);
   db.prepare("INSERT OR IGNORE INTO source_change_checkpoints VALUES('opportunity-radar',0,?)").run(now);
-  if(!db.prepare("SELECT 1 FROM shared_discovery_migrations WHERE version=?").get(publicRetentionVersion)){
+  if(!applied(db,publicRetentionVersion)){
     const update=db.prepare("UPDATE notices SET retentionUntil=? WHERE id=?");
-    const migrate=db.transaction(()=>{
-      for(const row of db.prepare<[],{id:string;observed:number}>("SELECT id,observed FROM notices WHERE retentionUntil IS NULL").all())
-        update.run(addUtcMonths(row.observed,12),row.id);
-      db.prepare("INSERT OR IGNORE INTO shared_discovery_migrations VALUES(?,?)").run(publicRetentionVersion,now);
-    });
-    migrate.immediate();
+    for(const row of db.prepare<[],{id:string;observed:number}>("SELECT id,observed FROM notices WHERE retentionUntil IS NULL").all())
+      update.run(addUtcMonths(row.observed,12),row.id);
+    recordMigration(db,publicRetentionVersion,now);
   }
-  if(!db.prepare("SELECT 1 FROM shared_discovery_migrations WHERE version=?").get(publicationProvenanceVersion)){
-    db.transaction(()=>{
-      db.prepare("UPDATE source_changes SET publishedAt=NULL,renewedAt=NULL WHERE kind='baseline'").run();
-      db.prepare("INSERT OR IGNORE INTO shared_discovery_migrations VALUES(?,?)").run(publicationProvenanceVersion,now);
-    }).immediate();
+  if(!applied(db,publicationProvenanceVersion)){
+    db.prepare("UPDATE source_changes SET publishedAt=NULL,renewedAt=NULL WHERE kind='baseline'").run();
+    recordMigration(db,publicationProvenanceVersion,now);
   }
 }
 function purgeSourceHistory(db:Database.Database,now:number){
@@ -119,22 +122,32 @@ function purgeSourceHistory(db:Database.Database,now:number){
   const removed=db.prepare("DELETE FROM notices WHERE retentionUntil IS NOT NULL AND retentionUntil<=?").run(now);
   if(removed.changes){db.prepare("INSERT OR REPLACE INTO generation VALUES(1,?)").run(randomUUID());recent=undefined;}
 }
+// A readonly snapshot: it never creates, migrates or purges, and works while a writer holds the store.
+function read<T>(fn:(db:Database.Database)=>T){
+  return store(false,db=>db.transaction(()=>fn(db))());
+}
+// A store written before publication provenance holds no verified current notice.
+function hasVerifiedNotices(db:Database.Database){
+  const found=columns(db,"notices");
+  return ["publicationVerified","renewedFeed","retentionUntil"].every(column=>found.has(column));
+}
 function appendChange(db:Database.Database,change:{feed:Feed;nativeId:string|null;kind:ChangeKind;priorEvidence:"known"|"unavailable";
   previousSeq:number|null;fingerprint:string|null;publishedAt:number|null;renewedAt?:number|null;observedAt:number|null;checkedAt:number|null;
-  deadline:number|null;safeUrl:string|null;excerpt:string|null;recordedAt:number}){
+  deadline:number|null;safeUrl:string|null;excerpt:string|null;recordedAt:number},retainedFrom=change.recordedAt){
   db.prepare(`INSERT INTO source_changes
     (feed,nativeId,kind,priorEvidence,previousSeq,fingerprint,publishedAt,renewedAt,observedAt,checkedAt,deadline,
       safeUrl,excerpt,excerptUntil,metadataUntil,recordedAt)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(change.feed,change.nativeId,change.kind,change.priorEvidence,
       change.previousSeq,change.fingerprint,change.publishedAt,change.renewedAt??null,change.observedAt,change.checkedAt,change.deadline,
-      change.safeUrl,change.excerpt,change.recordedAt+90*day,addUtcMonths(change.recordedAt,12),change.recordedAt);
+      change.safeUrl,change.excerpt,retainedFrom+90*day,addUtcMonths(retainedFrom,12),change.recordedAt);
   const seq=db.prepare<[],{seq:number}>("SELECT last_insert_rowid() seq").get()!.seq;
   if(change.nativeId!==null)db.prepare("UPDATE source_changes SET metadataUntil=? WHERE feed=? AND nativeId=?")
-    .run(addUtcMonths(change.recordedAt,12),change.feed,change.nativeId);
+    .run(addUtcMonths(retainedFrom,12),change.feed,change.nativeId);
   return seq;
 }
 function latestChange(db:Database.Database,feed:Feed,nativeId:string){
-  return db.prepare<[string,string],{seq:number}>("SELECT seq FROM source_changes WHERE feed=? AND nativeId=? ORDER BY seq DESC LIMIT 1").get(feed,nativeId);
+  return db.prepare<[string,string],{seq:number;kind:ChangeKind;fingerprint:string|null}>(
+    "SELECT seq,kind,fingerprint FROM source_changes WHERE feed=? AND nativeId=? ORDER BY seq DESC LIMIT 1").get(feed,nativeId);
 }
 function earliestVerifiedPublication(db:Database.Database,nativeId:string,incoming:{feed:Feed;published:number}){
   const history=db.prepare<[string],{feed:Feed;publishedAt:number}>(`SELECT feed,publishedAt FROM source_changes
@@ -160,7 +173,7 @@ function ensurePriorChange(db:Database.Database,feed:Feed,prior:{id:string;seq:n
   const seq=appendChange(db,{feed,nativeId:prior.id,kind:"baseline",priorEvidence:"unavailable",previousSeq:null,
     fingerprint:prior.fingerprint,publishedAt:prior.publicationVerified?prior.published:null,
     renewedAt:prior.publicationVerified?prior.renewedAt:null,observedAt:prior.observed,
-    checkedAt:now,deadline:prior.deadline,safeUrl:prior.url,excerpt:prior.title,recordedAt:now});
+    checkedAt:now,deadline:prior.deadline,safeUrl:prior.url,excerpt:prior.title,recordedAt:now},Math.min(prior.observed,now));
   return {seq};
 }
 function valid(feed:Feed,n:GlobalNotice,now:number){
@@ -185,16 +198,20 @@ export async function publishPublicFeeds(input:Partial<Record<Feed,GlobalNotice[
   const feeds=Object.keys(input) as Feed[];
   const unique=new Map<string,{feed:Feed;n:GlobalNotice;fingerprint:string}>();
   const sourceObservations=new Map<Feed,Map<string,{feed:Feed;n:GlobalNotice;fingerprint:string}>>();
-  const withdrawn=new Map<string,{feed:Feed;n:GlobalNotice;fingerprint:string}>();
-  const expired=new Map<string,{feed:Feed;n:GlobalNotice;fingerprint:string}>();
+  const withdrawn=new Map<Feed,Map<string,{n:GlobalNotice;fingerprint:string}>>();
+  const expired=new Map<Feed,Map<string,{n:GlobalNotice;fingerprint:string}>>();
+  const aged=new Map<Feed,Set<string>>();
   for(const feed of feeds){
     if(!Object.hasOwn(hosts,feed))throw Error("Unknown feed.");
+    const feedWithdrawn=new Map<string,{n:GlobalNotice;fingerprint:string}>(),feedExpired:typeof feedWithdrawn=new Map();
+    const feedAged=new Set<string>();
+    withdrawn.set(feed,feedWithdrawn);expired.set(feed,feedExpired);aged.set(feed,feedAged);
     for(const n of input[feed]!){
       if(!valid(feed,n,now))continue;
-      const fingerprint=hash([version,feed,n.id,n.buyerId,n.buyer,n.title,n.country,n.url,n.published,n.deadline,n.renewedAt??null]);
-      if(n.status==="withdrawn"){withdrawn.set(n.id,{feed,n,fingerprint});continue;}
-      if(n.deadline<=now){expired.set(n.id,{feed,n,fingerprint});continue;}
-      if((n.renewedAt??n.published)<now-publicationWindowDays[feed]*day)continue;
+      const fingerprint=hash([feed,n.id,n.buyerId,n.buyer,n.title,n.country,n.url,n.published,n.deadline,n.renewedAt??null]);
+      if(n.status==="withdrawn"){feedWithdrawn.set(n.id,{n,fingerprint});continue;}
+      if(n.deadline<=now){feedExpired.set(n.id,{n,fingerprint});continue;}
+      if((n.renewedAt??n.published)<now-publicationWindowDays[feed]*day){feedAged.add(n.id);continue;}
       const records=sourceObservations.get(feed)??new Map();
       records.set(n.id,{feed,n,fingerprint});
       sourceObservations.set(feed,records);
@@ -203,15 +220,15 @@ export async function publishPublicFeeds(input:Partial<Record<Feed,GlobalNotice[
         unique.set(n.id,{feed,n,fingerprint});
     }
   }
-  const existing=store(true,db=>new Map(db.prepare<[],{id:string;fingerprint:string;publicationVerified:number}>(
-    "SELECT id,fingerprint,publicationVerified FROM notices").all().map(r=>[r.id,r])),now);
+  const existing=store(true,db=>new Map(db.prepare<[],{id:string;fingerprint:string;publicationVerified:number;
+    matchRevision:string|null}>("SELECT id,fingerprint,publicationVerified,matchRevision FROM notices").all().map(r=>[r.id,r])),now);
   const changed=[...unique.values()].filter(x=>{
-    const prior=existing.get(x.n.id);return !prior?.publicationVerified||prior.fingerprint!==x.fingerprint;
+    const prior=existing.get(x.n.id);return !prior?.publicationVerified||prior.fingerprint!==x.fingerprint||prior.matchRevision!==version;
   });
   const {workers,offers}=await parallelOffers(changed.map(x=>x.n),signal);
   signal.throwIfAborted();
   return store(true,db=>db.transaction(()=>{
-    const save=db.prepare("INSERT INTO notices(feed,id,buyerId,buyer,country,title,url,published,deadline,fingerprint,offer,observed,renewedAt,retentionUntil,publicationVerified,publicationFeed,renewedFeed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)");
+    const save=db.prepare("INSERT INTO notices(feed,id,buyerId,buyer,country,title,url,published,deadline,fingerprint,offer,observed,renewedAt,retentionUntil,publicationVerified,publicationFeed,renewedFeed,matchRevision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)");
     const remove=db.prepare("DELETE FROM notices WHERE id=?");
     const refresh=db.prepare("INSERT OR REPLACE INTO sources VALUES(?,?,?,?)");
     let retired=0;
@@ -220,12 +237,12 @@ export async function publishPublicFeeds(input:Partial<Record<Feed,GlobalNotice[
         url:string;title:string;observed:number;renewedAt:number|null;publicationVerified:number}>(
           "SELECT id,seq,fingerprint,published,deadline,url,title,observed,renewedAt,publicationVerified FROM notices WHERE feed=?").all(feed);
       const priorById=new Map(records.map(r=>[r.id,r]));
-      const currentRows=[...unique.values()].filter(row=>row.feed===feed);
+      const withdrawals=withdrawn.get(feed)!,expiries=expired.get(feed)!;
+      const missingKind=(id:string,deadline:number|null):ChangeKind=>
+        deadline!==null&&deadline<=now?"expiry":aged.get(feed)!.has(id)?"aged-out":"sample-omission";
       for(const prior of records){
         const next=sourceObservations.get(feed)?.get(prior.id);
-        const withdrawal=withdrawn.get(prior.id);
-        const expiry=expired.get(prior.id);
-        if(withdrawal?.feed===feed){
+        if(withdrawals.has(prior.id)){
           const previous=ensurePriorChange(db,feed,prior,now);
           appendChange(db,{feed,nativeId:prior.id,kind:"withdrawal",priorEvidence:prior.publicationVerified?"known":"unavailable",
             previousSeq:previous.seq,fingerprint:prior.fingerprint,publishedAt:prior.publicationVerified?prior.published:null,
@@ -234,7 +251,7 @@ export async function publishPublicFeeds(input:Partial<Record<Feed,GlobalNotice[
           retired+=remove.run(prior.id).changes;
           continue;
         }
-        if(expiry?.feed===feed){
+        if(expiries.has(prior.id)){
           const previous=ensurePriorChange(db,feed,prior,now);
           appendChange(db,{feed,nativeId:prior.id,kind:"expiry",priorEvidence:prior.publicationVerified?"known":"unavailable",
             previousSeq:previous.seq,fingerprint:prior.fingerprint,publishedAt:prior.publicationVerified?prior.published:null,
@@ -245,7 +262,7 @@ export async function publishPublicFeeds(input:Partial<Record<Feed,GlobalNotice[
         }
         if(!next){
           const previous=ensurePriorChange(db,feed,prior,now);
-          appendChange(db,{feed,nativeId:prior.id,kind:prior.deadline<=now?"expiry":"sample-omission",
+          appendChange(db,{feed,nativeId:prior.id,kind:missingKind(prior.id,prior.deadline),
             priorEvidence:prior.publicationVerified?"known":"unavailable",previousSeq:previous.seq,fingerprint:prior.fingerprint,
             publishedAt:prior.publicationVerified?prior.published:null,renewedAt:prior.publicationVerified?prior.renewedAt:null,
             observedAt:prior.observed,checkedAt:now,deadline:prior.deadline,
@@ -263,26 +280,14 @@ export async function publishPublicFeeds(input:Partial<Record<Feed,GlobalNotice[
             checkedAt:now,deadline:next.n.deadline,safeUrl:next.n.url,excerpt:next.n.title,recordedAt:now});
         }
       }
-      for(const next of currentRows){
+      for(const next of sourceObservations.get(feed)?.values()??[]){
         if(priorById.has(next.n.id))continue;
         const previous=latestChange(db,feed,next.n.id);
+        const stillListed=!!previous&&listed.has(previous.kind);
+        if(stillListed&&previous.fingerprint===next.fingerprint)continue;
         const priorPublished=earliestVerifiedPublication(db,next.n.id,{feed,published:next.n.published});
-        appendChange(db,{feed,nativeId:next.n.id,kind:next.n.status==="renewed"?"renewal":previous?"reobserved":"observed",
-          priorEvidence:previous||priorPublished.feed!==feed?"known":"unavailable",
-          previousSeq:previous?.seq??null,fingerprint:next.fingerprint,
-          publishedAt:next.n.published,renewedAt:next.n.renewedAt??null,observedAt:now,
-          checkedAt:now,deadline:next.n.deadline,safeUrl:next.n.url,excerpt:next.n.title,recordedAt:now});
-      }
-      for(const next of sourceObservations.get(feed)?.values()??[]){
-        if(unique.get(next.n.id)?.feed===feed)continue;
-        const previous=latestChange(db,feed,next.n.id);
-        const prior=db.prepare<[string,string],{kind:ChangeKind;fingerprint:string|null}>(
-          "SELECT kind,fingerprint FROM source_changes WHERE feed=? AND nativeId=? ORDER BY seq DESC LIMIT 1").get(feed,next.n.id);
-        if(prior?.fingerprint===next.fingerprint&&prior.kind!=="sample-omission"&&prior.kind!=="withdrawal"&&prior.kind!=="expiry")continue;
-        const priorPublished=earliestVerifiedPublication(db,next.n.id,{feed,published:next.n.published});
-        const resumed=prior?.kind==="sample-omission"||prior?.kind==="withdrawal"||prior?.kind==="expiry";
-        const kind=next.n.status==="renewed"?"renewal":prior?(resumed?"reobserved":"correction"):"observed";
-        appendChange(db,{feed,nativeId:next.n.id,kind,
+        appendChange(db,{feed,nativeId:next.n.id,
+          kind:next.n.status==="renewed"?"renewal":!previous?"observed":stillListed?"correction":"reobserved",
           priorEvidence:previous||priorPublished.feed!==feed?"known":"unavailable",
           previousSeq:previous?.seq??null,fingerprint:next.fingerprint,
           publishedAt:next.n.published,renewedAt:next.n.renewedAt??null,observedAt:now,
@@ -293,21 +298,24 @@ export async function publishPublicFeeds(input:Partial<Record<Feed,GlobalNotice[
           c.publishedAt,c.renewedAt,c.observedAt,c.deadline,c.safeUrl FROM source_changes c
           WHERE c.feed=? AND c.nativeId IS NOT NULL AND c.seq=(SELECT max(latest.seq) FROM source_changes latest
             WHERE latest.feed=c.feed AND latest.nativeId=c.nativeId)
-            AND c.kind IN ('observed','reobserved','correction','renewal')`).all(feed);
+            AND c.kind IN (SELECT value FROM json_each('${JSON.stringify([...listed])}'))`).all(feed);
       for(const prior of activeSources){
-        if(sourceObservations.get(feed)?.has(prior.nativeId))continue;
-        appendChange(db,{feed,nativeId:prior.nativeId,kind:prior.deadline!==null&&prior.deadline<=now?"expiry":"sample-omission",
+        if(sourceObservations.get(feed)?.has(prior.nativeId)||withdrawals.has(prior.nativeId)||expiries.has(prior.nativeId))continue;
+        appendChange(db,{feed,nativeId:prior.nativeId,kind:missingKind(prior.nativeId,prior.deadline),
           priorEvidence:"known",previousSeq:prior.seq,fingerprint:prior.fingerprint,publishedAt:prior.publishedAt,
           renewedAt:prior.renewedAt,observedAt:prior.observedAt,checkedAt:now,deadline:prior.deadline,
           safeUrl:prior.safeUrl,excerpt:null,recordedAt:now});
       }
-      for(const tombstone of [...withdrawn.values(),...expired.values()]){
-        if(tombstone.feed!==feed||priorById.has(tombstone.n.id))continue;
-        const previous=latestChange(db,feed,tombstone.n.id);
-        appendChange(db,{feed,nativeId:tombstone.n.id,kind:tombstone.n.status==="withdrawn"?"withdrawal":"expiry",
-          priorEvidence:previous?"known":"unavailable",previousSeq:previous?.seq??null,fingerprint:tombstone.fingerprint,
-          publishedAt:tombstone.n.published,renewedAt:tombstone.n.renewedAt??null,observedAt:now,checkedAt:now,
-          deadline:tombstone.n.deadline,safeUrl:tombstone.n.url,excerpt:null,recordedAt:now});
+      for(const [kind,tombstones] of [["withdrawal",withdrawals],["expiry",expiries]] as const){
+        for(const tombstone of tombstones.values()){
+          if(priorById.has(tombstone.n.id))continue;
+          const previous=latestChange(db,feed,tombstone.n.id);
+          if(previous?.kind===kind)continue;
+          appendChange(db,{feed,nativeId:tombstone.n.id,kind,
+            priorEvidence:previous?"known":"unavailable",previousSeq:previous?.seq??null,fingerprint:tombstone.fingerprint,
+            publishedAt:tombstone.n.published,renewedAt:tombstone.n.renewedAt??null,observedAt:now,checkedAt:now,
+            deadline:tombstone.n.deadline,safeUrl:tombstone.n.url,excerpt:null,recordedAt:now});
+        }
       }
       refresh.run(feed,now,now+refreshInterval,version);
     }
@@ -316,7 +324,7 @@ export async function publishPublicFeeds(input:Partial<Record<Feed,GlobalNotice[
       const renewal=latestVerifiedRenewal(db,n.id,n.status==="renewed"&&n.renewedAt?{feed,renewedAt:n.renewedAt}:null);
       remove.run(n.id);
       save.run(feed,n.id,n.buyerId,n.buyer,n.country,n.title,n.url,publication.published,n.deadline,fingerprint,
-        offers[i]??null,now,renewal?.renewedAt??null,addUtcMonths(now,12),publication.feed,renewal?.feed??null);
+        offers[i]??null,now,renewal?.renewedAt??null,addUtcMonths(now,12),publication.feed,renewal?.feed??null,version);
     });
     if(changed.length || retired)db.prepare("INSERT OR REPLACE INTO generation VALUES(1,?)").run(randomUUID());
     recent=undefined;
@@ -324,34 +332,41 @@ export async function publishPublicFeeds(input:Partial<Record<Feed,GlobalNotice[
   }).immediate(),now);
 }
 
+function changeSelect(db:Database.Database){
+  const renewedAt=columns(db,"source_changes").has("renewedAt")?"renewedAt":"NULL";
+  // Baselines recorded before provenance tracking must not pass their dates off as publication.
+  const dated=(value:string)=>applied(db,publicationProvenanceVersion)?value:`CASE WHEN kind<>'baseline' THEN ${value} END`;
+  return `SELECT seq,feed,nativeId,kind,priorEvidence,previousSeq,fingerprint,
+    ${dated("publishedAt")} publishedAt,${dated(renewedAt)} renewedAt,observedAt,checkedAt,deadline,safeUrl,
+    CASE WHEN excerptUntil>@now THEN excerpt ELSE NULL END excerpt,recordedAt
+    FROM source_changes WHERE metadataUntil>@now`;
+}
 export function publicChangePage(afterSequence=0,limit=250,now=Date.now()):{
   items:ChangeRow[];nextCursor:number;hasMore:boolean;historyGap:boolean
 }{
   if(!Number.isSafeInteger(afterSequence)||afterSequence<0||!Number.isSafeInteger(limit)||limit<1||limit>250)
     throw Error("Invalid public source history cursor or limit.");
-  if(!existsSync(path()))return {items:[],nextCursor:afterSequence,hasMore:false,historyGap:false};
-  return store(true,db=>{
-    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='source_changes'").get())
-      return {items:[],nextCursor:afterSequence,hasMore:false,historyGap:false};
-    const rows=db.prepare<[number,number,number],ChangeRow>(`SELECT seq,feed,nativeId,kind,priorEvidence,previousSeq,fingerprint,
-      publishedAt,renewedAt,observedAt,checkedAt,deadline,safeUrl,
-      CASE WHEN excerptUntil>? THEN excerpt ELSE NULL END excerpt,recordedAt
-      FROM source_changes WHERE seq>? ORDER BY seq LIMIT ?`).all(now,afterSequence,limit+1);
+  const empty={items:[],nextCursor:afterSequence,hasMore:false,historyGap:false};
+  if(!existsSync(path()))return empty;
+  return read(db=>{
+    if(!columns(db,"source_changes").size)return empty;
+    const rows=db.prepare<[Record<string,number>],ChangeRow>(changeSelect(db)+" AND seq>@after ORDER BY seq LIMIT @limit")
+      .all({now,after:afterSequence,limit:limit+1});
     const hasMore=rows.length>limit,items=rows.slice(0,limit);
     let previous=afterSequence,historyGap=false;
     for(const row of items){if(row.seq!==previous+1)historyGap=true;previous=row.seq;}
     const highWater=db.prepare<[],{seq:number}>("SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='source_changes'),0) seq").get()!.seq;
     if(!items.length&&highWater>afterSequence)historyGap=true;
     return {items,nextCursor:items.at(-1)?.seq??(historyGap?highWater:afterSequence),hasMore,historyGap};
-  },now);
+  });
 }
 
 // This is a journal-sequence checkpoint for the Radar consumer. It is not the
 // current-notice rowid or a Business-scoped Finder cursor.
 export function publicSourceChangeCheckpoint(){
   if(!existsSync(path()))return 0;
-  return store(false,db=>{
-    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='source_change_checkpoints'").get())return 0;
+  return read(db=>{
+    if(!columns(db,"source_change_checkpoints").size)return 0;
     return db.prepare<[],{cursor:number}>(`SELECT cursor FROM source_change_checkpoints
       WHERE consumer='opportunity-radar'`).get()?.cursor??0;
   });
@@ -382,35 +397,45 @@ export function advancePublicSourceChangeCheckpoint(expected:number,next:number,
   }).immediate(),now);
 }
 
+// Whether the publication evidence, across mirrors, is still inside its window.
+function publicationSupported(db:Database.Database,nativeId:string,now:number){
+  if(!applied(db,publicationProvenanceVersion))return false;
+  const latest=(column:"publishedAt"|"renewedAt",where:string,order:string)=>db.prepare<[string,number],{feed:Feed;at:number}>(
+    `SELECT feed,${column} at FROM source_changes WHERE nativeId=? AND metadataUntil>? AND ${column} IS NOT NULL
+      AND ${where} ORDER BY ${column} ${order},feed LIMIT 1`).get(nativeId,now);
+  const basis=latest("renewedAt","kind='renewal'","DESC")??latest("publishedAt","kind<>'baseline'","ASC");
+  return !!basis&&basis.at>=now-publicationWindowDays[basis.feed]*day;
+}
 export function publicSourceHistory(feed:Feed,nativeId:string,limit=25,now=Date.now()):{
   currentState:"open"|"unconfirmed"|"withdrawn"|"expired"|"unavailable";
   changes:ChangeRow[];coverage:"current"|"stale"|"failed"|"unknown";lastVerifiedAt:number|null
 }{
   if(!Object.hasOwn(hosts,feed)||!nativeId||nativeId.length>160||!Number.isSafeInteger(limit)||limit<1||limit>100)
     throw Error("Invalid public source history request.");
-  if(!existsSync(path()))return {currentState:"unavailable",changes:[],coverage:"unknown",lastVerifiedAt:null};
-  return store(true,db=>{
-    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='source_changes'").get())
-      return {currentState:"unavailable",changes:[],coverage:"unknown",lastVerifiedAt:null};
-    const changes=db.prepare<[number,string,string,number],ChangeRow>(`SELECT seq,feed,nativeId,kind,priorEvidence,previousSeq,fingerprint,
-      publishedAt,renewedAt,observedAt,checkedAt,deadline,safeUrl,
-      CASE WHEN excerptUntil>? THEN excerpt ELSE NULL END excerpt,recordedAt
-      FROM source_changes WHERE feed=? AND nativeId=? ORDER BY seq DESC LIMIT ?`).all(now,feed,nativeId,limit);
+  const unavailable={currentState:"unavailable" as const,changes:[],coverage:"unknown" as const,lastVerifiedAt:null};
+  if(!existsSync(path()))return unavailable;
+  return read(db=>{
+    if(!columns(db,"source_changes").size)return unavailable;
+    const changes=db.prepare<[Record<string,number|string>],ChangeRow>(
+      changeSelect(db)+" AND feed=@feed AND nativeId=@nativeId ORDER BY seq DESC LIMIT @limit").all({now,feed,nativeId,limit});
+    const source=db.prepare<[string],{refreshed:number;retry:number}>("SELECT refreshed,retry FROM sources WHERE feed=?").get(feed);
+    const fresh=!!source&&source.refreshed<=now&&source.refreshed>now-day;
+    let coverage:"current"|"stale"|"failed"|"unknown"="unknown";
+    if(source&&source.refreshed<=now){
+      coverage=source.retry!==source.refreshed+refreshInterval?"failed":fresh?"current":"stale";
+    }
     const latest=changes[0];
     let currentState:"open"|"unconfirmed"|"withdrawn"|"expired"|"unavailable"="unavailable";
     if(latest){
-      if(latest.kind==="baseline"||latest.kind==="sample-omission")currentState="unconfirmed";
-      else if(latest.kind==="withdrawal")currentState="withdrawn";
-      else if(latest.kind==="expiry" || (latest.deadline!==null&&latest.deadline<=now))currentState="expired";
-      else currentState="open";
-    }
-    const source=db.prepare<[string],{refreshed:number;retry:number}>("SELECT refreshed,retry FROM sources WHERE feed=?").get(feed);
-    let coverage:"current"|"stale"|"failed"|"unknown"="unknown";
-    if(source){
-      coverage=source.refreshed>now?"unknown":source.retry!==source.refreshed+refreshInterval?"failed":source.refreshed>now-day?"current":"stale";
+      if(latest.kind==="withdrawal")currentState="withdrawn";
+      else if(latest.kind==="expiry")currentState="expired";
+      else if(!listed.has(latest.kind))currentState="unconfirmed";
+      else if(latest.deadline!==null&&latest.deadline<=now)currentState="expired";
+      // A failed fetch keeps the last verified sample only while it is still fresh.
+      else currentState=fresh&&publicationSupported(db,nativeId,now)?"open":"unconfirmed";
     }
     return {currentState,changes,coverage,lastVerifiedAt:source?.refreshed||null};
-  },now);
+  });
 }
 
 export function feedsDue(now:number){
@@ -423,15 +448,18 @@ export function feedsDue(now:number){
 }
 export function backoffFeed(feed:Feed,now=Date.now()){
   store(true,db=>db.transaction(()=>{
+    const source=db.prepare<[string],{refreshed:number;retry:number}>("SELECT refreshed,retry FROM sources WHERE feed=?").get(feed);
+    // One entry per outage, however many retries fail before the next success.
+    const alreadyFailed=!!source&&source.retry!==source.refreshed+refreshInterval;
     db.prepare(`INSERT INTO sources VALUES(?,0,?,?)
       ON CONFLICT(feed) DO UPDATE SET retry=excluded.retry`).run(feed,now+300000,version);
-    appendChange(db,{feed,nativeId:null,kind:"fetch-failure",priorEvidence:"unavailable",previousSeq:null,
+    if(!alreadyFailed)appendChange(db,{feed,nativeId:null,kind:"fetch-failure",priorEvidence:"unavailable",previousSeq:null,
       fingerprint:null,publishedAt:null,renewedAt:null,observedAt:null,checkedAt:now,deadline:null,
       safeUrl:null,excerpt:null,recordedAt:now});
   }).immediate(),now);
 }
 const filterLive=` CROSS JOIN sources s ON n.feed=s.feed WHERE n.publicationVerified=1 AND s.revision=@version
-  AND s.refreshed>@fresh AND n.deadline>@now
+  AND s.refreshed>@fresh AND n.deadline>@now AND n.retentionUntil>@now
   AND coalesce(n.renewedAt,n.published)>=@now-(${publicationWindowSql})*86400000 AND n.offer IS NOT NULL`;
 const live=" FROM notices n"+filterLive;
 const params=(now:number)=>({now,fresh:now-day,version});
@@ -443,7 +471,7 @@ function routingIndex(db:Database.Database,now:number){
   if(!token)return;
   if(recent && recent.token===token && now>=recent.at && now<recent.until)return recent;
   const rows=db.prepare<[ReturnType<typeof params>],{offer:string;country:string;seq:number;expiry:number}>(
-    `SELECT offer,country,max(seq) seq,min(min(deadline,coalesce(renewedAt,published)+(${publicationWindowSql})*86400000+1,refreshed+86400000)) expiry`+
+    `SELECT offer,country,max(seq) seq,min(min(deadline,retentionUntil,coalesce(renewedAt,published)+(${publicationWindowSql})*86400000+1,refreshed+86400000)) expiry`+
       live+" GROUP BY offer,country").all(params(now));
   const groups=new Map<string,Map<string,number>>();
   let until=Number.MAX_SAFE_INTEGER;
@@ -462,7 +490,8 @@ function routingIndex(db:Database.Database,now:number){
 export function routeProfiles(profiles:Map<string,Profile>,now:number){
   const result=new Map<string,string>();
   if(!profiles.size || !existsSync(path()))return result;
-  return store(true,db=>db.transaction(()=>{
+  return read(db=>{
+    if(!hasVerifiedNotices(db))return result;
     const index=routingIndex(db,now);
     if(!index)return result;
     for(const [id,p] of profiles){
@@ -474,7 +503,7 @@ export function routeProfiles(profiles:Map<string,Profile>,now:number){
       if(seq)result.set(id,hash([version,index.epoch,id,p])+":"+seq+":"+index.token+":"+index.until);
     }
     return result;
-  })(),now);
+  });
 }
 function filterSegment(db:Database.Database,p:Profile){
   if(!p.buyerTerms&&!p.needTerms&&!p.excludeTerms)return "";
@@ -482,12 +511,12 @@ function filterSegment(db:Database.Database,p:Profile){
   return " AND matches_segment(n.buyer,n.title)";
 }
 export function publicPage(profile:Profile,after:number,now:number){
-  return store(true,db=>db.prepare<[Record<string,string|number>],Row>(
+  return read(db=>!hasVerifiedNotices(db)?[]:db.prepare<[Record<string,string|number>],Row>(
     "SELECT n.seq,n.feed,n.id,n.buyerId,n.buyer,n.country,n.title,n.url,n.published,n.deadline,n.fingerprint,n.offer,n.observed,n.renewedAt FROM notices n NOT INDEXED"+
     filterLive+` AND n.seq>@after AND n.offer IN (SELECT value FROM json_each(@offers))
     AND (@world=1 OR country IN (SELECT value FROM json_each(@countries)))`+filterSegment(db,profile)+" ORDER BY seq LIMIT 501")
     .all({...params(now),after,offers:JSON.stringify(profile.offers),countries:JSON.stringify(profile.countries),
-      world:+profile.countries.includes("*")}),now);
+      world:+profile.countries.includes("*")}));
 }
 
 // Count the candidate pool once per equivalent set of filters. These are
@@ -495,7 +524,8 @@ export function publicPage(profile:Profile,after:number,now:number){
 export function candidateCounts(profiles:Map<string,Profile>,now:number){
   const counts=new Map<string,number>();
   if(!profiles.size || !existsSync(path()))return counts;
-  return store(true,db=>db.transaction(()=>{
+  return read(db=>{
+    if(!hasVerifiedNotices(db))return new Map([...profiles.keys()].map(id=>[id,0]));
     const groups=new Map<string,number>();
     const sql="SELECT count(DISTINCT buyerId) n"+live+` AND n.offer IN (SELECT value FROM json_each(@offers))
        AND (@world=1 OR country IN (SELECT value FROM json_each(@countries)))`;
@@ -513,18 +543,18 @@ export function candidateCounts(profiles:Map<string,Profile>,now:number){
       counts.set(id,count);
     }
     return counts;
-  })(),now);
+  });
 }
 
 // Lazy snapshot for a single Manager read. Never persist private routing
 // criteria in the shared store or reopen SQLite for every scored observation.
 export function currentNotices(profile:Profile,now:number){
   if(!existsSync(path()))return new Map<string,number>();
-  return store(true,db=>new Map(db.prepare<[Record<string,string|number>],{id:string;observed:number}>(
+  return read(db=>new Map(!hasVerifiedNotices(db)?[]:db.prepare<[Record<string,string|number>],{id:string;observed:number}>(
     "SELECT id,observed"+live+` AND offer IN (SELECT value FROM json_each(@offers))
       AND (@world=1 OR country IN (SELECT value FROM json_each(@countries)))`+filterSegment(db,profile))
     .all({...params(now),offers:JSON.stringify(profile.offers),countries:JSON.stringify(profile.countries),
-      world:+profile.countries.includes("*")}).map(r=>[r.id,r.observed])),now);
+      world:+profile.countries.includes("*")}).map(r=>[r.id,r.observed])));
 }
 
 // Include unmet needs that have no catalogue match. The private business
@@ -532,12 +562,12 @@ export function currentNotices(profile:Profile,now:number){
 export type DemandNotice=GlobalNotice & {offer:string|null;feed:Feed;observed:number};
 export function demandNotices(now:number):DemandNotice[]{
   if(!existsSync(path()))throw Error("No shared demand snapshot.");
-  return store(true,db=>db.prepare<Record<string,number|string>,DemandNotice>(`
+  return read(db=>!hasVerifiedNotices(db)?[]:db.prepare<Record<string,number|string>,DemandNotice>(`
     SELECT n.seq,n.feed,n.id,n.buyerId,n.buyer,n.country,n.title,n.url,n.published,n.deadline,n.fingerprint,n.offer,n.observed,n.renewedAt
     FROM notices n JOIN sources s ON n.feed=s.feed
     WHERE s.revision=@version AND s.refreshed>@fresh AND s.refreshed<=@now
-      AND n.publicationVerified=1 AND n.observed<=@now AND n.deadline>@now
+      AND n.publicationVerified=1 AND n.observed<=@now AND n.deadline>@now AND n.retentionUntil>@now
       AND coalesce(n.renewedAt,n.published)>=@now-(${publicationWindowSql})*86400000
       AND coalesce(n.renewedAt,n.published)<=@now
-    ORDER BY n.published,n.id`).all(params(now)),now);
+    ORDER BY n.published,n.id`).all(params(now)));
 }
