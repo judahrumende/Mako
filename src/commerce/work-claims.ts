@@ -92,20 +92,24 @@ function businessWorkRiskClass(kind:string,action:string):CapabilityScope["riskC
   // Caller-defined labels cannot silently inherit the lower, medium-risk gate.
   return "high";
 }
-function capabilityScope(agentId:string,work:Pick<Row,"businessId"|"kind"|"action"|"revision"|"prompt">,
-  contract:BusinessWorkContract|undefined):CapabilityScope {
+type CapabilityWork = Pick<Row,"businessId"|"kind"|"action"|"revision"|"prompt">;
+function capabilityScope(agentId:string,work:CapabilityWork,contract:BusinessWorkContract|undefined):CapabilityScope {
   const config=loadAgent(agentDirectory(agentId));
   const policy=approvedModelSpending(config);
   const provider=policy.monetary?.provider??policy.preferred;
   const model=provider==="openai"?OPENAI_MODEL:provider==="openrouter"?OPENROUTER_MODEL:chatGptStatus().model??"unavailable";
+  return workScope(agentId,work,contract,{policyVersion:capabilityPolicyVersion(config),provider,model});
+}
+function workScope(agentId:string,work:CapabilityWork,contract:BusinessWorkContract|undefined,
+  execution:Pick<CapabilityScope,"policyVersion"|"provider"|"model">):CapabilityScope {
   const riskClass=businessWorkRiskClass(work.kind,work.action);
   const capabilityVersion=contract
     ? "business-work-v2:"+hash([work.prompt,helperScopeHash(contract,
         sourceEvidenceHash(work.revision,contract.acceptedInputs,contract.acceptedInputEvidence))])
     : "business-work-v1:"+digest(work.prompt);
   return {agentId,businessId:work.businessId,task:`${work.kind}:${work.action}`,capabilityVersion,
-    riskClass,policyVersion:capabilityPolicyVersion(config),dataRevision:work.revision,
-    route:"business-work",provider,model};
+    riskClass,policyVersion:execution.policyVersion,dataRevision:work.revision,
+    route:"business-work",provider:execution.provider,model:execution.model};
 }
 function storedCapabilityScope(db:Database.Database,agentId:string,r:Row) {
   return capabilityScope(agentId,r,contractFor(db,r.key));
@@ -1030,9 +1034,12 @@ function finishBusinessWork(db:Database.Database,r:Row,claim:WorkClaim,output:st
   if(!claim.claimant)throw Error("Business work claimant is unavailable.");
   const outputSha256=digest(output),contract=contractFor(db,r.key);
   if(!unitContractPrompt(db,r))throw Error("Accepted source evidence or prerequisite result is unavailable. Review the work plan.");
-  if(contract && (!job?.capabilityScopeJson || capabilityScopeDigest(JSON.parse(job.capabilityScopeJson))!==
-      capabilityScopeDigest(storedCapabilityScope(db,claim.claimant,r))))
-    throw Error("Current capability qualification does not match the completed work contract.");
+  if(contract){
+    const pinned:CapabilityScope|undefined=job?.capabilityScopeJson?JSON.parse(job.capabilityScopeJson):undefined;
+    // A later policy or model change cannot invalidate an already executed result.
+    if(!pinned || capabilityScopeDigest(pinned)!==capabilityScopeDigest(workScope(claim.claimant,r,contract,pinned)))
+      throw Error("Pinned capability qualification does not match the completed work contract.");
+  }
   let artifact:ArtifactRead|undefined,managerId:string|undefined;
   if(contract?.final){
     managerId=teamRoster().find(team=>team.businessId===r.businessId)?.managerId;

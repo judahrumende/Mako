@@ -152,6 +152,42 @@ it("holds a changed merge criterion after execution instead of recovering an unq
   } finally { close(); }
 });
 
+it.each(["intact", "missing pin", "prompt-only pin", "different Agent", "different revision"])(
+  "recovers a confirmed contracted result after a spending policy change only with matching evidence (%s)", async evidence=>{
+    const close=await fleet();
+    try {
+      const source={reference:"source",content:"Approved input",sha256:createHash("sha256").update("Approved input").digest("hex")};
+      const base=unit("policy-after-success");
+      const work={...base,contract:{planId:"fixed",unitId:"review",acceptedInputs:["source"],acceptedInputEvidence:[source],dependsOn:[]}};
+      offerBusinessWork("mira",work);
+      const now=Date.now()+1000;
+      const claim=dispatchBusinessWork(business,"mira",now)!;
+      startBusinessWork("mira",claim.jobId,now+1);
+      beginBusinessEffect(claim,now+2);
+      confirmBusinessEffect(claim,"confirmed-before-policy-change",now+3);
+      succeedClaimedJob(claim,"Reviewed.",now+4);
+      const pinned=businessWorkCapabilityScope("mira",work);
+      if(evidence!=="intact"){
+        const changed=evidence==="missing pin"?null:evidence==="prompt-only pin"?businessWorkCapabilityScope("mira",base):
+          evidence==="different Agent"?{...pinned,agentId:"lee"}:{...pinned,dataRevision:"other"};
+        withCommercialJobs("mira",(_jobs,db)=>db.prepare("UPDATE agent_jobs SET capability_scope_json=? WHERE id=?")
+          .run(changed?JSON.stringify(changed):null,claim.jobId));
+      }
+      const file=join(agentDirectory("mira"),"agent.json");
+      const config=JSON.parse(readFileSync(file,"utf8"));
+      writeFileSync(file,JSON.stringify({...config,unattended:{maxRequestNanos:9_000_000}}));
+      expect(businessWorkCapabilityScope("mira",work).policyVersion).not.toBe(pinned.policyVersion);
+      expect(businessWorkAllowed("mira",claim.jobId,now+5)).toBe(false);
+      expect(()=>beginBusinessEffect(claim,now+5)).toThrow(/qualification/);
+      const recovered=recoverExpiredBusinessWork(business,now+6);
+      expect(recovered).toMatchObject([evidence==="intact"?{state:"completed",output:"Reviewed."}:{state:"blocked",output:null}]);
+      expect(recoverExpiredBusinessWork(business,now+7)).toEqual([]);
+      expect(operationStore(false,db=>db.prepare("SELECT state,receipt FROM business_work_effects WHERE effectId=?").get(claim.effectId)))
+        .toEqual({state:"confirmed",receipt:"confirmed-before-policy-change"});
+    } finally { close(); }
+  },
+);
+
 it("rechecks the exact saved provider and execution limits before a pinned Job can start",async()=>{
   const close=await fleet();
   try{

@@ -6,6 +6,12 @@ database. The command also checks the local Agent identity, approved unattended
 provider and model, policy revision, current Business membership, commercial
 operation and worker lock.
 
+Use `business-work-v1` for prompt-only work. For contracted work, the
+`business-work-v2` scope binds the prompt to the plan, unit, accepted inputs,
+dependencies, merge criteria, helper tasks, file permissions, concurrency limit,
+and final output path. If the contract changes, sign a fresh pack for the new
+observed scope. A prompt-only pack cannot qualify contracted work.
+
 ## Signed pack
 
 The release process supplies a JSON file with exactly these top-level fields:
