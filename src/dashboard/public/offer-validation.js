@@ -77,7 +77,7 @@ function evidenceEntry(experimentId){
   return panel;
 }
 
-export function offerValidationPanel(initial){
+export function offerValidationPanel(initial,comparison){
   const rows=stack(), message=note("");
   message.setAttribute("role","status");
   let offset=0,scope,loading=false;
@@ -104,8 +104,22 @@ export function offerValidationPanel(initial){
     finally{observationLoading=false;}
   }
   current.addEventListener("toggle",()=>{if(current.open&&!observationsLoaded)void loadObservations(0);});
+  const comparisonPanel=disclosure("Private offer comparison",
+    note("Checked "+(comparison?.checkedAt?new Date(comparison.checkedAt).toLocaleString():"Unconfirmed")),
+    note("Live selection · "+(comparison?.liveSelection??"unproven")),
+    note("Primary hypothesis · "+(comparison?.primary?"Experiment "+comparison.primary.experimentId+" · "+comparison.primary.decision:"Unconfirmed")),
+    note("Validated fallback · "+(comparison?.fallback?"Experiment "+comparison.fallback.experimentId:"No current validated fallback")),
+    note("Private research does not authorize outreach, publication, spending, quotes or delivery."),
+    ...(comparison?.candidates??[]).map(c=>el("section","ws-stack-small",
+      note("Candidate · Experiment "+c.experimentId+" · "+c.decision),
+      note("Buyer problem · "+c.problem),note("Evidence source · "+(c.source??"Unconfirmed")),
+      note("Observed · "+(c.observedAt?new Date(c.observedAt).toLocaleString():"Unconfirmed")+" · "+c.recency),
+      note("Substitute · "+c.substitute),note("Scope · "+(c.scope??"Unrecorded")),note("Actual permitted reach · "+c.reach),
+      note("Existing service score · "+(c.existingScore===null?"Not comparable":c.existingScore)+" · "+c.existingScoreReason),
+      note("Price · "+c.price),note("Cost · "+c.cost),note("Settlement · "+c.settlement),note("Delivery capacity · "+c.deliveryCapacity),
+      note("Reason · "+c.reason),note("Next fact · "+c.nextStep))));
   const panel=disclosure("Offer validation",note("A test decision permits private validation only. Team funding and delivery retain their existing approvals."),
-    current,message,rows,el("div","ws-actions",prev,next,all));
+    comparisonPanel,current,message,rows,el("div","ws-actions",prev,next,all));
   function distribution(selection){
     if(!selection)return note("Distribution · No current recommendation. Refresh offer validation.");
     const names=new Map(selection.comparisons.map(c=>[c.id,c.name]));

@@ -619,7 +619,7 @@ export function operationPanel(){
     const checks=[...s.blockers,...s.channels];
     const current=s.running?(checks.length||r?.error||r?.chief?.status==="blocked"||r?.teams?.blocked?.length?"Needs attention":"Enabled"):s.enabled?"Blocked":s.launch?"Stopped":"Setup";
     const body=stack(status(current,"neutral"),note("The Chief reviews sales and coordinates funded teams while this server runs. Existing model limits and purchase, message and payment approvals apply."));
-    body.append(portfolioScoreboard(),decisionPanel(),servicePanel(s.commercialClock?.launch),subscriptionPanel(),offerValidationPanel(s.offerDecisions),...commercialProofPanels());
+    body.append(portfolioScoreboard(),decisionPanel(),servicePanel(s.commercialClock?.launch),subscriptionPanel(),offerValidationPanel(s.offerDecisions,s.offerComparison),...commercialProofPanels());
     if(s.readiness){
       const labels={seller:"Legal seller",receiving:"Receiving route",delivery:"Delivery",acquisition:"Acquisition authority"};
       const prompts={

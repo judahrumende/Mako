@@ -60,6 +60,17 @@ it("records a dated offer decision in the commercial review and rejects unsuppor
       .toMatchObject({decision:"test",price:"AUD 49.00"});
     expect(status.offerDecisions.items.find((d:{experimentId:number})=>d.experimentId===45))
       .toMatchObject({decision:"defer",reason:expect.stringMatching(/stale/)});
+    expect(status.offerComparison).toMatchObject({
+      checkedAt:expect.any(Number),
+      authority:"private-research-only",
+      primary:{experimentId:44,reach:"Recorded request route; no broader reach proven."},
+      fallback:null,
+      liveSelection:"unproven",
+    });
+    expect(status.offerComparison.candidates).toEqual(expect.arrayContaining([
+      expect.objectContaining({experimentId:44,substitute:"Unrecorded",cost:expect.stringMatching(/Cash and labour cost unverified/)}),
+      expect.objectContaining({experimentId:42,reach:"Unknown or unproven."}),
+    ]));
     expect(offerDecisionFor(44)?.decision).toBe("test");
     expect(offerDecisionFor(44,now+31*86400000)).toBeUndefined();
     // Audit evidence must support the selected AUD price and its cost floor.
@@ -98,8 +109,8 @@ it("records a dated offer decision in the commercial review and rejects unsuppor
           await page.goto("http://127.0.0.1:"+address.port+"/settings?theme="+theme+"#commercial");
           try{await page.getByText("Offer validation",{exact:true}).click();}
           catch(error){throw Error("Offer panel unavailable: "+(await page.locator("body").innerText()).slice(-2500),{cause:error});}
-          await page.getByText("Experiment 42 · reject",{exact:true}).click();
-          await expect.poll(()=>page.getByText(/Price-list comparison cannot establish savings/).isVisible()).toBe(true);
+          await page.getByText("Experiment 42 · reject",{exact:true}).last().click();
+          await expect.poll(()=>page.getByText(/Price-list comparison cannot establish savings/).last().isVisible()).toBe(true);
           expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
           await page.close();
         }
