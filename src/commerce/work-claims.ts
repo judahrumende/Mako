@@ -14,7 +14,8 @@ import { OPENAI_MODEL } from "../inference/openai-session.js";
 import { OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { chatGptStatus } from "../inference/chatgpt-session.js";
 import { capabilityPolicyVersion } from "./capability-authority.js";
-import { jobResolvedByOwner } from "../state/jobs.js";
+import { jobResolvedByOwner, type JobStore } from "../state/jobs.js";
+import { fleetPaused } from "../state/fleet-state.js";
 import { capabilityDispatchAvailable, capabilityEffectAdmissible, capabilityScopeDigest, observeCapabilityScope,
   type CapabilityScope, type VerifiedCapabilityOutcome } from "./agent-capabilities.js";
 import { operationStore } from "./commercial-store.js";
@@ -495,6 +496,26 @@ export function offerBusinessWork(managerId:string,offer:WorkOffer) {
   });
 }
 
+function unstartedAssignment(db:Database.Database,key:string,generation:number,agentId:string) {
+  const history=db.prepare<[string,number],{event:string;evidence:string}>(`SELECT event,evidence FROM business_work_events
+    WHERE workKey=? AND generation=? AND event IN ('assigned','started','effectStarted')`).all(key,generation);
+  return history.length===1 && history[0].event==="assigned" && history[0].evidence===agentId;
+}
+
+// The operation store may commit a release just before the Agent store rolls back.
+function retireReleasedJob(db:Database.Database,jobs:JobStore,businessId:string,agentId:string,jobId:string,now:number) {
+  const match=/^commercial-work-([a-f0-9]{64})-([1-9][0-9]*)$/.exec(jobId);
+  if(!match || fleetPaused())return false;
+  const key=match[1], generation=Number(match[2]);
+  if(!Number.isSafeInteger(generation+1))return false;
+  const released=db.prepare(`SELECT 1 FROM business_work w JOIN business_work_events e ON e.workKey=w.key
+    WHERE w.businessId=? AND w.key=? AND w.generation>? AND w.jobId IS NOT ?
+      AND e.generation=? AND e.event='recovered' AND e.evidence='Recovered before execution'
+      AND NOT EXISTS (SELECT 1 FROM business_work_effects WHERE (workKey=w.key OR effectId=w.effectId) AND generation=?)`)
+    .get(businessId,key,generation,jobId,generation+1,generation);
+  return !!released && unstartedAssignment(db,key,generation,agentId) && jobs.expireUnstartedBusinessJob(jobId,now);
+}
+
 // Reserve first. A crash before queue insertion leaves the same reservation
 // available to its original Agent for idempotent enqueue.
 export function dispatchBusinessWork(businessId:string,agentId:string,now:number):WorkClaim|undefined {
@@ -504,9 +525,11 @@ export function dispatchBusinessWork(businessId:string,agentId:string,now:number
   try { recoverExpiredBusinessWork(businessId,now); } catch { return; }
   return withCommercialJobs(agentId,(jobs,agentDb)=>{
     if (jobs.running()) return;
-    const queued=jobs.next(false);
     acceptPendingManagedHandovers(businessId,agentId,now);
     const selected=write(db=>{
+      if(fleetPaused())return;
+      let queued=jobs.next(false);
+      while(queued && retireReleasedJob(db,jobs,businessId,agentId,queued.id,now))queued=jobs.next(false);
       const rows=db.prepare<[string],Row>(`SELECT * FROM business_work WHERE businessId=?
         AND state IN ('ready','assigned') ORDER BY dueAt,rowid`).all(businessId);
       for (const r of rows) {
@@ -592,6 +615,7 @@ export function dispatchBusinessWork(businessId:string,agentId:string,now:number
 // reassigned automatically. All other outcomes retain their original identity.
 export function recoverExpiredBusinessWork(businessId:string,now:number):BusinessWork[] {
   time(now);
+  if(fleetPaused())return [];
   businessId=businessWorkScope(businessId).id;
   const rows=read(db=>!exists(db)?[]:db.prepare<[string,number],Row>(`SELECT * FROM business_work WHERE businessId=?
     AND (state='started' OR (state='assigned' AND expiresAt<=?))`).all(businessId,now));
@@ -615,7 +639,9 @@ export function recoverExpiredBusinessWork(businessId:string,now:number):Busines
         const job=snapshot.jobId?jobs.get(snapshot.jobId):undefined;
         return write(db=>{
           const r=row(db,snapshot.key);
-          if(r.generation!==snapshot.generation||r.state!==snapshot.state||r.jobId!==snapshot.jobId)return undefined;
+          if(r.generation!==snapshot.generation || r.state!==snapshot.state || r.jobId!==snapshot.jobId ||
+              r.claimant!==snapshot.claimant || r.businessId!==businessId || r.effectId!==snapshot.effectId ||
+              r.expiresAt!==snapshot.expiresAt || fleetPaused())return undefined;
           if(!eligible(db,r,r.claimant!)){
             const progress="Work eligibility changed; Manager review required.";
             db.prepare(`UPDATE business_work SET generation=generation+1,state='blocked',expiresAt=NULL,progress=? WHERE key=?`)
@@ -632,7 +658,9 @@ export function recoverExpiredBusinessWork(businessId:string,now:number):Busines
               db.prepare(`UPDATE business_work SET generation=generation+1,state='blocked',expiresAt=NULL,
                 progress=? WHERE key=?`).run(error instanceof Error?error.message:"Succeeded Job requires Manager reconciliation.",r.key);
             }
-          }else if(r.state==="assigned"&&(!job||job.state==="queued"&&job.attempts===0)&&!effect){
+          }else if(r.state==="assigned" && r.expiresAt!==null && r.expiresAt<=now && !effect &&
+              r.jobId===`commercial-work-${r.key}-${r.generation}` && unstartedAssignment(db,r.key,r.generation,r.claimant!) &&
+              (!job || jobs.expireUnstartedBusinessJob(job.id,now))){
             db.prepare(`UPDATE business_work SET generation=generation+1,state='ready',claimant=NULL,jobId=NULL,
               expiresAt=NULL,progress='Recovered before execution' WHERE key=?`).run(r.key);
           }else if(r.state==="started"&&(r.expiresAt??0)>now&&(!job||job.state==="queued"||job.state==="running"))return undefined;
@@ -641,7 +669,7 @@ export function recoverExpiredBusinessWork(businessId:string,now:number):Busines
           const updated=row(db,r.key);event(db,updated,now,"recovered",updated.progress);
           return decode(updated,contractFor(db,updated.key));
         });
-      },true);
+      },snapshot.state!=="assigned");
       if(changed)recovered.push(changed);
     }catch{/* Preserve unavailable Agent and operation evidence for later recovery. */}
   }

@@ -1552,6 +1552,105 @@ it("uses the durable Business identity when a Team has a legacy key",async()=>{
 });
 
 
+it.each(["legacy unscoped", "expired qualification"])("retires an unstarted Job at lease expiry and dispatches the next eligible unit (%s)", async mode => {
+  const close=await fleet();
+  try {
+    const now=Date.now()+1000;
+    offerBusinessWork("mira",unit("expired"));
+    const old=dispatchBusinessWork(business,"mira",now)!;
+    withCommercialJobs("mira",(jobs,db)=>{
+      if(mode==="legacy unscoped")db.prepare("UPDATE agent_jobs SET capability_scope_json=NULL WHERE id=?").run(old.jobId);
+      else db.prepare("UPDATE agent_capability_scopes SET expires_at=?").run(now-1);
+      expect(jobs.claim(now,now+1000,true,old.jobId)).toBeUndefined();
+      expect(jobs.get(old.jobId)).toMatchObject({state:"queued",attempts:0});
+    });
+    const expired=old.expiresAt!+1;
+    const [released]=recoverExpiredBusinessWork(business,expired);
+    expect(released).toMatchObject({state:"ready",jobId:null,claimant:null});
+    expect(withCommercialJobs("mira",jobs=>jobs.get(old.jobId),true)).toMatchObject({state:"failed",attempts:0});
+    expect(dispatchBusinessWork(business,"lee",expired)?.key).toBe(old.key);
+    const fresh=offerBusinessWork("mira",{...unit("next"),prompt:"Review a different approved order."});
+    const next=dispatchBusinessWork(business,"mira",expired+1)!;
+    expect(next.key).toBe(fresh.key);
+    expect(withCommercialJobs("mira",jobs=>jobs.claim(expired+1,expired+1000,true))?.id).toBe(next.jobId);
+  } finally { close(); }
+});
+
+it.each(["verified release", "wrong assignee", "uncertain effect", "fleet pause"])(
+  "rechecks a released generation after the operation commit outlives the Agent transaction (%s)", async evidence=>{
+    const close=await fleet();
+    try {
+      const now=Date.now()+1000;
+      offerBusinessWork("mira",unit("interrupted-release"));
+      const old=dispatchBusinessWork(business,"mira",now)!;
+      const expired=old.expiresAt!+1;
+      withCommercialJobs("mira",(_jobs,db)=>db.prepare("UPDATE agent_jobs SET capability_scope_json=NULL WHERE id=?").run(old.jobId));
+      // A deferred constraint fails the Agent commit only after the operation store has committed.
+      withCommercialJobs("mira",(_jobs,db)=>db.exec(`
+        CREATE TABLE interrupt_release(jobId TEXT REFERENCES agent_jobs(id) DEFERRABLE INITIALLY DEFERRED);
+        CREATE TRIGGER fail_agent_commit AFTER UPDATE OF state ON agent_jobs WHEN NEW.state='failed'
+        BEGIN INSERT INTO interrupt_release VALUES ('missing-job'); END;`));
+      recoverExpiredBusinessWork(business,expired);
+      expect(businessWorkClaims(business)[0]).toMatchObject({state:"ready",claimant:null,jobId:null});
+      withCommercialJobs("mira",(jobs,db)=>{
+        expect(jobs.get(old.jobId)).toMatchObject({state:"queued",attempts:0});
+        db.exec("DROP TRIGGER fail_agent_commit");
+      });
+      const replacement=dispatchBusinessWork(business,"lee",expired)!;
+      expect(replacement.key).toBe(old.key);
+      const fresh=offerBusinessWork("mira",unit("available"));
+      if(evidence==="wrong assignee")operationStore(true,db=>db.prepare(
+        "UPDATE business_work_events SET evidence='lee' WHERE workKey=? AND generation=? AND event='assigned'").run(old.key,old.generation));
+      if(evidence==="uncertain effect")operationStore(true,db=>db.prepare(
+        "INSERT INTO business_work_effects(effectId,workKey,generation,state) VALUES(?,?,?,'unknown')").run(old.effectId,old.key,old.generation));
+      if(evidence==="fleet pause")pauseFleet(true);
+      const next=dispatchBusinessWork(business,"mira",expired+1);
+      if(evidence!=="verified release"){
+        expect(next).toBeUndefined();
+        expect(withCommercialJobs("mira",jobs=>jobs.get(old.jobId),true)).toMatchObject({state:"queued",attempts:0});
+        return;
+      }
+      expect(next?.key).toBe(fresh.key);
+      expect(withCommercialJobs("mira",jobs=>jobs.get(old.jobId),true)).toMatchObject({state:"failed",attempts:0});
+      expect(withCommercialJobs("lee",jobs=>jobs.get(replacement.jobId),true)).toMatchObject({state:"queued",attempts:0});
+      expect(dispatchBusinessWork(business,"mira",expired+2)?.jobId).toBe(next!.jobId);
+    } finally { close(); }
+  },
+);
+
+it.each(["attempt", "effect", "usage", "review", "paused", "fleet pause", "renewed", "wrong identity"])(
+  "does not automatically release an expired assignment with %s evidence", async condition=>{
+    const close=await fleet();
+    try {
+      const now=Date.now()+1000;
+      offerBusinessWork("mira",unit("protected"));
+      const old=dispatchBusinessWork(business,"mira",now)!;
+      const expired=old.expiresAt!+1;
+      withCommercialJobs("mira",(jobs,db)=>{
+        if(condition==="attempt")jobs.claim(now,expired+1000,true,old.jobId);
+        if(condition==="usage")db.prepare(`INSERT INTO provider_usage(attempt_id,started_at,job_id,purpose,model,status)
+          VALUES('attempt','2027-01-01',?,'work','fixture','actual')`).run(old.jobId);
+        if(condition==="review")db.prepare("UPDATE agent_jobs SET state='needs_review' WHERE id=?").run(old.jobId);
+        if(condition==="paused")jobs.pause("Owner paused");
+      });
+      if(condition==="fleet pause")pauseFleet(true);
+      if(condition==="effect")operationStore(true,db=>db.prepare(
+        "INSERT INTO business_work_effects(effectId,workKey,generation,state) VALUES(?,?,?,'unknown')").run(old.effectId,old.key,old.generation));
+      if(condition==="renewed")operationStore(true,db=>db.prepare("UPDATE business_work SET expiresAt=? WHERE key=?").run(expired+1000,old.key));
+      if(condition==="wrong identity")operationStore(true,db=>db.prepare("UPDATE business_work SET jobId=? WHERE key=?").run(old.jobId+"-wrong",old.key));
+      recoverExpiredBusinessWork(business,expired);
+      const [current]=businessWorkClaims(business);
+      expect(current.state).not.toBe("ready");
+      if(["paused","review","fleet pause","renewed"].includes(condition))expect(current.state).toBe("assigned");
+      const db=createDatabase(stateFile(agentDirectory("mira")));
+      try {
+        expect(new JobStore(db.raw,false).get(old.jobId)?.state)
+          .toBe(condition==="attempt"?"running":condition==="review"?"needs_review":"queued");
+      } finally { db.close(); }
+    } finally { close(); }
+  },
+);
+
 it("reclaims an expired unstarted claim and fences its old claimant",async()=>{
   const close=await fleet();
   try {

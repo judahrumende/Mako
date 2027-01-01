@@ -240,6 +240,22 @@ export class JobStore {
     }).immediate();
   }
 
+  expireUnstartedBusinessJob(id: string, now: number): boolean {
+    return this.db.transaction(() => {
+      const changed = this.db.prepare(`UPDATE agent_jobs
+        SET state='failed',error='Business assignment expired before execution.',failure_kind='recovery',
+          finished_at=?,transition_at=?
+        WHERE id=? AND id GLOB 'commercial-work-*' AND state='queued' AND attempts=0
+          AND claim IS NULL AND lease_until IS NULL AND started_at IS NULL AND effect_started=0
+          AND NOT EXISTS (SELECT 1 FROM provider_usage WHERE job_id=agent_jobs.id)
+          AND NOT EXISTS (SELECT 1 FROM job_checkpoints WHERE job_id=agent_jobs.id)
+          AND NOT EXISTS (SELECT 1 FROM job_transitions WHERE job_id=agent_jobs.id
+            AND state IN ('running','needs_review','succeeded','failed'))`).run(now, now, id).changes;
+      if (changed) this.recordTransition(id, null, "assignmentExpired", "failed", now);
+      return changed === 1;
+    }).immediate();
+  }
+
   refreshQueuedPrompt(id: string, prompt: string): boolean {
     if (!prompt.trim()) throw new Error("Job prompt is required.");
     return this.db.transaction(() => {
