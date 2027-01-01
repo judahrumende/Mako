@@ -473,12 +473,15 @@ export function mountWorkspaceView(root, route, background = false) {
       : reliability.records.length === 0
         ? el("p", "ws-meta", "No maintenance incident has been recorded yet.")
         : el("div", "ws-stack-small", ...reliability.records.map(incident => {
+          const heldReason = incident.reproductionReason === "incident-scope-mismatch"
+            ? "The evidence belongs to a different part of Mako."
+            : incident.reproductionReason === "artifact-storage-unavailable"
+              ? "Private storage is unavailable."
+              : "Mako couldn’t confirm that all private details were removed.";
           const reproduction = incident.reproductionStatus === "created"
             ? el("p", "ws-meta", "Fixture reproduction created. The private artifact expires within seven days.")
             : incident.reproductionStatus === "held"
-              ? el("p", "ws-meta", `Fixture reproduction held: ${incident.reproductionReason || "redaction unavailable"}.`)
-              : incident.reproductionStatus === "not-created"
-                ? el("p", "ws-meta", "No reproduction artifact has been created.") : null;
+              ? el("p", "ws-meta", "Fixture reproduction held. " + heldReason) : null;
           return card(el("h3", "", `Incident · ${incident.scope}`),
             el("p", "ws-meta", `Installed build: ${incident.buildIdentity}`),
             el("p", "ws-meta", `Source digest: ${incident.sourceDigest}`),
