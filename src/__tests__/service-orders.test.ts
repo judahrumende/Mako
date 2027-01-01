@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readFinancePayments, withFinance } from "../manual-finance.js";
 import { withSales } from "../sales-store.js";
+import { operationStore } from "../commerce/commercial-mandate.js";
 import { demandStore } from "../sales-demand.js";
-import { serviceQuoteSchema, serviceQuote } from "../commerce/service-quotes.js";
+import { serviceQuoteSchema, serviceQuote, checkServiceQuote } from "../commerce/service-quotes.js";
 import { selectServices,catalogueRevision } from "../commerce/service-mandate.js";
 import { issueServiceOrder,serviceInvoice,serviceOrders,confirmServicePayment,reverseServicePayment,
   downloadServiceOrder,previewServiceOrder,fulfilServiceOrders,acceptServiceDelivery } from "../commerce/service-orders.js";
+import { synchronizeBusinessOfferHolds } from "../commerce/commercial-offer-policy.js";
 
 import * as mandate from "../commerce/commercial-mandate.js";
 const state={enabled:true};
@@ -125,6 +127,49 @@ it("blocks buyer release when a cleared fixture settlement reverses before trans
   expect(()=>previewServiceOrder(token)).toThrow();
   expect(()=>downloadServiceOrder(token)).toThrow();
   expect(()=>confirmServicePayment(bank)).toThrow();
+});
+
+it("clears a paid review hold only after recorded delivery resolution",()=>{
+  const {reference}=issueServiceOrder(request);
+  confirmServicePayment(settle(reference));
+  withSales(db=>db.prepare("UPDATE service_orders SET review=1 WHERE reference=?").run(reference));
+  operationStore(true,db=>{
+    db.exec(`CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,serviceId TEXT,enabled INTEGER,approvedAt INTEGER);
+      INSERT INTO discovery_trial_bindings VALUES('business',2,'csv-cleanup',1,1);
+      CREATE TABLE commercial_offer_holds(businessId TEXT,reference TEXT,createdAt INTEGER,PRIMARY KEY(businessId,reference));`);
+  });
+  operationStore(true,db=>synchronizeBusinessOfferHolds(db,serviceOrders(),Date.now()));
+  const offer=()=>withSales(db=>{
+    const message=db.prepare("SELECT body FROM sales_messages WHERE id='sent'").get() as {body:string};
+    checkServiceQuote(db,{id:"sent",body:message.body},2,"csv-cleanup");
+  });
+  expect(()=>offer()).toThrow(/delivery issue/i);
+
+  withSales(db=>db.prepare("UPDATE service_orders SET review=0,transmittedAt=? WHERE reference=?")
+    .run(Date.now(),reference));
+  operationStore(true,db=>synchronizeBusinessOfferHolds(db,serviceOrders(),Date.now()+1));
+  expect(offer()).toBeUndefined();
+});
+
+it("does not clear a paid review hold when payment reverses",()=>{
+  const {reference}=issueServiceOrder(request);
+  confirmServicePayment(settle(reference));
+  withSales(db=>db.prepare("UPDATE service_orders SET review=1 WHERE reference=?").run(reference));
+  operationStore(true,db=>{
+    db.exec(`CREATE TABLE discovery_trial_bindings(businessId TEXT,trialId INTEGER,serviceId TEXT,enabled INTEGER,approvedAt INTEGER);
+      INSERT INTO discovery_trial_bindings VALUES('business',2,'csv-cleanup',1,1);
+      CREATE TABLE commercial_offer_holds(businessId TEXT,reference TEXT,createdAt INTEGER,PRIMARY KEY(businessId,reference));`);
+    synchronizeBusinessOfferHolds(db,serviceOrders(),Date.now());
+  });
+  reverseServicePayment({reference,approved:true,reason:"Fixture reversal while review is open"});
+  operationStore(true,db=>synchronizeBusinessOfferHolds(db,serviceOrders(),Date.now()+1));
+  expect(serviceOrders()[0]).toMatchObject({paid:false,reversed:true,review:true});
+  expect(operationStore(false,db=>db.prepare("SELECT reference FROM commercial_offer_holds").all()))
+    .toEqual([{reference}]);
+  expect(()=>withSales(db=>{
+    const message=db.prepare("SELECT body FROM sales_messages WHERE id='sent'").get() as {body:string};
+    checkServiceQuote(db,{id:"sent",body:message.body},2,"csv-cleanup");
+  })).toThrow(/delivery issue/i);
 });
 
 it("rejects mismatched approvals, input, sender, amount and scope",()=>{
