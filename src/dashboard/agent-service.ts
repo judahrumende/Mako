@@ -2,7 +2,8 @@ import type Database from "better-sqlite3";
 import { readFinanceRecords } from "../manual-finance.js";
 import { agentDirectory, agentIds, isAgentId } from "../fleet-paths.js";
 import { canRunUnattended, loadAgent, type NewAgentInput, type ProviderId } from "../local-config.js";
-import { readUsage, usageToReview, type jobAttempts } from "../state/provider-usage.js";
+import { readUsage, usageToReview, ownerUsageReviews, ownerProviderUsageDecisions, type jobAttempts, type ProviderUsageOwnerDecision } from "../state/provider-usage.js";
+import { ordinarySendOwnerDecisions as projectOrdinarySendOwnerDecisions } from "../state/ordinary-mail.js";
 import { OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { chatGptStatus } from "../inference/chatgpt-session.js";
 import { approvedModelSpending, reviewedJobProvider } from "../inference/approved-model-spending.js";
@@ -64,6 +65,35 @@ export interface FleetOverview {
   };
 }
 
+export function providerUsageOwnerDecisions() {
+  const checkedAt = Date.now();
+  const items: ProviderUsageOwnerDecision[] = [];
+  const partial: string[] = [];
+  for (const id of agentIds()) {
+    try {
+      items.push(...readAgentSnapshot(id, (db, config) => {
+        const running = new JobStore(db, false).running();
+        const current = running && executionStatus(running, checkedAt) === "fresh" ? running : undefined;
+        return ownerProviderUsageDecisions(db, id, config.name, checkedAt, current);
+      }));
+    } catch { partial.push(id); }
+  }
+  return { items, partial, checkedAt };
+}
+
+export function ordinaryMailOwnerDecisions() {
+  const checkedAt = Date.now();
+  const items = [];
+  const partial: string[] = [];
+  for (const id of agentIds()) {
+    try {
+      const config = loadAgent(agentDirectory(id));
+      items.push(...projectOrdinarySendOwnerDecisions(id, config.name, checkedAt));
+    } catch { partial.push(id); }
+  }
+  return { items, partial, checkedAt };
+}
+
 interface AgentFinances {
   grossCents: number;
   paidCount: number;
@@ -92,7 +122,7 @@ export interface AgentDetail {
   approvedPlanLimitNanos?: number;
   jobs: AgentJob[];
   reviews: AgentJob[];
-  usageReviews: ReturnType<typeof usageToReview>;
+  usageReviews: ReturnType<typeof ownerUsageReviews>;
   missingPrimaryKey: ProviderId | null;
   skills: ReturnType<LearnedSkills["list"]>;
   roleLearning: ReturnType<typeof readRoleLearning>;
@@ -339,7 +369,7 @@ export async function getAgentDetail(id: string): Promise<AgentDetail | undefine
         ...(policy.monetary?.provider === "openai" ? policy.monetary.budget : {}),
         jobs: jobs.recent().map(toView),
         reviews: jobs.reviews().map(toView),
-        usageReviews: usageToReview(db, execution === "fresh" ? running : undefined),
+        usageReviews: ownerUsageReviews(db, id, execution === "fresh" ? running : undefined),
         missingPrimaryKey: !running ? missing?.provider ?? null : null,
         skills: new LearnedSkills(db, false).list(),
         roleLearning: readRoleLearning(db, id),

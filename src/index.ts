@@ -169,7 +169,7 @@ async function main(args: string[]): Promise<void> {
           break;
         case "reconcile-usage":
           if (!value || !source || !/^\d+$/.test(source)) throw new Error("Use reconcile-usage ID ATTEMPT COST_NANOS.");
-          reconcileUsage(db.raw, value, Number(source));
+          reconcileUsage(db.raw, value, Number(source), id);
           break;
       }
     } finally {
