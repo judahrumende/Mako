@@ -308,14 +308,14 @@ export function mountWorkspaceView(root, route, background = false) {
     titleFor("Inbox");
     if (params.get("group") === "funding" && params.has("review")) return fundingReview(params.get("review"), retry);
     const results = await Promise.allSettled([
-      get("/api/agents"), get("/api/purchase-notifications"), get("/api/inbox/proposals"), get("/api/jobs?group=review"), get("/api/sales/attention"), get("/api/inbox/deal-exceptions"), get("/api/inbox/funding"), get("/api/inbox/provider-usage"),
+      get("/api/agents"), get("/api/purchase-notifications"), get("/api/inbox/proposals"), get("/api/jobs?group=review"), get("/api/sales/attention"), get("/api/inbox/deal-exceptions"), get("/api/inbox/funding"), get("/api/inbox/provider-usage"), get("/api/inbox/ordinary-mail"),
     ]);
-    const [fleet, purchases, proposals, reviews, sales, exceptions, funding, providerUsage] = results.map(item => item.status === "fulfilled" ? item.value : null);
+    const [fleet, purchases, proposals, reviews, sales, exceptions, funding, providerUsage, ordinaryMail] = results.map(item => item.status === "fulfilled" ? item.value : null);
     const key = JSON.stringify(results.map(item => item.value), (name, value) => name === "checkedAt" ? undefined : value);
     if (!retry && (key === inboxKey || root.contains(document.activeElement))) return;
     inboxKey = key;
     const selectedFilter = params.get("group");
-    const filters = [["all", "All"], ["jobs", "Jobs"], ["charges", "Charges"], ["proposals", "Agent proposals"], ["purchases", "Purchases"], ["sales", "Sales"], ["exceptions", "Deal exceptions"]];
+    const filters = [["all", "All"], ["jobs", "Jobs"], ["charges", "Charges"], ["mail", "Mail"], ["proposals", "Agent proposals"], ["purchases", "Purchases"], ["sales", "Sales"], ["exceptions", "Deal exceptions"]];
     if (funding?.items.length || selectedFilter === "funding") filters.push(["funding", "Funding"]);
     const selected = filters.some(([key]) => key === selectedFilter) ? selectedFilter : "all";
     const contains = key => selected === "all" || selected === key;
@@ -336,8 +336,20 @@ export function mountWorkspaceView(root, route, background = false) {
           : item.outcome === "confirmed-charge" ? "Charge confirmed" : "Unknown cost", item.outcome ? "success" : "attention"),
       });
     }) : [];
+    const mailRows = contains("mail") ? (ordinaryMail?.items ?? []).map(item => {
+      const when = value => new Date(value).toLocaleString("en-AU", { dateStyle: "medium", timeStyle: "short", timeZone: "Australia/Perth" }) + " AWST";
+      return row({
+        title: `Gmail send · ${item.agentName} · outcome unconfirmed`,
+        subtitle: el("span", "ws-decision-reason",
+          `Job ${item.jobId} · Send intent ${item.intentId} · Started ${when(item.startedAt)}`,
+          el("span", "", item.risk), el("span", "", item.authority), el("span", "", item.reconciliation),
+          el("span", "", item.evidenceNeeded), el("span", "", `Last checked locally ${when(ordinaryMail.checkedAt)}`)),
+        href: item.action.href, end: badge("Outcome unconfirmed", "attention"),
+      });
+    }) : [];
     const groups = [
       ["Model charges", usageRows.length ? usageRows : attentionRows(checkAgents, [])],
+      ["Mail sends", mailRows],
       ["Jobs to review", contains("jobs") ? (reviews?.jobs ?? []).map(job => withAsk(jobRow(job), askChief("job", job.id, job.agentId))) : []],
       ["Funding", contains("funding") ? (funding?.items ?? []).map(item => row({
         title: item.title, subtitle: item.action, href: item.reviewPath, end: badge("Review", "attention"),
@@ -348,10 +360,11 @@ export function mountWorkspaceView(root, route, background = false) {
       ["Agent proposals", attentionRows([], [], contains("proposals") ? proposals?.proposals ?? [] : [])],
       ["Agent setup", attentionRows(otherAgents, [])],
     ].filter(([, entries]) => entries.length);
-    const sources = ["agent and charge status", "purchase requests", "agent proposals", "job reviews", "sales decisions", "deal exceptions", "funding reviews", "provider usage"];
+    const sources = ["agent and charge status", "purchase requests", "agent proposals", "job reviews", "sales decisions", "deal exceptions", "funding reviews", "provider usage", "ordinary mail"];
     const unavailable = sources.filter((_, index) => results[index].status === "rejected");
     if (reviews?.partial.length) unavailable.push("reviews for some agents");
     if (providerUsage?.partial.length) unavailable.push("provider usage for some agents");
+    if (ordinaryMail?.partial.length) unavailable.push("ordinary mail for some agents");
     const outcome = unavailable.length ? warning(`Couldn’t check ${unavailable.join(", ")}. Available records are shown below.`) : null;
     if (outcome) {
       outcome.append(" ", action("Retry inbox", async event => {
@@ -366,6 +379,7 @@ export function mountWorkspaceView(root, route, background = false) {
       all: "You’re caught up in this view.",
       jobs: "No jobs need review.",
       charges: "No model charges need review.",
+      mail: "No unconfirmed Gmail sends need review.",
       proposals: "No agent proposals to review.",
       purchases: "No purchase requests to review.",
       sales: "No sales decisions to review.",

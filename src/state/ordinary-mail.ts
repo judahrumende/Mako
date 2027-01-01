@@ -3,6 +3,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import { fleetDirectory } from "../fleet-paths.js";
+import { projectOwnerDecisions, type OwnerDecision, type OwnerDecisionEvidence } from "../owner-decision-projection.js";
 import type { FileWorkScope } from "./conversation-files.js";
 import type { LocalMailDraft } from "./conversation-mail.js";
 
@@ -222,6 +223,51 @@ export function ordinaryIntentResult(intent: Intent) {
     draftId: intent.id, mailbox: intent.mailbox, messageId: intent.messageId, providerId: intent.providerId,
     threadId: intent.sentThreadId ?? intent.threadId, detail: intent.detail,
   };
+}
+
+export type OrdinaryMailOwnerDecision = OwnerDecision & {
+  agentId: string;
+  agentName: string;
+  intentId: string;
+  jobId: string;
+  startedAt: number;
+  attemptCount: number;
+  lastAttemptAt: number;
+};
+
+export function ordinarySendOwnerDecisions(agentId: string, agentName: string, checkedAt = Date.now()): OrdinaryMailOwnerDecision[] {
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(agentId) || !agentName.trim() ||
+      !Number.isSafeInteger(checkedAt) || checkedAt < 0 || !fs.existsSync(file())) return [];
+  const rows = withMail(db => db.prepare<[string], {
+    intentId: string; jobId: string; startedAt: number; attemptCount: number; lastAttemptAt: number | null;
+  }>(`SELECT i.id AS intentId,i.jobId,i.at AS startedAt,COUNT(a.id) AS attemptCount,MAX(a.at) AS lastAttemptAt
+      FROM ordinary_send_intents i LEFT JOIN ordinary_send_attempts a ON a.intentId=i.id
+      WHERE i.agentId=? AND i.status='pending'
+      GROUP BY i.id,i.jobId,i.at ORDER BY i.at DESC,i.id`).all(agentId));
+  const checked = new Map<string, Omit<OrdinaryMailOwnerDecision, keyof OwnerDecision | "agentId" | "agentName">>();
+  const evidence: OwnerDecisionEvidence[] = rows.map(row => {
+    const sourceId = `ordinary-mail:${agentId}:${row.intentId}`;
+    checked.set(sourceId, {
+      intentId: row.intentId, jobId: row.jobId, startedAt: row.startedAt,
+      attemptCount: row.attemptCount, lastAttemptAt: row.lastAttemptAt ?? row.startedAt,
+    });
+    return {
+      sourceId, cause: "ordinary-mail-unconfirmed", scope: JSON.stringify([agentId, row.intentId]), kind: "mail",
+      verifiedAt: checkedAt,
+      affected: [{ kind: "effect", id: row.intentId }, { kind: "job", id: row.jobId }],
+      risk: "Do not resend while this exact send outcome is unknown.",
+      authority: "Existing send intent is held for reconciliation only; no new send authority is granted.",
+      reconciliation: row.attemptCount > 1
+        ? `${row.attemptCount - 1} follow-up confirmation attempt(s) did not confirm a sent-message receipt.`
+        : "No follow-up confirmation attempt is recorded after the original send.",
+      evidenceNeeded: "Find a matching sent-message receipt for this exact send intent. If no receipt is found, keep it held and do not resend.",
+      action: { label: "Review send Job", href: `/jobs/${encodeURIComponent(agentId)}/${encodeURIComponent(row.jobId)}` },
+    };
+  });
+  return projectOwnerDecisions(evidence).flatMap(decision => {
+    const detail = decision.sourceIds.map(sourceId => checked.get(sourceId)).find(Boolean);
+    return detail ? [{ ...decision, ...detail, agentId, agentName }] : [];
+  });
 }
 
 export function ordinarySendEvidence(agentId: string, jobIds?: readonly string[]) {

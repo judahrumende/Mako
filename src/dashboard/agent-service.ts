@@ -3,6 +3,7 @@ import { readFinanceRecords } from "../manual-finance.js";
 import { agentDirectory, agentIds, isAgentId } from "../fleet-paths.js";
 import { canRunUnattended, loadAgent, type NewAgentInput, type ProviderId } from "../local-config.js";
 import { readUsage, usageToReview, ownerUsageReviews, ownerProviderUsageDecisions, type jobAttempts, type ProviderUsageOwnerDecision } from "../state/provider-usage.js";
+import { ordinarySendOwnerDecisions as projectOrdinarySendOwnerDecisions } from "../state/ordinary-mail.js";
 import { OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { chatGptStatus } from "../inference/chatgpt-session.js";
 import { approvedModelSpending, reviewedJobProvider } from "../inference/approved-model-spending.js";
@@ -75,6 +76,19 @@ export function providerUsageOwnerDecisions() {
         const current = running && executionStatus(running, checkedAt) === "fresh" ? running : undefined;
         return ownerProviderUsageDecisions(db, id, config.name, checkedAt, current);
       }));
+    } catch { partial.push(id); }
+  }
+  return { items, partial, checkedAt };
+}
+
+export function ordinaryMailOwnerDecisions() {
+  const checkedAt = Date.now();
+  const items = [];
+  const partial: string[] = [];
+  for (const id of agentIds()) {
+    try {
+      const config = loadAgent(agentDirectory(id));
+      items.push(...projectOrdinarySendOwnerDecisions(id, config.name, checkedAt));
     } catch { partial.push(id); }
   }
   return { items, partial, checkedAt };
