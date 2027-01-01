@@ -21,7 +21,14 @@ export type ProviderCostGap =
   | "unresolved-usage"
   | "charge-unconfirmed"
   | "reconciliation-mismatch"
-  | "invalid-cost";
+  | "invalid-cost"
+  /** OpenAI calculated price recorded without a reconciliation row: an estimate, never confirmed spend. */
+  | "estimate-unreconciled"
+  /** Provider name is not one this ledger recognises, so its cost cannot be trusted either way. */
+  | "unknown-provider";
+
+/** Providers written to provider_usage. Any other value is unresolved, never counted. */
+const knownProviders: ReadonlySet<string> = new Set(["openrouter", "openai", "chatgpt"]);
 
 export type ProviderCostAttempt =
   | { attemptId: string; state: "confirmed"; source: "provider-reported" | "reconciled"; costNanos: number }
@@ -64,6 +71,7 @@ type JobRow = {
 
 type UsageRow = {
   attempt_id: string;
+  provider: string;
   status: string;
   cost_nanos: number | null;
   reconciled: number;
@@ -111,7 +119,7 @@ function readExact(db: Database.Database, ref: BusinessWorkEvidenceReference): B
     return unresolvedReadout(outcomeId, "The pinned scope does not match the evidence Agent, Business or digest.");
   }
 
-  const rows = db.prepare<[string], UsageRow>(`SELECT p.attempt_id AS attempt_id, p.status AS status,
+  const rows = db.prepare<[string], UsageRow>(`SELECT p.attempt_id AS attempt_id, p.provider AS provider, p.status AS status,
     p.cost_nanos AS cost_nanos, (r.attempt_id IS NOT NULL) AS reconciled, r.cost_nanos AS reconciled_nanos
     FROM provider_usage p LEFT JOIN usage_reconciliations r ON r.attempt_id = p.attempt_id
     WHERE p.job_id = ? ORDER BY p.rowid`).all(ref.jobId);
@@ -156,6 +164,7 @@ function classify(row: UsageRow): ProviderCostAttempt {
   const cost = row.cost_nanos;
   const reconciled = row.reconciled === 1;
   const costValid = cost === null || (Number.isSafeInteger(cost) && cost >= 0 && cost <= maximumNanos);
+  if (!knownProviders.has(row.provider)) return { attemptId: id, state: "unresolved", gap: "unknown-provider" };
   if (row.status === "rejected") {
     return !reconciled && cost === null ? { attemptId: id, state: "not-charged" } : { attemptId: id, state: "unresolved", gap: "invalid-cost" };
   }
@@ -166,5 +175,7 @@ function classify(row: UsageRow): ProviderCostAttempt {
   if (row.status === "pending") return { attemptId: id, state: "unresolved", gap: "pending" };
   if (row.status !== "actual") return { attemptId: id, state: "unresolved", gap: "unresolved-usage" };
   if (cost === null) return { attemptId: id, state: "unresolved", gap: "charge-unconfirmed" };
+  // Matches profile-finance: an OpenAI calculated price is only an estimate until reconciled.
+  if (row.provider === "openai" && !reconciled) return { attemptId: id, state: "unresolved", gap: "estimate-unreconciled" };
   return { attemptId: id, state: "confirmed", source: reconciled ? "reconciled" : "provider-reported", costNanos: cost };
 }

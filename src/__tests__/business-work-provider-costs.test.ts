@@ -314,6 +314,63 @@ describe("readBusinessWorkProviderCosts on an incomplete store", () => {
   });
 });
 
+describe("readBusinessWorkProviderCosts provider confirmation", () => {
+  it("does not count an unreconciled OpenAI calculated price as confirmed spend", () => {
+    const { raw, jobId } = fixture();
+    attempt(raw, { id: "openai-estimate", jobId, status: "actual", cost: 6_000, provider: "openai" });
+    const result = readBusinessWorkProviderCosts(operations, raw, outcomeId);
+    expect(result).toMatchObject({
+      providerSubtotal: { status: "partial", totalNanos: null, knownConfirmedNanos: null, confirmed: 0, unresolved: 1 },
+      attempts: [{ attemptId: "openai-estimate", state: "unresolved", gap: "estimate-unreconciled" }],
+    });
+  });
+
+  it("keeps an unreconciled OpenAI estimate out of a mixed subtotal while preserving reported spend", () => {
+    const { raw, jobId } = fixture();
+    attempt(raw, { id: "reported", jobId, status: "actual", cost: 3_000, provider: "openrouter" });
+    attempt(raw, { id: "estimate", jobId, status: "actual", cost: 6_000, provider: "openai" });
+    const result = readBusinessWorkProviderCosts(operations, raw, outcomeId);
+    expect(result.status === "provider-subtotal" && result.providerSubtotal).toEqual({
+      status: "partial", totalNanos: null, knownConfirmedNanos: 3_000, attempts: 2, confirmed: 1, notCharged: 0, unresolved: 1,
+    });
+  });
+
+  it("confirms a reconciled OpenAI charge only when the reconciled cost matches", () => {
+    const { raw, jobId } = fixture();
+    attempt(raw, { id: "openai-settled", jobId, status: "actual", cost: null, provider: "openai" });
+    reconcileUsage(raw, "openai-settled", 6_000);
+    expect(readBusinessWorkProviderCosts(operations, raw, outcomeId)).toMatchObject({
+      providerSubtotal: { status: "complete", totalNanos: 6_000, knownConfirmedNanos: 6_000, confirmed: 1 },
+      attempts: [{ attemptId: "openai-settled", state: "confirmed", source: "reconciled", costNanos: 6_000 }],
+    });
+  });
+
+  it("flags a reconciled OpenAI charge whose stored cost drifted from the reconciliation", () => {
+    const { raw, jobId } = fixture();
+    attempt(raw, { id: "openai-drift", jobId, status: "actual", cost: null, provider: "openai" });
+    reconcileUsage(raw, "openai-drift", 6_000);
+    raw.prepare("UPDATE provider_usage SET cost_nanos=6500 WHERE attempt_id='openai-drift'").run();
+    expect(readBusinessWorkProviderCosts(operations, raw, outcomeId)).toMatchObject({
+      providerSubtotal: { status: "partial", knownConfirmedNanos: null, unresolved: 1 },
+      attempts: [{ attemptId: "openai-drift", state: "unresolved", gap: "reconciliation-mismatch" }],
+    });
+  });
+
+  it("rejects an attempt from an unknown provider even when it reports a cost", () => {
+    const { raw, jobId } = fixture();
+    attempt(raw, { id: "unknown-actual", jobId, status: "actual", cost: 9_000, provider: "mystery-gateway" });
+    attempt(raw, { id: "unknown-rejected", jobId, status: "rejected", provider: "mystery-gateway" });
+    const result = readBusinessWorkProviderCosts(operations, raw, outcomeId);
+    expect(result).toMatchObject({
+      providerSubtotal: { status: "partial", totalNanos: null, knownConfirmedNanos: null, confirmed: 0, notCharged: 0, unresolved: 2 },
+      attempts: [
+        { attemptId: "unknown-actual", state: "unresolved", gap: "unknown-provider" },
+        { attemptId: "unknown-rejected", state: "unresolved", gap: "unknown-provider" },
+      ],
+    });
+  });
+});
+
 it("rejects changed Job output even when the pinned scope still matches", () => {
   const { raw, jobId } = fixture();
   attempt(raw, { id: "changed-output", jobId, status: "actual", cost: 1700 });
