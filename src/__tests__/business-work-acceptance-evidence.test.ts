@@ -388,3 +388,60 @@ describe("correction provenance", () => {
     expect(read()).toEqual({ status: "rejected", reason: "reversed" });
   });
 });
+
+describe("bound order cost evidence", () => {
+  const read = () => readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin);
+  beforeEach(() => {
+    seedCheckout();
+    seedOrder();
+    acceptVersion(1, acceptedAt);
+  });
+  function costs() {
+    operationStore(true, db => {
+      db.exec(`CREATE TABLE service_costs(id INTEGER PRIMARY KEY, reference TEXT, cents INTEGER, evidence TEXT, at INTEGER);
+        CREATE TABLE service_cost_components(sourceId TEXT PRIMARY KEY,reference TEXT,category TEXT,cents INTEGER,evidence TEXT,at INTEGER);
+        CREATE TABLE service_owner_labor(sourceId TEXT PRIMARY KEY,reference TEXT,minutes INTEGER,hourlyCents INTEGER,costCents INTEGER,evidence TEXT,at INTEGER);`);
+      db.prepare("INSERT INTO service_costs VALUES(1,?,500,'private',1),(2,?,350,'private',2),(3,'other',999,'private',3)")
+        .run(reference, reference);
+      db.prepare("INSERT INTO service_cost_components VALUES('fee',?,'fee',100,'private',1),('acq',?,'acquisition',0,'private',1)")
+        .run(reference, reference);
+      db.prepare("INSERT INTO service_owner_labor VALUES('labor',?,15,2000,500,'private',1)").run(reference);
+    });
+  }
+  it("keeps missing inputs distinct from explicit zeroes and reports each order category separately", () => {
+    expect(read()).toMatchObject({ orderCosts: { deliveryCents: null, acquisitionCents: null, ownerFeeCents: null, ownerLaborCents: null } });
+    costs();
+    const result = read();
+    expect(result).toMatchObject({ outcomeQualified: false, orderCosts: { status: "order-records", currency: "AUD",
+      deliveryCents: 350, acquisitionCents: 0, ownerFeeCents: 100, ownerLaborCents: 500 } });
+    expect(JSON.stringify(result)).not.toContain("private");
+    expect(read()).toEqual(result);
+    operationStore(true, db => db.exec("UPDATE service_costs SET evidence='corrected' WHERE id=2"));
+    if (result.status !== "accepted") throw Error(result.reason);
+    expect(read()).not.toMatchObject({ evidenceDigest: result.evidenceDigest });
+  });
+  it.each(["UPDATE service_owner_labor SET costCents=0", "UPDATE service_costs SET cents=-1",
+    "UPDATE service_owner_labor SET sourceId='fee'", "UPDATE service_cost_components SET evidence=''"])(
+    "withholds inconsistent cost evidence after %s", sql => {
+      costs();
+      operationStore(true, db => db.exec(sql));
+      expect(read()).toMatchObject({ status: "accepted", outcomeQualified: false, orderCosts: { status: "unavailable", reason: "invalid" } });
+    });
+  it("does not allocate whole-order costs to milestones", () => {
+    costs();
+    withSales(db => {
+      db.exec("CREATE TABLE service_milestones(reference TEXT,orderRef TEXT)");
+      db.prepare("INSERT INTO service_milestones VALUES('stage',?)").run(reference);
+    });
+    expect(read()).toMatchObject({ orderCosts: { status: "unavailable", reason: "milestone" } });
+  });
+  it("withholds unlabelled costs for USD checkouts", () => {
+    costs();
+    const json = JSON.stringify({ ...binding, currency: "USD" });
+    const digest = createHash("sha256").update(json).digest("hex");
+    withSales(db => db.prepare("UPDATE customer_checkouts SET binding=?,bindingHash=?").run(json, digest));
+    operationStore(true, db => db.exec("DELETE FROM business_work_payment_links; DELETE FROM business_work_evidence_references"));
+    seedPaymentReference(evidenceReference, digest);
+    expect(read()).toMatchObject({ orderCosts: { status: "unavailable", reason: "currency" } });
+  });
+});

@@ -1,3 +1,4 @@
+import { readOrderCostEvidence, type OrderCostEvidence } from "./business-work-order-costs.js";
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { readSales } from "../sales-store.js";
@@ -23,6 +24,7 @@ export type BusinessWorkAcceptanceEvidence =
   | {
       status: "accepted";
       outcomeQualified: false;
+      orderCosts: OrderCostEvidence;
       outcomeId: string;
       effectId: string;
       generation: number;
@@ -139,7 +141,11 @@ function proveBusinessWorkAcceptance(
   const artifactSha256 = delivered.checksum;
   const deliveredAt = delivered.transmittedAt;
   const acceptedAt = acceptance.at;
+  const milestone = tableExists(db, "service_milestones") && !!db.prepare(
+    "SELECT 1 FROM service_milestones WHERE reference=? OR orderRef=?").get(reference.reference, reference.reference);
+  const orderCosts = readOrderCostEvidence(reference.reference, record.currency, milestone, now);
   const evidenceDigest = hash(JSON.stringify({
+    orderCosts,
     chainDigest, referenceEvidenceDigest: reference.evidenceDigest, originalOutputDigest: reference.qualityDigest,
     outcomeId: reference.outcomeId,
     reference: reference.reference,
@@ -152,6 +158,7 @@ function proveBusinessWorkAcceptance(
   return {
     status: "accepted",
     outcomeQualified: false,
+    orderCosts,
     outcomeId: reference.outcomeId,
     effectId: reference.effectId,
     generation: reference.generation,
