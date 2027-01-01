@@ -129,9 +129,6 @@ function schema(db:Database.Database) {
     CREATE TABLE IF NOT EXISTS business_work_events (
     sequence INTEGER PRIMARY KEY,workKey TEXT NOT NULL,generation INTEGER NOT NULL,at INTEGER NOT NULL,
     event TEXT NOT NULL,evidence TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS business_work_effect_bindings (
-      effectId TEXT PRIMARY KEY,provider TEXT NOT NULL,account TEXT NOT NULL,
-      operationId TEXT NOT NULL,reservationId TEXT,executorId TEXT,intentHash TEXT);
     CREATE TABLE IF NOT EXISTS business_work_contracts (
       workKey TEXT PRIMARY KEY REFERENCES business_work(key),businessId TEXT NOT NULL,
       planId TEXT NOT NULL,unitId TEXT NOT NULL,acceptedInputs TEXT NOT NULL,
@@ -671,6 +668,11 @@ export function businessWorkClaims(businessId:string):BusinessWork[] {
   return read(db=>!exists(db)?[]:db.prepare<[string],Row>("SELECT * FROM business_work WHERE businessId=? ORDER BY rowid")
     .all(businessId).map(r=>decode(r,contractFor(db,r.key))));
 }
+function bindingAuthorityFields(db:Database.Database) {
+  const columns=new Set(db.prepare<[],{name:string}>("PRAGMA table_info(business_work_effect_bindings)").all().map(column=>column.name));
+  return [columns.has("executorId")?"b.executorId":"NULL AS executorId",
+    columns.has("intentHash")?"b.intentHash":"NULL AS intentHash"].join(",");
+}
 // A Business effect receipt contributes production evidence only after the
 // exact live Agent Job and scoped Business action have both committed.
 export function verifiedBusinessWorkCapabilityOutcome(agentId:string,jobId:string):VerifiedCapabilityOutcome|undefined {
@@ -688,10 +690,12 @@ export function verifiedBusinessWorkCapabilityOutcome(agentId:string,jobId:strin
     if(!r || r.state!=="completed" || r.output!==job.output)return;
     const effect=db.prepare<[string],{state:string;receipt:string|null}>(
       "SELECT state,receipt FROM business_work_effects WHERE effectId=?").get(r.effectId);
+    if(effect?.state!=="confirmed" || !effect.receipt)return;
     const binding=db.prepare<[string],{provider:string;account:string;operationId:string;reservationId:string|null;
       executorId:string|null;intentHash:string|null}>(
-      "SELECT provider,account,operationId,reservationId,executorId,intentHash FROM business_work_effect_bindings WHERE effectId=?").get(r.effectId);
-    if(effect?.state!=="confirmed" || !effect.receipt || !binding || binding.executorId!==agentId || !binding.intentHash)return;
+      `SELECT provider,account,operationId,reservationId,${bindingAuthorityFields(db)}
+       FROM business_work_effect_bindings b WHERE effectId=?`).get(r.effectId);
+    if(!binding || binding.executorId!==agentId || !binding.intentHash)return;
     let receipt:unknown;
     try { receipt=JSON.parse(effect.receipt); } catch { return; }
     if(!receipt || typeof receipt!=="object" || Array.isArray(receipt))return;
@@ -1177,7 +1181,7 @@ export async function reconcileBoundBusinessEffect(managerId:string,work:Busines
   // Pin the original attempt independently of the current claim.
   function attempt(db:Database.Database,r:Row) {
     return db.prepare<[string,string],BusinessEffectBinding & {generation:number}>(`
-      SELECT e.generation,b.provider,b.account,b.operationId,b.reservationId,b.executorId,b.intentHash
+      SELECT e.generation,b.provider,b.account,b.operationId,b.reservationId,${bindingAuthorityFields(db)}
       FROM business_work_effects e JOIN business_work_effect_bindings b USING(effectId)
       WHERE e.effectId=? AND e.workKey=? AND e.state='unknown' AND e.receipt IS NULL`).get(r.effectId,r.key);
   }
