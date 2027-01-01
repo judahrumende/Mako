@@ -9,7 +9,7 @@ export function offerQualifiedBusinessWork(managerId: string, work: WorkOffer) {
   return offered;
 }
 
-export function qualifyBusinessWork(agentId: string, work: Pick<WorkOffer, "businessId" | "subject" | "action" | "revision" | "prompt"> | BusinessWork) {
+export function qualifyBusinessWork(agentId: string, work: Pick<WorkOffer, "businessId" | "subject" | "action" | "revision" | "prompt" | "contract"> | BusinessWork) {
   const scope = businessWorkCapabilityScope(agentId, work);
   withCommercialJobs(agentId, (_jobs, db) => {
     migrateAgentCapabilitySchema(db);

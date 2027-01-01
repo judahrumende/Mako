@@ -92,24 +92,33 @@ function businessWorkRiskClass(kind:string,action:string):CapabilityScope["riskC
   // Caller-defined labels cannot silently inherit the lower, medium-risk gate.
   return "high";
 }
-function capabilityScope(agentId:string,work:Pick<Row,"businessId"|"kind"|"action"|"revision"|"prompt">):CapabilityScope {
+function capabilityScope(agentId:string,work:Pick<Row,"businessId"|"kind"|"action"|"revision"|"prompt">,
+  contract:BusinessWorkContract|undefined):CapabilityScope {
   const config=loadAgent(agentDirectory(agentId));
   const policy=approvedModelSpending(config);
   const provider=policy.monetary?.provider??policy.preferred;
   const model=provider==="openai"?OPENAI_MODEL:provider==="openrouter"?OPENROUTER_MODEL:chatGptStatus().model??"unavailable";
   const riskClass=businessWorkRiskClass(work.kind,work.action);
-  return {agentId,businessId:work.businessId,task:`${work.kind}:${work.action}`,
-    capabilityVersion:`business-work-v1:${createHash("sha256").update(work.prompt).digest("hex")}`,
+  const capabilityVersion=contract
+    ? "business-work-v2:"+hash([work.prompt,helperScopeHash(contract,
+        sourceEvidenceHash(work.revision,contract.acceptedInputs,contract.acceptedInputEvidence))])
+    : "business-work-v1:"+digest(work.prompt);
+  return {agentId,businessId:work.businessId,task:`${work.kind}:${work.action}`,capabilityVersion,
     riskClass,policyVersion:capabilityPolicyVersion(config),dataRevision:work.revision,
     route:"business-work",provider,model};
 }
-export function businessWorkCapabilityScope(agentId:string,work:Pick<WorkOffer,"businessId"|"subject"|"action"|"revision"|"prompt">|
+function storedCapabilityScope(db:Database.Database,agentId:string,r:Row) {
+  return capabilityScope(agentId,r,contractFor(db,r.key));
+}
+export function businessWorkCapabilityScope(agentId:string,work:Pick<WorkOffer,"businessId"|"subject"|"action"|"revision"|"prompt"|"contract">|
   Pick<BusinessWork,"key"|"businessId"|"subject"|"action"|"revision">):CapabilityScope {
   if("prompt" in work)return capabilityScope(agentId,{businessId:work.businessId,kind:work.subject.kind,
-    action:work.action,revision:work.revision,prompt:work.prompt});
-  const source=read(db=>exists(db)?db.prepare<[string],Row>("SELECT * FROM business_work WHERE key=?").get(work.key):undefined);
-  if(!source)throw Error("Current Business work scope is unavailable.");
-  return capabilityScope(agentId,source);
+    action:work.action,revision:work.revision,prompt:work.prompt},work.contract);
+  return read(db=>{
+    const source=exists(db)?db.prepare<[string],Row>("SELECT * FROM business_work WHERE key=?").get(work.key):undefined;
+    if(!source)throw Error("Current Business work scope is unavailable.");
+    return storedCapabilityScope(db,agentId,source);
+  });
 }
 function schema(db:Database.Database) {
   db.exec(`CREATE TABLE IF NOT EXISTS business_work_subjects (
@@ -320,7 +329,10 @@ function validateContract(db:Database.Database,businessId:string,contract:Busine
 }
 function unitContractPrompt(db:Database.Database,r:Row):string|undefined {
   const contract=contractFor(db,r.key);
-  if(!contract)return r.prompt;
+  if(!contract){
+    if(r.key!==hash([r.businessId,r.kind,r.subjectId,r.action]))throw Error("Accepted work contract is missing. Review the work plan.");
+    return r.prompt;
+  }
   if(!contract.acceptedInputSha256||contract.acceptedInputSha256!==sourceEvidenceHash(r.revision,contract.acceptedInputs,contract.acceptedInputEvidence))
     throw Error("Accepted source evidence changed. Review the work plan.");
   if(contract.helperTasks?.length&&contract.helperScopeSha256!==helperScopeHash(contract,contract.acceptedInputSha256))
@@ -535,7 +547,7 @@ export function dispatchBusinessWork(businessId:string,agentId:string,now:number
       for (const r of rows) {
         if (r.state==="assigned") {
           if (r.claimant===agentId) {
-            const scope=capabilityScope(agentId,r);
+            const scope=storedCapabilityScope(db,agentId,r);
             observeCapabilityScope(agentDb,scope,now);
             const existingJob=jobs.get(r.jobId??"");
             if ((r.expiresAt??0)<=now || !eligible(db,r,agentId) ||
@@ -544,7 +556,7 @@ export function dispatchBusinessWork(businessId:string,agentId:string,now:number
                   capabilityScopeDigest(JSON.parse(existingJob.capabilityScopeJson))!==capabilityScopeDigest(scope))) continue;
             try {
               const prompt=unitContractPrompt(db,r);
-              if(prompt)return {claim:decode(r,contractFor(db,r.key)) as WorkClaim,prompt};
+              if(prompt)return {claim:decode(r,contractFor(db,r.key)) as WorkClaim,prompt,scope};
             } catch(error) {
               const progress=error instanceof Error?error.message:"Accepted work evidence unavailable.";
               db.prepare("UPDATE business_work SET state='blocked',expiresAt=NULL,progress=? WHERE key=?").run(progress,r.key);
@@ -556,10 +568,7 @@ export function dispatchBusinessWork(businessId:string,agentId:string,now:number
           continue;
         }
         if(queued)return;
-        const scope=capabilityScope(agentId,r);
-        observeCapabilityScope(agentDb,scope,now);
-        if (!managedCapacityAllowsAdmission(businessId,agentId) || !eligible(db,r,agentId) ||
-            !capabilityDispatchAvailable(agentDb,scope,now)) continue;
+        if (!managedCapacityAllowsAdmission(businessId,agentId) || !eligible(db,r,agentId)) continue;
         let prompt:string|undefined;
         try { prompt=unitContractPrompt(db,r); }
         catch(error) {
@@ -568,6 +577,9 @@ export function dispatchBusinessWork(businessId:string,agentId:string,now:number
           event(db,blocked,now,"mergeBlocked",blocked.progress);
           continue;
         }
+        const scope=storedCapabilityScope(db,agentId,r);
+        observeCapabilityScope(agentDb,scope,now);
+        if(!capabilityDispatchAvailable(agentDb,scope,now))continue;
         if(!prompt){
           const reason=prerequisiteWaitReason(db,r)??"Waiting for prerequisite results";
           if(r.progress!==reason){
@@ -587,13 +599,11 @@ export function dispatchBusinessWork(businessId:string,agentId:string,now:number
             VALUES(?,?,?,?,?,?,?,?)`).run(claim.key,claim.businessId,agentId,generation,jobId,payload,digest(payload),now);
         }
         event(db,assigned,now,"assigned",agentId);
-        return {claim,prompt};
+        return {claim,prompt,scope};
       }
     });
     if (!selected) return;
-    const {claim,prompt}=selected;
-    const source=read(db=>row(db,claim.key));
-    const scope=capabilityScope(agentId,source);
+    const {claim,prompt,scope}=selected;
     const existingJob=jobs.get(claim.jobId);
     if(existingJob && !existingJob.capabilityScopeJson && (existingJob.state!=="queued" || existingJob.attempts>0)) {
       write(db=>{
@@ -709,13 +719,13 @@ export function verifiedBusinessWorkCapabilityOutcome(agentId:string,jobId:strin
   if(!job || job.state!=="succeeded" || job.executionOrigin!=="live" || !job.output?.trim() || !job.capabilityScopeJson)return;
   let scope:CapabilityScope;
   try { scope=JSON.parse(job.capabilityScopeJson) as CapabilityScope; } catch { return; }
-  try { if(scope.agentId!==agentId || capabilityScopeDigest(scope)!==capabilityScopeDigest(capabilityScope(agentId,
-    read(db=>db.prepare<[string,string],Row>("SELECT * FROM business_work WHERE claimant=? AND jobId=?").get(agentId,jobId)!))))return; }
-  catch { return; }
   return read(db=>{
     if(!exists(db))return;
     const r=db.prepare<[string,string],Row>("SELECT * FROM business_work WHERE claimant=? AND jobId=?").get(agentId,jobId);
     if(!r || r.state!=="completed" || r.output!==job.output)return;
+    try {
+      if(capabilityScopeDigest(scope)!==capabilityScopeDigest(storedCapabilityScope(db,agentId,r)))return;
+    } catch { return; }
     const effect=db.prepare<[string],{state:string;receipt:string|null}>(
       "SELECT state,receipt FROM business_work_effects WHERE effectId=?").get(r.effectId);
     if(effect?.state!=="confirmed" || !effect.receipt)return;
@@ -941,24 +951,20 @@ export function holdBusinessHelper(claim:WorkClaim,taskId:string,helperId:string
   });
 }
 export function businessWorkAllowed(agentId:string,jobId:string,now=Date.now()) {
-  if (!capabilityWorkAllowed(agentId,jobId,now)) return false;
   try {
     return read(db=>{
+      if (!capabilityWorkAllowed(db,agentId,jobId,now)) return false;
       const c=byJob(db,agentId,jobId);
       if (c.state==="completed") return businessWorkMember(c.businessId,agentId);
       current(db,c,now,["assigned","started"]);return true;
     });
   } catch { return false; }
 }
-function capabilityWorkAllowed(agentId:string,jobId:string,now:number) {
+function capabilityWorkAllowed(db:Database.Database,agentId:string,jobId:string,now:number) {
   try {
-    const work=read(db=>{
-      if(!exists(db))return;
-      const r=db.prepare<[string,string],Row>("SELECT * FROM business_work WHERE claimant=? AND jobId=?").get(agentId,jobId);
-      return r;
-    });
+    const work=db.prepare<[string,string],Row>("SELECT * FROM business_work WHERE claimant=? AND jobId=?").get(agentId,jobId);
     if(!work)return false;
-    const currentScope=capabilityScope(agentId,work);
+    const currentScope=storedCapabilityScope(db,agentId,work);
     return withCommercialJobs(agentId,(jobs,db)=>{
       const job=jobs.get(jobId);
       if(!job?.capabilityScopeJson)return false;
@@ -971,12 +977,11 @@ function capabilityWorkAllowed(agentId:string,jobId:string,now:number) {
 }
 export function startBusinessWork(agentId:string,jobId:string,now:number):
   {kind:"started";claim:WorkClaim}|{kind:"completed";output:string} {
-  read(db=>byJob(db,agentId,jobId));
-  if(!capabilityWorkAllowed(agentId,jobId,now))throw Error("Current capability qualification does not allow this Job to start.");
   type StartResult={kind:"started";claim:WorkClaim}|{kind:"completed";output:string}|{kind:"blocked";progress:string};
   const result=write<StartResult>(db=>{
     const c=byJob(db,agentId,jobId);
-    if (c.state==="completed" && c.output!==null) return {kind:"completed",output:c.output};
+    const qualified=capabilityWorkAllowed(db,agentId,jobId,now);
+    if (c.state==="completed" && c.output!==null && qualified) return {kind:"completed",output:c.output};
     const r=current(db,c,now,["assigned","started"]);
     try {
       if(!unitContractPrompt(db,r))throw Error("Work prerequisites changed after dispatch.");
@@ -986,6 +991,7 @@ export function startBusinessWork(agentId:string,jobId:string,now:number):
       event(db,{...r,state:"blocked",progress},now,"mergeBlocked",progress);
       return {kind:"blocked" as const,progress};
     }
+    if(!qualified)throw Error("Current capability qualification does not allow this Job to start.");
     if(r.state==="assigned"){
       db.prepare("UPDATE business_work SET state='started',progress='Running' WHERE key=?").run(r.key);
       event(db,r,now,"started",agentId);
@@ -1023,7 +1029,10 @@ function finishBusinessWork(db:Database.Database,r:Row,claim:WorkClaim,output:st
   job:ReturnType<import("../state/jobs.js").JobStore["get"]>) {
   if(!claim.claimant)throw Error("Business work claimant is unavailable.");
   const outputSha256=digest(output),contract=contractFor(db,r.key);
-  if(contract&&!unitContractPrompt(db,r))throw Error("Accepted source evidence or prerequisite result is unavailable. Review the work plan.");
+  if(!unitContractPrompt(db,r))throw Error("Accepted source evidence or prerequisite result is unavailable. Review the work plan.");
+  if(contract && (!job?.capabilityScopeJson || capabilityScopeDigest(JSON.parse(job.capabilityScopeJson))!==
+      capabilityScopeDigest(storedCapabilityScope(db,claim.claimant,r))))
+    throw Error("Current capability qualification does not match the completed work contract.");
   let artifact:ArtifactRead|undefined,managerId:string|undefined;
   if(contract?.final){
     managerId=teamRoster().find(team=>team.businessId===r.businessId)?.managerId;
@@ -1144,10 +1153,10 @@ export function bindBusinessWorkNotificationJob(managerId:string,businessId:stri
 // same effect identity with a provider receipt. A lease never authorizes resend.
 export type BusinessEffectBinding = {provider:string;account:string;operationId:string;reservationId:string|null;executorId?:string;intentHash?:string};
 export function beginBusinessEffect(claim:WorkClaim,now:number,binding?:BusinessEffectBinding) {
-  if (!claim.claimant || !claim.jobId || !capabilityWorkAllowed(claim.claimant,claim.jobId,now)) {
-    throw Error("Current capability qualification does not allow this effect.");
-  }
   return write(db=>{
+    if (!claim.claimant || !claim.jobId || !capabilityWorkAllowed(db,claim.claimant,claim.jobId,now)) {
+      throw Error("Current capability qualification does not allow this effect.");
+    }
     const r=current(db,claim,now,["started"]);
     const prior=db.prepare<[string],{state:string}>("SELECT state FROM business_work_effects WHERE effectId=?").get(r.effectId);
     if (prior && prior.state!=="not-dispatched") throw Error("Effect already attempted. Reconcile its original identity.");

@@ -22,7 +22,7 @@ import { createDatabase } from "../state/database.js";
 import { stateFile } from "../local-config.js";
 import { runBusinessWorkWithHelpers } from "../agent/business-work-execution.js";
 import { JobStore } from "../state/jobs.js";
-import { offerQualifiedBusinessWork as offerBusinessWork } from "./helpers/qualified-business-work.js";
+import { offerQualifiedBusinessWork as offerBusinessWork, qualifyBusinessWork } from "./helpers/qualified-business-work.js";
 
 const gate=vi.hoisted(()=>({enabled:true,funded:true}));
 vi.mock("../commerce/commercial-mandate.js",async orig=>({
@@ -96,6 +96,60 @@ it.each([
     expect(businessWorkCapabilityScope("mira",{...unit("risk-class"),subject:{kind,id:"risk-class"},action}).riskClass)
       .toBe(expected);
   }finally{close();}
+});
+
+it("requires a distinct qualification for each fixed work contract and keeps prompt-only compatibility", async()=>{
+  const close=await fleet();
+  try {
+    const base=unit("scope");
+    const source={reference:"source",content:"Approved input",sha256:createHash("sha256").update("Approved input").digest("hex")};
+    const task={id:"inspect",title:"Inspect",task:"Review the source.",inputReferences:["source"],readPaths:["in.txt"],writePaths:["out.txt"]};
+    const contract={planId:"fixed",unitId:"review",acceptedInputs:["source"],acceptedInputEvidence:[source],
+      dependsOn:[],helperTasks:[task],maxConcurrentHelpers:1};
+    const work={...base,contract};
+    const original=businessWorkCapabilityScope("mira",work);
+    expect(businessWorkCapabilityScope("mira",base).capabilityVersion)
+      .toBe("business-work-v1:"+createHash("sha256").update(base.prompt).digest("hex"));
+    for(const changed of [
+      {planId:"other"},{unitId:"other"},{acceptedInputs:["other"]},{dependsOn:["earlier"]},
+      {acceptedInputEvidence:[{...source,content:"Different input"}]},{mergeCriteria:"Use the second source."},
+      {helperTasks:[{...task,task:"Perform another task."}]},{helperTasks:[{...task,readPaths:["other.txt"]}]},
+      {helperTasks:[{...task,writePaths:["other.txt"]}]},{maxConcurrentHelpers:2},{final:true},{artifactPath:"different.txt"},
+    ])expect(businessWorkCapabilityScope("mira",{...work,contract:{...contract,...changed}}).capabilityVersion)
+      .not.toBe(original.capabilityVersion);
+    const offered=persistBusinessWork("mira",work);
+    expect(businessWorkCapabilityScope("mira",offered)).toEqual(original);
+    qualifyBusinessWork("mira",base);
+    const now=Date.now()+1000;
+    expect(dispatchBusinessWork(business,"mira",now)).toBeUndefined();
+    qualifyBusinessWork("mira",offered);
+    const claim=dispatchBusinessWork(business,"mira",now+1)!;
+    expect(claim.key).toBe(offered.key);
+    expect(withCommercialJobs("mira",jobs=>jobs.get(claim.jobId)?.capabilityScopeJson,true)).toBe(JSON.stringify(original));
+    operationStore(true,db=>db.prepare("UPDATE business_work_contracts SET helperTasks=? WHERE workKey=?")
+      .run(JSON.stringify([{...task,writePaths:["unapproved.txt"]}]),offered.key));
+    expect(businessWorkAllowed("mira",claim.jobId,now+2)).toBe(false);
+    expect(dispatchBusinessWork(business,"mira",now+2)).toBeUndefined();
+    expect(()=>startBusinessWork("mira",claim.jobId,now+3)).toThrow();
+  } finally { close(); }
+});
+
+it("holds a changed merge criterion after execution instead of recovering an unqualified result", async()=>{
+  const close=await fleet();
+  try {
+    const source={reference:"source",content:"Approved input",sha256:createHash("sha256").update("Approved input").digest("hex")};
+    const work={...unit("criteria"),contract:{planId:"fixed",unitId:"review",acceptedInputs:["source"],acceptedInputEvidence:[source],
+      dependsOn:[],mergeCriteria:"Use the approved scope."}};
+    const offered=offerBusinessWork("mira",work);
+    const now=Date.now()+1000;
+    const claim=dispatchBusinessWork(business,"mira",now)!;
+    startBusinessWork("mira",claim.jobId,now+1);
+    succeedClaimedJob(claim,"Reviewed.",now+2);
+    operationStore(true,db=>db.prepare("UPDATE business_work_contracts SET mergeCriteria=? WHERE workKey=?")
+      .run("Different criteria.",offered.key));
+    expect(()=>completeBusinessWork(claim,"Reviewed.",now+3)).toThrow(/qualification/);
+    expect(recoverExpiredBusinessWork(business,now+4)).toMatchObject([{state:"blocked",output:null}]);
+  } finally { close(); }
 });
 
 it("rechecks the exact saved provider and execution limits before a pinned Job can start",async()=>{
