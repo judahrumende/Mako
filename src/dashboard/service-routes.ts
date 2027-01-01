@@ -97,9 +97,14 @@ export const serviceRoute:RouteHandler=async(context)=>{
             currency:b.currency as "AUD"|"USD"|undefined,maxPriceCents:b.maxPriceCents as number|undefined,
             taxBps:b.taxBps as number|undefined,taxEvidence:b.taxEvidence as string|undefined});break;
         case "revise":
+          if(Object.prototype.hasOwnProperty.call(b,"scope"))
+            throw Error("Service scope is fixed by the approved catalogue.");
+          if(!Number.isSafeInteger(b.expectedRevision) || (b.expectedRevision as number)<0)
+            throw Error("Proposal changed. Refresh before revising.");
           detail=reviseServiceProposal({messageId:b.messageId as string,priceCents:b.priceCents as number,
             turnaroundHours:b.turnaroundHours as number,deliveryBy:b.deliveryBy as string|undefined,
-            currency:b.currency as "AUD"|"USD"|undefined,approved,claims:b.claims,commitments:b.commitments,milestones:b.milestones});break;
+            expectedRevision:b.expectedRevision as number,currency:b.currency as "AUD"|"USD"|undefined,approved,
+            claims:b.claims,commitments:b.commitments,milestones:b.milestones});break;
         case "select":{
           selectServices(b.ids as string[],b.version as number,b.catalogue as string,b.confirmed===true);
           if(serviceMandate().ids.length)withSales(db=>db.transaction(()=>{

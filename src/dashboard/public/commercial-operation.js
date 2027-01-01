@@ -325,7 +325,7 @@ function servicePanel(fleetLaunch){
       proposals.lastElementChild.append(disclosure("Draft · "+s.name+" · "+(p?"revision "+p.revision:"Needs review"),
         ...(p?[note("Viable floor "+(p.currency==="USD"?"USD $"+(p.floorCents/100).toFixed(2):amount(p.floorCents))),note(p.body)]:[note("Record capacity, then prepare the proposal.")]),
         currency,price,hours,deliveryBy,stages,approval("I checked these exact terms.","Save revision",()=>({
-          action:"revise",messageId:d.messageId,currency:value(currency),priceCents:Math.round(Number(value(price))*100),
+          action:"revise",messageId:d.messageId,expectedRevision:p?.revision??0,currency:value(currency),priceCents:Math.round(Number(value(price))*100),
           turnaroundHours:Number(value(hours)),approved:true,...(value(deliveryBy)?{deliveryBy:value(deliveryBy)}:{}),
           ...(value(stages).trim()?{milestones:JSON.parse(value(stages))}:{}),
         }))));

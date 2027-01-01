@@ -321,8 +321,11 @@ it("funds eligible commercial roles from actual accepted orders and paid product
       const pending=prior.leads.find((l:{id:string})=>l.id===lead.id).messages
         .slice().reverse().find((m:{state:string})=>m.state==="draft");
       const draft=pending??await sales({action:"draft",id:lead.id});
+      const serviceState=await (await actualFetch(origin+servicesPath)).json();
+      const currentProposal=serviceState.proposals.drafts.find((item:{messageId:string})=>item.messageId===draft.id).proposal;
       const deliveryBy=new Date(Date.now()+3*86400000).toISOString().slice(0,10);
-      const revision=await api(servicesPath,{action:"revise",messageId:draft.id,currency:"USD",priceCents:250000,
+      const revision=await api(servicesPath,{action:"revise",messageId:draft.id,expectedRevision:currentProposal?.revision??0,
+        currency:"USD",priceCents:250000,
         turnaroundHours:48,deliveryBy,approved:true});
       expect(revision.proposal).toMatchObject({deliveryBy});
       expect(revision.proposal.quoteEvidence.offer).toEqual(offer);

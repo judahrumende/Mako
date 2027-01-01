@@ -193,13 +193,16 @@ export function initializeProposal(db:DB,messageId:string,leadId:string,experime
 }
 
 export function reviseServiceProposal(input:{messageId:string;priceCents:number;turnaroundHours:number;approved:boolean;deliveryBy?:string;
-  currency?:"AUD"|"USD";claims?:unknown;commitments?:unknown;milestones?:unknown}){
+  expectedRevision:number;currency?:"AUD"|"USD";claims?:unknown;commitments?:unknown;milestones?:unknown}){
   return withSales(db=>db.transaction(()=>{
     proposalSchema(db);
     const row=db.prepare<[string],{leadId:string;state:string;experimentId:number;serviceId:string;expiresAt:number}>(`
       SELECT m.leadId,m.state,q.experimentId,q.serviceId,q.expiresAt FROM sales_messages m
       JOIN service_quotes q ON q.messageId=m.id WHERE m.id=?`).get(input.messageId);
     if(!row || row.state!=="draft" || input.approved!==true)throw Error("Choose an approved unsent service draft.");
+    const currentRevision=latestProposal(db,input.messageId)?.revision??0;
+    if(!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision<0 || input.expectedRevision!==currentRevision)
+      throw Error("Proposal changed. Refresh before revising.");
     let p:Proposal;
     try{
       if(input.claims!==undefined || input.commitments!==undefined)throw Error("Unsupported claims or new binding commitments require review.");

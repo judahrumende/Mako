@@ -52,7 +52,8 @@ function order(){
     db.prepare("INSERT INTO service_quotes VALUES ('draft',2,'csv-cleanup',?,?)").run(quote.priceCents,expires);
     initializeProposal(db,"draft","buyer",2,"csv-cleanup",expires);
   })());
-  const revision={messageId:"draft",priceCents:4900,turnaroundHours:48,approved:true};
+  const revision={messageId:"draft",priceCents:4900,turnaroundHours:48,approved:true,
+    expectedRevision:withSales(db=>latestProposal(db,"draft")!.revision)};
   expect(reviseServiceProposal({...revision,milestones:[...stages.slice(0,2)]})).toMatchObject({blocked:true});
   const revised=reviseServiceProposal({...revision,milestones:stages});
   if(revised.blocked)throw Error(revised.reason);

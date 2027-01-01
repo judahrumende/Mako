@@ -1,5 +1,5 @@
 import {confirmFixtureReadiness} from "./fixtures/commercial-readiness-fixture.js";
-import {recordProposalCapacity,reviseServiceProposal} from "../commerce/service-proposals.js";
+import {recordProposalCapacity,latestProposal,reviseServiceProposal} from "../commerce/service-proposals.js";
 import {products,productServices} from "../commerce/products/index.js";
 import {planCommand} from "../commerce/business-copies.js";
 import {growthService} from "../commerce/growth-service.js";
@@ -338,7 +338,8 @@ it("runs all fifty digital products from storefront enquiry to separate verified
       expect(lead.serviceId,s.id).toBe(s.id);
       expect(lead.messages,s.id).toHaveLength(1);
       const draft=lead.messages[0];
-      const reviewed=reviseServiceProposal({messageId:draft.id,priceCents:s.priceCents,turnaroundHours:48,approved:true});
+      const reviewed=reviseServiceProposal({messageId:draft.id,priceCents:s.priceCents,turnaroundHours:48,approved:true,
+        expectedRevision:withSales(db=>latestProposal(db,draft.id)?.revision??0)});
       if(reviewed.blocked)throw Error(reviewed.reason);
       const line=reviewed.proposal.acceptance;
       const body=reviewed.proposal.body;
