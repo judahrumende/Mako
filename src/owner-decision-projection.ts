@@ -48,13 +48,25 @@ function stableId(cause: string, scope: string) {
 }
 
 function newestBySource(items: readonly OwnerDecisionEvidence[]) {
-  const sources = new Map<string, OwnerDecisionEvidence>();
+  const sources = new Map<string, { item: OwnerDecisionEvidence; conflict: boolean }>();
   for (const item of items) {
     if (!validEvidence(item)) continue;
     const previous = sources.get(item.sourceId);
-    if (!previous || item.verifiedAt > previous.verifiedAt) sources.set(item.sourceId, item);
+    if (!previous || item.verifiedAt > previous.item.verifiedAt) {
+      sources.set(item.sourceId, { item, conflict: false });
+      continue;
+    }
+    if (item.verifiedAt < previous.item.verifiedAt || previous.conflict) continue;
+    const sameSnapshot = item.cause === previous.item.cause && item.scope === previous.item.scope &&
+      item.kind === previous.item.kind && item.verifiedAt === previous.item.verifiedAt &&
+      JSON.stringify(item.affected) === JSON.stringify(previous.item.affected) &&
+      item.risk === previous.item.risk && item.reservation === previous.item.reservation &&
+      item.authority === previous.item.authority && item.reconciliation === previous.item.reconciliation &&
+      item.evidenceNeeded === previous.item.evidenceNeeded &&
+      item.action.label === previous.item.action.label && item.action.href === previous.item.action.href;
+    if (!sameSnapshot) sources.set(item.sourceId, { item: previous.item, conflict: true });
   }
-  return [...sources.values()];
+  return [...sources.values()].flatMap(source => source.conflict ? [] : [source.item]);
 }
 
 export function projectOwnerDecisions(evidence: readonly OwnerDecisionEvidence[]): OwnerDecision[] {

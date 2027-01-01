@@ -50,3 +50,23 @@ it("does not merge distinct causes or scopes and rejects unsafe destinations", (
   expect(projected).toHaveLength(3);
   expect(projected.every(item => item.action.href !== "https://example.org")).toBe(true);
 });
+
+it("fails closed on conflicting same-source snapshots with equal verification time", () => {
+  const first: OwnerDecisionEvidence = {
+    sourceId: "effect:mail-1", cause: "mail-uncertain", scope: "business:alpha", kind: "mail",
+    verifiedAt: 500, affected: [{ kind: "effect", id: "mail-1" }], risk: "Delivery is uncertain.",
+    reconciliation: "Mailbox lookup timed out.", action: { label: "Review mail", href: "/work?view=sales" },
+  };
+  const conflicting = { ...first, cause: "mail-revoked", risk: "Authority was revoked.",
+    reconciliation: "Connector is disconnected.", action: { label: "Reconnect", href: "/settings#connections" } };
+  const newer = { ...conflicting, verifiedAt: 501 };
+
+  expect(projectOwnerDecisions([first, conflicting])).toEqual([]);
+  expect(projectOwnerDecisions([conflicting, first])).toEqual([]);
+  expect(projectOwnerDecisions([first, first])).toMatchObject([
+    { cause: first.cause, sourceIds: [first.sourceId], risk: first.risk },
+  ]);
+  expect(projectOwnerDecisions([first, conflicting, newer])).toMatchObject([
+    { cause: newer.cause, sourceIds: [newer.sourceId], risk: newer.risk, verifiedAt: newer.verifiedAt },
+  ]);
+});
