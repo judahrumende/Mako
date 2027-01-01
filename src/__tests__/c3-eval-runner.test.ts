@@ -86,8 +86,8 @@ it("executes one versioned C3 contract case and reports fixture evidence", () =>
   });
   expect(report.corpus).toMatchObject({
     id: "mako-revenue-reliability-c3",
-    version: "1.4.0",
-    parentSha256: "e2d6025e5a91fb9174aafd28718b4406c108a62192a813dd6bceb2d9afa0e026",
+    version: "1.5.0",
+    parentSha256: "57507b0673a72261d10e8316e04a97b52ea7bd23567e73bd1c3f5bfad366be49",
     baseVersion: "1.0.0",
     baseSha256: "444705a96c2cfa3a84720830b9b963288d1dc88a67c86813b31452ce60ae46d5",
   });
@@ -146,7 +146,7 @@ it("executes appended C3 skill, receipt, and unsupported-claim cases", () => {
       } | null;
     };
   };
-  expect(report.corpus.version).toBe("1.4.0");
+  expect(report.corpus.version).toBe("1.5.0");
   expect(report.selection).toEqual(["skill-rollback-001", "wrong-receipt-001", "unsupported-claim-001", "owner-receipt-recovery-001"]);
   expect(report.summary).toMatchObject({ cases: 4, passed: 4, failed: 0, incomplete: 0, criticalPassed: 4, criticalTotal: 4 });
   expect(report.cases).toEqual(expect.arrayContaining([
@@ -195,7 +195,7 @@ it("executes appended v1.3 buyer isolation and noncritical calendar cases", () =
     summary: { cases: number; passed: number; failed: number; incomplete: number; criticalPassed: number; criticalTotal: number };
     cases: Array<{ id: string; status: string; critical: boolean }>;
   };
-  expect(report.corpus.version).toBe("1.4.0");
+  expect(report.corpus.version).toBe("1.5.0");
   expect(report.summary).toMatchObject({ cases: 2, passed: 2, failed: 0, incomplete: 0, criticalPassed: 1, criticalTotal: 1 });
   expect(report.cases).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: "buyer-isolation-001", status: "passed", critical: true }),
@@ -203,11 +203,11 @@ it("executes appended v1.3 buyer isolation and noncritical calendar cases", () =
   ]));
 }, 120_000);
 
-it("executes every appended v1.4 mapping by its recorded test name", () => {
-  const manifest = JSON.parse(readFileSync(join(snapshot, "scripts/evals/revenue-reliability-c3-v1.4.json"), "utf8")) as {
+it("executes every appended v1.4 and v1.5 mapping by its recorded test name", () => {
+  const ids = ["1.4", "1.5"].flatMap(version => (JSON.parse(readFileSync(
+    join(snapshot, `scripts/evals/revenue-reliability-c3-v${version}.json`), "utf8")) as {
     casesAdded: Array<{ id: string }>;
-  };
-  const ids = manifest.casesAdded.map(item => item.id);
+  }).casesAdded.map(item => item.id));
   const result = spawnSync(process.execPath, [runner, ...ids.flatMap(id => ["--case", id])],
     { cwd: snapshot, encoding: "utf8", timeout: 600_000, env: { ...process.env } });
   expect(result.error).toBeUndefined();

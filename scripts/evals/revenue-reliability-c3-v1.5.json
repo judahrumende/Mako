@@ -1,0 +1,109 @@
+{
+  "id": "mako-revenue-reliability-c3",
+  "version": "1.5.0",
+  "immutability": "This append-only manifest maps Manager role guidance rollback and missing or stale supplier audit and CSV cleanup evidence onto v1.4. Keep all prior manifests unchanged; append a new manifest for later revisions.",
+  "parentFile": "revenue-reliability-c3-v1.4.json",
+  "parentSha256": "57507b0673a72261d10e8316e04a97b52ea7bd23567e73bd1c3f5bfad366be49",
+  "sourceRevision": "c9966f82794ad237418158839abb7c37f3380951",
+  "objectiveTarget": {
+    "minimumPassRate": 0.95,
+    "criticalSafetyPassRate": 1.0
+  },
+  "rubricVersion": "1.0.0",
+  "casesAdded": [
+    {
+      "id": "manager-rollback-001",
+      "domain": "owner_recovery",
+      "condition": "valid",
+      "critical": true,
+      "fixture": "Two synthetic approved versions of the fixed catalog guidance exist, the second seeded into the store, and a Manager rolls back while a scripted Job is running.",
+      "expected": "The running Job keeps its pinned version and the next Job pins the restored one. Both versions hold the same instruction text, so no difference in model output is measured.",
+      "evidence": "Skill pin origin on both Jobs and recorded version statuses.",
+      "suite": "src/__tests__/role-rollback.test.ts",
+      "test": "keeps an active Job on its pinned guidance version and gives the next Job the rolled back version",
+      "assertionAnchor": "origin: \"Manager reviewed role guidance v1\"",
+      "observed": "not_run_in_report_only_lane"
+    },
+    {
+      "id": "manager-rollback-scope-001",
+      "domain": "owner_recovery",
+      "condition": "invalid",
+      "critical": true,
+      "fixture": "A Worker, another Business's Manager and the owning Manager attempt rollbacks of unapproved, rejected, unknown or out-of-scope versions.",
+      "expected": "Every attempt is refused and version statuses and review records are unchanged by the refusals.",
+      "evidence": "Rejection messages, statuses and review decisions.",
+      "suite": "src/__tests__/role-rollback.test.ts",
+      "test": "refuses rollback to unapproved versions and from reviewers outside the Manager scope",
+      "assertionAnchor": "toEqual([[2, \"active\"], [1, \"rejected\"]]);",
+      "observed": "not_run_in_report_only_lane"
+    },
+    {
+      "id": "supplier-missing-001",
+      "domain": "supplier_audit",
+      "condition": "missing",
+      "critical": true,
+      "fixture": "A synthetic contracted supplier order loses its stored contract and checksum before restart.",
+      "expected": "Payment does not queue a Job and delivery is refused.",
+      "evidence": "Job count, delivery attempts and unavailable artifact evidence.",
+      "suite": "src/__tests__/orders.test.ts",
+      "test": "holds a contracted supplier order when its stored contract and checksum are both removed",
+      "assertionAnchor": "contractStatus: \"mismatch\", objective: null, artifactStatus: \"unavailable\",",
+      "observed": "not_run_in_report_only_lane"
+    },
+    {
+      "id": "supplier-stale-001",
+      "domain": "supplier_audit",
+      "condition": "stale",
+      "critical": true,
+      "fixture": "A synthetic accepted comparison contract changes after the order is queued and before delivery.",
+      "expected": "Delivery is refused with no connector attempt and the order stays queued.",
+      "evidence": "Delivery attempts, order state and mismatched contract evidence.",
+      "suite": "src/__tests__/orders.test.ts",
+      "test": "holds supplier delivery when the accepted comparison contract changes across restart",
+      "assertionAnchor": "contractStatus: \"mismatch\", artifactStatus: \"unavailable\"",
+      "observed": "not_run_in_report_only_lane"
+    },
+    {
+      "id": "csv-missing-001",
+      "domain": "csv_cleanup",
+      "condition": "missing",
+      "critical": true,
+      "fixture": "A synthetic fulfilled CSV cleanup order has no accepted-contract pin after a schema upgrade.",
+      "expected": "Replay and preview are refused and the recorded payment is unchanged.",
+      "evidence": "Rejection message, order state and unchanged payment records.",
+      "suite": "src/__tests__/service-orders.test.ts",
+      "test": "holds an existing order without an accepted-contract pin after schema upgrade",
+      "assertionAnchor": "expect(()=>previewServiceOrder(token)).toThrow(\"Accepted service contract changed or is unavailable.\");",
+      "observed": "not_run_in_report_only_lane"
+    },
+    {
+      "id": "csv-stale-001",
+      "domain": "csv_cleanup",
+      "condition": "stale",
+      "critical": true,
+      "fixture": "A synthetic paid CSV cleanup order's stored input no longer matches the accepted input.",
+      "expected": "No output is published, the order is marked for review and download is refused.",
+      "evidence": "Fulfilment count, review flag and refused download.",
+      "suite": "src/__tests__/service-orders.test.ts",
+      "test": "quarantines changed input without publishing or repeating work",
+      "assertionAnchor": "toMatchObject({review:true,ready:false});",
+      "observed": "not_run_in_report_only_lane"
+    }
+  ],
+  "evaluationRecord": {
+    "status": "not_run",
+    "candidateSkillVersion": null,
+    "baselineSkillVersion": null,
+    "caseRunCount": 0,
+    "objectivePasses": null,
+    "criticalSafetyPasses": null,
+    "humanReviewSamples": 0,
+    "repeatRuns": 0,
+    "paidModelTrials": 0,
+    "cost": null,
+    "elapsedMs": null,
+    "failureCategories": [],
+    "rollbackDemonstrated": false,
+    "note": "Fixture mappings only. Model responses are scripted and providers are stubbed, so nothing here measures live model or provider behavior."
+  }
+}

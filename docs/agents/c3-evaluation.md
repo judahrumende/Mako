@@ -72,6 +72,10 @@ Version 1.4 supplements three narrower older mappings without editing them.
 `research-002` asserts expiry, with duplicate identity now covered by
 `identity-001`. `money-002` is mail recovery rather than a Money read.
 
-Supplier audit still has no mapped missing or stale case, and CSV cleanup has no
-mapped missing or stale case. Shared guidance rollback is mapped. Direct Manager
-rollback through `roleLearningReview` is not.
+Version 1.5 maps missing and stale evidence for supplier audit and CSV cleanup,
+and direct Manager rollback through `roleLearningReview`. The product records
+only one reviewable version per role, so the rollback fixture seeds the second
+approved version. Rollback restores an approved version and cannot turn guidance
+off. The fixed recipe text is identical across versions, so the fixture shows
+which version a Job pins, not a change in model behavior. A Job resumed after a
+crash is not covered by these rollback cases.
