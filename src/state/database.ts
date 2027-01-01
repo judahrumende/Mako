@@ -37,6 +37,7 @@ import {
 import { initializeRoleLearning } from "../skills/role-learning.js";
 import { initializeCommandHistory } from "./conversation-schema.js";
 import { initializeAgentDomains } from "./agent-schema.js";
+import { migrateAgentCapabilitySchema } from "../commerce/agent-capabilities.js";
 import { agentRecords } from "./agent-records.js";
 import { turnRecords } from "./turn-records.js";
 import { installedResources } from "./installed-resources.js";
@@ -44,6 +45,7 @@ import { financialRecords } from "./financial-records.js";
 import { heartbeatRecords } from "./heartbeat-records.js";
 import { inboxRecords } from "./inbox-records.js";
 import { fleetHistory } from "./fleet-history.js";
+import { initializeBusinessWorkHelpers } from "./business-work-helpers.js";
 
 type DatabaseType = BetterSqlite3.Database;
 
@@ -215,6 +217,16 @@ function applyMigrations(db: DatabaseType): void {
         // They may already have passed through the v15 and v16 migrations.
         if (currentVersion >= 14) db.exec(MIGRATION_V14);
         initializeCommandHistory(db);
+      },
+    },
+    { version: 18, apply: () => migrateAgentCapabilitySchema(db) },
+    {
+      version: 19,
+      apply: () => {
+        // Version 18 shipped on separate branches with either capabilities or helper attempts.
+        migrateAgentCapabilitySchema(db);
+        addColumn("agent_jobs", "execution_origin", "ALTER TABLE agent_jobs ADD COLUMN execution_origin TEXT");
+        initializeBusinessWorkHelpers(db);
       },
     },
   ];

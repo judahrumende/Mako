@@ -8,9 +8,13 @@ import {baselineRoster,reconcileBaselineTeams,setBaselinePaused} from "../commer
 
 const gate=vi.hoisted(()=>({enabled:true,funded:true,paused:false,eligible:new Set(["mira","sol"])}));
 vi.mock("../commerce/commercial-mandate.js",async orig=>({...await orig<typeof import("../commerce/commercial-mandate.js")>(),commercialEnabled:()=>gate.enabled}));
-vi.mock("../commerce/team-dispatch.js",async orig=>({...await orig<typeof import("../commerce/team-dispatch.js")>(),
+vi.mock("../commerce/team-dispatch.js",()=>({
   teamRoster:()=>["mira","sol"].map((managerId,i)=>({businessId:'method-'+(i+1)+'-plan-1-v1',managerId,agentIds:[]})).filter(t=>gate.eligible.has(t.managerId)),
-  withCommercialJobs:()=>true
+  withCommercialJobs:()=>true,
+  businessWorkMember:()=>false,
+  businessWorkScope:()=>({id:"",key:"",active:false}),
+  commercialJobAllowed:()=>false,
+  dispatchTeams:()=>({teams:[],queued:[],blocked:[]}),
 }));
 vi.mock("../commerce/growth-service.js",async orig=>({...await orig<typeof import("../commerce/growth-service.js")>(),growthWorkerActive:()=>gate.funded}));
 vi.mock("../local-config.js",async orig=>({...await orig<typeof import("../local-config.js")>(),loadAgent:()=>({providerMode:"openai",monthlyLimitNanos:1000,unattended:{maxRequestNanos:100}})}));

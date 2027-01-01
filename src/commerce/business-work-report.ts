@@ -2,19 +2,33 @@ import {businessWorkClaims,businessWorkHistory,type BusinessWork} from "./work-c
 import {businessWorkMember,businessWorkScope,teamRoster,withCommercialJobs} from "./team-dispatch.js";
 import {operationStore} from "./commercial-store.js";
 import {jobAttempts} from "../state/provider-usage.js";
+import {createHash} from "node:crypto";
+import {recordCapabilityFailure} from "./agent-capabilities.js";
 
-export function recordBusinessWorkQualityFailure(managerId:string,work:BusinessWork,evidence:string,now:number){
+export function recordBusinessWorkQualityFailure(managerId:string,work:BusinessWork,evidence:string,now:number,
+  severity:"critical"|"noncritical"="noncritical"){
   if(!Number.isSafeInteger(now)||now<0||!evidence.trim()||evidence.length>256||
     !businessWorkMember(work.businessId,managerId,true))throw Error("Current Manager and quality evidence required.");
-  operationStore(true,db=>db.transaction(()=>{
+  const recorded=operationStore(true,db=>db.transaction(()=>{
     const current=businessWorkClaims(work.businessId).find(w=>w.key===work.key);
     if(!current || current.generation!==work.generation || !current.claimant ||
       !["completed","blocked"].includes(current.state))throw Error("Current reviewed work required.");
     const prior=db.prepare("SELECT 1 FROM business_work_events WHERE workKey=? AND generation=? AND event='qualityFailed' AND evidence=?")
       .get(work.key,work.generation,evidence);
-    if(!prior)db.prepare("INSERT INTO business_work_events(workKey,generation,at,event,evidence) VALUES(?,?,?,'qualityFailed',?)")
-      .run(work.key,work.generation,now,evidence);
+    if(!prior){
+      db.prepare("INSERT INTO business_work_events(workKey,generation,at,event,evidence) VALUES(?,?,?,'qualityFailed',?)")
+        .run(work.key,work.generation,now,evidence);
+    }
+    db.prepare("UPDATE business_work SET state='blocked',expiresAt=NULL,progress='Manager quality review required' WHERE key=? AND generation=? AND state='completed'")
+      .run(work.key,work.generation);
+    return prior ? undefined : current;
   }).immediate());
+  if(recorded?.claimant && recorded.jobId) {
+    try {
+      withCommercialJobs(recorded.claimant,(_jobs,db)=>recordCapabilityFailure(db,recorded.jobId!,severity,
+        createHash("sha256").update(JSON.stringify({workKey:recorded.key,generation:recorded.generation,evidence})).digest("hex"),now),true);
+    } catch { /* Preserve the recorded quality finding if the Agent evidence store is unavailable. */ }
+  }
 }
 
 export function readBusinessWorkReport(managerId:string,businessId:string,now:number){

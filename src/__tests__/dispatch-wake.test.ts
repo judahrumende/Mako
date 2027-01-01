@@ -463,7 +463,7 @@ it("recovers a durable job through the periodic marker scan after the supervisor
     const jobId = "missed-wake-recovery";
     jobs.enqueueOnce(jobId, "Process this job after the periodic marker scan.");
     const marker = path.join(agentDir, ".dispatch-wake");
-    await waitUntil(() => existsSync(dropLog), 2_000, "the watcher event to be dropped");
+    await waitUntil(() => existsSync(dropLog) && readFileSync(dropLog, "utf8").endsWith(".dispatch-wake"), 2_000, "the watcher event to be dropped");
     expect(readFileSync(dropLog, "utf8")).toMatch(/\.dispatch-wake$/u);
     expect(existsSync(marker)).toBe(true);
     expect(jobs.get(jobId)?.state).toBe("queued");

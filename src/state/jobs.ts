@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { ChatMessage } from "../types.js";
-import { initializeUsage, readUsage, jobChainUsage, accountedCheckpointRow, hasUncheckpointedUsage, hasNonRejectedUsage } from "./provider-usage.js";
+import { initializeUsage, readUsage, jobChainUsage, accountedCheckpointRow, hasUncheckpointedUsage, hasNonRejectedUsage, type CheckpointWatermark } from "./provider-usage.js";
 import type { InferenceStop } from "../inference/client.js";
 import { assertWorkerLease, type WorkerLease } from "../dispatch-lock.js";
 import { markInboxFailed, markInboxProcessed } from "./inbox-records.js";
@@ -10,6 +10,12 @@ import { businessStackAssignment } from "../skills/business-stack.js";
 import { resolveJobSkillRole } from "../skills/role-skills.js";
 import { fleetDirectory } from "../fleet-paths.js";
 import { signalDispatchWake } from "../dispatch-wake.js";
+import {
+  admitCapabilityJob,
+  capabilityScopeDigest,
+  pinCapabilityScope,
+  type CapabilityScope,
+} from "../commerce/agent-capabilities.js";
 
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "needs_review";
 type Trigger = "operator" | "message" | "followup";
@@ -21,6 +27,8 @@ export interface Continuation {
 
 export interface JobCheckpoint {
   messages: ChatMessage[];
+  businessHelperRequestId?: string;
+  collectedBusinessHelperIds?: string[];
   continuation?: Continuation;
   writtenFiles?: string[];
   catalogPrepared?: boolean;
@@ -41,6 +49,8 @@ export interface Job {
   inboxId: string | null;
   output: string | null;
   error: string | null;
+  capabilityScopeJson?: string | null;
+  executionOrigin?: "live" | "fixture" | "mixed" | null;
   failureKind?: JobFailureKind | null;
   resolution?: "owner" | null;
   startedAt: number | null;
@@ -75,7 +85,9 @@ export function jobEvidenceFields(db: Database.Database): string {
     : "NULL";
   return [["started_at", "startedAt"], ["finished_at", "finishedAt"], ["transition_at", "lastEventAt"],
     ["observed_at", "lastObservedAt"]].map(([column, alias]) => `${columns.has(column!) ? column : "NULL"} AS ${alias}`)
-    .concat(`${failure} AS failureKind`, `${resolution} AS resolution`).join(", ");
+    .concat(`${failure} AS failureKind`, `${resolution} AS resolution`,
+      `${columns.has("capability_scope_json") ? "capability_scope_json" : "NULL"} AS capabilityScopeJson`,
+      `${columns.has("execution_origin") ? "execution_origin" : "NULL"} AS executionOrigin`).join(", ");
 }
 
 export function executionStatus(job: Pick<Job, "state" | "lastObservedAt" | "leaseUntil">, now = Date.now()) {
@@ -176,6 +188,7 @@ export class JobStore {
         ["transition_at", "INTEGER"],
         ["observed_at", "INTEGER"],
         ["failure_kind", "TEXT"],
+        ["execution_origin", "TEXT"],
       ]) {
         if (!columns.some(column => column.name === name)) db.exec(`ALTER TABLE agent_jobs ADD COLUMN ${name} ${definition}`);
       }
@@ -189,17 +202,28 @@ export class JobStore {
     return id;
   }
 
-  enqueueOnce(id: string, prompt: string, verifiedOutput?: string): string {
+  enqueueOnce(id: string, prompt: string, verifiedOutput?: string,
+    options: { capabilityScope?: CapabilityScope } = {}): string {
     const result = this.db.transaction(() => {
       const existing = this.get(id);
       if (existing) {
         if (existing.prompt !== prompt ||
-            (verifiedOutput !== undefined && (existing.state !== "succeeded" || existing.output !== verifiedOutput))) {
+            (verifiedOutput !== undefined && (existing.state !== "succeeded" || existing.output !== verifiedOutput)) ||
+            options.capabilityScope && existing.capabilityScopeJson &&
+              capabilityScopeDigest(JSON.parse(existing.capabilityScopeJson)) !== capabilityScopeDigest(options.capabilityScope) ||
+            !options.capabilityScope && existing.capabilityScopeJson) {
           throw new Error("Job ID already exists with different work.");
+        }
+        if (options.capabilityScope && !existing.capabilityScopeJson) {
+          if (existing.state !== "queued" || existing.attempts !== 0) {
+            throw new Error("Capability scope cannot be added after Job execution starts.");
+          }
+          pinCapabilityScope(this.db, id, options.capabilityScope);
         }
         return existing.id;
       }
       this.insert("operator", prompt, Date.now(), undefined, undefined, id);
+      if (options.capabilityScope) pinCapabilityScope(this.db, id, options.capabilityScope);
       if (verifiedOutput !== undefined) {
         const now = Date.now();
         this.db.prepare("UPDATE agent_jobs SET state = 'succeeded', output = ?, finished_at = ?, transition_at = ? WHERE id = ?")
@@ -218,6 +242,60 @@ export class JobStore {
       const changed = this.db.prepare(`UPDATE agent_jobs SET state='failed', error=?, failure_kind='internal', finished_at=?, transition_at=?
         WHERE id=? AND state='queued' AND attempts=0`).run(error, now, now, id).changes;
       if (changed) this.recordTransition(id, null, "fail", "failed", now);
+    }).immediate();
+  }
+
+  expireUnstartedBusinessJob(id: string, now: number): boolean {
+    return this.db.transaction(() => {
+      const changed = this.db.prepare(`UPDATE agent_jobs
+        SET state='failed',error='Business assignment expired before execution.',failure_kind='recovery',
+          finished_at=?,transition_at=?
+        WHERE id=? AND id GLOB 'commercial-work-*' AND state='queued' AND attempts=0
+          AND claim IS NULL AND lease_until IS NULL AND started_at IS NULL AND effect_started=0
+          AND NOT EXISTS (SELECT 1 FROM provider_usage WHERE job_id=agent_jobs.id)
+          AND NOT EXISTS (SELECT 1 FROM job_checkpoints WHERE job_id=agent_jobs.id)
+          AND NOT EXISTS (SELECT 1 FROM job_transitions WHERE job_id=agent_jobs.id
+            AND state IN ('running','needs_review','succeeded','failed'))`).run(now, now, id).changes;
+      if (changed) this.recordTransition(id, null, "assignmentExpired", "failed", now);
+      return changed === 1;
+    }).immediate();
+  }
+
+  refreshQueuedPrompt(id: string, prompt: string): boolean {
+    if (!prompt.trim()) throw new Error("Job prompt is required.");
+    return this.db.transaction(() => {
+      const now = Date.now();
+      const changed = this.db.prepare(`UPDATE agent_jobs SET prompt=?, transition_at=?
+        WHERE id=? AND state='queued' AND attempts<=1 AND effect_started=0
+          AND NOT EXISTS (SELECT 1 FROM provider_usage WHERE job_id=agent_jobs.id)`).run(prompt, now, id).changes;
+      if (changed) this.recordTransition(id, null, "promptUpdated", "queued", now);
+      return changed === 1;
+    }).immediate();
+  }
+
+  refreshClaimedPrompt(id: string, claim: string, prompt: string): boolean {
+    if (!prompt.trim()) throw new Error("Job prompt is required.");
+    return this.db.transaction(() => {
+      const now = Date.now();
+      const changed = this.db.prepare(`UPDATE agent_jobs SET prompt=?, transition_at=?
+        WHERE id=? AND state='running' AND attempts BETWEEN 1 AND 2 AND effect_started=0 AND claim=?
+          AND NOT EXISTS (SELECT 1 FROM provider_usage WHERE job_id=agent_jobs.id)`)
+        .run(prompt, now, id, claim).changes;
+      if (changed) this.recordTransition(id, claim, "promptUpdated", "running", now);
+      return changed === 1;
+    }).immediate();
+  }
+
+  requeueClaimedPrompt(id: string, claim: string): boolean {
+    return this.db.transaction(() => {
+      const now = Date.now();
+      const changed = this.db.prepare(`UPDATE agent_jobs SET state='queued',claim=NULL,lease_until=NULL,
+        claim_started_at=NULL,started_at=NULL,finished_at=NULL,transition_at=?,observed_at=NULL,error=NULL,failure_kind=NULL
+        WHERE id=? AND state='running' AND attempts=1 AND effect_started=0 AND claim=?
+          AND NOT EXISTS (SELECT 1 FROM provider_usage WHERE job_id=agent_jobs.id)`)
+        .run(now, id, claim).changes;
+      if (changed) this.recordTransition(id, null, "promptRefreshQueued", "queued", now);
+      return changed === 1;
     }).immediate();
   }
 
@@ -385,13 +463,32 @@ export class JobStore {
       if (!exactId) this.enqueueSchedules(now);
       const next = exactId ? this.get(exactId) : this.next(false);
       if (!next || next.state !== "queued" || next.dueAt > now) return undefined;
+      if (next.id.startsWith("commercial-work-") && !next.capabilityScopeJson) {
+        const dueAt = now + 60_000;
+        const changed = this.db.prepare("UPDATE agent_jobs SET due_at=?,transition_at=? WHERE id=? AND state='queued'")
+          .run(dueAt, now, next.id).changes;
+        if (changed) this.recordTransition(next.id, null, "capabilityScopeRequired", "queued", now);
+        return undefined;
+      }
+      const capability = admitCapabilityJob(this.db, next.id, now);
+      if (!capability.allowed) {
+        const dueAt = now + 60_000;
+        const changed = this.db.prepare("UPDATE agent_jobs SET due_at=?,transition_at=? WHERE id=? AND state='queued'")
+          .run(dueAt, now, next.id).changes;
+        if (changed) this.recordTransition(next.id, null, "capabilityBlocked", "queued", now);
+        return undefined;
+      }
       const claim = randomUUID();
       const deadline = cumulative ? Math.max(now, leaseUntil - this.usage(next.id).workMs) : leaseUntil;
       this.db.prepare(`
         UPDATE agent_jobs SET state = 'running', claim = ?, lease_until = ?, claim_started_at = ?,
           started_at = ?, finished_at = NULL, transition_at = ?, observed_at = ?,
-          attempts = attempts + 1, error = NULL, failure_kind = NULL WHERE id = ?
-      `).run(claim, deadline, now, now, now, now, next.id);
+          attempts = attempts + 1, error = NULL, failure_kind = NULL,
+          execution_origin = CASE WHEN execution_origin IS NULL THEN ? WHEN execution_origin = ? THEN execution_origin ELSE 'mixed' END
+        WHERE id = ?
+      `).run(claim, deadline, now, now, now, now,
+        process.env.ARCHIPELAGO_FIXTURE_URL ? "fixture" : "live",
+        process.env.ARCHIPELAGO_FIXTURE_URL ? "fixture" : "live", next.id);
       this.recordTransition(next.id, claim, "claim", "running", now);
       return this.get(next.id);
     }).immediate();
@@ -416,7 +513,8 @@ export class JobStore {
     return typeof row === "string" ? JSON.parse(row) : undefined;
   }
 
-  saveCheckpoint(job: Job, requestId: string, data: JobCheckpoint, watermark: "response" | "collected-helpers" = "response"): void {
+  saveCheckpoint(job: Job, requestId: string, data: JobCheckpoint,
+    watermark: CheckpointWatermark = "response"): void {
     this.db.transaction(() => {
       const usage = accountedCheckpointRow(this.db, job.id, requestId, watermark);
       const result = this.db.prepare(`
