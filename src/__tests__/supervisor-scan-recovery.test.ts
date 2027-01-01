@@ -8,7 +8,8 @@ import type { DispatchScanWorkerRequest } from "../dispatch-scan.js";
 import { createConfiguredAgent } from "../local-config.js";
 import { supervise } from "../supervisor.js";
 
-type Pass = "ok" | "timeout" | "exit" | "error-reply";
+type Failure = "timeout" | "exit" | "error-reply";
+type Pass = "ok" | Failure | Partial<Record<number, Failure>>;
 
 const harness = vi.hoisted(() => ({
   script: (_pass: number): Pass => "ok",
@@ -50,12 +51,12 @@ vi.mock("../dispatch-scan.js", async importOriginal => {
         const pass = Math.floor(post / 4);
         const first = post % 4 === 0;
         if (first) harness.passStartedAt.push(Date.now());
-        const mode = harness.script(pass);
+        const scripted = harness.script(pass);
         const due = agents.filter(agent => agent.id === "recover-a").map(agent => ({ id: agent.id, at: 0, order: agent.order }));
         const result = { requestId, result: { due, delayMs: 15_000, failures: [] } };
-        const failing = post % 4 === 1;
+        const mode = typeof scripted === "object" ? scripted[post % 4] : post % 4 === 1 && scripted !== "ok" ? scripted : undefined;
         queueMicrotask(() => {
-          if (!failing || mode === "ok") worker.emit("message", result);
+          if (!mode) worker.emit("message", result);
           else if (mode === "exit") worker.emit("exit", 1);
           else if (mode === "error-reply") worker.emit("message", { requestId, error: { message: "Corrupt fleet index." } });
         });
@@ -183,4 +184,28 @@ it("does not retry an error that a scan worker reports", async () => {
 
   expect(outcome.error?.message).toBe("Corrupt fleet index.");
   expect(harness.passStartedAt).toHaveLength(1);
+});
+
+it.each<[string, Pass]>([
+  ["before", { 0: "exit", 1: "error-reply" }],
+  ["after", { 0: "error-reply", 1: "exit" }],
+])("does not retry when a worker exit sits %s a reported error in the same scan", async (_position, failures) => {
+  harness.script = () => failures;
+  const outcome = start();
+
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(outcome.error?.message).toBe("Corrupt fleet index.");
+  expect(harness.passStartedAt).toHaveLength(1);
+  expect(harness.spawned).toEqual([]);
+});
+
+it("recovers when every failure in a scan is transient", async () => {
+  harness.script = pass => pass === 0 ? { 1: "exit", 2: "timeout" } : "ok";
+  const outcome = start();
+
+  await vi.advanceTimersByTimeAsync(31_000);
+
+  expect(harness.spawned).toEqual(["recover-a"]);
+  expect(outcome.state).toBe("running");
 });

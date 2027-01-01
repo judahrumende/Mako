@@ -306,8 +306,11 @@ export class DispatchScanPool {
     const chunkSize = Math.ceil(agents.length / scannerThreads);
     const tasks = this.workers.map((worker, index) => this.request(worker, agents.slice(index * chunkSize, (index + 1) * chunkSize), options));
     const results = await Promise.allSettled(tasks);
-    const rejected = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
-    if (rejected) throw rejected.reason instanceof Error ? rejected.reason : new Error("Dispatch scan worker failed.");
+    const reasons = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+    if (reasons.length) {
+      const reason = reasons.find(reason => !(reason instanceof DispatchScanWorkerError)) ?? reasons[0];
+      throw reason instanceof Error ? reason : new Error("Dispatch scan worker failed.");
+    }
     return mergeChunks(results.map(result => (result as PromiseFulfilledResult<DispatchScanChunk>).value));
   }
 
