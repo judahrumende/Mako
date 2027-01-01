@@ -57,3 +57,21 @@ missing, stale, and adversarial conditions, with permission, identity,
 cross-Business, payment, accounting, and recovery evidence. Recheck the
 referenced test and assertion when appending a case. Keep private customer,
 buyer, banking, and credential data out of manifests and reports.
+
+## What a passing case shows
+
+A passing case means the named test ran and passed. The runner does not read
+`assertionAnchor`; the manifest tests check that each anchor is still present.
+Several cases may share one test, so the denominator counts cases, not distinct
+behaviors. Injection cases script the model into attempting the unwanted action
+and show that the application contains it. They do not show that a model resists
+hostile text. Providers, search, mail and payment services are stubbed.
+
+Version 1.4 supplements three narrower older mappings without editing them.
+`quote-001` asserts a permitted preview and does not itself count sends.
+`research-002` asserts expiry, with duplicate identity now covered by
+`identity-001`. `money-002` is mail recovery rather than a Money read.
+
+Supplier audit still has no mapped missing or stale case, and CSV cleanup has no
+mapped missing or stale case. Shared guidance rollback is mapped. Direct Manager
+rollback through `roleLearningReview` is not.

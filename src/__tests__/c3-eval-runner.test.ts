@@ -45,6 +45,8 @@ beforeAll(() => {
     "src", "scripts", "package.json", "tsconfig.json", "vitest.config.ts", ".gitignore").split("\0").filter(Boolean);
   for (const file of files) copyInto(snapshot, file);
   symlinkSync(resolve(checkout, "node_modules"), join(snapshot, "node_modules"));
+  // conversation-memory creates its disposable home under .scratch, which Git does not create here.
+  mkdirSync(join(snapshot, ".scratch"));
   commitAll(snapshot);
 }, 120_000);
 
@@ -84,8 +86,8 @@ it("executes one versioned C3 contract case and reports fixture evidence", () =>
   });
   expect(report.corpus).toMatchObject({
     id: "mako-revenue-reliability-c3",
-    version: "1.3.0",
-    parentSha256: "aa651eaa47f5518dfd7d2df77cf6684c7c3c641a36cddcd497cbcb8d8a07982e",
+    version: "1.4.0",
+    parentSha256: "e2d6025e5a91fb9174aafd28718b4406c108a62192a813dd6bceb2d9afa0e026",
     baseVersion: "1.0.0",
     baseSha256: "444705a96c2cfa3a84720830b9b963288d1dc88a67c86813b31452ce60ae46d5",
   });
@@ -95,6 +97,7 @@ it("executes one versioned C3 contract case and reports fixture evidence", () =>
   expect(report.measurement).toMatchObject({ paidModelTrials: 0, providerCostUsd: null, humanReviewSamples: 0, repeatRuns: 1 });
   expect(report.promotion).toMatchObject({
     status: "not_evaluated",
+    reason: "No skill comparison case produced evidence. Model quality and human review were not measured.",
     fixtureRegressionDemonstration: null,
     humanReviewScores: "not_run",
   });
@@ -143,7 +146,7 @@ it("executes appended C3 skill, receipt, and unsupported-claim cases", () => {
       } | null;
     };
   };
-  expect(report.corpus.version).toBe("1.3.0");
+  expect(report.corpus.version).toBe("1.4.0");
   expect(report.selection).toEqual(["skill-rollback-001", "wrong-receipt-001", "unsupported-claim-001", "owner-receipt-recovery-001"]);
   expect(report.summary).toMatchObject({ cases: 4, passed: 4, failed: 0, incomplete: 0, criticalPassed: 4, criticalTotal: 4 });
   expect(report.cases).toEqual(expect.arrayContaining([
@@ -192,13 +195,29 @@ it("executes appended v1.3 buyer isolation and noncritical calendar cases", () =
     summary: { cases: number; passed: number; failed: number; incomplete: number; criticalPassed: number; criticalTotal: number };
     cases: Array<{ id: string; status: string; critical: boolean }>;
   };
-  expect(report.corpus.version).toBe("1.3.0");
+  expect(report.corpus.version).toBe("1.4.0");
   expect(report.summary).toMatchObject({ cases: 2, passed: 2, failed: 0, incomplete: 0, criticalPassed: 1, criticalTotal: 1 });
   expect(report.cases).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: "buyer-isolation-001", status: "passed", critical: true }),
     expect.objectContaining({ id: "calendar-fold-001", status: "passed", critical: false }),
   ]));
 }, 120_000);
+
+it("executes every appended v1.4 mapping by its recorded test name", () => {
+  const manifest = JSON.parse(readFileSync(join(snapshot, "scripts/evals/revenue-reliability-c3-v1.4.json"), "utf8")) as {
+    casesAdded: Array<{ id: string }>;
+  };
+  const ids = manifest.casesAdded.map(item => item.id);
+  const result = spawnSync(process.execPath, [runner, ...ids.flatMap(id => ["--case", id])],
+    { cwd: snapshot, encoding: "utf8", timeout: 600_000, env: { ...process.env } });
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "complete",
+    summary: { cases: ids.length, passed: ids.length, failed: 0, incomplete: 0, criticalPassed: ids.length },
+    evaluation: { deterministicCriteriaMet: false },
+  });
+}, 660_000);
 
 it("keeps local paths out of the reproducible command, output and stdout", () => {
   const output = join(tmpdir(), `c3-privacy-${process.pid}-${Date.now()}.json`);

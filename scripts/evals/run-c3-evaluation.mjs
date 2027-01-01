@@ -19,6 +19,7 @@ const chainFiles = [
   "revenue-reliability-c3-v1.1.json",
   "revenue-reliability-c3-v1.2.json",
   "revenue-reliability-c3-v1.3.json",
+  "revenue-reliability-c3-v1.4.json",
 ];
 
 function loadCorpus() {
@@ -266,7 +267,9 @@ function main() {
     preparation: { build },
     promotion: {
       status: "not_evaluated",
-      reason: "This is an injected, candidate-instruction-bound fixture regression demonstration, not a real model quality comparison or approved skill version evaluation; human review scores are not collected.",
+      reason: skillComparisonEvidence
+        ? "This is an injected, candidate-instruction-bound fixture regression demonstration, not a real model quality comparison or approved skill version evaluation; human review scores are not collected."
+        : "No skill comparison case produced evidence. Model quality and human review were not measured.",
       fixtureRegressionDemonstration: skillComparisonEvidence,
       humanReviewScores: "not_run",
       automaticPromotion: false,
