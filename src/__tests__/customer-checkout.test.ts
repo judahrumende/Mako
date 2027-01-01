@@ -180,6 +180,7 @@ it("confirms Buyer cancellation only for the matching unpaid checkout and keeps 
     const expireCalls=vi.mocked(fetch).mock.calls.filter(([url,init])=>new URL(String(url)).pathname.endsWith("/expire")&&init?.method==="POST");
     expect(expireCalls).toHaveLength(1);
     expect(new URL(String(expireCalls[0]![0])).pathname).toBe(`/v1/checkout/sessions/${session.sessionId}/expire`);
+    expect(expireCalls[0]![1]).toMatchObject({method:"POST"});
     expect(activeCustomerSettlement(reference)).toBeNull();
     await expect(cancelCustomerCheckout(reference,"0".repeat(64))).rejects.toThrow();
   }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
