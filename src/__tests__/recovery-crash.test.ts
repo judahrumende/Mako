@@ -120,6 +120,75 @@ it("reserves token-count usage before paid dispatch and retains the reservation 
   }
 });
 
+it("holds a shared Manager reservation after accepted OpenAI response loss until exact Owner reconciliation", async () => {
+  const root = home(), fixtureLedger = path.join(root, "openai-manager-accepted-response-lost.json");
+  vi.stubEnv("ARCHIPELAGO_HOME", root);
+  privateWrite("chatgpt-session.json", JSON.stringify({ clientId: "fixture", subject: "fixture", email: "fixture@example.com",
+    accessToken: "fixture-session", refreshToken: "fixture-refresh", idToken: "fixture-token", expiresAt: Date.now() + 3_600_000,
+    checkedAt: Date.now(), refreshedAt: Date.now(), model: "gpt-6-luna", scopes: ["chatgpt.tokens.use.direct"] }));
+  privateWrite("openai-connection.json", JSON.stringify({ key: "fixture-only-key", checkedAt: Date.now() }));
+  const directory = await createConfiguredAgent({ id: "recovery-agent", name: "Recovery agent",
+    instructions: "Review local fixture evidence.", provider: "openai" });
+  setUnattended(directory, { monthlyLimitNanos: 10_000_000, maxRequestNanos: 1_029_000 });
+  const dbPath = stateFile(directory), jobId = "initial-review";
+  let db = createDatabase(dbPath).raw;
+  try {
+    const now = Date.now();
+    expect(new JobStore(db).claim(now, now + 60_000, true, jobId)?.state).toBe("running");
+    enrollManagedBudget("manager", "recovery-agent", 2_500_000, 1_029_000, db);
+    enrollManagedBudget("manager", "sibling-agent", 2_500_000, 1_471_000, db);
+  } finally { db.close(); }
+
+  const crashed = await run("openai-accept-and-crash", dbPath, fixtureLedger, jobId, root);
+  expect(crashed.signal, crashed.output).toBe("SIGKILL");
+  expect((JSON.parse(fs.readFileSync(fixtureLedger, "utf8")) as Array<{ kind: string }>)
+    .map(entry => entry.kind)).toEqual(["token_count", "accepted"]);
+
+  db = createDatabase(dbPath).raw;
+  try {
+    const attempt = db.prepare("SELECT attempt_id,status,reserved_cost_nanos,cost_nanos FROM provider_usage").get() as
+      { attempt_id: string; status: string; reserved_cost_nanos: number; cost_nanos: number | null };
+    expect(attempt).toMatchObject({ status: "pending", reserved_cost_nanos: 1_029_000, cost_nanos: null });
+    const held = operationStore(false, shared => shared.prepare(
+      "SELECT attempt,agent,manager,amount FROM managed_spend WHERE attempt=?").get(attempt.attempt_id));
+    expect(held).toEqual({ attempt: attempt.attempt_id, agent: "recovery-agent", manager: "manager", amount: 1_029_000 });
+    expect(operationStore(false, shared => shared.prepare(
+      "SELECT attempt,agent,manager FROM managed_inflight WHERE manager=?").get("manager")))
+      .toEqual({ attempt: attempt.attempt_id, agent: "recovery-agent", manager: "manager" });
+
+    const restarted = await run("openai-restart", dbPath, fixtureLedger, jobId, root);
+    expect(restarted).toMatchObject({ code: 0, signal: null });
+    expect(restarted.output).toContain("operator reconciliation");
+    const afterRestart = JSON.parse(fs.readFileSync(fixtureLedger, "utf8")) as Array<{ kind: string }>;
+    expect(afterRestart.map(entry => entry.kind)).toEqual(["token_count", "accepted"]);
+    expect(afterRestart.filter(entry => entry.kind === "accepted")).toHaveLength(1);
+    expect(() => reserveManagedSpend("sibling-agent", "sibling-before-reconcile", 1_471_000))
+      .toThrow(/reconciliation/i);
+
+    const recovered = new JobStore(db, false);
+    await withWorkerLock(directory, async lease => recovered.recover(lease));
+    expect(recovered.get(jobId)?.state).toBe("needs_review");
+    expect(db.prepare("SELECT status,cost_nanos FROM provider_usage WHERE attempt_id=?").get(attempt.attempt_id))
+      .toEqual({ status: "pending", cost_nanos: null });
+
+    await agentOperation("recovery-agent", "reconcile", { attemptId: attempt.attempt_id, costNanos: 1_029_000 });
+    expect(db.prepare("SELECT status,cost_nanos FROM provider_usage WHERE attempt_id=?").get(attempt.attempt_id))
+      .toEqual({ status: "actual", cost_nanos: 1_029_000 });
+    expect(operationStore(false, shared => shared.prepare(
+      "SELECT amount FROM managed_spend WHERE attempt=?").pluck().get(attempt.attempt_id))).toBe(1_029_000);
+    expect(operationStore(false, shared => shared.prepare(
+      "SELECT 1 FROM managed_inflight WHERE manager=?").get("manager"))).toBeUndefined();
+
+    reserveManagedSpend("sibling-agent", "sibling-after-reconcile", 1_471_000);
+    settleManagedSpend("sibling-after-reconcile", 1_471_000);
+    expect(operationStore(false, shared => shared.prepare(
+      "SELECT SUM(amount) FROM managed_spend WHERE manager=?").pluck().get("manager"))).toBe(2_500_000);
+    expect(() => reserveManagedSpend("sibling-agent", "sibling-over-ceiling", 1)).toThrow("Shared Manager allowance exhausted.");
+    expect(JSON.parse(fs.readFileSync(fixtureLedger, "utf8")).filter((entry: { kind: string }) => entry.kind === "accepted"))
+      .toHaveLength(1);
+  } finally { db.close(); }
+});
+
 it("keeps an orphaned OpenAI manager reservation held after a pre-attempt process crash", async () => {
   const root = home(), fixtureLedger = path.join(root, "managed-openai-fixture.json");
   vi.stubEnv("ARCHIPELAGO_HOME", root);
