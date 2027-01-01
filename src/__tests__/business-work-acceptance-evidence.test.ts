@@ -79,6 +79,7 @@ function seedOrder(order: Order = {}) {
       CREATE TABLE buyer_corrections(id TEXT PRIMARY KEY, reference TEXT NOT NULL, requestKey TEXT NOT NULL,
         version INTEGER NOT NULL, message TEXT NOT NULL, requestedAt INTEGER NOT NULL, state TEXT NOT NULL,
         input TEXT, output TEXT, checksum TEXT, releasedAt INTEGER, transmittedAt INTEGER);
+      CREATE TABLE buyer_correction_reviews(id TEXT PRIMARY KEY, evidence TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE TABLE buyer_delivery_acceptance(reference TEXT NOT NULL, version INTEGER NOT NULL, at INTEGER NOT NULL,
         PRIMARY KEY(reference,version));
       CREATE TABLE service_delivery_acceptances(reference TEXT PRIMARY KEY, evidence TEXT NOT NULL, acceptedAt INTEGER NOT NULL);`);
@@ -101,6 +102,8 @@ function release(version: number, sent: number) {
   withSales(db => db.prepare(`INSERT INTO buyer_corrections(id,reference,requestKey,version,message,requestedAt,state,input,output,checksum,releasedAt,transmittedAt)
     VALUES(?,?,?,?,?,?,'released',?,?,?,?,?)`).run(`c-${version}`, reference, `key-${version}-aaaaaaaa`, version, "change it",
     sent - 1_000, "request", correctedOutput, correctedChecksum, sent - 500, sent));
+  withSales(db => db.prepare("INSERT INTO buyer_correction_reviews VALUES(?,?,?)")
+    .run(`c-${version}`, "private review evidence", sent - 499));
 }
 
 describe("readBusinessWorkAcceptanceEvidence", () => {
@@ -292,4 +295,80 @@ it("rejects an invalid artifact pin", () => {
   seedOrder();
   expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, { version: 0, sha256: "bad" }))
     .toEqual({ status: "rejected", reason: "mismatch" });
+});
+
+describe("correction provenance", () => {
+  const read = (version = 2) => readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation,
+    { version, sha256: correctedChecksum });
+  beforeEach(() => {
+    seedCheckout();
+    seedOrder();
+    release(2, now - 3000);
+    acceptVersion(2, now - 2500);
+  });
+
+  it.each([
+    ["missing review", "DELETE FROM buyer_correction_reviews", "review"],
+    ["absent review store", "DROP TABLE buyer_correction_reviews", "review"],
+    ["empty review", "UPDATE buyer_correction_reviews SET evidence=' '", "review"],
+    ["review before release", "UPDATE buyer_correction_reviews SET at=at-100", "review"],
+    ["review after transmission", "UPDATE buyer_correction_reviews SET at=at+1000", "review"],
+    ["premature request", "UPDATE buyer_corrections SET requestedAt=requestedAt-2000", "not-delivered"],
+    ["future release", "UPDATE buyer_corrections SET releasedAt=releasedAt+5000", "not-delivered"],
+    ["missing transmission", "UPDATE buyer_corrections SET transmittedAt=NULL", "not-delivered"],
+    ["changed output", "UPDATE buyer_corrections SET output='different'", "artifact-mismatch"],
+    ["early acceptance", "UPDATE buyer_delivery_acceptance SET at=at-1000", "not-accepted"],
+  ])("rejects %s on a fresh read", (_label, sql, reason) => {
+    expect(read()).toMatchObject({ status: "accepted", outcomeQualified: false });
+    withSales(db => db.exec(sql));
+    expect(read()).toEqual({ status: "rejected", reason });
+  });
+
+  it.each([
+    ["DROP TABLE buyer_corrections", "partial"],
+    ["DELETE FROM buyer_corrections", "ambiguous"],
+  ])("never falls back to an older acceptance after %s", (sql, reason) => {
+    acceptVersion(1, now - 4500);
+    expect(read().status).toBe("accepted");
+    withSales(db => db.exec(sql));
+    expect(readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin))
+      .toEqual({ status: "rejected", reason });
+  });
+
+  it("suspends an accepted correction when a subsequent request opens", () => {
+    expect(read().status).toBe("accepted");
+    withSales(db => db.prepare(`INSERT INTO buyer_corrections(id,reference,requestKey,version,message,requestedAt,state)
+      VALUES('c-3',?,'key-3-aaaaaaaa',3,'change again',?,'requested')`).run(reference, acceptedAt));
+    expect(read()).toEqual({ status: "rejected", reason: "ambiguous" });
+  });
+
+  it("binds earlier review and correction inputs without exposing either in the proof", () => {
+    release(3, now - 1200);
+    acceptVersion(3, acceptedAt);
+    const digest = () => {
+      const result = read(3);
+      if (result.status !== "accepted") throw Error(result.reason);
+      expect(result.outcomeQualified).toBe(false);
+      expect(JSON.stringify(result)).not.toContain("private");
+      return result.evidenceDigest;
+    };
+    const initial = digest();
+    expect(digest()).toBe(initial);
+    withSales(db => db.exec("UPDATE buyer_correction_reviews SET evidence='private revision' WHERE id='c-2'"));
+    const revised = digest();
+    expect(revised).not.toBe(initial);
+    withSales(db => db.exec("UPDATE buyer_corrections SET input='private input' WHERE version=2"));
+    expect(digest()).not.toBe(revised);
+  });
+
+  it("rejects a later reversal even when the correction remains accepted", () => {
+    expect(read().status).toBe("accepted");
+    withSales(db => {
+      db.prepare("UPDATE customer_checkouts SET state='reversed',verifiedAt=?").run(now);
+      db.prepare(`INSERT INTO customer_checkout_observations(reference,at,state,evidence)
+        SELECT reference,?,'reversed',json_set(evidence,'$.requestStartedAt',?) FROM customer_checkout_observations`)
+        .run(now, now - 1);
+    });
+    expect(read()).toEqual({ status: "rejected", reason: "reversed" });
+  });
 });

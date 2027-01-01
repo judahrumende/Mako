@@ -44,7 +44,7 @@ const isTime = (value: unknown): value is number => Number.isSafeInteger(value) 
 const reject = (reason: BusinessWorkAcceptanceRejection): BusinessWorkAcceptanceEvidence => ({ status: "rejected", reason });
 
 type OrderRow = { priceCents: number; output: unknown; checksum: unknown; review: unknown; transmittedAt?: unknown };
-type CorrectionRow = { releasedAt: unknown; requestedAt: unknown; version: unknown; state: unknown; input: unknown; output: unknown; checksum: unknown; transmittedAt: unknown };
+type CorrectionRow = { id: string; requestKey: string; message: string; releasedAt: unknown; requestedAt: unknown; version: unknown; state: unknown; input: unknown; output: unknown; checksum: unknown; transmittedAt: unknown };
 
 function tableExists(db: Database.Database, name: string) {
   return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
@@ -92,9 +92,17 @@ function proveBusinessWorkAcceptance(
   if (typeof order.output !== "string" || !order.output || hash(order.output) !== order.checksum ||
     order.checksum !== reference.qualityDigest) return reject("artifact-mismatch");
 
-  const corrections = tableExists(db, "buyer_corrections")
+  const hasCorrections = tableExists(db, "buyer_corrections");
+  const hasAcceptances = tableExists(db, "buyer_delivery_acceptance");
+  // The portal creates both tables together. A missing history cannot prove version one is current.
+  if (hasAcceptances && !hasCorrections) return reject("partial");
+  const corrections = hasCorrections
     ? db.prepare<[string], CorrectionRow>("SELECT * FROM buyer_corrections WHERE reference=? ORDER BY version").all(reference.reference)
     : [];
+  const reviewById = corrections.length && tableExists(db, "buyer_correction_reviews")
+    ? db.prepare<[string], { evidence: unknown; at: unknown }>("SELECT evidence,at FROM buyer_correction_reviews WHERE id=?")
+    : undefined;
+  let chainDigest = hash(JSON.stringify(["delivery-v1", order.checksum, order.transmittedAt]));
   let delivered = { version: 1, checksum: order.checksum, transmittedAt: order.transmittedAt };
   for (const item of corrections) {
     if (item.state !== "released" || item.version !== delivered.version + 1) return reject("ambiguous");
@@ -104,11 +112,19 @@ function proveBusinessWorkAcceptance(
       return reject("not-delivered");
     if (typeof item.input !== "string" || !item.input || typeof item.output !== "string" || !item.output ||
       typeof item.checksum !== "string" || hash(item.output) !== item.checksum) return reject("artifact-mismatch");
+    const review = reviewById?.get(item.id);
+    if (!review || typeof review.evidence !== "string" || !review.evidence.trim() ||
+      !isTime(review.at) || review.at < item.releasedAt || review.at > item.transmittedAt) return reject("review");
+    // Keep private request and review text out of the read model. Bind each step to its predecessor.
+    chainDigest = hash(JSON.stringify([chainDigest, item.id, item.requestKey, item.version, item.requestedAt,
+      item.message, item.input, item.checksum, item.releasedAt, review.evidence, review.at, item.transmittedAt]));
     delivered = { version: item.version, checksum: item.checksum, transmittedAt: item.transmittedAt };
   }
   if (delivered.version !== expected.version || delivered.checksum !== expected.sha256) return reject("artifact-mismatch");
 
-  const acceptance = tableExists(db, "buyer_delivery_acceptance")
+  if (hasAcceptances && db.prepare("SELECT 1 FROM buyer_delivery_acceptance WHERE reference=? AND version>?")
+    .get(reference.reference, delivered.version)) return reject("ambiguous");
+  const acceptance = hasAcceptances
     ? db.prepare<[string, number], { at: unknown }>("SELECT at FROM buyer_delivery_acceptance WHERE reference=? AND version=?")
         .get(reference.reference, delivered.version)
     : undefined;
@@ -124,7 +140,7 @@ function proveBusinessWorkAcceptance(
   const deliveredAt = delivered.transmittedAt;
   const acceptedAt = acceptance.at;
   const evidenceDigest = hash(JSON.stringify({
-    referenceEvidenceDigest: reference.evidenceDigest, originalOutputDigest: reference.qualityDigest,
+    chainDigest, referenceEvidenceDigest: reference.evidenceDigest, originalOutputDigest: reference.qualityDigest,
     outcomeId: reference.outcomeId,
     reference: reference.reference,
     operationId: reference.operationId,
