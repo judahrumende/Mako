@@ -34,7 +34,7 @@ it.each([false, true])("preserves legacy bindings when a v1 marker already exist
       db.prepare("UPDATE business_work_effect_bindings SET executorId=?,intentHash=? WHERE effectId=?").run("worker", "intent", "effect");
       return db.prepare("SELECT version,applied_at FROM operation_schema_version ORDER BY version").all();
     });
-    expect(migrated).toMatchObject([{ version: 1 }, { version: 2 }]);
+    expect(migrated).toMatchObject([{ version: 1 }, { version: 2 }, { version: 3 }]);
     if (marked) expect(migrated[0]).toEqual({ version: 1, applied_at: 123 });
     operationStore(true, db => {
       expect(db.prepare("SELECT * FROM business_work_effect_bindings").all())
@@ -46,7 +46,7 @@ it.each([false, true])("preserves legacy bindings when a v1 marker already exist
   }
 });
 
-it("serializes simultaneous first writers and installs the binding table before publishing v2", async () => {
+it("serializes simultaneous first writers and installs the binding table before publishing v3", async () => {
   const home = mkdtempSync(join(tmpdir(), "operation-store-race-"));
   vi.stubEnv("ARCHIPELAGO_HOME", home);
   const writers = ["first", "second"].map(id => spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
@@ -63,11 +63,38 @@ it("serializes simultaneous first writers and installs the binding table before 
     writers.forEach(writer => writer.send("start"));
     expect(await Promise.all(exits)).toEqual([[0, null], [0, null]]);
     operationStore(false, db => {
-      expect(db.prepare("SELECT version FROM operation_schema_version ORDER BY version").pluck().all()).toEqual([1, 2]);
+      expect(db.prepare("SELECT version FROM operation_schema_version ORDER BY version").pluck().all()).toEqual([1, 2, 3]);
       expect(db.prepare("SELECT effectId FROM business_work_effect_bindings ORDER BY effectId").pluck().all()).toEqual(["first", "second"]);
     });
   } finally {
     for (const writer of writers) if (writer.exitCode === null) writer.kill();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("upgrades v2 without inferring payment links and preserves them on replay", () => {
+  const home = mkdtempSync(join(tmpdir(), "operation-store-v2-"));
+  vi.stubEnv("ARCHIPELAGO_HOME", home);
+  try {
+    operationStore(true, db => db.exec(`
+      DROP TABLE business_work_payment_links;
+      DROP TABLE business_work_evidence_references;
+      DELETE FROM operation_schema_version WHERE version=3;
+      INSERT INTO business_work_effect_bindings VALUES ('old','stripe','acct','pi',NULL,'agent','intent');`));
+    operationStore(false, db => {
+      expect(db.prepare("SELECT version FROM operation_schema_version ORDER BY version").pluck().all()).toEqual([1, 2]);
+    });
+    operationStore(true, db => {
+      expect(db.prepare("SELECT * FROM business_work_payment_links").all()).toEqual([]);
+      expect(db.prepare("SELECT * FROM business_work_evidence_references").all()).toEqual([]);
+      db.prepare("INSERT INTO business_work_payment_links VALUES ('new','hash','stripe','acct','pi2')").run();
+    });
+    operationStore(true, db => {
+      expect(db.prepare("SELECT effectId FROM business_work_payment_links").pluck().all()).toEqual(["new"]);
+      expect(db.prepare("SELECT effectId FROM business_work_effect_bindings").pluck().all()).toEqual(["old"]);
+      expect(db.prepare("SELECT version FROM operation_schema_version ORDER BY version").pluck().all()).toEqual([1, 2, 3]);
+    });
+  } finally {
     rmSync(home, { recursive: true, force: true });
   }
 });

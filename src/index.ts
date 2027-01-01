@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { agentDirectory, fleetDirectory, initializeAgent, loadAgent, setUnattended, stateFile } from "./local-config.js";
 import { createDatabase } from "./state/database.js";
 import { OPENROUTER_MODEL } from "./inference/openrouter.js";
-import { readUsage, reconcileUsage, usageToReview, jobAttempts } from "./state/provider-usage.js";
+import { confirmOpenAiCharge, readUsage, reconcileUsage, usageToReview, jobAttempts } from "./state/provider-usage.js";
 import { JobStore } from "./state/jobs.js";
 import { agentIds } from "./fleet-paths.js";
 import { pauseFleet } from "./state/fleet-state.js";
@@ -120,7 +120,7 @@ async function main(args: string[]): Promise<void> {
     console.log(JSON.stringify(inspect(id), null, 2));
     return;
   }
-  const agentActions = new Set(["jobs", "enqueue", "message", "pause", "resume", "spend", "review", "reconcile-usage",
+  const agentActions = new Set(["jobs", "enqueue", "message", "pause", "resume", "spend", "review", "reconcile-usage", "confirm-openai-charge",
     "schedule", "schedule-stop", "schedules", "job", "skills"]);
   if (id && agentActions.has(command)) {
     const directory = agentDirectory(id);
@@ -167,6 +167,12 @@ async function main(args: string[]): Promise<void> {
           if (!value || (source !== "succeeded" && source !== "failed")) throw new Error("Use review ID JOB succeeded|failed.");
           jobs.review(value, source);
           break;
+        case "confirm-openai-charge":
+          if (args.length !== 5 || !value || !source || !file || !/^\d+$/.test(file)) {
+            throw new Error("Use confirm-openai-charge ID ATTEMPT REQUEST_ID CONFIRMED_USD_NANOS.");
+          }
+          confirmOpenAiCharge(db.raw, value, source, Number(file));
+          break;
         case "reconcile-usage":
           if (!value || !source || !/^\d+$/.test(source)) throw new Error("Use reconcile-usage ID ATTEMPT COST_NANOS.");
           reconcileUsage(db.raw, value, Number(source));
@@ -206,6 +212,7 @@ async function main(args: string[]): Promise<void> {
   mako resume ID
   mako review ID JOB succeeded|failed
   mako reconcile-usage ID ATTEMPT COST_NANOS
+  mako confirm-openai-charge ID ATTEMPT REQUEST_ID CONFIRMED_USD_NANOS (verify against provider billing first)
   mako work ID
   mako supervise [--once]
   mako revenue [--agent ID] --help
