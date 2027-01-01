@@ -14,7 +14,13 @@ PATH=/opt/homebrew/opt/node@22/bin:$PATH node scripts/evals/run-c3-evaluation.mj
 
 The command prints a JSON report. `--case <id>` selects cases and
 `--repeat-runs <count>` repeats deterministic fixture checks from 1 to 10.
-`--output <path>` writes the same report to a local file. The runner builds the
+`--output <path>` writes the same report to a local file; that path is local
+and is omitted from the reported command. The reported command uses `node` and
+a repository-relative script path with only case and repeat options. Error text
+and report fields replace local repository, home, temporary, and absolute
+paths. If `git` cannot report the revision or working-tree state, the report is
+`incomplete`, `deterministicCriteriaMet` is false, the dirty state is `null`,
+and the process exits nonzero. The runner builds the
 offline CLI artifact before evaluating a mapped script case. It runs Vitest
 cases by their recorded test names and reports missing, skipped, failed, timed
 out, or otherwise incomplete evidence without counting it as a pass.

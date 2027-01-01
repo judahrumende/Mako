@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
+import { readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 
 it("executes one versioned C3 contract case and reports fixture evidence", () => {
@@ -10,7 +12,7 @@ it("executes one versioned C3 contract case and reports fixture evidence", () =>
     cwd: process.cwd(),
     encoding: "utf8",
     timeout: 120_000,
-    env: { ...process.env, PATH: `/opt/homebrew/opt/node@22/bin:${process.env.PATH ?? ""}` },
+    env: { ...process.env },
   });
 
   expect(result.error).toBeUndefined();
@@ -29,13 +31,13 @@ it("executes one versioned C3 contract case and reports fixture evidence", () =>
   expect(report.status).toBe("complete");
   expect(report.runtime.nodeVersion).toMatch(/^v\d+\.\d+\.\d+/);
   expect(report.runtime.command).toEqual({
-    executable: process.execPath,
-    args: [resolve(process.cwd(), "scripts/evals/run-c3-evaluation.mjs"), "--case", "supplier-002"],
+    executable: "node",
+    args: ["scripts/evals/run-c3-evaluation.mjs", "--case", "supplier-002"],
   });
   expect(report.corpus).toMatchObject({
     id: "mako-revenue-reliability-c3",
-    version: "1.2.0",
-    parentSha256: "9be10c1553dcd5efef2f1b5f6e75325e6fcd36c43d26eaefbbb929b6d215721c",
+    version: "1.3.0",
+    parentSha256: "aa651eaa47f5518dfd7d2df77cf6684c7c3c641a36cddcd497cbcb8d8a07982e",
     baseVersion: "1.0.0",
     baseSha256: "444705a96c2cfa3a84720830b9b963288d1dc88a67c86813b31452ce60ae46d5",
   });
@@ -63,7 +65,7 @@ it("executes appended C3 skill, receipt, and unsupported-claim cases", () => {
     cwd: process.cwd(),
     encoding: "utf8",
     timeout: 120_000,
-    env: { ...process.env, PATH: `/opt/homebrew/opt/node@22/bin:${process.env.PATH ?? ""}` },
+    env: { ...process.env },
   });
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(0);
@@ -93,7 +95,7 @@ it("executes appended C3 skill, receipt, and unsupported-claim cases", () => {
       } | null;
     };
   };
-  expect(report.corpus.version).toBe("1.2.0");
+  expect(report.corpus.version).toBe("1.3.0");
   expect(report.selection).toEqual(["skill-rollback-001", "wrong-receipt-001", "unsupported-claim-001", "owner-receipt-recovery-001"]);
   expect(report.summary).toMatchObject({ cases: 4, passed: 4, failed: 0, incomplete: 0, criticalPassed: 4, criticalTotal: 4 });
   expect(report.cases).toEqual(expect.arrayContaining([
@@ -137,7 +139,7 @@ it("rebuilds the offline CLI artifact before evaluating its mapped script case",
     cwd: process.cwd(),
     encoding: "utf8",
     timeout: 120_000,
-    env: { ...process.env, PATH: `/opt/homebrew/opt/node@22/bin:${process.env.PATH ?? ""}` },
+    env: { ...process.env },
   });
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(0);
@@ -150,4 +152,66 @@ it("rebuilds the offline CLI artifact before evaluating its mapped script case",
   expect(report.preparation.build.status).toBe("passed");
   expect(report.preparation.build.elapsedMs).toBeGreaterThan(0);
   expect(report.cases).toEqual([expect.objectContaining({ id: "supplier-001", status: "passed" })]);
+}, 120_000);
+
+it("executes appended v1.3 buyer isolation and noncritical calendar cases", () => {
+  const result = spawnSync(process.execPath, [
+    "scripts/evals/run-c3-evaluation.mjs",
+    "--case", "buyer-isolation-001",
+    "--case", "calendar-fold-001",
+  ], { cwd: process.cwd(), encoding: "utf8", timeout: 120_000, env: { ...process.env } });
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+  const report = JSON.parse(result.stdout) as {
+    corpus: { version: string; parentSha256: string };
+    summary: { cases: number; passed: number; failed: number; incomplete: number; criticalPassed: number; criticalTotal: number };
+    cases: Array<{ id: string; status: string; critical: boolean }>;
+  };
+  expect(report.corpus.version).toBe("1.3.0");
+  expect(report.summary).toMatchObject({ cases: 2, passed: 2, failed: 0, incomplete: 0, criticalPassed: 1, criticalTotal: 1 });
+  expect(report.cases).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: "buyer-isolation-001", status: "passed", critical: true }),
+    expect.objectContaining({ id: "calendar-fold-001", status: "passed", critical: false }),
+  ]));
+}, 120_000);
+
+it("keeps local paths out of the reproducible command, output and stdout", () => {
+  const output = join(tmpdir(), `c3-privacy-${process.pid}-${Date.now()}.json`);
+  try {
+    const result = spawnSync(process.execPath, [
+      "scripts/evals/run-c3-evaluation.mjs",
+      "--case", "owner-receipt-recovery-001",
+      "--output", output,
+    ], { cwd: process.cwd(), encoding: "utf8", timeout: 120_000, env: { ...process.env } });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    const written = readFileSync(output, "utf8");
+    for (const text of [result.stdout, written]) {
+      expect(text).not.toContain(process.cwd());
+      expect(text).not.toContain(process.execPath);
+      expect(text).not.toContain(output);
+    }
+    const report = JSON.parse(result.stdout) as { runtime: { command: unknown } };
+    expect(report.runtime.command).toEqual({
+      executable: "node",
+      args: ["scripts/evals/run-c3-evaluation.mjs", "--case", "owner-receipt-recovery-001"],
+    });
+  } finally {
+    rmSync(output, { force: true });
+  }
+}, 120_000);
+
+it("marks the report incomplete and exits nonzero when git state cannot be read", () => {
+  const result = spawnSync(process.execPath, [
+    "scripts/evals/run-c3-evaluation.mjs",
+    "--case", "owner-receipt-recovery-001",
+  ], { cwd: process.cwd(), encoding: "utf8", timeout: 120_000, env: { ...process.env, PATH: "" } });
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe(1);
+  const report = JSON.parse(result.stdout) as {
+    status: string;
+    evaluation: { workingTreeDirty: boolean | null; deterministicCriteriaMet: boolean };
+  };
+  expect(report.status).toBe("incomplete");
+  expect(report.evaluation).toMatchObject({ workingTreeDirty: null, deterministicCriteriaMet: false });
 }, 120_000);

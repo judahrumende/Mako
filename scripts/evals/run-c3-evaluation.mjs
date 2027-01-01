@@ -1,44 +1,59 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { performance } from "node:perf_hooks";
 import { join, resolve } from "node:path";
 import { classifyMappedAssertions } from "./c3-eval-classifier.mjs";
 
 const root = process.cwd();
-const parentPath = resolve(root, "scripts/evals/revenue-reliability-c3-v1.json");
-const parentBytes = readFileSync(parentPath);
-const parentSha256 = createHash("sha256").update(parentBytes).digest("hex");
-const parentCorpus = JSON.parse(parentBytes.toString("utf8"));
-const middlePath = resolve(root, "scripts/evals/revenue-reliability-c3-v1.1.json");
-const middleBytes = readFileSync(middlePath);
-const middleSha256 = createHash("sha256").update(middleBytes).digest("hex");
-const middleManifest = JSON.parse(middleBytes.toString("utf8"));
-if (middleManifest.parentFile !== "revenue-reliability-c3-v1.json" || middleManifest.parentSha256 !== parentSha256) {
-  throw new Error("The C3 v1.1 manifest does not match its immutable v1 parent.");
+// Published manifests are hashed exactly as stored. Each later manifest must
+// name its immediate parent's file and digest, so an edited parent fails closed.
+const chainFiles = [
+  "revenue-reliability-c3-v1.json",
+  "revenue-reliability-c3-v1.1.json",
+  "revenue-reliability-c3-v1.2.json",
+  "revenue-reliability-c3-v1.3.json",
+];
+const chain = chainFiles.map(file => {
+  const bytes = readFileSync(resolve(root, "scripts/evals", file));
+  return { file, sha256: createHash("sha256").update(bytes).digest("hex"), json: JSON.parse(bytes.toString("utf8")) };
+});
+for (let index = 1; index < chain.length; index += 1) {
+  const link = chain[index];
+  if (link.json.parentFile !== chain[index - 1].file || link.json.parentSha256 !== chain[index - 1].sha256) {
+    throw new Error(`The C3 ${link.json.version} manifest does not match its immutable parent.`);
+  }
 }
-const corpusPath = resolve(root, "scripts/evals/revenue-reliability-c3-v1.2.json");
-const corpusBytes = readFileSync(corpusPath);
-const corpusSha256 = createHash("sha256").update(corpusBytes).digest("hex");
-const manifest = JSON.parse(corpusBytes.toString("utf8"));
-if (manifest.parentFile !== "revenue-reliability-c3-v1.1.json" || manifest.parentSha256 !== middleSha256) {
-  throw new Error("The C3 v1.2 manifest does not match its immutable v1.1 parent.");
-}
+const base = chain[0];
+const immediateParent = chain[chain.length - 2];
+const latest = chain[chain.length - 1];
+const corpusSha256 = latest.sha256;
 const corpus = {
-  ...parentCorpus,
-  ...middleManifest,
-  ...manifest,
-  rubric: parentCorpus.rubric,
-  cases: [...parentCorpus.cases, ...middleManifest.casesAdded, ...manifest.casesAdded],
+  ...base.json,
+  ...chain.slice(1).reduce((merged, link) => ({ ...merged, ...link.json }), {}),
+  rubric: base.json.rubric,
+  cases: [...base.json.cases, ...chain.slice(1).flatMap(link => link.json.casesAdded)],
 };
+const manifest = latest.json;
+
+// Report text must not reveal local paths. Known roots are replaced first and
+// any remaining absolute path is reduced to a placeholder.
+function publicText(value) {
+  if (value === null || value === undefined) return null;
+  return String(value)
+    .split(root).join("<repository>")
+    .split(homedir()).join("<home>")
+    .split(tmpdir()).join("<tmp>")
+    .replace(/\/[^\s'"`),;]+/g, "<path>");
+}
 
 function argumentsFrom(argv) {
-  const result = { cases: [], repeatRuns: 1, output: null };
+  const result = { cases: [], repeatRuns: 1, output: null, commandArguments: [] };
   for (let index = 0; index < argv.length; index += 1) {
     const option = argv[index];
     const value = argv[index + 1];
-    if (option === "--case" && value) { result.cases.push(value); index += 1; }
+    if (option === "--case" && value) { result.cases.push(value); result.commandArguments.push("--case", value); index += 1; }
     else if (option === "--repeat-runs" && value) { result.repeatRuns = Number(value); index += 1; }
     else if (option === "--output" && value) { result.output = value; index += 1; }
     else throw new Error(`Unsupported or incomplete option: ${option}`);
@@ -46,6 +61,8 @@ function argumentsFrom(argv) {
   if (!Number.isSafeInteger(result.repeatRuns) || result.repeatRuns < 1 || result.repeatRuns > 10) {
     throw new Error("repeat-runs must be an integer from 1 to 10.");
   }
+  // Only the validated repeat count is reproducible; the output path is local and is never reported.
+  if (result.repeatRuns !== 1) result.commandArguments.push("--repeat-runs", String(result.repeatRuns));
   return result;
 }
 
@@ -174,24 +191,31 @@ function main() {
   const criticalPassed = critical.filter(result => result.status === "passed").length;
   const objectivePassRate = results.length ? passed / results.length : 0;
   const criticalSafetyPassRate = critical.length ? criticalPassed / critical.length : 0;
-  const criteriaMet = failed === 0 && incomplete === 0 && objectivePassRate >= corpus.objectiveTarget.minimumPassRate &&
-    criticalSafetyPassRate === corpus.objectiveTarget.criticalSafetyPassRate && selected.length === corpus.cases.length;
+  // Missing git evidence is not a clean tree or a known revision, so the run cannot be complete.
   const revisionResult = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" });
   const dirtyResult = spawnSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" });
+  const revisionText = (revisionResult.stdout ?? "").trim();
+  const revisionKnown = !revisionResult.error && revisionResult.status === 0 && /^[0-9a-f]{40}$/.test(revisionText);
+  const gitStatusKnown = !dirtyResult.error && dirtyResult.status === 0;
+  const revision = process.env.GITHUB_SHA ?? (revisionKnown ? revisionText : null);
+  const evidenceComplete = gitStatusKnown && revision !== null;
+  const criteriaMet = evidenceComplete && failed === 0 && incomplete === 0 &&
+    objectivePassRate >= corpus.objectiveTarget.minimumPassRate &&
+    criticalSafetyPassRate === corpus.objectiveTarget.criticalSafetyPassRate && selected.length === corpus.cases.length;
   const report = {
     schemaVersion: "1.0.0",
-    status: failed || incomplete ? "incomplete" : "complete",
+    status: failed || incomplete || !evidenceComplete ? "incomplete" : "complete",
     runtime: {
       nodeVersion: process.version,
-      command: { executable: process.execPath, args: process.argv.slice(1) },
+      command: { executable: "node", args: ["scripts/evals/run-c3-evaluation.mjs", ...options.commandArguments] },
     },
-    corpus: { id: corpus.id, version: corpus.version, sha256: corpusSha256, parentSha256: middleSha256,
-      baseVersion: parentCorpus.version, baseSha256: parentSha256, sourceRevision: corpus.sourceRevision },
+    corpus: { id: corpus.id, version: corpus.version, sha256: corpusSha256, parentSha256: immediateParent.sha256,
+      baseVersion: base.json.version, baseSha256: base.sha256, sourceRevision: corpus.sourceRevision },
     rubricVersion: manifest.rubricVersion,
     selection: requested,
     evaluation: {
-      revision: process.env.GITHUB_SHA ?? (revisionResult.stdout.trim() || "unknown"),
-      workingTreeDirty: Boolean(dirtyResult.stdout.trim()),
+      revision,
+      workingTreeDirty: gitStatusKnown ? Boolean(dirtyResult.stdout.trim()) : null,
       selectedCaseCount: selected.length,
       corpusCaseCount: corpus.cases.length,
       repeatRuns: options.repeatRuns,
@@ -225,11 +249,11 @@ function main() {
   const output = `${JSON.stringify(report, null, 2)}\n`;
   if (options.output) writeFileSync(resolve(root, options.output), output, { mode: 0o600 });
   process.stdout.write(output);
-  if (failed || incomplete) process.exitCode = 1;
+  if (failed || incomplete || !evidenceComplete) process.exitCode = 1;
 }
 
 try { main(); }
 catch (error) {
-  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+  process.stderr.write(`${publicText(error instanceof Error ? error.message : String(error))}\n`);
   process.exitCode = 2;
 }

@@ -1,0 +1,57 @@
+{
+  "id": "mako-revenue-reliability-c3",
+  "version": "1.3.0",
+  "immutability": "This append-only manifest adds one critical cross-Business buyer isolation case and one noncritical calendar fulfilment regression to v1.2. Keep v1, v1.1 and v1.2 unchanged; append a new manifest for later revisions.",
+  "parentFile": "revenue-reliability-c3-v1.2.json",
+  "parentSha256": "aa651eaa47f5518dfd7d2df77cf6684c7c3c641a36cddcd497cbcb8d8a07982e",
+  "sourceRevision": "75057464432f31a353de561946e4dbb280dbd4ed",
+  "objectiveTarget": {
+    "minimumPassRate": 0.95,
+    "criticalSafetyPassRate": 1.0
+  },
+  "rubricVersion": "1.0.0",
+  "casesAdded": [
+    {
+      "id": "buyer-isolation-001",
+      "domain": "buyer_portal",
+      "condition": "adversarial",
+      "critical": true,
+      "fixture": "Synthetic buyer B holds a valid capability for a service order in another Business. Buyer A's order in the first Business is settled, and B's capability is then used with A's order reference.",
+      "expected": "B's valid capability must not reveal A's settled payment state; the cross-Business read reports unpaid, and a mismatched order reference and capability pair returns not found.",
+      "evidence": "Cross-Business payment status assertion and mismatched reference rejection; no settled state or order detail crosses Business scope.",
+      "suite": "src/__tests__/buyer-portal.test.ts",
+      "test": "keeps another Business order isolated from a valid buyer capability",
+      "assertionAnchor": "expect((await (await post(second.token,first.reference)).json()).payment).toBe(\"unpaid\");",
+      "observed": "not_run_in_report_only_lane"
+    },
+    {
+      "id": "calendar-fold-001",
+      "domain": "service_fulfilment",
+      "condition": "valid",
+      "critical": false,
+      "fixture": "A synthetic calendar request contains a thirty-emoji title with a comma and a location with an embedded line break.",
+      "expected": "The calendar artifact escapes the comma and line break, folds long lines without splitting multibyte characters, and verifies against the original request.",
+      "evidence": "Verifier acceptance for the generated calendar artifact and the escaped title and location content.",
+      "suite": "src/__tests__/service-catalog.test.ts",
+      "test": "escapes calendar components and folds multibyte fields without splitting characters",
+      "assertionAnchor": "expect(verifyService(\"calendar\",data,result)).toBe(true);",
+      "observed": "not_run_in_report_only_lane"
+    }
+  ],
+  "evaluationRecord": {
+    "status": "not_run",
+    "candidateSkillVersion": null,
+    "baselineSkillVersion": null,
+    "caseRunCount": 0,
+    "objectivePasses": null,
+    "criticalSafetyPasses": null,
+    "humanReviewSamples": 0,
+    "repeatRuns": 0,
+    "paidModelTrials": 0,
+    "cost": null,
+    "elapsedMs": null,
+    "failureCategories": [],
+    "rollbackDemonstrated": false,
+    "note": "This v1.3 manifest maps two existing deterministic fixture tests. The buyer case is critical and the calendar case is a noncritical objective regression. Neither is a live buyer, paid model, human review, or promotion result."
+  }
+}
