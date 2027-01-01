@@ -18,7 +18,10 @@ The command prints a JSON report. `--case <id>` selects cases and
 and is omitted from the reported command. The reported command uses `node` and
 a repository-relative script path with only case and repeat options. Error text
 and report fields replace local repository, home, temporary, and absolute
-paths. If `git` cannot report the revision or working-tree state, the report is
+paths. Invalid options, unknown case IDs and output write failures exit with
+status 2 and a fixed message that does not repeat the argument. The revision is
+always the `git rev-parse HEAD` result measured in the checkout; `GITHUB_SHA`
+and other environment values never supply it. If `git` cannot report the revision or working-tree state, the report is
 `incomplete`, `deterministicCriteriaMet` is false, the dirty state is `null`,
 and the process exits nonzero. The runner builds the
 offline CLI artifact before evaluating a mapped script case. It runs Vitest

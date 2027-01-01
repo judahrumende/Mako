@@ -201,17 +201,52 @@ it("keeps local paths out of the reproducible command, output and stdout", () =>
   }
 }, 120_000);
 
-it("marks the report incomplete and exits nonzero when git state cannot be read", () => {
-  const result = spawnSync(process.execPath, [
+function runOwnerCase(env: NodeJS.ProcessEnv) {
+  return spawnSync(process.execPath, [
     "scripts/evals/run-c3-evaluation.mjs",
     "--case", "owner-receipt-recovery-001",
-  ], { cwd: process.cwd(), encoding: "utf8", timeout: 120_000, env: { ...process.env, PATH: "" } });
+  ], { cwd: process.cwd(), encoding: "utf8", timeout: 120_000, env: { ...process.env, ...env } });
+}
+
+it.each([
+  ["a conflicting commit ID", "f".repeat(40)],
+  ["malformed private text", "not-a-sha /Users/private-marker-revision"],
+])("reports the measured git HEAD when GITHUB_SHA holds %s", (_label, sha) => {
+  const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: process.cwd(), encoding: "utf8" });
+  expect(head.status).toBe(0);
+  const result = runOwnerCase({ GITHUB_SHA: sha });
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).not.toContain(sha);
+  expect(result.stdout).not.toContain("private-marker");
+  const report = JSON.parse(result.stdout) as { evaluation: { revision: string | null } };
+  expect(report.evaluation.revision).toBe(head.stdout.trim());
+}, 120_000);
+
+it("stays incomplete when git is absent, even with GITHUB_SHA set", () => {
+  const result = runOwnerCase({ PATH: "", GITHUB_SHA: "f".repeat(40) });
   expect(result.error).toBeUndefined();
   expect(result.status).toBe(1);
   const report = JSON.parse(result.stdout) as {
     status: string;
-    evaluation: { workingTreeDirty: boolean | null; deterministicCriteriaMet: boolean };
+    evaluation: { revision: string | null; workingTreeDirty: boolean | null; deterministicCriteriaMet: boolean };
   };
   expect(report.status).toBe("incomplete");
-  expect(report.evaluation).toMatchObject({ workingTreeDirty: null, deterministicCriteriaMet: false });
+  expect(report.evaluation).toMatchObject({ revision: null, workingTreeDirty: null, deterministicCriteriaMet: false });
+}, 120_000);
+
+it.each([
+  ["an unknown option", ["--private-marker-option"]],
+  ["a stray value", ["private-marker-value"]],
+  ["an option without a value", ["--case"]],
+  ["an unknown case", ["--case", "private-marker-case"]],
+  ["a malformed repeat count", ["--repeat-runs", "private-marker-count"]],
+  ["an unwritable output", ["--case", "owner-receipt-recovery-001", "--output", "missing directory private-marker/report.json"]],
+])("rejects %s without echoing argument text", (_label, args) => {
+  const result = spawnSync(process.execPath, ["scripts/evals/run-c3-evaluation.mjs", ...args], {
+    cwd: process.cwd(), encoding: "utf8", timeout: 120_000, env: { ...process.env },
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe(2);
+  expect(`${result.stdout}${result.stderr}`).not.toContain("private-marker");
 }, 120_000);

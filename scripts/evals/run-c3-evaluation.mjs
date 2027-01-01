@@ -56,7 +56,7 @@ function argumentsFrom(argv) {
     if (option === "--case" && value) { result.cases.push(value); result.commandArguments.push("--case", value); index += 1; }
     else if (option === "--repeat-runs" && value) { result.repeatRuns = Number(value); index += 1; }
     else if (option === "--output" && value) { result.output = value; index += 1; }
-    else throw new Error(`Unsupported or incomplete option: ${option}`);
+    else throw new Error("Unsupported or incomplete option.");
   }
   if (!Number.isSafeInteger(result.repeatRuns) || result.repeatRuns < 1 || result.repeatRuns > 10) {
     throw new Error("repeat-runs must be an integer from 1 to 10.");
@@ -171,7 +171,7 @@ function main() {
   const options = argumentsFrom(process.argv.slice(2));
   const requested = options.cases.length ? [...new Set(options.cases)] : corpus.cases.map(item => item.id);
   const unknown = requested.filter(id => !corpus.cases.some(item => item.id === id));
-  if (unknown.length) throw new Error(`Unknown corpus case: ${unknown.join(", ")}`);
+  if (unknown.length) throw new Error("Unknown corpus case.");
   const selected = corpus.cases.filter(item => requested.includes(item.id));
   const results = [];
   const started = performance.now();
@@ -197,8 +197,9 @@ function main() {
   const revisionText = (revisionResult.stdout ?? "").trim();
   const revisionKnown = !revisionResult.error && revisionResult.status === 0 && /^[0-9a-f]{40}$/.test(revisionText);
   const gitStatusKnown = !dirtyResult.error && dirtyResult.status === 0;
-  const revision = process.env.GITHUB_SHA ?? (revisionKnown ? revisionText : null);
-  const evidenceComplete = gitStatusKnown && revision !== null;
+  // Only the measured HEAD identifies the evaluated tree; environment values such as GITHUB_SHA are ignored.
+  const revision = revisionKnown ? revisionText : null;
+  const evidenceComplete = gitStatusKnown && revisionKnown;
   const criteriaMet = evidenceComplete && failed === 0 && incomplete === 0 &&
     objectivePassRate >= corpus.objectiveTarget.minimumPassRate &&
     criticalSafetyPassRate === corpus.objectiveTarget.criticalSafetyPassRate && selected.length === corpus.cases.length;
@@ -247,7 +248,10 @@ function main() {
     cases: results,
   };
   const output = `${JSON.stringify(report, null, 2)}\n`;
-  if (options.output) writeFileSync(resolve(root, options.output), output, { mode: 0o600 });
+  if (options.output) {
+    try { writeFileSync(resolve(root, options.output), output, { mode: 0o600 }); }
+    catch { throw new Error("The report output file could not be written."); }
+  }
   process.stdout.write(output);
   if (failed || incomplete || !evidenceComplete) process.exitCode = 1;
 }
