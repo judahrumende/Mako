@@ -25,7 +25,7 @@ export function seedScalePortfolio(size: 1 | 100, now: number) {
         businessId TEXT PRIMARY KEY, managerId TEXT UNIQUE, trial INTEGER UNIQUE, copyId TEXT UNIQUE,
         template TEXT, version TEXT, scope TEXT UNIQUE, openedAt INTEGER, closedAt INTEGER,
         purpose TEXT, place INTEGER UNIQUE, predecessor TEXT UNIQUE, enabled INTEGER);
-      CREATE TABLE business_performance(businessId TEXT, day TEXT, revision INTEGER,
+      CREATE TABLE IF NOT EXISTS business_performance(businessId TEXT, day TEXT, revision INTEGER,
         reviewedAt INTEGER, body TEXT, PRIMARY KEY(businessId,day,revision));`);
     const admit = db.prepare("INSERT INTO portfolio_admissions VALUES(?,?,?,?,'audit','v1',?,?,NULL,'initial',?,NULL,1)");
     const save = db.prepare(insert);

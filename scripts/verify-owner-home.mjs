@@ -125,6 +125,29 @@ try {
     await metric("Confirmed receipts", "AUD 299.00").waitFor();
     await metric("Paid purchases", "AUD 12.50").waitFor();
     await metric("Model costs", "USD 0.25").waitFor();
+    let performanceResponse = { available: false, error: "Business performance records have not been confirmed." };
+    await page.route(`${origin}/api/home/business-performance`, route => route.fulfill({ json: performanceResponse }));
+    performanceResponse = { available: true, latestCompletedDay: "2026-12-30", overdue: 0,
+      counts: { retained: 0, observing: 0, improving: 11, unresolved: 0 },
+      items: Array.from({ length: 11 }, (_, index) => ({ businessId: index ? `refresh-fixture-${index}` : "refresh-fixture",
+        state: "improving", reason: "Seven-day net profit below A$700.", weeklyNetCents: 69999,
+        recovery: { dueOn: "2027-01-06" } })) };
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await main.getByText("Business · refresh-fixture", { exact: true }).waitFor();
+    assert.equal(await main.getByText(/0\.01 shortfall/).count(), 10, "Home refreshes its read-only performance observation with other live data");
+    const unmappedPerformance = main.getByText("Business · refresh-fixture", { exact: true }).locator("..");
+    assert.equal(await unmappedPerformance.evaluate(node => node.matches("a[href]")), false, "an opaque performance identity cannot open another Business without an authoritative mapping");
+    await main.getByText(/Business destination unavailable\. This filtered list is unchanged\./).first().waitFor();
+    const performance = main.locator("#business-performance");
+    await performance.getByLabel("Classification").selectOption("improving");
+    await performance.getByRole("button", { name: "Next" }).click();
+    await performance.getByText("2 of 2", { exact: true }).waitFor();
+    assert.match(new URL(page.url()).search, /performance=improving&performancePage=1/);
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await performance.getByText("2 of 2", { exact: true }).waitFor();
+    await performance.getByText("Business · refresh-fixture-10", { exact: true }).waitFor();
+    assert.match(new URL(page.url()).search, /performance=improving&performancePage=1/, "a refreshed observation preserves the filtered page");
+    await page.unroute(`${origin}/api/home/business-performance`);
     assert.equal(await text("Profit").isVisible(), false);
     const active = main.getByRole("link", { name: "1 agent working" });
     await active.waitFor();

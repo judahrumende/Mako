@@ -16,7 +16,7 @@ export function seedDeclines(directory: string) {
   operationStore(true, db => {
     db.exec(`CREATE TABLE portfolio_admissions(businessId TEXT PRIMARY KEY,openedAt INTEGER,closedAt INTEGER,
         purpose TEXT,enabled INTEGER,trial INTEGER);
-      CREATE TABLE business_performance(businessId TEXT,day TEXT,revision INTEGER,reviewedAt INTEGER,body TEXT);`);
+      CREATE TABLE IF NOT EXISTS business_performance(businessId TEXT,day TEXT,revision INTEGER,reviewedAt INTEGER,body TEXT);`);
     for (const [index, businessId] of ids.entries()) {
       db.prepare("INSERT INTO portfolio_admissions VALUES(?,?,NULL,'initial',1,?)").run(businessId, start, index + 1);
       for (let i = 1; i <= 7; i++) {
