@@ -11,11 +11,14 @@ test("100-profile fixture benchmark reports active and idle provider evidence", 
     "--history=0",
     "--samples=1",
     "--warmup=0",
-    "--latency-ms=0",
+    // Holds the Worker alive across several 250ms process snapshots.
+    "--latency-ms=2000",
   ], { encoding: "utf8", timeout: 120_000 });
 
   assert.equal(result.status, 0, result.stderr || result.stdout);
   const report = JSON.parse(result.stdout);
+  assert.ok(report.evidence.workerStatsSamples > 0, "the running Worker is observed in a process snapshot");
+  assert.ok(report.evidence.sampledWorkerRssBytesPeak > 0, "the observed Worker reports its memory");
   const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const dirty = execFileSync("git", ["status", "--porcelain"], { encoding: "utf8" }).trim().length > 0;
   assert.equal(report.candidateRevision, head);
@@ -28,6 +31,13 @@ test("100-profile fixture benchmark reports active and idle provider evidence", 
   assert.equal(report.evidence.providerUsageCounts.idle.reservationRows, 0);
   assert.equal(report.evidence.stateDatabaseBytes.active.profiles, 1);
   assert.equal(report.evidence.stateDatabaseBytes.idle.profiles, 99);
+  const idle = report.evidence.idleSupervisorBaseline;
+  assert.equal(idle.cpu.known, true, idle.cpu.reason);
+  assert.equal(report.evidence.invalidProcessSnapshots, 0);
+  assert.equal(idle.postDrainRssBytes.n, 20);
+  assert.ok(idle.cpu.intervalMs >= 5_000, "idle window spans a supervisor heartbeat");
+  assert.ok(idle.cpu.totalMs > 0, "a scanning supervisor uses some CPU");
+  assert.ok(idle.cpu.totalMs < report.evidence.supervisorTotalProcessCpuMs);
 });
 
 test("4-worker burst benchmark reports profile queue and completion distribution", () => {
