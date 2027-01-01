@@ -160,7 +160,7 @@ async function main(args: string[]): Promise<void> {
           console.log(jobs.enqueue(value, file ? Date.parse(file) : undefined));
           break;
         case "message": console.log(jobs.message(id, value ?? "")); break;
-        case "pause": jobs.pause("Paused by operator."); break;
+        case "pause": jobs.pause("Paused by operator.", "operator"); break;
         case "resume": jobs.resume(); break;
         case "spend": console.log(JSON.stringify({ ...readUsage(db.raw), review: usageToReview(db.raw) }, null, 2)); break;
         case "review":

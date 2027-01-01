@@ -7,7 +7,7 @@ import { providerCapabilities } from "../inference/provider-capabilities.js";
 import { OPENAI_MODEL } from "../inference/openai-session.js";
 import { OPENROUTER_MODEL } from "../inference/openrouter.js";
 import type { ChiefModelSelection } from "../inference/chief-models.js";
-import { InferenceStop } from "../inference/client.js";
+import { InferenceStop, OwnerStop } from "../inference/client.js";
 import { emergencyLockdownActive, fleetPaused } from "../state/fleet-state.js";
 import { chiefChatJobPrefix, executionStatus, JobStore } from "../state/jobs.js";
 import { conversationIdentifier, countOutstandingTurns, withConversationAgent } from "./conversation-records.js";
@@ -152,7 +152,7 @@ export function pendingReview(db: Database.Database) {
 }
 
 export function checkReview(db: Database.Database, jobId: string, authority: ReviewAuthority | undefined) {
-  if (stopRequested(db, jobId.slice(reviewPrefix.length))) throw new InferenceStop("limit", acknowledged);
+  if (stopRequested(db, jobId.slice(reviewPrefix.length))) throw new OwnerStop(acknowledged);
   const args = db.prepare<[string], string>("SELECT canonicalArgs FROM cc_operations WHERE jobId=? AND type='business_review'").pluck().get(jobId);
   try {
     if (!authority || !args) denied();
@@ -212,7 +212,7 @@ export function stopBoundReview(db: Database.Database, operationId: string, conv
       .run(cancellationId, operationId, ownerRef, now, binding.revision + 1, operationId);
     db.prepare("UPDATE cc_operations SET state='stop_requested',revision=revision+1,updatedAt=? WHERE id=?")
       .run(now, operationId);
-    if (job.state === "queued" && job.attempts === 0) jobs.failBeforeStart(job.id, stopped);
+    if (job.state === "queued" && job.attempts === 0) jobs.failBeforeStart(job.id, stopped, "owner-stop");
   }
   return { operationId, jobId: binding.jobId, ...reviewActivity(db, operationId) };
 }
