@@ -276,6 +276,52 @@ try {
     }
     assert.equal(requests - baseline, fleet.length + 2);
     console.log("Resident supervisor ran a future job at its due time and shut down on SIGTERM.");
+
+    const lockedBaseline = requests;
+    const completedBeforeLock = (await jobs("alpha")).find(job => job.prompt === "resident timer fixture");
+    assert.equal(completedBeforeLock?.state, "succeeded");
+    await cli("fleet-pause");
+    writeFileSync(join(home, "emergency-lock.json"), "{}\n", { mode: 0o600 });
+    const controlledSupervisor = spawn(process.execPath, [entry, "supervise"], { env, stdio: ["ignore", "pipe", "inherit"] });
+    const controlledFinished = once(controlledSupervisor, "close");
+    const controlledOutput = createInterface({ input: controlledSupervisor.stdout });
+    try {
+      await delay(400);
+      await cli("enqueue", "alpha", "dispatch admitted while controls are closed");
+      await cli("schedule", "alpha", "live-schedule", "5", "dispatch scheduled while controls are closed");
+      assert.equal(await work("alpha"), "idle");
+      assert.equal(requests, lockedBaseline, "Lockdown and fleet pause must suppress provider work.");
+      await cli("fleet-resume");
+      await delay(400);
+      assert.equal(requests, lockedBaseline, "Emergency lockdown must remain authoritative after fleet resume.");
+      rmSync(join(home, "emergency-lock.json"), { force: true });
+      const completed = new Promise((resolve, reject) => {
+        const states = [];
+        controlledOutput.on("line", line => {
+          states.push(JSON.parse(line).state);
+          if (states.length === 2) resolve(states);
+        });
+        controlledFinished.then(() => reject(new Error("Controlled supervisor exited before both admitted jobs completed.")));
+        delay(8000, undefined, { ref: false }).then(() => reject(new Error("Controlled supervisor did not discover the released queue and schedule.")));
+      });
+      assert.deepEqual(await completed, ["succeeded", "succeeded"]);
+    } finally {
+      rmSync(join(home, "emergency-lock.json"), { force: true });
+      await cli("fleet-resume");
+      controlledSupervisor.kill("SIGTERM");
+      await controlledFinished;
+      controlledOutput.close();
+    }
+    const controlledJobs = await jobs("alpha");
+    assert.equal(controlledJobs.find(job => job.prompt === "dispatch admitted while controls are closed")?.state, "succeeded");
+    assert.equal(controlledJobs.find(job => job.prompt === "dispatch scheduled while controls are closed")?.state, "succeeded");
+    assert.equal(controlledJobs.find(job => job.id === completedBeforeLock?.id)?.state, "succeeded");
+    assert.equal(requests - lockedBaseline, 2);
+    await cli("enqueue", "alpha", "work after supervisor restart");
+    await cli("supervise", "--once");
+    assert.equal((await jobs("alpha")).find(job => job.prompt === "work after supervisor restart")?.state, "succeeded");
+    assert.equal(requests - lockedBaseline, 3);
+    console.log("Resident supervisor held work admitted after startup through fleet pause and emergency lockdown, completed both after release, and a restarted supervisor completed new work without misreporting prior results.");
   }
 
   if (process.argv.includes("--reports") || process.argv.includes("--catalog-reports")) {

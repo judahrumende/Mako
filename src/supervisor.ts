@@ -1,60 +1,39 @@
 import { spawn } from "node:child_process";
-import fs from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import Database from "better-sqlite3";
-import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, stateFile } from "./local-config.js";
+import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent } from "./local-config.js";
 import { maxConcurrentWorkers, withFleetLock, withWorkerLock } from "./dispatch-lock.js";
-import { JobStore, type Job } from "./state/jobs.js";
+import { fleetPaused, emergencyLockdownActive } from "./state/fleet-state.js";
 import { agentIds } from "./fleet-paths.js";
-import { fleetPaused } from "./state/fleet-state.js";
 import { observeDispatcher } from "./state/dispatcher-observations.js";
-import { approvedModelSpending } from "./inference/approved-model-spending.js";
 import { openAiStatus } from "./inference/openai-session.js";
+import { DispatchScanPool } from "./dispatch-scan.js";
 
-function dueWork(ids: string[], openAiOnly = false): { ids: string[]; delayMs: number } {
-  const now = Date.now();
-  let delayMs = 15_000;
-  const due: { id: string; at: number }[] = [];
-  for (const id of ids) {
-    try {
-      const file = stateFile(agentDirectory(id));
-      if (!fs.existsSync(file)) continue;
-      const config = loadAgent(agentDirectory(id));
-      const monetary = approvedModelSpending(config).monetary;
-      if (!monetary?.automatic) continue;
-      if (openAiOnly && monetary.provider !== "openai") continue;
-      const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
-      try {
-        const jobs = new JobStore(db, false);
-        if (jobs.running()) {
-          due.push({ id, at: -1 });
-          continue;
-        }
-        if (monetary.provider === "openai" && !openAiStatus().connected) continue;
-        if (jobs.pauseReason()) continue;
-        const next: Job | undefined = jobs.next(false);
-        const dueAt = Math.min(next?.dueAt ?? Infinity, jobs.nextSchedule() ?? Infinity);
-        if (dueAt <= now) due.push({ id, at: dueAt });
-        else delayMs = Math.min(delayMs, dueAt - now);
-      } finally {
-        db.close();
-      }
-    } catch {
-      console.error(`Could not read jobs for ${id}. Inspect the agent locally.`);
-    }
-  }
-  return { ids: due.sort((a, b) => a.at - b.at).map(entry => entry.id), delayMs: due.length ? 1000 : delayMs };
+async function dueWork(ids: string[], openAiOnly: boolean, scanner: DispatchScanPool): Promise<{ ids: string[]; delayMs: number }> {
+  const result = await scanner.scan(ids, {
+    now: Date.now(),
+    openAiOnly,
+    openAiConnected: !openAiOnly || openAiStatus().connected,
+  });
+  for (const failure of result.failures) console.error(`Could not read jobs for ${failure.id}. Inspect the agent locally.`);
+  return { ids: result.ids, delayMs: result.delayMs };
+}
+
+const dashboardDispatchScanner = new DispatchScanPool();
+
+export function mayStartFleetWorker(activeCount: number, aborted = false): boolean {
+  return activeCount < maxConcurrentWorkers && !aborted && !fleetPaused() && !emergencyLockdownActive();
 }
 
 export async function dispatchDashboardWork(active: Set<string>) {
-  if (fleetPaused() || process.env.ARCHIPELAGO_FIXTURE_URL) return;
-  const next = dueWork(agentIds().filter(id => !active.has(id)), true);
+  if (!mayStartFleetWorker(active.size) || process.env.ARCHIPELAGO_FIXTURE_URL) return;
+  const next = await dueWork(agentIds().filter(id => !active.has(id)), true, dashboardDispatchScanner);
   const { work } = await import("./agent/worker.js");
   for (const id of next.ids) {
-    if (active.size >= maxConcurrentWorkers || fleetPaused()) break;
+    if (!mayStartFleetWorker(active.size)) break;
     if (!await withWorkerLock(agentDirectory(id), async () => true)) continue;
-    if (active.has(id) || active.size >= maxConcurrentWorkers) continue;
+    if (!mayStartFleetWorker(active.size)) break;
+    if (active.has(id)) continue;
     active.add(id);
     void work(id, true).catch(() => {}).finally(() => active.delete(id));
   }
@@ -87,6 +66,7 @@ function startWorker(id: string, signal: AbortSignal): Promise<void> {
 
 export async function supervise(once: boolean): Promise<void> {
   const controller = new AbortController();
+  const scanPool = new DispatchScanPool();
   const stop = () => controller.abort();
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
@@ -130,7 +110,7 @@ export async function supervise(once: boolean): Promise<void> {
           }
         }
         const reports = process.env.ARCHIPELAGO_REPORT_AGENT;
-        if (reports && !fleetPaused() && Date.now() >= nextReportCheck && !controller.signal.aborted) {
+        if (reports && !fleetPaused() && !emergencyLockdownActive() && Date.now() >= nextReportCheck && !controller.signal.aborted) {
           nextReportCheck = Date.now() + 15_000;
           try {
             const { orderOperations } = await import("./order-operations.js");
@@ -139,11 +119,12 @@ export async function supervise(once: boolean): Promise<void> {
             console.error(`Report intake for ${reports} is unavailable.`);
           }
         }
-        const next = fleetPaused() ? { ids: [], delayMs: 15_000 } :
-          dueWork([...ids.slice(split), ...ids.slice(0, split)].filter(id => !active.has(id)));
+        const next = fleetPaused() || emergencyLockdownActive() ? { ids: [], delayMs: 15_000 } :
+          await dueWork([...ids.slice(split), ...ids.slice(0, split)].filter(id => !active.has(id)), false, scanPool);
         for (const id of next.ids) {
-          if (active.size >= maxConcurrentWorkers || controller.signal.aborted || fleetPaused()) break;
+          if (!mayStartFleetWorker(active.size, controller.signal.aborted)) break;
           if (!await withWorkerLock(agentDirectory(id), async () => true)) continue;
+          if (!mayStartFleetWorker(active.size, controller.signal.aborted)) break;
           last = id;
           const running = startWorker(id, controller.signal).catch(error => {
             console.error(error instanceof Error ? error.message : "Worker failed.");
@@ -152,7 +133,7 @@ export async function supervise(once: boolean): Promise<void> {
           active.set(id, running);
         }
         if (!once && !controller.signal.aborted) {
-          await delay(active.size ? Math.min(next.delayMs, 250) : next.delayMs, undefined, { signal: controller.signal });
+          await delay(Math.min(next.delayMs, active.size ? 250 : 1000), undefined, { signal: controller.signal });
         }
       } while (!once && !controller.signal.aborted);
       if (once) await Promise.all(active.values());
@@ -167,6 +148,7 @@ export async function supervise(once: boolean): Promise<void> {
   } catch (error) {
     if (!controller.signal.aborted) throw error;
   } finally {
+    await scanPool.close();
     process.removeListener("SIGTERM", stop);
     process.removeListener("SIGINT", stop);
   }
