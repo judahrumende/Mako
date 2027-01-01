@@ -2,8 +2,10 @@
 
 Before starting a commercial build unit, refresh its issue and parent, blocker
 state, current branch and relevant existing PR and CI evidence. Work only a
-ready, unblocked ticket. Use one isolated linked worktree per ticket and keep
-one active writer across the project. Preserve unrelated checkout changes.
+ready, unblocked ticket. Claim it in a GitHub comment. Use an isolated linked
+worktree for each ticket. Independent tickets can proceed in parallel. Assign
+one writer per branch and coordinate changes to shared files before merging.
+Preserve unrelated checkout changes.
 
 Use the Matt Pocock workflow where applicable: assess ticket readiness against
 its acceptance criteria, and triage only incoming/raw issues. Implement a
@@ -14,7 +16,7 @@ Live provider use, spending, contact, purchase, publication or transfer needs
 existing explicit approval for that action; this guide grants none.
 
 Verify with Node 22 and the relevant checks from `package.json` and the issue.
-Report the branch and commit, exact commands, and each result as pass, fail or
+Record progress and blockers on the issue. Report the branch and commit, exact commands, and each result as pass, fail or
 skipped with the reason. Label evidence as fixture, local, live or device, and
 state what each label covers. Close a ticket only after all acceptance criteria,
 protected checks and required approval are satisfied; otherwise leave it open
