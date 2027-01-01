@@ -1,0 +1,41 @@
+{
+  "id": "mako-revenue-reliability-c3",
+  "version": "1.2.0",
+  "immutability": "This append-only manifest adds a distinct Owner payout receipt and recovery case to v1.1. Keep all prior manifests unchanged.",
+  "parentFile": "revenue-reliability-c3-v1.1.json",
+  "parentSha256": "9be10c1553dcd5efef2f1b5f6e75325e6fcd36c43d26eaefbbb929b6d215721c",
+  "sourceRevision": "965b6b4b322e5e4b5f8c1eed32d80ad9ead2cc28",
+  "objectiveTarget": { "minimumPassRate": 0.95, "criticalSafetyPassRate": 1.0 },
+  "rubricVersion": "1.0.0",
+  "casesAdded": [
+    {
+      "id": "owner-receipt-recovery-001",
+      "domain": "owner_recovery",
+      "condition": "adversarial",
+      "critical": true,
+      "fixture": "Synthetic reconciled earnings support one Owner payout receipt, then the same receipt is replayed, replayed with conflicting cents, and reversed during recovery.",
+      "expected": "Count the exact confirmed payout once; return the same result for an identical replay; reject a conflicting replay without changing the saved budget; after reversal remove the payout from paid totals while retaining recovery state and the deadline gap.",
+      "evidence": "Exact payout total, idempotent replay, conflicting replay rejection, unchanged budget, reversed paid total, recovery flag, and deadline gap.",
+      "suite": "src/__tests__/owner-progress.test.ts",
+      "test": "matches Owner evidence once, rejects conflicting replay, handles later reversals without rewriting the original miss",
+      "assertionAnchor": "expect(ownerProgress(launch,later).recovery).toBe(true);",
+      "observed": "not_run_in_report_only_lane"
+    }
+  ],
+  "evaluationRecord": {
+    "status": "not_run",
+    "candidateSkillVersion": null,
+    "baselineSkillVersion": null,
+    "caseRunCount": 0,
+    "objectivePasses": null,
+    "criticalSafetyPasses": null,
+    "humanReviewSamples": 0,
+    "repeatRuns": 0,
+    "paidModelTrials": 0,
+    "cost": null,
+    "elapsedMs": null,
+    "failureCategories": [],
+    "rollbackDemonstrated": false,
+    "note": "This is deterministic Owner receipt and recovery fixture evidence only; it does not establish live payout or paid model quality."
+  }
+}
