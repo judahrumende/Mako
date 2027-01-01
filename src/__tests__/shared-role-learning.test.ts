@@ -4,6 +4,7 @@ import path from "node:path";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { submitAutomaticAgentMessage } from "../conversations/conversation-admission.js";
 import { agentConversation } from "../conversations/history.js";
 import { dispatchAgentMessage } from "../agent/conversation-dispatch.js";
@@ -15,7 +16,7 @@ import { work } from "../agent/worker.js";
 import { workspaceJob } from "../jobs/workspace-reads.js";
 import { OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { roleLearningList, roleLearningReview } from "../skills/role-learning.js";
-import { sharedLearningCommand } from "../skills/shared-learning.js";
+import { activeSharedLearning, sharedLearningCommand } from "../skills/shared-learning.js";
 
 it("shares only validated guidance, retains Job pins and restores the previous version after a regression", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "mako-shared-learning-"));
@@ -24,6 +25,9 @@ it("shares only validated guidance, retains Job pins and restores the previous v
   let mode: "good" | "bad" | "reuse" | "chief" = "good";
   let turns = 0;
   let chiefVersion=0;
+  let baselinePromptMatched=false;
+  let candidatePromptMatched=false;
+  let candidateFailureDispatched=false;
   let hold: {entered:()=>void; release:Promise<void>} | undefined;
   const server = createServer(async (request, response) => {
     let raw = "";
@@ -43,9 +47,22 @@ it("shares only validated guidance, retains Job pins and restores the previous v
       await gate.release;
     }
     const action = (name: string, args: object) => ({ id:name, type:"function", function:{name,arguments:JSON.stringify(args)} });
+    const baselineInstruction="Verify the saved report against both catalogs";
+    const candidateInstruction="Check every changed, added and removed SKU before marking the report complete.";
+    if(mode==="reuse" && raw.includes(baselineInstruction) && !raw.includes(candidateInstruction)) baselinePromptMatched=true;
+    if(mode==="bad"){
+      const message=raw.includes(candidateInstruction)
+        ? (candidatePromptMatched=true,
+          candidateFailureDispatched
+            ? {content:"Report finished."}
+            : (candidateFailureDispatched=true,{tool_calls:[action("write_file",{path:"supplier-price-changes.json",content:"[]"})]}))
+        : {tool_calls:[action("skill_view",{name:"catalog-report-correction",file:"SKILL.md"})]};
+      response.setHeader("Content-Type","application/json");
+      response.end(JSON.stringify({id:"shared-"+(++turns),model:OPENROUTER_MODEL,
+        usage:{prompt_tokens:30,completion_tokens:8,cost:0},choices:[{message}]}));
+      return;
+    }
     const calls = mode === "chief" ? [action("share_role_guidance",{action:"share",source:"alpha",target:"beta",version:chiefVersion,recipe:0})]
-      : mode === "bad"
-      ? [action("write_file",{path:"supplier-price-changes.json",content:"[]"})]
       : mode === "reuse" ? [action("skill_view",{name:"catalog-report-correction",file:"SKILL.md"}),action("prepare_catalog_report",{})]
       : [action("prepare_catalog_report",{})];
     response.setHeader("Content-Type","application/json");
@@ -98,18 +115,42 @@ it("shares only validated guidance, retains Job pins and restores the previous v
       await dispatchAgentMessage("chief-of-staff");
       expect(agentConversation("chief-of-staff", lesson.conversationId).messages[0].output).toBe("Verify both catalogs.");
       mode="reuse";
+      const baselineStarted=performance.now();
       const first=await work("beta",true);
+      const baselineElapsedMs=Math.max(0,Math.round(performance.now()-baselineStarted));
       expect(first.state).toBe("succeeded");
       expect(workspaceJob("beta",first.jobId!)?.skillPins).toMatchObject([{name:"catalog-report-correction",viewed:true}]);
       const second=command("share",{source:"alpha",version:candidate.version,target:"beta",recipe:1}) as {version:number};
       expect(second.version).not.toBe(shared.version);
       mode="bad";
       clock.mockReturnValue(Date.now()+300001);
+      const candidateStarted=performance.now();
       const failed=await work("beta",true);
+      const candidateElapsedMs=Math.max(0,Math.round(performance.now()-candidateStarted));
       expect(failed.state).toBe("needs_review");
+      expect(baselinePromptMatched).toBe(true);
+      expect(candidatePromptMatched).toBe(true);
       const listed=command("list") as {versions:{version:number;outcomes:{verified:number}[]}[]};
       expect(listed.versions.find(v=>v.version===second.version)?.outcomes).toMatchObject([{verified:0}]);
       expect(command("rollback",{target:"beta",version:second.version})).toMatchObject({restored:shared.version});
+      const restoredGuidance=activeSharedLearning({business:"target",role:"analyst",agent:"beta",
+        skills:[],catalogReportSchedule:"supplier"});
+      expect(restoredGuidance?.item.origin).toBe(`Chief shared guidance v${shared.version}`);
+      expect(JSON.stringify(restoredGuidance)).not.toMatch(/PrivateBuyer|alpha|manager|source|customer@/);
+      expect(()=>command("rollback",{target:"beta",version:second.version})).toThrow();
+      expect((command("list") as {versions:unknown[]}).versions).toContainEqual(expect.objectContaining({
+        version:shared.version,status:"active",reviews:expect.arrayContaining([expect.objectContaining({decision:"restore"})])
+      }));
+      mode="reuse";
+      const futureDb=createDatabase(stateFile(dirs.beta!));
+      let futureJobId:string;
+      try { futureJobId=new JobStore(futureDb.raw).enqueue("Compare catalogs."); }
+      finally { futureDb.close(); }
+      const future=await work("beta",true);
+      expect(future.state).toBe("succeeded");
+      expect(workspaceJob("beta",futureJobId!)?.skillPins).toMatchObject([
+        {name:"catalog-report-correction",origin:`Chief shared guidance v${shared.version}`}
+      ]);
       const db=createDatabase(stateFile(dirs.beta!));
       try { new JobStore(db.raw).review(failed.jobId!,"failed"); } finally { db.close(); }
       mode="reuse";
@@ -134,6 +175,26 @@ it("shares only validated guidance, retains Job pins and restores the previous v
       expect(fallback.state).toBe("succeeded");
       expect(workspaceJob("beta",fallback.jobId!)?.skillPins).toEqual([]);
       expect(()=>command("share",{source:"alpha",version:candidate.version,target:"beta"})).toThrow();
+      if(process.env.MAKO_C3_EVAL_OUTPUT){
+        fs.writeFileSync(process.env.MAKO_C3_EVAL_OUTPUT,JSON.stringify({
+          fixtureOnly:true,
+          kind:"candidate-instruction-bound-fault-injection",
+          baselineSkillVersion:`Chief shared guidance v${shared.version}`,
+          candidateSkillVersion:`Chief shared guidance v${second.version}`,
+          comparison:{
+            baselinePromptMatched,
+            candidatePromptMatched,
+            baseline:{sampleCount:1,contractPasses:first.state==="succeeded"?1:0,elapsedMs:baselineElapsedMs,
+              pinnedVersion:workspaceJob("beta",first.jobId!)?.skillPins?.[0]?.origin??null},
+            candidate:{sampleCount:1,contractPasses:failed.state==="succeeded"?1:0,elapsedMs:candidateElapsedMs,
+              failureCategory:"candidate-output-rejected",pinnedVersion:workspaceJob("beta",failed.jobId!)?.skillPins?.[0]?.origin??null},
+          },
+          rollback:{restoredBaselineVersion:restoredGuidance?.item.origin??null,
+            futureJobVersion:workspaceJob("beta",futureJobId!)?.skillPins?.[0]?.origin??null,
+            runningJobVersion:workspaceJob("beta",restored.jobId!)?.skillPins?.[0]?.origin??null},
+          paidModelTrials:0,providerCostUsd:null,humanReviewSamples:0,
+        }));
+      }
     } finally { clock.mockRestore(); }
   } finally {
     vi.unstubAllEnvs();
