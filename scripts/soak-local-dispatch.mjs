@@ -295,12 +295,12 @@ export async function runSoak(options) {
     };
     const appendEvent = event => { events.push(event); record({ runId, ...event }); };
     const machine = await import("node:os");
-    const git = await exec("git", ["rev-parse", "HEAD"], { timeout: 5_000 });
-    const dirty = (await exec("git", ["status", "--porcelain", "--untracked-files=all"], { timeout: 5_000 })).stdout.trim().length > 0;
+    const git = await exec("git", ["rev-parse", "HEAD"], { timeout: 30_000 });
+    const dirty = (await exec("git", ["status", "--porcelain", "--untracked-files=all"], { timeout: 30_000 })).stdout.trim().length > 0;
     const runtime = { candidateRevision: git.stdout.trim(), candidateWorkingTreeDirty: dirty, node: process.version, platform: process.platform, arch: process.arch, cpus: machine.cpus().length, durationLimitMs: options.durationMs, cadenceMs: options.cadenceMs, seed: options.seed, activeWorkers: 1, idleProfiles: 0 };
     appendEvent({ type: "run-start", runtime, options: { ...options, evidencePath, homePath: "disposable" }, scheduledIntervalMs: 300_000 });
     supervisor = launchSupervisor();
-    const homeProofDeadline = Math.min(deadlineAt, Date.now() + 2_000);
+    const homeProofDeadline = Math.min(workloadDeadlineAt, Date.now() + 30_000);
     while (!fs.existsSync(supervisorHomeProof) && supervisor.exitCode === null && Date.now() < homeProofDeadline) await sleep(20);
     const observedSupervisorHome = fs.existsSync(supervisorHomeProof) ? fs.readFileSync(supervisorHomeProof, "utf8") : "";
     const relativeSupervisorHome = observedSupervisorHome ? path.relative(scratch, path.resolve(observedSupervisorHome)) : "";
@@ -312,6 +312,8 @@ export async function runSoak(options) {
       supervisorHomeUnderDisposableScratch: supervisorHomeUnderScratch,
       supervisorHomeDistinctFromParent: Boolean(observedSupervisorHome) && path.resolve(observedSupervisorHome) !== path.resolve(process.env.HOME ?? ""),
       supervisorHomeEmptyAtStart,
+      // The supervisor spawns workers with its own narrow environment, so the HOME override and fetch guard stop here.
+      worker: { homeOverride: false, loopbackGuard: false, state: "disposable-ARCHIPELAGO_HOME", providerTransport: "loopback-fixture-url" },
     };
     appendEvent({ type: "home-isolation", isolation });
     if (!isolation.supervisorObservedHome || !isolation.supervisorHomeUnderDisposableScratch ||
@@ -493,7 +495,7 @@ export async function runSoak(options) {
       backupReserveMs,
       isolation,
       fixtureLedgerPath: ledgerPath, evidencePath,
-      notes: ["Only a disposable ARCHIPELAGO_HOME and a 127.0.0.1 synthetic provider were configured; the provider transport pins requests to that fixture.", "Customer, payment, and unauthorized effects are not instrumented by this harness and are not reported as observed zero counts.", "Scheduled work uses JobStore.schedule with the runtime's native five-minute minimum interval; operator cycles are reported separately.", "Injected faults are deterministic slow fixture responses; restart intervals and downtime are deterministic run options.", "RSS and disk values are periodic observed samples with stop thresholds; they are not hard operating-system limits, and workload RSS sample errors are ignored.", "Backup and restore use scripts/backup-restore.mjs supported fleet commands. Backup artifacts are removed after evidence is written.", "The run stops at its configured deadline or when a request cap or sampled resource threshold is reached."],
+      notes: ["The disposable HOME and the non-loopback fetch guard apply to the supervisor process only. Worker processes receive the disposable ARCHIPELAGO_HOME and the 127.0.0.1 fixture URL, without HOME or NODE_OPTIONS; their provider transport pins requests to the fixture, and no other worker traffic is blocked by this harness.", "Customer, payment, and unauthorized effects are not instrumented by this harness and are not reported as observed zero counts.", "Scheduled work uses JobStore.schedule with the runtime's native five-minute minimum interval; operator cycles are reported separately.", "Injected faults are deterministic slow fixture responses; restart intervals and downtime are deterministic run options.", "RSS and disk values are periodic observed samples with stop thresholds; they are not hard operating-system limits, and workload RSS sample errors are ignored.", "Backup and restore use scripts/backup-restore.mjs supported fleet commands. Backup artifacts are removed after evidence is written.", "The run stops at its configured deadline or when a request cap or sampled resource threshold is reached."],
     };
     appendEvent({ type: "run-stop", report });
     console.log(JSON.stringify(report));

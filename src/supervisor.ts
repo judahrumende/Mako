@@ -15,7 +15,7 @@ async function dueWork(ids: string[], openAiOnly: boolean, scanner: DispatchScan
   const result = await scanner.scan(ids, {
     now: Date.now(),
     openAiOnly,
-    openAiConnected: !openAiOnly || openAiStatus().connected,
+    openAiConnected: openAiStatus().connected,
   });
   for (const failure of result.failures) console.error(`Could not read jobs for ${failure.id}. Inspect the agent locally.`);
   return { ids: result.ids, delayMs: result.delayMs };

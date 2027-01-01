@@ -285,24 +285,36 @@ try {
     const controlledSupervisor = spawn(process.execPath, [entry, "supervise"], { env, stdio: ["ignore", "pipe", "inherit"] });
     const controlledFinished = once(controlledSupervisor, "close");
     const controlledOutput = createInterface({ input: controlledSupervisor.stdout });
+    const controlledStates = [];
+    controlledOutput.on("line", line => controlledStates.push(JSON.parse(line).state));
+    // The resident loop ticks every second when idle, so this window covers at least two passes.
+    const closedWindowMs = 2_500;
     try {
-      await delay(400);
+      const observation = join(home, "supervisor.observation.json");
+      const readyDeadline = Date.now() + 30_000;
+      const startedAt = Date.now();
+      while (!existsSync(observation) || JSON.parse(readFileSync(observation, "utf8")).at < startedAt - 1_000) {
+        assert.ok(Date.now() < readyDeadline, "Controlled supervisor did not enter its dispatch loop.");
+        await delay(50);
+      }
       await cli("enqueue", "alpha", "dispatch admitted while controls are closed");
       await cli("schedule", "alpha", "live-schedule", "5", "dispatch scheduled while controls are closed");
       assert.equal(await work("alpha"), "idle");
       assert.equal(requests, lockedBaseline, "Lockdown and fleet pause must suppress provider work.");
+      await delay(closedWindowMs);
+      assert.deepEqual(controlledStates, [], "Lockdown and fleet pause must launch no worker.");
+      assert.equal(requests, lockedBaseline, "Lockdown and fleet pause must suppress provider work.");
       await cli("fleet-resume");
-      await delay(400);
+      await delay(closedWindowMs);
+      assert.deepEqual(controlledStates, [], "Emergency lockdown alone must launch no worker.");
       assert.equal(requests, lockedBaseline, "Emergency lockdown must remain authoritative after fleet resume.");
       rmSync(join(home, "emergency-lock.json"), { force: true });
       const completed = new Promise((resolve, reject) => {
-        const states = [];
-        controlledOutput.on("line", line => {
-          states.push(JSON.parse(line).state);
-          if (states.length === 2) resolve(states);
-        });
+        const settle = () => { if (controlledStates.length === 2) resolve(controlledStates); };
+        controlledOutput.on("line", settle);
+        settle();
         controlledFinished.then(() => reject(new Error("Controlled supervisor exited before both admitted jobs completed.")));
-        delay(8000, undefined, { ref: false }).then(() => reject(new Error("Controlled supervisor did not discover the released queue and schedule.")));
+        delay(30_000, undefined, { ref: false }).then(() => reject(new Error("Controlled supervisor did not discover the released queue and schedule.")));
       });
       assert.deepEqual(await completed, ["succeeded", "succeeded"]);
     } finally {

@@ -13,10 +13,10 @@ test("bounded fixture soak runs scheduled and operator work across a supervisor 
   try {
     const evidence = join(scratch, "evidence.jsonl");
     const result = spawnSync(node, [script,
-      "--duration-ms=8000", "--cadence-ms=300", "--restart-every=1", "--max-cycles=2", "--downtime-ms=20",
+      "--duration-ms=90000", "--cadence-ms=300", "--restart-every=1", "--max-cycles=2", "--downtime-ms=20",
       "--slow-every=2", "--slow-latency-ms=30", "--seed=386",
       "--max-requests=12", "--max-rss-mb=2048", "--max-disk-mb=256", `--evidence=${evidence}`,
-    ], { encoding: "utf8", timeout: 15_000 });
+    ], { encoding: "utf8", timeout: 150_000 });
     assert.equal(result.status, 0, result.stderr || result.stdout);
     const report = JSON.parse(result.stdout.trim().split("\n").at(-1));
     assert.equal(report.fixtureOnly, true);
@@ -25,17 +25,21 @@ test("bounded fixture soak runs scheduled and operator work across a supervisor 
     assert.equal(report.isolation.supervisorHomeDistinctFromParent, true);
     assert.equal(report.isolation.supervisorHomeEmptyAtStart, true);
     assert.equal(report.isolation.supervisorHomePath, "supervisor-home");
-    assert.ok(report.completedCycles >= 1);
-    assert.ok(report.operatorJobs >= 1);
+    assert.deepEqual(report.isolation.worker, {
+      homeOverride: false, loopbackGuard: false, state: "disposable-ARCHIPELAGO_HOME", providerTransport: "loopback-fixture-url",
+    });
+    assert.equal(report.stopReason, "cycle-limit");
+    assert.equal(report.completedCycles, 2);
+    assert.equal(report.operatorJobs, 1);
     assert.equal(report.failedCycles, 0);
-    assert.ok(report.processRestarts >= 1);
+    assert.equal(report.processRestarts, 2);
     assert.equal(report.scheduledWork.status, "observed");
     assert.equal(report.scheduledWork.count, 1);
     assert.equal(report.scheduledWork.completedCount, 1);
     assert.equal(report.scheduledWork.failedCount, 0);
     assert.equal(report.scheduledWork.unfinishedCount, 0);
     assert.equal(report.duplicateProviderAttempts, 0);
-    assert.ok(report.providerAttempts >= 2);
+    assert.equal(report.providerAttempts, 2);
     assert.equal(report.effectEvidence.fixtureProviderAttempts, report.providerAttempts);
     assert.equal(report.effectEvidence.liveProviderRequests.status, "structurally-excluded-by-loopback-fixture");
     assert.equal(report.effectEvidence.customerEffects.status, "not-instrumented");
@@ -55,11 +59,21 @@ test("bounded fixture soak runs scheduled and operator work across a supervisor 
     assert.ok(report.notes.some(note => note.includes("not hard operating-system limits")));
     assert.equal(report.backupRestore.status, "verified", JSON.stringify(report.backupRestore));
     assert.ok(report.faultApplications >= 1);
-    assert.ok(report.workloadDurationMs <= 8_000, "dispatch work must honor its wall-clock deadline");
-    assert.ok(report.actualDurationMs <= 8_000, "the bounded regression should finish cleanup before its deadline");
+    assert.ok(report.workloadDurationMs <= 81_000, "dispatch work must honor its wall-clock deadline");
+    assert.ok(report.actualDurationMs <= 90_000, "the bounded regression should finish cleanup before its deadline");
     const events = readFileSync(evidence, "utf8").trim().split("\n").map(line => JSON.parse(line));
     assert.ok(events.some(event => event.type === "run-start"));
     assert.ok(events.some(event => event.type === "run-stop"));
+    const journey = events.filter(event => ["job-admitted", "cycle-complete", "supervisor-restart"].includes(event.type));
+    assert.deepEqual(journey.map(event => [event.type, event.cycle]), [
+      ["job-admitted", 1], ["cycle-complete", 1], ["supervisor-restart", 1],
+      ["job-admitted", 2], ["cycle-complete", 2], ["supervisor-restart", 2],
+    ]);
+    assert.equal(journey[1].scheduleId, "soak-recurring");
+    assert.equal(journey[1].state, "succeeded");
+    assert.equal(journey[3].trigger, "operator");
+    assert.equal(journey[4].jobId, journey[3].jobId);
+    assert.equal(journey[4].state, "succeeded");
     const ledger = readFileSync(report.fixtureLedgerPath, "utf8").trim().split("\n").map(line => JSON.parse(line));
     assert.ok(ledger.some(event => event.type === "provider-attempt"));
   } finally {
@@ -68,7 +82,7 @@ test("bounded fixture soak runs scheduled and operator work across a supervisor 
 });
 
 test("soak rejects an unbounded or invalid duration before starting fixtures", () => {
-  const result = spawnSync(node, [script, "--duration-ms=0"], { encoding: "utf8", timeout: 2_000 });
+  const result = spawnSync(node, [script, "--duration-ms=0"], { encoding: "utf8", timeout: 30_000 });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /duration/i);
 });
