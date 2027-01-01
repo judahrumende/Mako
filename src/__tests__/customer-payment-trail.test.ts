@@ -1,10 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
 import { chromium, webkit } from "playwright";
 import { createDashboardServer } from "../dashboard/server.js";
 import { readFinanceDatabase, withFinance, withFinanceDatabase } from "../manual-finance.js";
 import { merchantVerificationMaxAge } from "../payment-evidence.js";
 import { recordVerifiedCustomerPayment, type VerifiedCustomerObservation } from "../commerce/customer-payment-ledger.js";
 import { readSales, withSales } from "../sales-store.js";
+import { customerPaymentTrail, customerPaymentTrailDetail } from "../commerce/customer-payment-trail.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -245,6 +247,42 @@ it("projects a redacted, read-only customer payment trail from Finance", async (
     })),
   }).toEqual(before);
   expect(paidAt).toBeLessThan(settlementAt);
+});
+
+it("projects one customer reversal when checkout reconciliation stores the same reversed Stripe state twice", () => {
+  disposableHome("customer-payment-reversal-trail-");
+  const reference = "SYNTH-ORDER-594-REPEATED-REVERSAL";
+  const paymentId = "pi_repeated_reversal_fixture";
+  const acceptedAt = Date.UTC(2026, 11, 20, 1);
+  const amountCents = 42_000;
+  const binding = { reference, business: "Reversal Fixture", experimentId: 594,
+    seller: { abn: "51824753556" }, amountCents, currency: "AUD", acceptedAt };
+  const bindingJson = JSON.stringify(binding);
+  const bindingHash = createHash("sha256").update(bindingJson).digest("hex");
+  const evidence = JSON.stringify({ paymentId, balanceId: "bal_repeated_reversal_fixture", payment: {
+    paidAt: acceptedAt, refundedCents: 1_000, feeCents: 1_200, settlementAvailable: true,
+    settlementCents: 39_800, settledAt: acceptedAt + 86_400_000,
+  } });
+  withSales(db => db.exec(`CREATE TABLE customer_checkouts(
+    reference TEXT PRIMARY KEY,binding TEXT NOT NULL,bindingHash TEXT NOT NULL,provider TEXT NOT NULL,
+    mode TEXT NOT NULL,sellerAccount TEXT NOT NULL,state TEXT NOT NULL,paymentId TEXT);
+    CREATE TABLE customer_checkout_observations(
+      id INTEGER PRIMARY KEY,reference TEXT NOT NULL,at INTEGER NOT NULL,state TEXT NOT NULL,evidence TEXT NOT NULL);`));
+  withSales(db => {
+    db.prepare("INSERT INTO customer_checkouts VALUES(?,?,?,?,?,?,?,?)")
+      .run(reference, bindingJson, bindingHash, "stripe", "live", "acct_fixture", "reversed", paymentId);
+    db.prepare("INSERT INTO customer_checkout_observations(reference,at,state,evidence) VALUES(?,?,?,?)")
+      .run(reference, acceptedAt + 2 * 86_400_000, "reversed", evidence);
+    db.prepare("INSERT INTO customer_checkout_observations(reference,at,state,evidence) VALUES(?,?,?,?)")
+      .run(reference, acceptedAt + 3 * 86_400_000, "reversed", evidence);
+    db.prepare("INSERT INTO customer_checkout_observations(reference,at,state,evidence) VALUES(?,?,?,?)")
+      .run(reference, acceptedAt + 4 * 86_400_000, "settled", evidence);
+  });
+
+  const summary = customerPaymentTrail(acceptedAt + 5 * 86_400_000).payments[0]!;
+  const detail = customerPaymentTrailDetail(summary.id, acceptedAt + 5 * 86_400_000)!;
+  expect(detail.records.filter(record => record.kind.startsWith("customer-reversal")).map(record => [record.kind, record.amountCents]))
+    .toEqual([["customer-reversal", -41_000], ["customer-reversal-correction", 41_000]]);
 });
 
 it("allocates batched bank receipts per active payment and keeps pending settlements out of bank totals", async () => {

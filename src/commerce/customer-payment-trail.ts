@@ -180,7 +180,7 @@ function adapterRecords(payment:CustomerPayment,source:ReturnType<typeof custome
 
 function checkoutRecords(payment:CustomerPayment,source:ReturnType<typeof customerSources>,records:CustomerPaymentTrailRecord[]){
   const observations=source?.checkout.filter(row=>row.reference===payment.reference).sort((a,b)=>a.id-b.id)??[];
-  let captureId:string|undefined,refund=0,fee:number|null=null,feeId:string|undefined;
+  let captureId:string|undefined,refund=0,reversed=0,reversalId:string|undefined,fee:number|null=null,feeId:string|undefined;
   const settlements=new Set<string>();
   for(const row of observations){
     const data=validObject(row.evidence) as CheckoutDetail|null;
@@ -215,10 +215,14 @@ function checkoutRecords(payment:CustomerPayment,source:ReturnType<typeof custom
         correctionOf:captureId,referenceKind:"REF",sourceIdentity:[row.provider,payment.paymentId,"refund",row.id]});
       refund=current.refundedCents;
     }
-    if(row.state==="reversed"){
-      addRecord(records,{kind:"customer-reversal",source:sourceLabel,business:payment.business,currency:payment.currency,
-        amountCents:-(payment.amountCents-current.refundedCents),effectiveAt:null,observedAt:row.at,status:"Reversed",
-        movement:"customer",correctionOf:captureId,referenceKind:"REV",sourceIdentity:[row.provider,payment.paymentId,"reversal",row.id]});
+    const currentReversal=row.state==="reversed"?payment.amountCents-current.refundedCents:0;
+    if(currentReversal!==reversed){
+      const delta=currentReversal-reversed;
+      reversalId=addRecord(records,{kind:delta>0?"customer-reversal":"customer-reversal-correction",source:sourceLabel,
+        business:payment.business,currency:payment.currency,amountCents:-delta,effectiveAt:null,observedAt:row.at,
+        status:row.state==="reversed"?"Reversed":"Reversal corrected",movement:"customer",
+        correctionOf:reversalId??captureId,referenceKind:"REV",sourceIdentity:[row.provider,payment.paymentId,"reversal",row.id]});
+      reversed=currentReversal;
     }
   }
 }
