@@ -389,7 +389,14 @@ it("runs concurrent Business units, drains scoped helpers once, and delivers the
     expect(dispatchBusinessWork(business,"mira",now+1)?.jobId).toBe(claimA.jobId);
     expect(businessWorkClaims(business).find(item=>item.key===mergeOffer.key)).toMatchObject({state:"ready",claimant:null,jobId:null});
 
-    let activeSources=0,maxActiveSources=0,helperResponseOrder:string[]=[],requestLog:string[]=[];
+    function signal() {
+      let release!: () => void;
+      const ready = new Promise<void>(resolve => { release = resolve; });
+      return { ready, release };
+    }
+    const bothSources = signal(), helperAStarted = signal(), helperBResponded = signal();
+    const helperResponseOrder:string[]=[],requestLog:string[]=[];
+    let activeSources=0,maxActiveSources=0;
     let parentResponses=0,managerResponses=0,helperWrites=0;
     const response=(id:string,output:unknown[])=>new Response(`data: ${JSON.stringify({type:"response.completed",response:{id,model:OPENAI_MODEL,status:"completed",output,
       usage:{input_tokens:10,output_tokens:5}}})}\n\n`,{status:200,headers:{"content-type":"text/event-stream"}});
@@ -399,13 +406,14 @@ it("runs concurrent Business units, drains scoped helpers once, and delivers the
       if(!url.endsWith("/responses"))throw Error("Unexpected fixture URL: "+url);
       const inputText=JSON.stringify(body.input??[]),toolNames=(body.tools?.[0]?.tools??[]).map((tool:{name:string})=>tool.name);
       requestLog.push(`${toolNames.join(",")||"text"}:${inputText.slice(0,100)}`);
-      if(inputText.includes("Collect source-a.")){
-        activeSources++;maxActiveSources=Math.max(maxActiveSources,activeSources);await delay(50);activeSources--;
-        return response("fixture-source-a",[{type:"message",content:[{type:"output_text",text:"Source A result."}]}]);
-      }
-      if(inputText.includes("Collect source-b.")){
-        activeSources++;maxActiveSources=Math.max(maxActiveSources,activeSources);await delay(50);activeSources--;
-        return response("fixture-source-b",[{type:"message",content:[{type:"output_text",text:"Source B result."}]}]);
+      if(inputText.includes("Collect source-a.") || inputText.includes("Collect source-b.")){
+        activeSources++;
+        maxActiveSources=Math.max(maxActiveSources,activeSources);
+        if(activeSources===2)bothSources.release();
+        await bothSources.ready;
+        activeSources--;
+        const source=inputText.includes("Collect source-a.")?"A":"B";
+        return response(`fixture-source-${source.toLowerCase()}`,[{type:"message",content:[{type:"output_text",text:`Source ${source} result.`}]}]);
       }
       if(toolNames.includes("start_business_helper")){
         parentResponses++;
@@ -422,7 +430,14 @@ it("runs concurrent Business units, drains scoped helpers once, and delivers the
         const helper=inputText.includes("temporary helper helper-a")?"helper-a":"helper-b";
         const readPath=helper==="helper-a"?"inputs/source-a.txt":"inputs/source-b.txt";
         const writePath=helper==="helper-a"?"outputs/helper-a.txt":"outputs/helper-b.txt";
-        await delay(helper==="helper-a"?100:10);helperResponseOrder.push(helper);
+        if(helper==="helper-a"){
+          helperAStarted.release();
+          await helperBResponded.ready;
+        }else{
+          await helperAStarted.ready;
+        }
+        helperResponseOrder.push(helper);
+        if(helper==="helper-b")helperBResponded.release();
         if(toolNames.includes("read_business_file"))return response(`fixture-${helper}-read`,[{type:"function_call",namespace:"workspace",call_id:`${helper}-read`,name:"read_business_file",arguments:JSON.stringify({path:readPath})}]);
         helperWrites++;
         return response(`fixture-${helper}-write`,[{type:"function_call",namespace:"workspace",call_id:`${helper}-write`,name:"write_business_file",arguments:JSON.stringify({path:writePath,content:`${helper} verified file evidence.`})}]);
