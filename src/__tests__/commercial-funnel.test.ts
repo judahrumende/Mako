@@ -503,10 +503,22 @@ it("uses scoped orders and scheduler managed offer holds through Owner and Manag
       const message=db.prepare("SELECT body FROM sales_messages WHERE id=?").get(messageId) as {body:string};
       return checkServiceQuote(db,{id:messageId,body:message.body},2,"csv-cleanup");
     });
+    const b2Expiry=Date.now()+60000,b2Quote=serviceQuote("csv-cleanup",b2Expiry,"South");
+    withSales(db=>{
+      db.prepare("UPDATE sales_messages SET body=? WHERE id='quote2'").run(b2Quote.body);
+      db.prepare("UPDATE service_quotes SET priceCents=?,expiresAt=? WHERE messageId='quote2'")
+        .run(b2Quote.priceCents,b2Expiry);
+    });
+    const checkB2ManagerQuote=()=>withSales(db=>{
+      const message=db.prepare("SELECT body FROM sales_messages WHERE id='quote2'").get() as {body:string};
+      return checkServiceQuote(db,{id:"quote2",body:message.body},3,"csv-cleanup");
+    });
+    expect(checkB2ManagerQuote()).toBeUndefined();
     const firstOrder=makePaidReviewOrder("first");
     expect(checkManagerQuote(firstOrder.messageId)).toBeUndefined();
     runCommercialDecisions(at);
     expect(()=>checkManagerQuote(firstOrder.messageId)).toThrow(/delivery issue/i);
+    expect(checkB2ManagerQuote()).toBeUndefined();
     expect(readCommercialDecisions().latest.experiments.find((e:{businessId:string})=>e.businessId==="b1"))
       .toMatchObject({variable:"pause offer"});
     resumeServiceOrder(firstOrder.reference,true,"Verified the original output and corrected the recorded delivery review.");
@@ -519,9 +531,11 @@ it("uses scoped orders and scheduler managed offer holds through Owner and Manag
     const secondOrder=makePaidReviewOrder("second");
     runCommercialDecisions(Date.now());
     expect(()=>checkManagerQuote(secondOrder.messageId)).toThrow(/delivery issue/i);
+    expect(checkB2ManagerQuote()).toBeUndefined();
     reverseServicePayment({reference:secondOrder.reference,approved:true,reason:"Fixture reversal while review remains open"});
     runCommercialDecisions(Date.now());
     expect(()=>checkManagerQuote(secondOrder.messageId)).toThrow(/delivery issue/i);
+    expect(checkB2ManagerQuote()).toBeUndefined();
     const experiment=readCommercialDecisions().latest.experiments.find((e:{businessId:string})=>e.businessId==="b1");
     expect(experiment).toMatchObject({variable:"pause offer",test:"Pause new offers for the affected Business while reviewing the failed delivery. Preserve existing obligations."});
     const fullFunnel=readCommercialFunnel(at);
