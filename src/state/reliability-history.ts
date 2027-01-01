@@ -33,6 +33,8 @@ const digestPattern = /^sha256:[a-f0-9]{64}$/;
 const scopes = new Set<IncidentScope>(["job-runtime", "storage", "dashboard", "unknown"]);
 const buildPattern = /^mako@[A-Za-z0-9._+-]{1,80}$/;
 const privateOpenFlags = fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | fs.constants.O_RDONLY;
+/** fixturePath of a 'created' row whose expired artifact was pruned. Empty rather than NULL to satisfy the table CHECK. */
+const prunedFixturePath = "";
 
 function isPrivateFile(file: string): boolean {
   try {
@@ -106,7 +108,7 @@ function rowToIncident(row: Record<string, unknown>): ReliabilityIncident {
     evidenceKind: "observed-incident",
     ...(row.reproductionStatus ? { reproductionKind: "fixture" as const,
       reproductionStatus: row.reproductionStatus as ReliabilityIncident["reproductionStatus"],
-      reproductionReason: row.reproductionReason as string | null, fixturePath: row.fixturePath as string | null,
+      reproductionReason: row.reproductionReason as string | null, fixturePath: (row.fixturePath || null) as string | null,
       ...(row.fixtureAvailability ? { fixtureAvailability: row.fixtureAvailability as ReliabilityIncident["fixtureAvailability"] } : {}) } : {}),
   };
 }
@@ -114,7 +116,7 @@ function rowToIncident(row: Record<string, unknown>): ReliabilityIncident {
 function readFixtureAvailability(row: Record<string, unknown>, now = Date.now()): ReliabilityIncident["fixtureAvailability"] {
   if (row.reproductionStatus !== "created") return undefined;
   if (typeof row.expiresAt !== "number" || !Number.isSafeInteger(row.expiresAt)) return "unavailable";
-  if (row.expiresAt <= now) return "expired";
+  if (row.expiresAt <= now || row.fixturePath === prunedFixturePath) return "expired";
   if (typeof row.fixturePath !== "string") return "unsafe";
   const name = path.basename(row.fixturePath);
   if (!/^[0-9a-f-]{36}\.json$/.test(name) || row.fixturePath !== path.join("reliability", "artifacts", name)) return "unsafe";
@@ -248,8 +250,8 @@ export function observeJobFailure(
 
 /**
  * Passive caller for synthetic reproduction. It runs only on the Job failure write path, never on reads.
- * Each incident identity is classified once: later identical observations reuse the recorded decision,
- * so repeated failures add no artifacts. Only typed failure classes reach the fixture; others are held.
+ * An incident identity is classified once while its decision is current: later identical observations reuse it,
+ * so repeated failures add no artifacts. A failure after the fixture was pruned is classified afresh. Only typed failure classes reach the fixture; others are held.
  * The decision check and its write share one IMMEDIATE transaction on one connection, so concurrent
  * processes observing the same incident cannot both decide "undecided" and create duplicate fixtures.
  */
@@ -258,7 +260,8 @@ function classifyObservedIncident(incident: ReliabilityIncident, failureKind: st
   const written: WrittenArtifact = {};
   try {
     db.transaction(() => {
-      const decided = db.prepare("SELECT 1 FROM reliability_reproductions WHERE incidentId=? LIMIT 1").get(incident.id);
+      const decided = db.prepare("SELECT 1 FROM reliability_reproductions WHERE incidentId=? AND fixturePath IS NOT ? LIMIT 1")
+        .get(incident.id, prunedFixturePath);
       if (decided) return;
       if (!safeFailureKinds.has(failureKind)) {
         insertHeld(db, incident.id, incident.sourceDigest, "failure-class-not-reproducible", Date.now());
@@ -296,7 +299,10 @@ export type ReproductionResult =
   | { status: "held"; reason: string }
   | { status: "created"; artifact: { path: string; incidentId: string; sourceDigest: string; createdAt: number; expiresAt: number; label: "fixture" } };
 
-/** Remove only expired, owner-private fixture artifacts recorded by this store. */
+/**
+ * Remove only expired, owner-private fixture artifacts recorded by this store. Each record stays as pathless
+ * expired metadata, so history still reports the fixture as expired and later runs skip it.
+ */
 export function pruneExpiredSyntheticArtifacts(now = Date.now()): number {
   const file = historyFile();
   if (!fs.existsSync(file) || !isPrivateFile(file) || !Number.isSafeInteger(now)) return 0;
@@ -308,7 +314,7 @@ export function pruneExpiredSyntheticArtifacts(now = Date.now()): number {
   let removed = 0;
   try {
     const rows = db.prepare(`SELECT id,fixturePath FROM reliability_reproductions
-      WHERE status='created' AND expiresAt IS NOT NULL AND expiresAt<=?`).all(now) as { id: string; fixturePath: string }[];
+      WHERE status='created' AND fixturePath<>? AND expiresAt<=?`).all(prunedFixturePath, now) as { id: string; fixturePath: string }[];
     const directory = artifactDirectory();
     let info: fs.Stats;
     try { info = fs.lstatSync(directory); } catch { return 0; }
@@ -328,8 +334,7 @@ export function pruneExpiredSyntheticArtifacts(now = Date.now()): number {
       } catch (error) {
         gone = Boolean(error && typeof error === "object" && "code" in error && error.code === "ENOENT");
       }
-      // Retire the record with its file so reads never label an expired fixture as created. Incident history is kept.
-      if (gone) db.prepare("DELETE FROM reliability_reproductions WHERE id=?").run(row.id);
+      if (gone) db.prepare("UPDATE reliability_reproductions SET fixturePath=? WHERE id=?").run(prunedFixturePath, row.id);
     }
     return removed;
   } catch { return removed; }
@@ -341,7 +346,13 @@ type ReproductionInput = { incidentId: string; sourceDigest: string; evidence: u
 type WrittenArtifact = { file?: string };
 const decisionBusyTimeoutMs = 2_000;
 
+/** A new decision replaces pruned metadata, so an incident does not gather one record per expiry cycle. */
+function dropPrunedRecords(db: Database.Database, incidentId: string) {
+  db.prepare("DELETE FROM reliability_reproductions WHERE incidentId=? AND fixturePath=?").run(incidentId, prunedFixturePath);
+}
+
 function insertHeld(db: Database.Database, incidentId: string, sourceDigest: string, reason: string, createdAt: number) {
+  dropPrunedRecords(db, incidentId);
   db.prepare(`INSERT INTO reliability_reproductions(id,incidentId,sourceDigest,status,reason,createdAt)
     VALUES(?,?,?,'held',?,?)`).run(randomUUID(), incidentId, sourceDigest, reason, createdAt);
 }
@@ -395,6 +406,7 @@ function reproduceInTransaction(db: Database.Database, input: ReproductionInput,
     const fd = fs.openSync(file, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW, 0o600);
     written.file = file;
     try { fs.writeFileSync(fd, data, "utf8"); } finally { fs.closeSync(fd); }
+    dropPrunedRecords(db, input.incidentId);
     db.prepare(`INSERT INTO reliability_reproductions(id,incidentId,sourceDigest,status,fixturePath,createdAt,expiresAt)
       VALUES(?,?,?,'created',?,?,?)`).run(randomUUID(), input.incidentId, input.sourceDigest, relativePath, createdAt, expiresAt);
   } catch {

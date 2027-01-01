@@ -263,7 +263,7 @@ describe("Reliability history", () => {
     fs.rmSync(outside, { recursive: true, force: true });
   });
 
-  it("prunes expired artifacts on startup without erasing the incident history", () => {
+  it("prunes an expired artifact and keeps its pathless expired record with the incident", () => {
     const incident = observeIncident({ scope: "job-runtime", fingerprint: digest("8"), sourceDigest: digest("b"), buildIdentity: "mako@0.2.1" });
     const result = prepareSyntheticReproduction({ incidentId: incident.id, sourceDigest: digest("b"),
       evidence: { scope: "job-runtime", failureKind: "internal" }, synthetic: true });
@@ -273,13 +273,31 @@ describe("Reliability history", () => {
     expect(fs.existsSync(artifact)).toBe(true);
     expect(pruneExpiredSyntheticArtifacts(result.artifact.expiresAt)).toBe(1);
     expect(fs.existsSync(artifact)).toBe(false);
-    // The expired fixture is retired with its file: it is not labelled created, and incident history is kept.
-    const after = readReliabilityHistory();
-    expect(after).toMatchObject({ records: [{ scope: "job-runtime", observationCount: 1 }] });
-    expect(after.availability === "available" && after.records[0]).not.toHaveProperty("reproductionStatus");
+    // The injected prune time is ahead of the read clock, so the pruned record itself must say expired.
+    expect(readReliabilityHistory()).toMatchObject({ records: [{ scope: "job-runtime", observationCount: 1,
+      reproductionStatus: "created", fixtureAvailability: "expired", fixturePath: null }] });
   });
 
-  it("reports an expired fixture as unavailable without pruning it during a read", () => {
+  it("keeps expired status in Owner history through hourly pruning and reopen", () => {
+    const incident = observeIncident({ scope: "job-runtime", fingerprint: digest("3"), sourceDigest: digest("b"), buildIdentity: "mako@0.2.1" });
+    const result = prepareSyntheticReproduction({ incidentId: incident.id, sourceDigest: digest("b"),
+      evidence: { scope: "job-runtime", failureKind: "internal" }, synthetic: true, now: Date.now() - 8 * 24 * 60 * 60 * 1000 });
+    if (result.status !== "created") throw new Error("Expected a sanitized fixture artifact.");
+    const expired = { records: [{ observationCount: 1, reproductionStatus: "created", fixtureAvailability: "expired", fixturePath: null }] };
+    expect(pruneExpiredSyntheticArtifacts()).toBe(1);
+    expect(fs.existsSync(path.join(home, result.artifact.path))).toBe(false);
+    expect(readReliabilityHistory()).toMatchObject(expired);
+    const pruned = fs.readFileSync(historyFilePath());
+    expect(pruned.includes(Buffer.from(path.basename(result.artifact.path)))).toBe(false);
+    const modified = fs.statSync(historyFilePath()).mtimeMs;
+    expect(pruneExpiredSyntheticArtifacts()).toBe(0);
+    expect(readReliabilityHistory()).toMatchObject(expired);
+    expect(fs.statSync(historyFilePath()).mtimeMs).toBe(modified);
+    expect(fs.readFileSync(historyFilePath()).equals(pruned)).toBe(true);
+    expect(fs.readdirSync(path.join(home, "reliability", "artifacts"))).toEqual([]);
+  });
+
+  it("reports an unpruned fixture as expired without pruning it during a read", () => {
     const incident = observeIncident({ scope: "job-runtime", fingerprint: digest("6"), sourceDigest: digest("b"), buildIdentity: "mako@0.2.1" });
     const createdAt = Date.now() - 8 * 24 * 60 * 60 * 1000;
     const result = prepareSyntheticReproduction({ incidentId: incident.id, sourceDigest: digest("b"),
@@ -389,7 +407,7 @@ describe("Reliability history", () => {
       expect(result.records.filter(r => r.reproductionStatus === "held")).toHaveLength(1);
     });
 
-    it("recreates a fixture for a recurring incident only after the previous one has expired and been removed", () => {
+    it("creates one fresh fixture per recurrence after pruning without adding records", () => {
       failInterrupted("internal", "before expiry");
       const result = readReliabilityHistory();
       if (result.availability !== "available") throw new Error("Expected available history.");
@@ -401,7 +419,16 @@ describe("Reliability history", () => {
       expect(artifactCount()).toBe(0);
       failInterrupted("internal", "after expiry");
       expect(artifactCount()).toBe(1);
-      expect(readReliabilityHistory()).toMatchObject({ records: [{ observationCount: 2, reproductionStatus: "created" }] });
+      failInterrupted("internal", "replayed after expiry");
+      expect(artifactCount()).toBe(1);
+      const renewed = readReliabilityHistory();
+      expect(renewed).toMatchObject({ records: [{ id: record.id, observationCount: 3, reproductionStatus: "created",
+        fixtureAvailability: "available" }] });
+      if (renewed.availability !== "available") throw new Error("Expected available history.");
+      expect(renewed.records[0].fixturePath).not.toBe(record.fixturePath);
+      const db = new Database(historyFilePath(), { readonly: true });
+      try { expect(db.prepare("SELECT COUNT(*) FROM reliability_reproductions").pluck().get()).toBe(1); }
+      finally { db.close(); }
     });
 
     it("creates one fixture when Job failures in concurrent processes reach the same incident at once", async () => {
