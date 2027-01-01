@@ -17,7 +17,8 @@ import {finderAssignment} from "./customer-finder.js";
 const HOUR=3600000, DAY=24*HOUR;
 type Cohort=Pick<FunnelCohort,"businessId"|"trialId"|"source"|"stages"|"bottleneck"|"costs">&{
   buyerIds?:string[];market?:string;channel?:string;offerVersion?:string;costCapMills?:number|null;costCapCents?:number|null;
-  timeLimitMinutes?:number;usdRateCents?:number|null;fxEvidence?:string|null};
+  timeLimitMinutes?:number;usdRateCents?:number|null;fxEvidence?:string|null;baselineStartedAt?:number;baselineEndsAt?:number;
+  baselineWindowVerified?:boolean;baselineBuyerIds?:string[];baselineResponse?:number};
 type Input={
   launch:number;now:number;netCents:number|null;refundCents:number|null;reversedCents:number|null;
   bank:{balanceCents:number|null;at:number|null;requiresReview:boolean}|null;
@@ -414,6 +415,75 @@ function correctiveObservations(db:import("better-sqlite3").Database,experiment:
     });
   })??[];
 }
+export function verifyCorrectiveBaseline(input:{operations:import("better-sqlite3").Database;sales:import("better-sqlite3").Database;
+  businessId:string;trialId:number;source:string;startedAt:number;endsAt:number;now:number;
+  feedbackWindowMs:number;variable:"message"|"next step"}):
+  {verified:boolean;buyerIds:string[];response:number}{
+  const {operations,sales}=input;
+  if(input.endsAt-input.startedAt!==input.feedbackWindowMs || input.endsAt+input.feedbackWindowMs>input.now ||
+    !has(sales,"service_proposals") || !has(sales,"sales_messages") || !has(sales,"sales_leads") ||
+    !has(sales,"sales_replies") || !has(sales,"sales_reply_lineage") || !has(sales,"communication_effects") ||
+    !input.businessId || !input.source || !has(operations,"portfolio_buyer_keys") || !has(operations,"portfolio_buyers") ||
+    !has(operations,"acquisition_observations"))
+    return {verified:false,buyerIds:[],response:0};
+  const sourceBuyers=new Set(operations.prepare<[string,string,number,string],{buyer:string}>(`
+    SELECT DISTINCT o.buyer FROM acquisition_observations o JOIN portfolio_buyers b ON b.id=o.buyer
+    WHERE o.business=? AND o.sourceId=? AND o.at<=? AND o.relevant=1 AND b.owner=?`)
+    .all(input.businessId,input.source,input.endsAt,input.businessId).map(row=>row.buyer));
+  const rows=sales.prepare<[string,number,number,number],{terms:string;sentAt:number|null;email:string;leadId:string;
+    messageId:string;account:string|null;threadId:string|null;effectAt:number|null;effectReceipt:string|null;
+    effectSpec:string|null;effectEvidence:string|null;effectSeller:string|null;effectRecipient:string|null}>(`
+    SELECT p.terms,m.sentAt,l.email,m.leadId,m.id messageId,m.account,m.threadId,e.claimedAt effectAt,e.receipt effectReceipt,
+      e.spec effectSpec,e.evidence effectEvidence,e.seller effectSeller,e.recipient effectRecipient
+    FROM service_proposals p JOIN sales_messages m ON m.id=p.messageId JOIN sales_leads l ON l.id=m.leadId
+    LEFT JOIN communication_effects e ON e.slot='proposal:'||m.id AND e.state='sent' AND e.businessId=?
+      AND lower(e.recipient)=lower(l.email)
+    WHERE p.experimentId=? AND p.revision=(SELECT max(x.revision) FROM service_proposals x WHERE x.messageId=p.messageId)
+      AND m.state='sent' AND m.sentAt>=? AND m.sentAt<?`).all(input.businessId,input.trialId,input.startedAt,input.endsAt);
+  const exposures=new Map<string,typeof rows[number]>(), seenEmails=new Set<string>();
+  for(const row of rows){
+    if(row.sentAt===null || !row.email || !row.account || !row.threadId || row.effectAt===null ||
+      Math.abs(row.effectAt-row.sentAt)>5*60_000)return {verified:false,buyerIds:[],response:0};
+    let receipt:unknown,spec:unknown,proof:unknown;
+    try{receipt=JSON.parse(row.effectReceipt??"") as unknown;spec=JSON.parse(row.effectSpec??"") as unknown;
+      proof=JSON.parse(row.effectEvidence??"") as unknown;}catch{return {verified:false,buyerIds:[],response:0};}
+    if(recordValue(receipt)?.threadId!==row.threadId)return {verified:false,buyerIds:[],response:0};
+    const effect=recordValue(spec),introduction=recordValue(recordValue(proof)?.introduction);
+    if(effect?.businessId!==input.businessId || effect.seller!==row.account || effect.recipient!==row.email ||
+      row.effectSeller!==row.account || row.effectRecipient?.toLowerCase()!==row.email.toLowerCase() ||
+      !introduction || typeof introduction.buyerId!=="string" ||
+      !Number.isSafeInteger(introduction.permissionRevision) || Number(introduction.permissionRevision)<1 ||
+      !Number.isSafeInteger(introduction.permissionExpiresAt) || Number(introduction.permissionExpiresAt)<Math.max(row.effectAt,row.sentAt) ||
+      !Number.isSafeInteger(introduction.sellerBindingRevision) || Number(introduction.sellerBindingRevision)<1)
+      return {verified:false,buyerIds:[],response:0};
+    let terms:unknown;try{terms=JSON.parse(row.terms) as unknown;}catch{return {verified:false,buyerIds:[],response:0};}
+    const proposal=recordValue(terms);
+    if(!proposal || proposal.experimentVariant!==undefined || proposal.commercialExperimentId!==undefined ||
+      typeof proposal.body!=="string")return {verified:false,buyerIds:[],response:0};
+    const email=row.email.trim().toLowerCase();
+    if(seenEmails.has(email))return {verified:false,buyerIds:[],response:0};
+    seenEmails.add(email);
+    const matches=operations.prepare<[string,string,string],{id:string}>(`SELECT DISTINCT b.id FROM portfolio_buyer_keys k
+      JOIN portfolio_buyers b ON b.id=k.buyer WHERE k.key IN (?,?) AND b.owner=?`)
+      .all(emailHash(row.email),emailHash(row.email,true),input.businessId).filter(b=>sourceBuyers.has(b.id));
+    if(matches.length!==1 || introduction.buyerId!==matches[0]?.id)return {verified:false,buyerIds:[],response:0};
+    if(!operations.prepare<[string,string,string,number],unknown>(`SELECT 1 FROM acquisition_observations
+      WHERE business=? AND buyer=? AND sourceId=? AND at<=? LIMIT 1`)
+      .get(input.businessId,matches[0].id,input.source,row.sentAt))
+      return {verified:false,buyerIds:[],response:0};
+    exposures.set(matches[0].id,row);
+  }
+  if(exposures.size<10)return {verified:false,buyerIds:[],response:0};
+  let response=0;
+  for(const [buyerId,row] of exposures){
+    const outcome=correctiveReplyOutcome(sales,{leadId:row.leadId,messageId:row.messageId,email:row.email,
+      account:row.account,threadId:row.threadId,sentAt:row.sentAt!,endsAt:input.endsAt,
+      feedbackWindowMs:input.feedbackWindowMs,variable:input.variable,now:input.now});
+    if(input.variable==="next step"?outcome.acceptedQuote:outcome.response)response++;
+    if(!buyerId)return {verified:false,buyerIds:[],response:0};
+  }
+  return {verified:true,buyerIds:[...exposures.keys()].sort(),response};
+}
 // Resolve outstanding obligations before optimizing the furthest funnel stage.
 function obligationPriority(c:Cohort){
   if((c.stages.find(s=>s.name==="refunds")?.count??0)>0 || c.bottleneck.stage==="refunds")return 3;
@@ -480,8 +550,16 @@ function readInputs(launch:number,now:number):Input{
     });
     const costCapCents=trial?.usdRateCents===null||trial?.usdRateCents===undefined?null:
       Number(BigInt(trial.businessCeilingMills)*BigInt(trial.usdRateCents)/1000n);
+    const feedbackWindowMs=48*HOUR,baselineEndsAt=now-feedbackWindowMs,baselineStartedAt=baselineEndsAt-feedbackWindowMs;
+    const baselineVariable=interventionFor(c).variable==="next step"?"next step":"message";
+    const baseline=c.trialId!==null && c.source?readSales(sales=>sales?operationStore(false,db=>
+      verifyCorrectiveBaseline({operations:db,sales,businessId:c.businessId,trialId:c.trialId!,source:c.source!,
+        startedAt:baselineStartedAt,endsAt:baselineEndsAt,now,feedbackWindowMs,variable:baselineVariable}))
+      :{verified:false,buyerIds:[],response:0})??{verified:false,buyerIds:[],response:0}
+      :{verified:false,buyerIds:[],response:0};
     return {...c,buyerIds:buyerEvidence?.complete?buyerEvidence.buyerIds:[],...trial,
-      costCapMills:trial?.businessCeilingMills??null,costCapCents};
+      costCapMills:trial?.businessCeilingMills??null,costCapCents,baselineStartedAt,baselineEndsAt,
+      baselineWindowVerified:baseline.verified,baselineBuyerIds:baseline.buyerIds,baselineResponse:baseline.response};
   });
   // A quote is a credible near-term commitment only when its accepted
   // revision matches an actual open order. Keep AUD commitments separate.
@@ -553,7 +631,16 @@ export function runCommercialDecisions(now=Date.now()){
           const corrective=previous.corrective!;
           const evidence=correctiveEvidenceInDatabase(db,{businessId:corrective.businessId,trialId:corrective.trialId,
             correctionId:corrective.id});
-          return assessCorrectiveExperiment({...corrective,actualCostCents:evidence.costCents,
+          const baseline=c.trialId===corrective.trialId && c.source===corrective.source?readSales(sales=>sales?
+            verifyCorrectiveBaseline({operations:db,sales,businessId:corrective.businessId,trialId:corrective.trialId,
+              source:corrective.source,startedAt:corrective.baselineStartedAt,
+              endsAt:corrective.baselineEndsAt,now,feedbackWindowMs:corrective.feedbackWindowMs,
+              variable:corrective.variable==="next step"?"next step":"message"})
+            :{verified:false,buyerIds:[],response:0})??{verified:false,buyerIds:[],response:0}
+            :{verified:false,buyerIds:[],response:0};
+          return assessCorrectiveExperiment({...corrective,baselineWindowVerified:baseline.verified,
+            baselineBuyerIds:baseline.verified?baseline.buyerIds:[],baselineExposure:baseline.buyerIds.length,
+            baselineResponse:baseline.response,actualCostCents:evidence.costCents,
             actualEffortMinutes:evidence.effortMinutes,costEvidenceComplete:evidence.costComplete,
             effortEvidenceComplete:evidence.effortComplete},now,correctiveObservations(db,corrective,now));
         })():undefined;
@@ -593,10 +680,11 @@ export function runCommercialDecisions(now=Date.now()){
           attributableCostCents:c.costs.attributableCents,
           actualCostCents:null,
           costCapCents:c.costCapCents??null,
-          variable:pivot.action.variable,baselineExposure:c.buyerIds?.length??0,
-          baselineResponse:c.buyerIds?.length? (pivot.action.variable==="next step"?baseline["accepted quote"]:baseline.engagement)??0:0,
-          baselineBuyerIds:c.buyerIds??[],baselineStartedAt:now-48*HOUR,baselineEndsAt:now,
-          baselineWindowVerified:false,actualEffortMinutes:null,at:now,feedbackWindowMs:48*HOUR,
+          variable:pivot.action.variable,baselineExposure:c.baselineBuyerIds?.length??0,
+          baselineResponse:c.baselineResponse??0,
+          baselineBuyerIds:c.baselineBuyerIds??[],baselineStartedAt:c.baselineStartedAt??now-96*HOUR,
+          baselineEndsAt:c.baselineEndsAt??now-48*HOUR,
+          baselineWindowVerified:c.baselineWindowVerified===true,actualEffortMinutes:null,at:now,feedbackWindowMs:48*HOUR,
           usdRateCents:c.usdRateCents??null,fxEvidence:c.fxEvidence??null});
         if(!report.missed.length){
           corrective.status="held";

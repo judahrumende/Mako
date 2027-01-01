@@ -50,7 +50,8 @@ export function selectCorrectiveExperiment(input:CorrectiveInput):CorrectiveExpe
     new Set(input.baselineBuyerIds).size===input.baselineBuyerIds.length &&
     Number.isSafeInteger(input.baselineResponse) && input.baselineResponse>=0 &&
     Number.isSafeInteger(input.baselineStartedAt) && Number.isSafeInteger(input.baselineEndsAt) &&
-    input.baselineEndsAt-input.baselineStartedAt===input.feedbackWindowMs && input.baselineEndsAt===input.at &&
+    input.baselineEndsAt-input.baselineStartedAt===input.feedbackWindowMs &&
+    input.baselineEndsAt+input.feedbackWindowMs<=input.at &&
     input.baselineWindowVerified===true && (input.actualEffortMinutes===null ||
       Number.isSafeInteger(input.actualEffortMinutes) && input.actualEffortMinutes>=0) &&
     (input.actualCostCents===null || Number.isSafeInteger(input.actualCostCents) && input.actualCostCents>=0) &&
@@ -121,7 +122,8 @@ export function correctiveReviewRemainsCurrent(experiment:CorrectiveExperiment,n
     ?experiment.feedbackEndsAt:experiment.endsAt+experiment.feedbackWindowMs;
   const evidenceRecoveryEndsAt=Number.isSafeInteger(experiment.evidenceRecoveryEndsAt)
     ?experiment.evidenceRecoveryEndsAt:feedbackEndsAt+correctiveEvidenceGraceMs;
-  if(now<feedbackEndsAt)return latest.status==="selected";
+  if(now<feedbackEndsAt)return latest.status==="selected" ||
+    latest.status==="inconclusive" && !experiment.baselineWindowVerified;
   return now<evidenceRecoveryEndsAt && latest.status==="inconclusive" && (!experiment.baselineWindowVerified ||
     !latest.costEvidenceComplete || !latest.effortEvidenceComplete);
 }

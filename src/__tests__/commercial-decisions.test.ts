@@ -3,9 +3,58 @@ import {decisionSchedule, evaluateDecision,commercialAccessForCohorts,chooseCoho
   recordCorrectiveEvidence,attestCorrectiveEvidence,readCorrectiveEvidence} from "../commerce/commercial-decisions.js";
 import {selectCorrectiveExperiment,assessCorrectiveExperiment,correctiveReviewRemainsCurrent}
   from "../commerce/commercial-corrective-experiment.js";
+import {verifyCorrectiveBaseline} from "../commerce/commercial-decisions.js";
+import {createHash} from "node:crypto";
 import Database from "better-sqlite3";
 
 const hour=3600000;
+it("verifies a complete equal-duration baseline only from exact sent proposals and attributable replies",()=>{
+  const operations=new Database(":memory:"),sales=new Database(":memory:");
+  try{
+    operations.exec(`CREATE TABLE portfolio_buyer_keys(key TEXT,buyer TEXT);
+      CREATE TABLE portfolio_buyers(id TEXT,owner TEXT,review INTEGER,suppressed INTEGER);
+      CREATE TABLE acquisition_observations(business TEXT,buyer TEXT,sourceId TEXT,at INTEGER,relevant INTEGER);`);
+    sales.exec(`CREATE TABLE service_proposals(messageId TEXT,revision INTEGER,terms TEXT,leadId TEXT,experimentId INTEGER);
+      CREATE TABLE sales_messages(id TEXT,leadId TEXT,state TEXT,sentAt INTEGER,account TEXT,threadId TEXT);
+      CREATE TABLE sales_leads(id TEXT,email TEXT);
+      CREATE TABLE sales_replies(id TEXT,leadId TEXT,"from" TEXT,receivedAt INTEGER);
+      CREATE TABLE sales_reply_lineage(replyId TEXT,account TEXT,threadId TEXT);
+      CREATE TABLE communication_effects(businessId TEXT,seller TEXT,recipient TEXT,slot TEXT,state TEXT,claimedAt INTEGER,
+        receipt TEXT,spec TEXT,evidence TEXT);`);
+    const buyerIds=Array.from({length:10},(_,i)=>"buyer-"+i);
+    for(let i=0;i<10;i++){
+      const email=`buyer${i}@example.invalid`,sentAt=1001+i,thread=`thread-${i}`,lead=`lead-${i}`;
+      operations.prepare("INSERT INTO portfolio_buyers VALUES(?,?,0,0)").run(buyerIds[i],"b1");
+      const key=createHash("sha256").update("email:"+email).digest("hex");
+      operations.prepare("INSERT INTO portfolio_buyer_keys VALUES(?,?)").run(key,buyerIds[i]);
+      operations.prepare("INSERT INTO acquisition_observations VALUES('b1',?,?,?,1)").run(buyerIds[i],"requests",sentAt-1);
+      sales.prepare("INSERT INTO sales_leads VALUES(?,?)").run(lead,email);
+      sales.prepare("INSERT INTO sales_messages VALUES(?,?,'sent',?,'seller@example.invalid',?)").run(`message-${i}`,lead,sentAt,thread);
+      sales.prepare("INSERT INTO service_proposals VALUES(?,1,?,?,41)").run(`message-${i}`,
+        JSON.stringify({body:"Original approved proposal copy"}),lead);
+      sales.prepare("INSERT INTO communication_effects VALUES('b1','seller@example.invalid',?,?,'sent',?,?,?,?)").run(email,
+        `proposal:message-${i}`,sentAt,JSON.stringify({threadId:thread}),
+        JSON.stringify({businessId:"b1",seller:"seller@example.invalid",recipient:email}),
+        JSON.stringify({introduction:{buyerId:buyerIds[i],permissionRevision:1,permissionExpiresAt:sentAt+60000,sellerBindingRevision:1}}));
+      if(i<2){
+        sales.prepare("INSERT INTO sales_replies VALUES(?,?,?,?)").run(`reply-${i}`,lead,email,sentAt+10);
+        sales.prepare("INSERT INTO sales_reply_lineage VALUES(?,?,?)").run(`reply-${i}`,"seller@example.invalid",thread);
+      }
+    }
+    expect(verifyCorrectiveBaseline({operations,sales,businessId:"b1",trialId:41,source:"requests",
+      startedAt:1000,endsAt:1100,now:1200,feedbackWindowMs:100,variable:"message"}))
+      .toEqual({verified:true,buyerIds,response:2});
+    operations.prepare("DELETE FROM acquisition_observations WHERE buyer='buyer-9'").run();
+    expect(verifyCorrectiveBaseline({operations,sales,businessId:"b1",trialId:41,source:"requests",
+      startedAt:1000,endsAt:1100,now:1200,feedbackWindowMs:100,variable:"message"}))
+      .toMatchObject({verified:false,buyerIds:[],response:0});
+    expect(verifyCorrectiveBaseline({operations,sales,businessId:"b1",trialId:41,source:"requests",
+      startedAt:1000,endsAt:1100,now:1199,feedbackWindowMs:100,variable:"message"}).verified).toBe(false);
+    sales.prepare("DELETE FROM communication_effects WHERE slot='proposal:message-9'").run();
+    expect(verifyCorrectiveBaseline({operations,sales,businessId:"b1",trialId:41,source:"requests",
+      startedAt:1000,endsAt:1100,now:1200,feedbackWindowMs:100,variable:"message"}).verified).toBe(false);
+  }finally{operations.close();sales.close();}
+});
 function recordWithOptionalLegacyAttestation(input:Record<string,unknown>,recordedAt:number){
   const {complete,...source}=input;
   const summary=recordCorrectiveEvidence(source,recordedAt);
@@ -86,7 +135,7 @@ it("records correction cost and effort only for the exact frozen trial, source a
     const correction=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"message",
       market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
       baselineExposure:10,baselineResponse:1,baselineBuyerIds:Array.from({length:10},(_,i)=>"buyer-"+i),
-      actualCostCents:null,costCapCents:150,baselineStartedAt:800,baselineEndsAt:1000,baselineWindowVerified:true,
+      actualCostCents:null,costCapCents:150,baselineStartedAt:700,baselineEndsAt:800,baselineWindowVerified:true,
       actualEffortMinutes:null,at:1000,feedbackWindowMs:100});
     operationStore(true,db=>{
       db.exec("CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT,PRIMARY KEY(businessId,day))");
@@ -125,7 +174,7 @@ it("keeps completed non-AUD costs unknown when the correction has no frozen conv
     const correction=selectCorrectiveExperiment({businessId:"b1",trialId:42,source:"requests",variable:"message",
       market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:0,timeLimitMinutes:60,attributableCostCents:0,
       baselineExposure:10,baselineResponse:1,baselineBuyerIds:Array.from({length:10},(_,i)=>"buyer-"+i),
-      actualCostCents:null,costCapCents:0,baselineStartedAt:800,baselineEndsAt:1000,baselineWindowVerified:true,
+      actualCostCents:null,costCapCents:0,baselineStartedAt:700,baselineEndsAt:800,baselineWindowVerified:true,
       actualEffortMinutes:null,at:1000,feedbackWindowMs:100});
     operationStore(true,db=>{
       db.exec("CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT,PRIMARY KEY(businessId,day))");
@@ -151,7 +200,7 @@ it("keeps scoped cost and effort evidence while the baseline is still unverified
     const correction=selectCorrectiveExperiment({businessId:"b1",trialId:43,source:"requests",variable:"message",
       market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
       baselineExposure:10,baselineResponse:1,baselineBuyerIds:Array.from({length:10},(_,i)=>"buyer-"+i),
-      actualCostCents:null,costCapCents:150,baselineStartedAt:800,baselineEndsAt:1000,baselineWindowVerified:false,
+      actualCostCents:null,costCapCents:150,baselineStartedAt:700,baselineEndsAt:800,baselineWindowVerified:false,
       actualEffortMinutes:null,at:1000,feedbackWindowMs:100});
     expect(correction.status).toBe("inconclusive");
     operationStore(true,db=>{
@@ -187,7 +236,7 @@ it("converts USD correction costs only with the frozen FX evidence and rounds ag
     const correction=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"message",
       market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
       baselineExposure:10,baselineResponse:1,baselineBuyerIds:Array.from({length:10},(_,i)=>"buyer-"+i),
-      actualCostCents:null,costCapCents:150,baselineStartedAt:800,baselineEndsAt:1000,baselineWindowVerified:true,
+      actualCostCents:null,costCapCents:150,baselineStartedAt:700,baselineEndsAt:800,baselineWindowVerified:true,
       actualEffortMinutes:null,at:1000,feedbackWindowMs:100,usdRateCents:150,fxEvidence:"Frozen USD 1 to AUD 1.50"});
     operationStore(true,db=>{
       db.exec("CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT,PRIMARY KEY(businessId,day))");

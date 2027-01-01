@@ -6,12 +6,12 @@ it("freezes a linked single-copy change, prediction, exposure target and equal f
   const experiment=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"message",
     market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
     baselineExposure:12,baselineResponse:2,baselineBuyerIds:Array.from({length:12},(_,i)=>"baseline-"+i),
-    actualCostCents:100,costCapCents:150,baselineStartedAt:1000-48*60*60_000,baselineEndsAt:1000,baselineWindowVerified:true,actualEffortMinutes:30,
-    at:1000,feedbackWindowMs:48*60*60_000});
+    actualCostCents:100,costCapCents:150,baselineStartedAt:1000,baselineEndsAt:1000+48*60*60_000,
+    baselineWindowVerified:true,actualEffortMinutes:30,at:1000+96*60*60_000,feedbackWindowMs:48*60*60_000});
   expect(experiment).toMatchObject({businessId:"b1",trialId:41,source:"requests",variable:"message",
     changedValue:"Here is the scope and price for your requested work.",prediction:expect.any(String),
-    targetExposures:12,startedAt:1000,endsAt:1000+48*60*60_000,
-    feedbackEndsAt:1000+2*48*60*60_000,evidenceRecoveryEndsAt:1000+2*48*60*60_000+7*24*60*60_000,
+    targetExposures:12,startedAt:1000+96*60*60_000,endsAt:1000+144*60*60_000,
+    feedbackEndsAt:1000+192*60*60_000,evidenceRecoveryEndsAt:1000+192*60*60_000+7*24*60*60_000,
     status:"selected"});
   expect(experiment.id).toEqual(expect.any(String));
 });
@@ -20,7 +20,7 @@ it("verifies actual changed copy and classifies completed versus underexposed co
   const base=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"message",
     market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
     baselineExposure:10,baselineResponse:1,baselineBuyerIds:Array.from({length:10},(_,i)=>"buyer-"+i),
-    actualCostCents:100,costCapCents:150,baselineStartedAt:900,baselineEndsAt:1000,baselineWindowVerified:true,actualEffortMinutes:30,at:1000,feedbackWindowMs:100});
+    actualCostCents:100,costCapCents:150,baselineStartedAt:800,baselineEndsAt:900,baselineWindowVerified:true,actualEffortMinutes:30,at:1000,feedbackWindowMs:100});
   const early=assessCorrectiveExperiment(base,1199,[{buyerId:"buyer-1",at:1100,variable:"message",
     value:base.changedValue,sent:true,response:true,acceptedQuote:false}]);
   expect(early).toMatchObject({status:"selected",result:expect.stringContaining("feedback window")});
@@ -39,7 +39,7 @@ it("measures a next-step change by accepted quotes instead of any reply",()=>{
   const base=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"next step",
     market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
     baselineExposure:10,baselineResponse:1,baselineBuyerIds:Array.from({length:10},(_,i)=>"buyer-"+i),
-    actualCostCents:100,costCapCents:150,baselineStartedAt:900,baselineEndsAt:1000,baselineWindowVerified:true,actualEffortMinutes:30,at:1000,feedbackWindowMs:100});
+    actualCostCents:100,costCapCents:150,baselineStartedAt:800,baselineEndsAt:900,baselineWindowVerified:true,actualEffortMinutes:30,at:1000,feedbackWindowMs:100});
   const repliesOnly=assessCorrectiveExperiment(base,1200,Array.from({length:10},(_,i)=>({buyerId:"buyer-"+i,
     at:1001+i,variable:"next step",value:base.changedValue!,sent:true,response:true,acceptedQuote:false})));
   expect(repliesOnly.status).toBe("failed");
@@ -52,7 +52,7 @@ it("fails a positive outcome when verified actual cost exceeds the frozen cap",(
   const base=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"message",
     market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
     baselineExposure:10,baselineResponse:1,baselineBuyerIds:Array.from({length:10},(_,i)=>"buyer-"+i),
-    actualCostCents:151,costCapCents:150,baselineStartedAt:900,baselineEndsAt:1000,baselineWindowVerified:true,actualEffortMinutes:30,
+    actualCostCents:151,costCapCents:150,baselineStartedAt:800,baselineEndsAt:900,baselineWindowVerified:true,actualEffortMinutes:30,
     at:1000,feedbackWindowMs:100});
   const observations=Array.from({length:10},(_,i)=>({buyerId:"buyer-"+i,at:1001+i,variable:"message",
     value:base.changedValue!,sent:true,response:true,acceptedQuote:false}));
@@ -64,13 +64,14 @@ it("holds unsupported changes and never treats no reach as rejection",()=>{
   const held=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"offer",
     market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
     baselineExposure:20,baselineResponse:5,baselineBuyerIds:Array.from({length:20},(_,i)=>"buyer-"+i),
-    actualCostCents:100,costCapCents:150,baselineStartedAt:900,baselineEndsAt:1000,baselineWindowVerified:true,actualEffortMinutes:30,at:1000,feedbackWindowMs:100});
+    actualCostCents:100,costCapCents:150,baselineStartedAt:800,baselineEndsAt:900,baselineWindowVerified:true,actualEffortMinutes:30,at:1000,feedbackWindowMs:100});
   expect(held).toMatchObject({status:"held",variable:null,changedValue:null});
   const incomplete=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"message",
     market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:null,
-    baselineExposure:2,baselineResponse:0,baselineBuyerIds:["buyer-1","buyer-2"],actualCostCents:null,costCapCents:null,baselineStartedAt:900,baselineEndsAt:1000,
+    baselineExposure:2,baselineResponse:0,baselineBuyerIds:["buyer-1","buyer-2"],actualCostCents:null,costCapCents:null,baselineStartedAt:700,baselineEndsAt:800,
     baselineWindowVerified:false,actualEffortMinutes:null,at:1000,feedbackWindowMs:100});
   expect(incomplete.status).toBe("inconclusive");
+  expect(correctiveReviewRemainsCurrent(incomplete,1050,incomplete)).toBe(true);
   expect(assessCorrectiveExperiment(incomplete,1100,[]).status).toBe("inconclusive");
 });
 
@@ -78,7 +79,7 @@ it("keeps the measured result inconclusive when comparable baseline, cost, or ef
   const base=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"message",
     market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
     baselineExposure:10,baselineResponse:1,baselineBuyerIds:Array.from({length:10},(_,i)=>"buyer-"+i),
-    actualCostCents:null,costCapCents:null,baselineStartedAt:900,baselineEndsAt:1000,baselineWindowVerified:false,actualEffortMinutes:null,at:1000,feedbackWindowMs:100});
+    actualCostCents:null,costCapCents:null,baselineStartedAt:700,baselineEndsAt:800,baselineWindowVerified:false,actualEffortMinutes:null,at:1000,feedbackWindowMs:100});
   const observations=Array.from({length:10},(_,i)=>({buyerId:"buyer-"+i,at:1001+i,variable:"message",
     value:base.changedValue!,sent:true,response:true,acceptedQuote:false}));
   expect(assessCorrectiveExperiment(base,1200,observations)).toMatchObject({status:"inconclusive",
@@ -89,7 +90,7 @@ it("keeps selected corrections through their full feedback period and while Owne
   const base=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"message",
     market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
     baselineExposure:10,baselineResponse:1,baselineBuyerIds:Array.from({length:10},(_,i)=>"buyer-"+i),
-    actualCostCents:null,costCapCents:150,baselineStartedAt:900,baselineEndsAt:1000,baselineWindowVerified:true,
+    actualCostCents:null,costCapCents:150,baselineStartedAt:700,baselineEndsAt:800,baselineWindowVerified:true,
     actualEffortMinutes:null,at:1000,feedbackWindowMs:100});
   const beforeFeedbackEnd=assessCorrectiveExperiment(base,1199,[]);
   expect(correctiveReviewRemainsCurrent(base,1199,beforeFeedbackEnd)).toBe(true);
