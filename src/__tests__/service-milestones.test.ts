@@ -141,6 +141,7 @@ it("requires authenticated live provider evidence for the exact stage and exclud
         client_reference_id:body.get("client_reference_id"),customer_email:body.get("customer_email"),
         amount_total:Number(body.get("line_items[0][price_data][unit_amount]")),currency:"aud",
         metadata:{reference:body.get("metadata[reference]"),binding:body.get("metadata[binding]")},
+        cancel_url:body.get("cancel_url"),
         url:"https://checkout.stripe.com/c/pay/fixture",status:"open",payment_status:"unpaid",payment_intent:null};
       return response(session);
     }
