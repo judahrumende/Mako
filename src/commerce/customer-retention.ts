@@ -5,36 +5,41 @@ import {customerAcceptedBinding} from "./customer-checkout.js";
 import {readCustomerPaymentLedger} from "./customer-payment-ledger.js";
 import {readCustomerIdentity} from "./customer-independence.js";
 import {serviceOrders} from "./service-orders.js";
-import {approvedServiceIds} from "./service-mandate.js";
+import {approvedServiceIds,serviceCosts,serviceCostComponents,serviceLabor} from "./service-mandate.js";
 import {allServices} from "./service-catalog.js";
 import {introductionRouteForCopy} from "./introduction-seller.js";
 
 const has=(db:Database.Database,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
 const day=86400000;
-type Thread={account:string;threadId:string;buyer:string;businessId:string};
+const hasDeliveryAcceptance=(order:{accepted?:boolean;recordedAcceptance?:unknown;buyerAcceptance?:unknown})=>
+  order.accepted===true || order.recordedAcceptance===true || order.buyerAcceptance!=null;
+const hasVerifiedPaidEvidence=(row:{settled:boolean;payment?:{state:string;netCents:number;history:Array<{state:string}>}|undefined})=>
+  row.settled || ((row.payment?.state==="refunded" || row.payment?.state==="reversed" || row.payment?.state==="disputed") && row.payment.netCents===0 &&
+    row.payment.history.some(event=>event.state==="settled"));
+type Thread={account:string;threadId:string;buyer:string;copyId:string;businessId:string};
 function threadFor(reference:string):Thread|undefined{
   const thread=readSales(db=>{
     if(!has(db,"service_orders") || !has(db,"business_copies"))return;
-    return db.prepare<[string],Thread>(`SELECT m.account,m.threadId,l.email buyer,c.id businessId
+    return db.prepare<[string],Omit<Thread,"businessId">>(`SELECT m.account,m.threadId,l.email buyer,c.id copyId
       FROM service_orders o JOIN sales_messages m ON m.id=o.messageId
       JOIN sales_leads l ON l.id=o.leadId JOIN business_copies c ON c.experimentId=o.experimentId
       WHERE o.reference=? AND m.state='sent' AND m.account IS NOT NULL AND m.threadId IS NOT NULL
       AND l.email IS NOT NULL`).get(reference);
   });
   if(!thread)return;
-  const route=introductionRouteForCopy(thread.businessId,thread.account);
-  return {...thread,businessId:route?.businessId??thread.businessId};
+  const route=introductionRouteForCopy(thread.copyId,thread.account);
+  return {...thread,businessId:route?.businessId??thread.copyId};
 }
 
 // Only independently settled and explicitly accepted deliveries establish a
 // cohort. A quote, download or unverified receipt alone cannot establish one.
-function evidence(){
+function evidence(now=Date.now()){
   const orders=serviceOrders();
-  const ledger=readCustomerPaymentLedger();
+  const ledger=readCustomerPaymentLedger(now);
   return orders.map(order=>{
     const binding=customerAcceptedBinding(order.reference);
-    const identity=readCustomerIdentity(order.reference);
+    const identity=readCustomerIdentity(order.reference,now);
     const payment=ledger.payments.find(p=>p.reference===order.reference && p.independentAt!==null &&
       p.business===binding?.business && p.cohort===String(order.experimentId) &&
       p.currency===order.currency && p.amountCents===order.priceCents && p.sellerAbn===binding?.seller.abn);
@@ -43,10 +48,10 @@ function evidence(){
   });
 }
 
-export function retentionSnapshot(){
-  const rows=evidence();
+export function retentionSnapshot(now=Date.now()){
+  const rows=evidence(now);
   const candidates=rows.flatMap(({order,binding,identity,settled})=>{
-    if(!binding || !identity || !settled || !order.accepted || order.review || !order.transmittedAt ||
+    if(!binding || !identity || !settled || !hasDeliveryAcceptance(order) || order.review || !order.transmittedAt ||
       !approvedServiceIds().includes(order.serviceId))return [];
     const thread=threadFor(order.reference);
     const service=allServices.find(s=>s.id===order.serviceId);
@@ -86,7 +91,7 @@ export function retentionSnapshot(){
     if(!binding || !identity || !payment || payment.independentAt===null || !order.transmittedAt ||
       !(order.recordedAcceptance || order.buyerAcceptance || order.accepted) || order.review ||
       !payment.history.some(h=>h.state==="settled" || h.state==="refunded"))continue;
-    const key=JSON.stringify([binding.seller.abn,identity,binding.buyer.toLowerCase()]);
+    const key=JSON.stringify([binding.business,binding.seller.abn,identity]);
     let original=first.get(key);
     if(!original){first.set(key,row);original=row;}
     const thread=threadFor(original.order.reference);
@@ -100,17 +105,133 @@ export function retentionSnapshot(){
       if(original===row)group.paidBuyers++;
       else{
         group.repeatCents+=payment.netCents;
-        if(!repeated.has(key)){group.repeatBuyers++;repeated.add(key);}
+        const repeatKey=JSON.stringify([thread.businessId,binding.seller.abn,identity]);
+        if(!repeated.has(repeatKey)){group.repeatBuyers++;repeated.add(repeatKey);}
       }
     }
     orderGroups.set(groupKey,group);
   }
-  return {candidates,orderCohorts:[...orderGroups.values()],links:links.map(link=>{
+  return {candidates,orderCohorts:[...orderGroups.values()],retentionCohorts:repeatRetentionCohorts(rows,now),links:links.map(link=>{
     const row=rows.find(r=>r.order.reference===link.reference);
     const payment=row?.payment;
-    const repeatCents=row?.settled && payment && payment.independentAt!==null ? payment.netCents : 0;
+    const repeatCents=row?.settled && hasDeliveryAcceptance(row.order) && !row.order.review && payment && payment.independentAt!==null
+      ? payment.netCents : 0;
     return {...link,repeatCents,currency:row?.order.currency??null};
   })};
+}
+
+const retentionWindowDays=30;
+type EvidenceRow=ReturnType<typeof evidence>[number];
+type ObservationWindow={startsAt:number;endsAt:number;eligible:boolean;repeatAfterDays:number|null};
+type RetentionCohort={businessId:string;cohort:string;month:string;currency:"AUD"|"USD";observationPeriodDays:number;
+  observedThrough:string;independentOrganizations:number;distinctContacts:number;eligibleOrganizations:number;
+  repeatOrganizations:number;repeatRate:number|null;acceptedOrders:number;medianTimeToRepeatDays:number|null;
+  repeatTimeSamples:number;netReceiptsCents:number;supportOutcomes:number;supportMinutes:number|null;supportCostCents:number|null;
+  attributedCostCents:number|null;netContributionCents:number|null;
+  costEvidenceStatus:"complete"|"unknown";observationWindows:ObservationWindow[]};
+type RetentionOrder={row:EvidenceRow;businessId:string;copyId:string;at:number};
+
+function repeatRetentionCohorts(rows:EvidenceRow[],now:number):RetentionCohort[]{
+  const valid:RetentionOrder[]=rows.flatMap(row=>{
+    const {order,binding,identity,payment}=row;
+    if(!binding || !identity || !payment || payment.independentAt===null || payment.independentAt>now ||
+      !hasVerifiedPaidEvidence(row) || !hasDeliveryAcceptance(order) || order.review || !order.transmittedAt || order.transmittedAt>now ||
+      payment.paidAt>now)return [];
+    const thread=threadFor(order.reference);
+    return thread?[{row,businessId:thread.businessId,copyId:thread.copyId,at:payment.paidAt}]:[];
+  }).sort((a,b)=>a.at-b.at || a.row.order.reference.localeCompare(b.row.order.reference));
+  type Buyer={seller:string;identity:string;businessId:string;currency:"AUD"|"USD";
+    first:RetentionOrder;orders:RetentionOrder[]};
+  const buyers=new Map<string,Buyer>();
+  for(const item of valid){
+    const {binding,identity}=item.row;
+    if(!binding || !identity)continue;
+    const key=JSON.stringify([binding.seller.abn,identity,item.businessId,item.row.order.currency]);
+    const buyer=buyers.get(key);
+    if(buyer)buyer.orders.push(item);
+    else buyers.set(key,{seller:binding.seller.abn,identity,businessId:item.businessId,currency:item.row.order.currency,
+      first:item,orders:[item]});
+  }
+  type Group=RetentionCohort & {contacts:Set<string>;repeatTimes:number[];costKnown:boolean};
+  const groups=new Map<string,Group>();
+  const costs=serviceCosts(),components=serviceCostComponents(),labor=serviceLabor();
+  const supportFor=(reference:string,businessId:string,currency:string,startsAt:number,endsAt:number)=>readSales(db=>{
+    if(!has(db,"business_support"))return {count:0,minutes:0,costCents:0,known:true};
+    const columns=new Set(db.prepare<[],{name:string}>("PRAGMA table_info(business_support)").all().map(column=>column.name));
+    if(!["minutes","costCents","costEvidence","currency"].every(column=>columns.has(column))){
+      const count=db.prepare<[string,string,number,number],{count:number}>(`SELECT COUNT(*) count FROM business_support
+        WHERE reference=? AND copyId=? AND at>=? AND at<=?`).get(reference,businessId,startsAt,endsAt)?.count??0;
+      return {count,minutes:0,costCents:0,known:count===0};
+    }
+    const rows=db.prepare<[string,string,number,number],{minutes:number|null;costCents:number|null;costEvidence:string|null;currency:string|null}>(
+      "SELECT minutes,costCents,costEvidence,currency FROM business_support WHERE reference=? AND copyId=? AND at>=? AND at<=?")
+      .all(reference,businessId,startsAt,endsAt);
+    return {count:rows.length,minutes:rows.reduce((sum,row)=>sum+(row.minutes??0),0),
+      costCents:rows.reduce((sum,row)=>sum+(row.costCents??0),0),
+      known:rows.every(row=>row.minutes!==null && row.costCents!==null && row.currency===currency && !!row.costEvidence?.trim())};
+  })??{count:0,minutes:0,costCents:0,known:true};
+  const addOrder=(group:Group,item:RetentionOrder,periodEndsAt:number)=>{
+    group.acceptedOrders++;
+    const payment=item.row.payment!;
+    group.netReceiptsCents+=payment.netCents;
+    const support=supportFor(item.row.order.reference,item.copyId,item.row.order.currency,item.at,periodEndsAt);
+    group.supportOutcomes+=support.count;
+    if(group.supportMinutes!==null)group.supportMinutes+=support.minutes;
+    if(group.supportCostCents!==null)group.supportCostCents+=support.costCents;
+    if(!support.known)group.supportMinutes=null;
+    if(!support.known)group.supportCostCents=null;
+    const direct=costs.get(item.row.order.reference),component=components.get(item.row.order.reference),owner=labor.get(item.row.order.reference);
+    if(direct===undefined || !component?.acquisitionRecorded || !component.feeRecorded || !owner || !support.known){
+      group.costKnown=false;
+      return;
+    }
+    group.attributedCostCents=(group.attributedCostCents??0)+direct+component.acquisitionCents+component.feeCents+owner.costCents+support.costCents;
+  };
+  const windowMs=retentionWindowDays*day;
+  for(const buyer of buyers.values()){
+    const first=buyer.first,origin=first.row.order;
+    const cohort=String(origin.experimentId),month=new Date(first.at).toISOString().slice(0,7);
+    const key=JSON.stringify([buyer.businessId,cohort,month,buyer.currency]);
+    const group=groups.get(key)??{
+      businessId:buyer.businessId,cohort,month,currency:buyer.currency,observationPeriodDays:retentionWindowDays,
+      observedThrough:new Date(now).toISOString().slice(0,10),independentOrganizations:0,distinctContacts:0,
+      eligibleOrganizations:0,repeatOrganizations:0,repeatRate:null,acceptedOrders:0,medianTimeToRepeatDays:null,
+      repeatTimeSamples:0,netReceiptsCents:0,supportOutcomes:0,supportMinutes:0,supportCostCents:0,
+      attributedCostCents:0,netContributionCents:null,
+      costEvidenceStatus:"complete" as const,observationWindows:[],contacts:new Set<string>(),repeatTimes:[],costKnown:true,
+    };
+    group.independentOrganizations++;
+    const end=first.at+windowMs;
+    const during=buyer.orders.filter(item=>item.at<=end);
+    for(const item of during){
+      group.contacts.add(item.row.binding!.buyer.trim().toLowerCase());
+      addOrder(group,item,Math.min(end,now));
+    }
+    const repeated=during.find(item=>item.row.order.reference!==origin.reference && item.at>first.at && item.row.settled);
+    const eligible=now>=end;
+    const repeatAfterDays=repeated?Math.round((repeated.at-first.at)/day):null;
+    group.observationWindows.push({startsAt:first.at,endsAt:end,eligible,repeatAfterDays});
+    if(eligible){
+      group.eligibleOrganizations++;
+      if(repeated){
+        group.repeatOrganizations++;
+        group.repeatTimes.push(repeatAfterDays!);
+      }
+    }
+    groups.set(key,group);
+  }
+  for(const group of groups.values()){
+    group.distinctContacts=group.contacts.size;
+    group.repeatRate=group.eligibleOrganizations?group.repeatOrganizations/group.eligibleOrganizations:null;
+    group.repeatTimeSamples=group.repeatTimes.length;
+    const times=[...group.repeatTimes].sort((a,b)=>a-b);
+    group.medianTimeToRepeatDays=times.length
+      ?(times.length%2?times[Math.floor(times.length/2)]:(times[times.length/2-1]+times[times.length/2])/2):null;
+    group.costEvidenceStatus=group.costKnown?"complete":"unknown";
+    group.netContributionCents=group.costKnown?group.netReceiptsCents-(group.attributedCostCents??0):null;
+    if(!group.costKnown)group.attributedCostCents=null;
+  }
+  return [...groups.values()].map(({contacts,repeatTimes,costKnown,...group})=>group);
 }
 
 // The identity and original cohort are pinned once. A later refund changes
@@ -121,13 +242,14 @@ export function reconcileCustomerRepeats(){
   const links:{reference:string;originalReference:string;cohort:string}[]=[];
   for(const row of rows){
     if(!row.binding || !row.identity)continue;
-    // Require the same verified seller, buyer identity and exact recipient.
-    // The original order supplies the cohort even when a later trial differs.
-    const key=JSON.stringify([row.binding.seller.abn,row.identity,row.binding.buyer.toLowerCase()]);
+    // Link the same independent organization within one Business, even when
+    // its next order uses a different contact. Keep seller/Business scope,
+    // and require an explicit Buyer delivery acceptance for repeat links.
+    const key=JSON.stringify([row.binding.business,row.binding.seller.abn,row.identity]);
     const original=first.get(key);
-    if(original){
+    if(original && hasDeliveryAcceptance(row.order)){
       links.push({reference:row.order.reference,originalReference:original.order.reference,cohort:String(original.order.experimentId)});
-    }else if(row.settled && row.order.accepted && !row.order.review && row.order.transmittedAt){
+    }else if(hasVerifiedPaidEvidence(row) && hasDeliveryAcceptance(row.order) && !row.order.review && row.order.transmittedAt){
       first.set(key,row);
     }
   }
@@ -164,7 +286,7 @@ export function deliveredFollowUp(db:Database.Database,event:{account:string;thr
   const order=matches.sort((a,b)=>b.issuedAt-a.issuedAt)[0];
   const row=evidence().find(r=>r.order.reference===order.reference);
   const due=parseFollowUp(event.text,event.receivedAt);
-  if(!row?.identity || !row.settled || !order.accepted || order.review || !order.transmittedAt ||
+  if(!row?.identity || !row.settled || !hasDeliveryAcceptance(order) || order.review || !order.transmittedAt ||
      event.receivedAt<order.transmittedAt || !due || Date.now()<due || Date.now()>due+day ||
      !approvedServiceIds().includes(offerId))throw Error("Delivered follow-up needs verified delivery and current buyer permission.");
   const prior=has(db,"communication_inbound")?db.prepare<[string,string,string],{text:string}>(`

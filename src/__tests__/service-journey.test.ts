@@ -221,7 +221,17 @@ it("runs an authorised service through the dashboard and isolated buyer download
     buyerPage=await buyerContext.newPage();
     ownerPage=await buyerContext.newPage();
     await ownerPage.goto(owner+"/settings#commercial");
-    await ownerPage.getByText("Services and orders",{exact:true}).click();
+    for(const theme of ["light","dark"]){
+      await ownerPage.evaluate(value=>(window as any).archipelagoTheme.setPreference(value),theme);
+      await expect.poll(()=>ownerPage!.evaluate(()=>document.documentElement.dataset.theme)).toBe(theme);
+      await ownerPage.setViewportSize({width:390,height:820});
+      expect(await ownerPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+      await ownerPage.setViewportSize({width:1440,height:900});
+      const servicesDisclosure=ownerPage.locator("details").filter({has:ownerPage.locator("summary",{hasText:"Services and orders"})});
+      if(!await servicesDisclosure.evaluate(node=>(node as HTMLDetailsElement).open))
+        await servicesDisclosure.locator("summary").click();
+      expect(await ownerPage.getByText("Services and orders",{exact:true}).count()).toBeGreaterThan(0);
+    }
     await expect.poll(()=>ownerPage!.locator("details").allTextContents().then(rows=>rows.join(" | "))).toContain("Buyer requests · 1");
     await ownerPage.getByText("Buyer requests · 1",{exact:true}).click();
     await ownerPage.locator("summary").filter({hasText:/Fixture.*CSV cleanup/}).click();

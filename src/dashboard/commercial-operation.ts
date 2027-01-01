@@ -108,7 +108,8 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
       const accounts=[...(business.mailboxActive && business.email?[business.email]:[]),...(gmail.connected && gmail.email?[gmail.email]:[])];
       if(input){
         if(input.action==="support"){
-          recordBusinessSupport(view.seller.copyId,String(input.reference),String(input.kind),String(input.evidence),String(input.requestId),input.confirmed===true);
+          recordBusinessSupport(view.seller.copyId,String(input.reference),String(input.kind),String(input.evidence),
+            Number(input.minutes),Number(input.costCents),String(input.currency),String(input.costEvidence),String(input.requestId),input.confirmed===true);
           return sendJson(response,200,businessSellerSummary(id));
         }
         if(input.confirmed!==true || typeof input.account!=="string" || !accounts.includes(input.account))throw Error("Confirm a connected inbox.");
