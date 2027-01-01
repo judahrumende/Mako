@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { chromium, webkit } from "playwright";
 import { createBrowserFixture } from "./verification-fixture.mjs";
@@ -56,8 +56,12 @@ try {
           evidence: { scope: "storage", failureKind: "internal" },
         });
         assert.deepEqual(result, { status: "held", reason: "incident-scope-mismatch" });
+        history.observeJobFailure("auth", "before-start", () => ({ sourceDigest: source, buildIdentity: build }));
       },
-      expect: ["Fixture reproduction held. The evidence belongs to a different part of Mako."],
+      expect: [
+        "Fixture reproduction held. The evidence belongs to a different part of Mako.",
+        "Fixture reproduction held. This failure class has no safe reproduction format.",
+      ],
     },
     {
       name: "created",
@@ -77,6 +81,27 @@ try {
         "Fixture reproduction created. The private artifact expires within seven days.",
         "Fixture reproduction held. The evidence belongs to a different part of Mako.",
       ],
+    },
+    {
+      name: "expired",
+      setup() {
+        const expired = history.observeIncident({ scope: "dashboard", fingerprint: digest("dashboard:expired"), sourceDigest: source, buildIdentity: build });
+        const result = history.prepareSyntheticReproduction({ incidentId: expired.id, sourceDigest: source, synthetic: true,
+          evidence: { scope: "dashboard", failureKind: "timeout" }, now: Date.now() - 8 * 24 * 60 * 60 * 1000 });
+        assert.equal(result.status, "created", JSON.stringify(result));
+      },
+      expect: ["Fixture reproduction expired. The artifact is no longer available."],
+    },
+    {
+      name: "missing",
+      setup() {
+        const missing = history.observeIncident({ scope: "dashboard", fingerprint: digest("dashboard:missing"), sourceDigest: source, buildIdentity: build });
+        const result = history.prepareSyntheticReproduction({ incidentId: missing.id, sourceDigest: source, synthetic: true,
+          evidence: { scope: "dashboard", failureKind: "timeout" } });
+        assert.equal(result.status, "created", JSON.stringify(result));
+        rmSync(path.join(storage(), "artifacts"), { recursive: true, force: true });
+      },
+      expect: ["Fixture reproduction unavailable. Its private artifact is missing."],
     },
   ];
 

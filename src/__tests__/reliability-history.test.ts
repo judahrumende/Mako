@@ -279,6 +279,51 @@ describe("Reliability history", () => {
     expect(after.availability === "available" && after.records[0]).not.toHaveProperty("reproductionStatus");
   });
 
+  it("reports an expired fixture as unavailable without pruning it during a read", () => {
+    const incident = observeIncident({ scope: "job-runtime", fingerprint: digest("6"), sourceDigest: digest("b"), buildIdentity: "mako@0.2.1" });
+    const createdAt = Date.now() - 8 * 24 * 60 * 60 * 1000;
+    const result = prepareSyntheticReproduction({ incidentId: incident.id, sourceDigest: digest("b"),
+      evidence: { scope: "job-runtime", failureKind: "internal" }, synthetic: true, now: createdAt });
+    expect(result.status).toBe("created");
+    if (result.status !== "created") throw new Error("Expected a sanitized fixture artifact.");
+    const artifact = path.join(home, result.artifact.path);
+    const before = fs.readFileSync(historyFilePath());
+    const history = readReliabilityHistory();
+    expect(history).toMatchObject({ records: [{ reproductionStatus: "created", fixtureAvailability: "expired" }] });
+    expect(fs.existsSync(artifact)).toBe(true);
+    expect(fs.readFileSync(historyFilePath()).equals(before)).toBe(true);
+  });
+
+  it("reports a missing fixture directory without keeping its reproduction active", () => {
+    const incident = observeIncident({ scope: "job-runtime", fingerprint: digest("5"), sourceDigest: digest("b"), buildIdentity: "mako@0.2.1" });
+    const result = prepareSyntheticReproduction({ incidentId: incident.id, sourceDigest: digest("b"),
+      evidence: { scope: "job-runtime", failureKind: "internal" }, synthetic: true });
+    expect(result.status).toBe("created");
+    if (result.status !== "created") throw new Error("Expected a sanitized fixture artifact.");
+    fs.rmSync(path.join(home, "reliability", "artifacts"), { recursive: true, force: true });
+    expect(readReliabilityHistory()).toMatchObject({ records: [{ reproductionStatus: "created", fixtureAvailability: "missing" }] });
+  });
+
+  it("reports an unsafe fixture file without following its target", () => {
+    const incident = observeIncident({ scope: "job-runtime", fingerprint: digest("4"), sourceDigest: digest("b"), buildIdentity: "mako@0.2.1" });
+    const result = prepareSyntheticReproduction({ incidentId: incident.id, sourceDigest: digest("b"),
+      evidence: { scope: "job-runtime", failureKind: "internal" }, synthetic: true });
+    expect(result.status).toBe("created");
+    if (result.status !== "created") throw new Error("Expected a sanitized fixture artifact.");
+    const artifact = path.join(home, result.artifact.path);
+    fs.unlinkSync(artifact);
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "mako-fixture-target-"));
+    try {
+      const target = path.join(outside, "sentinel.json");
+      fs.writeFileSync(target, "private external target");
+      fs.symlinkSync(target, artifact);
+      expect(readReliabilityHistory()).toMatchObject({ records: [{ reproductionStatus: "created", fixtureAvailability: "unsafe" }] });
+      expect(fs.readFileSync(target, "utf8")).toBe("private external target");
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   describe("passive Job failure classification", () => {
     const failInterrupted = (kind: "internal" | "auth", label: string) => {
       const database = createDatabase(":memory:");
