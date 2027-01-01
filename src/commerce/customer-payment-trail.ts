@@ -3,7 +3,7 @@ import {readFinanceDatabase} from "../manual-finance.js";
 import {financeReadSchema} from "../finance-read-schema.js";
 import {merchantVerificationMaxAge} from "../payment-evidence.js";
 import {readSales} from "../sales-store.js";
-import {readCustomerPaymentLedger, type CustomerPayment} from "./customer-payment-ledger.js";
+import {orderCheckoutObservations, readCustomerPaymentLedger, type CustomerPayment} from "./customer-payment-ledger.js";
 
 type AdapterEvent={provider:string;eventKey:string;reference:string;revision:number;observedAt:number;payload:string};
 type AdapterConflict={id:string;reference:string;reason:string;observedAt:number;mode:string};
@@ -182,31 +182,12 @@ function adapterRecords(payment:CustomerPayment,source:ReturnType<typeof custome
   }
 }
 
-type CheckoutEntry={row:CheckoutObservation;data:CheckoutDetail;key:number};
-// Chronology comes from the request start that the poll recorded (the same freshness the writer uses),
-// falling back to the recording time only for rows without one. Explicitly superseded rows are skipped.
-// Same-start rows with identical material payloads count once; differing payloads are a conflict, not a guess.
+// Chronology and conflict rules are shared with the ledger (orderCheckoutObservations).
 function orderedCheckoutEntries(payment:CustomerPayment,source:ReturnType<typeof customerSources>){
-  const groups=new Map<number,{entries:CheckoutEntry[];digests:Set<string>;observedAt:number}>();
-  for(const row of source?.checkout.filter(row=>row.reference===payment.reference)??[]){
-    const data=validObject(row.evidence) as (CheckoutDetail & {requestStartedAt?:unknown})|null;
-    if(!data || data.superseded || data.paymentId!==payment.paymentId || !data.payment)continue;
-    const started=data.requestStartedAt;
-    const key=typeof started==="number" && Number.isSafeInteger(started)?started:row.at;
-    const material=digest([row.state,data.balanceId??null,data.payment]);
-    const group=groups.get(key)??{entries:[],digests:new Set<string>(),observedAt:row.at};
-    group.entries.push({row,data:data as CheckoutDetail,key});
-    group.digests.add(material);
-    group.observedAt=Math.max(group.observedAt,row.at);
-    groups.set(key,group);
-  }
-  const applied:CheckoutEntry[]=[],conflicts:Array<{key:number;observedAt:number}>=[];
-  for(const key of [...groups.keys()].sort((a,b)=>a-b)){
-    const group=groups.get(key)!;
-    if(group.digests.size>1)conflicts.push({key,observedAt:group.observedAt});
-    else applied.push(group.entries[0]!);
-  }
-  return {applied,conflicts};
+  const ordered=orderCheckoutObservations(source?.checkout.filter(row=>row.reference===payment.reference)??[]);
+  const applied=ordered.applied.filter(entry=>entry.data.payment && entry.data.paymentId===payment.paymentId)
+    .map(entry=>({row:entry.row as CheckoutObservation,data:entry.data as unknown as CheckoutDetail,key:entry.key}));
+  return {applied,conflicts:ordered.conflicts};
 }
 
 function checkoutRecords(payment:CustomerPayment,source:ReturnType<typeof customerSources>,records:CustomerPaymentTrailRecord[]){

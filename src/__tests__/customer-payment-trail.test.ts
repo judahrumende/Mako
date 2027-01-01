@@ -580,6 +580,14 @@ function checkoutSnapshot(started:number,refundedCents=0,extra:Record<string,unk
   return {requestStartedAt:started,payment:{paidAt:checkoutAcceptedAt,refundedCents,feeCents:1_200,
     settlementAvailable:true,settlementCents:40_800,settledAt:checkoutAcceptedAt+checkoutDay},...extra};
 }
+// Seeds one disposable home and reads the full list and detail from it before returning,
+// so a later seed can never redirect these reads.
+function checkoutReplay(prefix:string,rows:CheckoutSeedRow[]){
+  const {now}=seedCheckoutRows(prefix,rows);
+  const list=customerPaymentTrail(now);
+  const detail=customerPaymentTrailDetail(list.payments[0]!.id,now)!;
+  return {list,detail};
+}
 function checkoutTrail(now:number){
   const summary=customerPaymentTrail(now).payments[0]!;
   return customerPaymentTrailDetail(summary.id,now)!;
@@ -593,12 +601,10 @@ it("orders reordered checkout observations by request start and replays them to 
   const correction={at:day(4),state:"settled",evidence:checkoutSnapshot(day(4))};
   const reversalTwo={at:day(5),state:"reversed",evidence:checkoutSnapshot(day(5))};
 
-  const scrambled=seedCheckoutRows("checkout-order-scrambled-",[reversalTwo,reversalOne,capture,correction]);
-  const chronological=seedCheckoutRows("checkout-order-chronological-",[capture,reversalOne,correction,reversalTwo]);
-  const trail=checkoutTrail(scrambled.now);
-  const replay=checkoutTrail(chronological.now);
-
-  expect(trail.records).toEqual(replay.records);
+  const chronological=checkoutReplay("checkout-order-chronological-",[capture,reversalOne,correction,reversalTwo]);
+  const scrambled=checkoutReplay("checkout-order-scrambled-",[reversalTwo,reversalOne,capture,correction]);
+  expect(scrambled).toEqual(chronological);
+  const trail=scrambled.detail;
   const cycle=trail.records.filter(record=>record.kind.startsWith("customer-reversal"));
   // History follows request start (day 3, 4, 5), not recording time (day 6, 4, 5).
   expect(cycle.map(record=>[record.kind,record.amountCents])).toEqual([
@@ -639,4 +645,38 @@ it("keeps same-start checkout observations with different payloads as a conflict
   expect(trail.records.map(record=>record.kind)).toContain("conflict");
   expect(trail.records.some(record=>record.kind.startsWith("customer-refund"))).toBe(false);
   expect(trail.records.filter(record=>record.kind==="capture")).toHaveLength(1);
+});
+
+const checkoutPermutations=(items:CheckoutSeedRow[]):CheckoutSeedRow[][]=>
+  items.length<=1?[items]:items.flatMap((item,index)=>checkoutPermutations([...items.slice(0,index),...items.slice(index+1)]).map(rest=>[item,...rest]));
+
+it("replays every arrival permutation of checkout polls to the same list and detail", () => {
+  const day=(n:number)=>checkoutAcceptedAt+n*checkoutDay;
+  const polls:CheckoutSeedRow[]=[
+    {at:day(2),state:"settled",evidence:checkoutSnapshot(day(2))},
+    {at:day(6),state:"reversed",evidence:checkoutSnapshot(day(3))},
+    {at:day(4),state:"settled",evidence:checkoutSnapshot(day(4))},
+    {at:day(5),state:"reversed",evidence:checkoutSnapshot(day(5))},
+  ];
+  const expected=checkoutReplay("checkout-permutation-chronological-",[polls[0]!,polls[1]!,polls[2]!,polls[3]!]);
+  const permutations=checkoutPermutations(polls);
+  expect(permutations).toHaveLength(24);
+  permutations.forEach((order,index)=>{
+    expect(checkoutReplay(`checkout-permutation-${index}-`,order)).toEqual(expected);
+  });
+});
+
+it("reports same-start conflicts identically in both arrival orders and never applies either payload", () => {
+  const day=(n:number)=>checkoutAcceptedAt+n*checkoutDay;
+  const start={at:day(2),state:"settled",evidence:checkoutSnapshot(day(2))};
+  const zeroRefund={at:day(3),state:"settled",evidence:checkoutSnapshot(day(3),0)};
+  const fourThousand={at:day(3),state:"settled",evidence:checkoutSnapshot(day(3),4_000)};
+  const forward=checkoutReplay("checkout-tie-forward-",[start,zeroRefund,fourThousand]);
+  const backward=checkoutReplay("checkout-tie-backward-",[start,fourThousand,zeroRefund]);
+  expect(backward).toEqual(forward);
+  expect(forward.detail.records.map(record=>record.kind)).toContain("conflict");
+  expect(forward.detail.records.some(record=>record.kind.startsWith("customer-refund"))).toBe(false);
+  // Conservative: unresolved same-time evidence cannot prove a settled payment, so the ledger holds it for review.
+  expect(forward.list.payments[0]).toMatchObject({ state: "unverified", netCents: 0, status: "Needs review" });
+  expect(forward.detail.review).toContain("Conflicting checkout observations require review.");
 });

@@ -85,6 +85,39 @@ export function matchCustomerBankEvidence(input:{reference:string;paymentId:stri
   }).immediate());
 }
 
+export type CheckoutObservationRow={id:number;at:number;state:string;evidence:string};
+export type OrderedCheckoutObservation={row:CheckoutObservationRow;data:Detail;key:number};
+// Shared chronology for persisted checkout polls, independent of row insertion order.
+// Order is the request start the poll recorded (recording time only as a fallback). Explicitly superseded
+// and unparsable rows are skipped. Same-start rows with identical material payloads count once; differing
+// payloads are reported as conflicts and never applied, so no order is guessed.
+export function orderCheckoutObservations(rows:CheckoutObservationRow[]):{
+  applied:OrderedCheckoutObservation[];conflicts:Array<{key:number;observedAt:number}>;
+}{
+  const groups=new Map<number,{entries:OrderedCheckoutObservation[];digests:Set<string>;observedAt:number}>();
+  for(const row of rows){
+    let data:Detail;
+    try{data=JSON.parse(row.evidence) as Detail;}catch{continue;}
+    if(!data || typeof data!=="object" || data.superseded)continue;
+    const started=data.requestStartedAt;
+    const key=typeof started==="number" && Number.isSafeInteger(started)?started:row.at;
+    const material=digest(JSON.stringify([row.state,data.paymentId??null,data.balanceId??null,data.payment??null]));
+    const group=groups.get(key)??{entries:[],digests:new Set<string>(),observedAt:row.at};
+    group.entries.push({row,data,key});
+    group.digests.add(material);
+    group.observedAt=Math.max(group.observedAt,row.at);
+    groups.set(key,group);
+  }
+  const applied:OrderedCheckoutObservation[]=[],conflicts:Array<{key:number;observedAt:number}>=[];
+  for(const key of [...groups.keys()].sort((a,b)=>a-b)){
+    const group=groups.get(key)!;
+    if(group.digests.size>1){conflicts.push({key,observedAt:group.observedAt});continue;}
+    // Identical material payloads: keep the earliest recorded row, chosen by observation time, not insertion.
+    applied.push(group.entries.reduce((first,entry)=>entry.row.at<first.row.at?entry:first));
+  }
+  return {applied,conflicts};
+}
+
 export function readCustomerPaymentLedger(now=Date.now(),reference?:string):{payments:CustomerPayment[];review:PaymentReview[]}{
   const payments:CustomerPayment[]=[],review:PaymentReview[]=[];
   const issue=(reference:string,reason:string)=>{review.push({reference,reason});};
@@ -137,13 +170,13 @@ export function readCustomerPaymentLedger(now=Date.now(),reference?:string):{pay
     }
     if(row.mode!=="live"){issue(ref,"Test checkout excluded.");continue;}
     const obs=data.observations.filter(o=>o.reference===ref && o.at<=now);
+    const ordered=orderCheckoutObservations(obs);
+    const conflicted=ordered.conflicts.length>0;
+    if(conflicted)issue(ref,"Conflicting checkout observations require review.");
     let original:Detail["payment"]|undefined, latest:Detail|undefined, latestState:PaymentState="unverified";
     const history:PaymentHistory[]=[];
     let paidAt:number|undefined,refund=0,fee:number|null=null,paymentId:string|null=null,available=false;
-    for(const o of obs){
-      let d:Detail;
-      try{d=JSON.parse(o.evidence) as Detail;}catch{continue;}
-      if(d.superseded)continue;
+    for(const {row:o,data:d} of ordered.applied){
       latest=d;
       if(d.payment && d.paymentId && d.paymentId===row.paymentId){
         original=d.payment;paymentId=d.paymentId;
@@ -190,6 +223,8 @@ export function readCustomerPaymentLedger(now=Date.now(),reference?:string):{pay
         history.sort((a,b)=>a.observedAt-b.observedAt);
       }
     }else if(receipt){issue(ref,"Bank evidence has no verified provider match.");}
+    // Conflicting same-time evidence cannot prove a settled or reversed state.
+    if(conflicted)latestState="unverified";
     const reversedCents=latestState==="reversed"?b.amountCents-refund:0;
     const netCents=latestState==="settled" || latestState==="refunded"?b.amountCents-refund:0;
     payments.push({reference:ref,business:b.business,cohort:String(b.experimentId),sellerAbn:b.seller.abn,currency:b.currency,
