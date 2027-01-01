@@ -84,6 +84,7 @@ export function executionStatus(job: Pick<Job, "state" | "lastObservedAt" | "lea
     (job.leaseUntil ?? 0) > now ? "fresh" as const : "unconfirmed" as const;
 }
 const pauseKey = "archipelago_pause";
+const pauseCauseKey = "archipelago_pause_cause";
 const dashboardJobPrefix = "dashboard-";
 export const chiefChatJobPrefix = "chief-chat-";
 export const workerChatJobPrefix = "worker-chat-";
@@ -333,16 +334,25 @@ export class JobStore {
     return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs WHERE state = 'needs_review' ORDER BY due_at, id LIMIT 100`).all() as Job[];
   }
 
-  pause(reason: string): void {
-    this.db.prepare("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)").run(pauseKey, reason);
+  /** Only the owner's own pause controls pass "operator"; every other pause is automatic. */
+  pause(reason: string, cause: "operator" | "automatic" = "automatic"): void {
+    this.db.transaction(() => {
+      this.db.prepare("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)").run(pauseKey, reason);
+      this.db.prepare("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)").run(pauseCauseKey, cause);
+    })();
   }
 
   resume(): void {
-    this.db.prepare("DELETE FROM kv WHERE key = ?").run(pauseKey);
+    this.db.prepare("DELETE FROM kv WHERE key IN (?, ?)").run(pauseKey, pauseCauseKey);
   }
 
   pauseReason(): string | undefined {
     return (this.db.prepare("SELECT value FROM kv WHERE key = ?").get(pauseKey) as { value: string } | undefined)?.value;
+  }
+
+  pausedByOperator(): boolean {
+    return this.pauseReason() !== undefined &&
+      this.db.prepare("SELECT value FROM kv WHERE key = ?").pluck().get(pauseCauseKey) === "operator";
   }
 
   usage(id: string) {
@@ -487,7 +497,7 @@ export class JobStore {
       interruptSubagents(this.db, job.id, error);
       if (retry) this.db.prepare("UPDATE agent_jobs SET retry_count = retry_count + 1 WHERE id = ?").run(job.id);
       if (state === "failed") this.db.prepare("DELETE FROM job_checkpoints WHERE job_id = ?").run(job.id);
-      if (action === "pause") this.pause(error);
+      if (action === "pause" && !this.pausedByOperator()) this.pause(error);
       if (state === "needs_review" || action === "pause") {
         this.db.prepare(`INSERT INTO agent_alerts(job_id, kind) VALUES (?, ?) ON CONFLICT DO NOTHING`)
           .run(job.id, state === "needs_review" ? "needs_review" : "paused");

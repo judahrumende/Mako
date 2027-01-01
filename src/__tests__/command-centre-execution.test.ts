@@ -14,6 +14,7 @@ import { reconcileVentures, venturePage } from "../commerce/ventures.js";
 import { JobStore } from "../state/jobs.js";
 import { readReliabilityHistory } from "../state/reliability-history.js";
 import { stopBoundReview } from "../conversations/command-execution.js";
+import { work } from "../agent/worker.js";
 
 const chief = "chief-of-staff";
 const result = "Reconcile missing costs before making a growth decision.";
@@ -194,11 +195,13 @@ it("records no incident or fixture when the owner stops a queued review, even if
   expect(calls).toEqual([]);
 }, 15000);
 
-it.each(["a running review stop", "a fleet pause"])("records no incident when %s ends a claimed job before dispatch", async intent => {
+it.each(["a running review stop", "a fleet pause", "an emergency lockdown", "an operator agent pause"])("records no incident when %s ends a claimed job before dispatch", async intent => {
   const claim = JobStore.prototype.claimDashboardJob;
   vi.spyOn(JobStore.prototype, "claimDashboardJob").mockImplementation(function (this: JobStore, ...args) {
     const claimed = claim.apply(this, args);
     if (intent === "a fleet pause") pauseFleet(true);
+    else if (intent === "an emergency lockdown") lockdown();
+    else if (intent === "an operator agent pause") this.pause("Paused by operator.", "operator");
     else {
       const db = new Database(stateFile(directory));
       try {
@@ -214,6 +217,68 @@ it.each(["a running review stop", "a fleet pause"])("records no incident when %s
   await vi.waitFor(async () => expect(await api("jobs/" + chief + "/" + saved.jobId)).toMatchObject({ state: "failed" }),
     { timeout: 6000 });
   expectNoIncident();
+  expect(calls).toEqual([]);
+}, 15000);
+
+const lockdown = () => writeFileSync(join(home, "emergency-lock.json"), "{}");
+
+function queued(prompt = "Summarise the saved position") {
+  const db = new Database(stateFile(directory));
+  try { return new JobStore(db).enqueue(prompt); } finally { db.close(); }
+}
+function saved(id: string) {
+  const db = new Database(stateFile(directory));
+  try {
+    const jobs = new JobStore(db);
+    return { job: jobs.get(id), pause: jobs.pauseReason() };
+  } finally { db.close(); }
+}
+function afterClaim(then: (jobs: JobStore, job: NonNullable<ReturnType<JobStore["get"]>>) => void) {
+  const claim = JobStore.prototype.claimQueued;
+  vi.spyOn(JobStore.prototype, "claimQueued").mockImplementation(function (this: JobStore, ...args) {
+    const claimed = claim.apply(this, args);
+    if (claimed.kind === "fresh") then(this, claimed.job);
+    return claimed;
+  });
+}
+
+it("requeues untouched unattended work when lockdown lands after the claim", async () => {
+  const id = queued();
+  afterClaim(lockdown);
+  expect(await work(chief, true)).toMatchObject({ state: "queued", jobId: id });
+  expect(await work(chief, true)).toEqual({ state: "idle" });
+  expect(saved(id)).toMatchObject({ job: { state: "queued", attempts: 1 }, pause: undefined });
+  expectNoIncident();
+  expect(calls).toEqual([]);
+}, 15000);
+
+it("holds unattended work for review when lockdown follows a started effect", async () => {
+  const id = queued();
+  afterClaim((jobs, job) => { jobs.markEffect(job); lockdown(); });
+  expect(await work(chief, true)).toMatchObject({ state: "needs_review", jobId: id });
+  expect(saved(id).job).toMatchObject({ state: "needs_review", attempts: 1 });
+  expect(calls).toEqual([]);
+}, 15000);
+
+it("keeps the operator's reason on held work when the owner pauses the agent", async () => {
+  const id = queued();
+  afterClaim(jobs => jobs.pause("Paused by operator.", "operator"));
+  expect(await work(chief, true)).toMatchObject({ state: "queued", jobId: id });
+  expect(saved(id).pause).toBe("Paused by operator.");
+  expectNoIncident();
+  expect(calls).toEqual([]);
+}, 15000);
+
+it("still records an incident when an automatic pause ends a claimed review", async () => {
+  const claim = JobStore.prototype.claimDashboardJob;
+  vi.spyOn(JobStore.prototype, "claimDashboardJob").mockImplementation(function (this: JobStore, ...args) {
+    const claimed = claim.apply(this, args);
+    this.pause("Provider usage needs operator reconciliation.");
+    return claimed;
+  });
+  await api("chief/commands", review());
+  await vi.waitFor(() => expect(readReliabilityHistory()).toMatchObject({ records: [{ observationCount: 1 }] }),
+    { timeout: 6000 });
   expect(calls).toEqual([]);
 }, 15000);
 

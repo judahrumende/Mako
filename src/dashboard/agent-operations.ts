@@ -84,7 +84,7 @@ export async function agentOperation(id: string, action: string, payload: unknow
   const db = createDatabase(stateFile(directory));
   try {
     const jobs = new JobStore(db.raw, false);
-    if (action === "pause") jobs.pause("Paused by operator.");
+    if (action === "pause") jobs.pause("Paused by operator.", "operator");
     else if (action === "resume") {
       if (jobs.reviews().length) throw new Error("Resolve pending job reviews before resuming.");
       jobs.resume();

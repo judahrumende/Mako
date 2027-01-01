@@ -147,7 +147,8 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       let stackAssignment: ReturnType<typeof businessStackAssignment>;
       const review = job.id.startsWith(reviewPrefix);
       const active = () => {
-        if ((unattended || supervised) && fleetPaused()) throw new OwnerStop("Worker stopped or agent paused.");
+        if (emergencyLockdownActive() || (unattended || supervised) && fleetPaused() || jobs.pausedByOperator())
+          throw new OwnerStop("Worker stopped or agent paused.");
         if (review) checkReview(db.raw, job.id, dispatch.kind === "chief-chat" ? dispatch.reviewAuthority : undefined);
         if (managedAgent(id) && !businessWork)
           throw new InferenceStop("auth", "Managed Agents may run only their scoped Business work.");
@@ -175,7 +176,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
           const reason = delegatedPaymentBlock(id, delegatedTask);
           if (reason) throw new InferenceStop("limit", reason);
         }
-        if (abort.signal.aborted || emergencyLockdownActive() || jobs.pauseReason() || ((unattended || supervised) && fleetPaused())) {
+        if (abort.signal.aborted || jobs.pauseReason()) {
           throw new InferenceStop("limit", "Worker stopped or agent paused.");
         }
       };
@@ -320,7 +321,7 @@ async function runClaimedWork(id: string, directory: string, config: ReturnType<
       } catch (error) {
         const kind = error instanceof InferenceStop ? error.kind : "internal";
         const description = error instanceof InferenceStop ? error.message : "Worker stopped on a local error.";
-        const fleetStop = unattended && fleetPaused();
+        const fleetStop = unattended && (fleetPaused() || emergencyLockdownActive());
         const action = jobs.pauseReason() || kind === "auth" || kind === "budget" || kind === "usage"
           ? "pause" : Date.now() < deadline && (kind === "transport" || abort.signal.aborted) ? "retry" : "fail";
         const state = jobs.interrupt(job, { description, kind: error instanceof InferenceStop ? error.reason ?? error.kind : "internal",
