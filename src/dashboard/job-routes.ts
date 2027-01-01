@@ -82,5 +82,14 @@ export async function jobRoutes(context: RouteContext): Promise<void | false> {
       : dashboardRunsEnabled() ? "real" : "off";
     return sendJson(response, 200, localHost(request) ? { mode, chief: chiefConfiguration() } : { mode });
   }
+  if (request.method === "GET" && pathname === "/api/reliability") {
+    if (!localHost(request)) return sendJson(response, 403, { error: "Local access only." });
+    try {
+      const { readReliabilityHistory } = await import("../state/reliability-history.js");
+      return sendJson(response, 200, readReliabilityHistory());
+    } catch {
+      return sendJson(response, 200, { availability: "unavailable" });
+    }
+  }
   return false;
 }

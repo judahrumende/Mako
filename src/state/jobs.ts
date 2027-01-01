@@ -9,6 +9,7 @@ import { interruptSubagents } from "./subagents.js";
 import { businessStackAssignment } from "../skills/business-stack.js";
 import { resolveJobSkillRole } from "../skills/role-skills.js";
 import { fleetDirectory } from "../fleet-paths.js";
+import { observeJobFailure } from "./reliability-history.js";
 
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "needs_review";
 type Trigger = "operator" | "message" | "followup";
@@ -49,7 +50,7 @@ export interface Job {
 }
 
 type JobFailureKind = InferenceStop["kind"] | "definitive-throttle" | "internal" | "recovery";
-export type JobFailure = { description: string; kind: JobFailureKind };
+export type JobFailure = { description: string; kind: JobFailureKind; ownerStop?: boolean };
 export type ClaimResult =
   | { kind: "fresh"; job: Job }
   | { kind: "replay"; job: Job }
@@ -207,13 +208,16 @@ export class JobStore {
     }).immediate();
   }
 
-  failBeforeStart(id: string, error: string): void {
-    this.db.transaction(() => {
+  /** An owner stop ends the job the same way but is not recorded as a reliability incident. */
+  failBeforeStart(id: string, error: string, cause: "failure" | "owner-stop" = "failure"): void {
+    const failed = this.db.transaction(() => {
       const now = Date.now();
       const changed = this.db.prepare(`UPDATE agent_jobs SET state='failed', error=?, failure_kind='internal', finished_at=?, transition_at=?
         WHERE id=? AND state='queued' AND attempts=0`).run(error, now, now, id).changes;
       if (changed) this.recordTransition(id, null, "fail", "failed", now);
+      return changed === 1;
     }).immediate();
+    if (failed && cause === "failure") observeJobFailure("internal", "before-start");
   }
 
   get(id: string): Job | undefined {
@@ -469,10 +473,10 @@ export class JobStore {
   }
 
   interrupt(job: Job, failure: JobFailure | string, action: "retry" | "pause" | "fail", maxRetries = 2, recovered = false): JobState {
-    return this.db.transaction(() => {
+    const failureKind = typeof failure === "string" ? null : failure.kind;
+    const state = this.db.transaction(() => {
       const chargedOrUnknown = hasUncheckpointedUsage(this.db, job.id);
       const error = typeof failure === "string" ? failure : failure.description;
-      const failureKind = typeof failure === "string" ? null : failure.kind;
       const current = this.running();
       const retries = this.usage(job.id).retries;
       let state: JobState = action === "fail" || (action === "retry" && retries >= maxRetries) ? "failed" : "queued";
@@ -491,6 +495,17 @@ export class JobStore {
       if (job.inboxId && state === "failed") markInboxFailed(this.db, [job.inboxId]);
       return state;
     }).immediate();
+    if (state === "failed" && !(typeof failure !== "string" && failure.ownerStop)) {
+      const observed = ["auth", "budget", "usage", "transport", "limit", "definitive-throttle", "internal", "recovery"]
+        .includes(failureKind ?? "internal") ? failureKind as "auth" | "budget" | "usage" | "transport" | "limit" | "definitive-throttle" | "internal" | "recovery"
+        : "internal";
+      let origin: "execution-fail" | "execution-retry" | "execution-pause" | "execution-recovery" = "execution-fail";
+      if (recovered) origin = "execution-recovery";
+      else if (action === "retry") origin = "execution-retry";
+      else if (action === "pause") origin = "execution-pause";
+      observeJobFailure(observed, origin);
+    }
+    return state;
   }
 
   private recordTransition(id: string, claim: string | null, kind: string, state: JobState, at: number) {

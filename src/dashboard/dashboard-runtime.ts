@@ -25,8 +25,15 @@ import { reconcileWorkerCreations } from "../worker-approval.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { commercialEnabled } from "../commerce/commercial-mandate.js";
+import { pruneExpiredSyntheticArtifacts } from "../state/reliability-history.js";
 
 export function startDashboardRuntime(server: Server, pendingUpgrades: string[], onStartupReviewComplete?:(errors:unknown[])=>void, reviewAuthority?: ReviewAuthority) {
+  try { pruneExpiredSyntheticArtifacts(); } catch { /* Expiry cleanup cannot affect dashboard availability. */ }
+  const artifactExpiryTimer = setInterval(() => {
+    try { pruneExpiredSyntheticArtifacts(); } catch { /* Expiry cleanup is best effort and local only. */ }
+  }, 60 * 60 * 1000);
+  artifactExpiryTimer.unref();
+  server.once("close", () => clearInterval(artifactExpiryTimer));
   startDeliveryServer(server);
   let checkingOnlinePay = false;
   const onlinePayTimer = setInterval(async () => {
