@@ -368,13 +368,16 @@ import {evaluateDecision} from "../commerce/commercial-decisions.js";
 import {createServer} from "node:http";
 import {commercialProofRoute} from "../dashboard/commercial-proof-route.js";
 import {runCommercialDecisions,readCommercialDecisions} from "../commerce/commercial-decisions.js";
+import {serviceQuote,checkServiceQuote} from "../commerce/service-quotes.js";
+import {selectServices,catalogueRevision} from "../commerce/service-mandate.js";
 import {decideOperation} from "../commerce/commercial-mandate.js";
+import {issueServiceOrder,serviceOrders,confirmServicePayment,reverseServicePayment,resumeServiceOrder,fulfilServiceOrders,downloadServiceOrder} from "../commerce/service-orders.js";
 import {createConfiguredAgent,setUnattended} from "../local-config.js";
 import {privateWrite} from "../inference/chatgpt-session.js";
 import {withFinance} from "../manual-finance.js";
 import {readFileSync,writeFileSync} from "node:fs";
 
-it("uses only scoped accepted USD orders and current owner observations for a planning scenario",async()=>{
+it("uses scoped orders and scheduler managed offer holds through Owner and Manager reads",async()=>{
   const {home,now}=seed();
   try{
     operationStore(true,db=>{
@@ -445,18 +448,80 @@ it("uses only scoped accepted USD orders and current owner observations for a pl
     expect(saved.scenario.ceilingCents).toBe(750000);
     recordPlanningEvidence(scope,{...evidence,deliverySlots:e(2)},at);
     // The scheduler must persist the scoped capacity test in its daily experiment.
-    withSales(db=>{
-      db.exec("ALTER TABLE service_orders ADD COLUMN downloadedAt INTEGER; ALTER TABLE service_orders ADD COLUMN output TEXT");
-    });
     const dir=await createConfiguredAgent({id:"chief-of-staff",name:"Chief",instructions:"Review",openRouterKey:"fixture"});
     const file=join(dir,"agent.json");
     writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file,"utf8")),providerChain:["chatgpt","openai"],unattended:false}));
     setUnattended(dir,{monthlyLimitNanos:100000000,maxRequestNanos:2000000});
     privateWrite("openai-connection.json",JSON.stringify({key:"fixture",checkedAt:at}));
     withFinance(f=>f.saveBank({name:"Fixture",bsb:"123456",accountNumber:"123456789"}));
+    withFinance(f=>f.saveBusinessIdentity({name:"Fixture",abn:"51824753556",contact:"seller@example.org",gst:"not-registered",approved:true}));
     withFinance(f=>f.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:50,minimumReturnPercent:200}));
     decideOperation(true,1,true,at);
+    selectServices(["csv-cleanup"],0,catalogueRevision,true);
+    // The planning fixture starts with legacy minimal trial rows. Mark its
+    // second simulated trial automatic before the real service-order schema
+    // installs the one-manual-open-trial index.
+    withSales(db=>{
+      const columns=new Set(db.prepare<[],{name:string}>("PRAGMA table_info(demand_experiments)").all().map(c=>c.name));
+      if(!columns.has("automatic"))db.exec("ALTER TABLE demand_experiments ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0");
+      db.prepare("UPDATE demand_experiments SET automatic=1 WHERE id=3").run();
+    });
+    withSales(db=>db.exec(`ALTER TABLE service_orders ADD COLUMN input TEXT;
+      ALTER TABLE service_orders ADD COLUMN fingerprint TEXT;
+      ALTER TABLE service_orders ADD COLUMN invoice TEXT;
+      ALTER TABLE service_orders ADD COLUMN output TEXT;
+      ALTER TABLE service_orders ADD COLUMN checksum TEXT;
+      ALTER TABLE service_orders ADD COLUMN contractHash TEXT;
+      ALTER TABLE service_orders ADD COLUMN downloadedAt INTEGER;`));
+    const makePaidReviewOrder=(suffix:string)=>{
+      const leadId="review-buyer-"+suffix,messageId="review-quote-"+suffix,replyId="review-reply-"+suffix;
+      const email=leadId+"@example.org",expiresAt=Date.now()+60000,sentAt=Date.now()-2000;
+      const quote=serviceQuote("csv-cleanup",expiresAt,"North");
+      withSales(db=>{
+        db.prepare(`INSERT INTO sales_leads(id,organization,sourceUrl,evidence,discoveredAt,stage,email,consentAt)
+          VALUES(?, 'Fixture', ?, 'fit', ?, 'qualified', ?, ?)`)
+          .run(leadId,"https://example.org/accepted/"+suffix,sentAt,email,sentAt);
+        db.prepare("INSERT INTO demand_parallel_leads VALUES(?,2)").run(leadId);
+        db.prepare(`INSERT INTO sales_messages(id,leadId,subject,body,state,createdAt,sentAt,kind,account)
+          VALUES(?,?,'Owner approved quote',?,'sent',?,?, 'quote','seller1')`)
+          .run(messageId,leadId,quote.body,sentAt-100,sentAt);
+        db.prepare("INSERT INTO service_quotes VALUES(?,2,'csv-cleanup',?,?)")
+          .run(messageId,quote.priceCents,expiresAt);
+        db.prepare("INSERT INTO sales_replies VALUES(?,?,?,?,?)")
+          .run(replyId,leadId,email,"I accept csv-cleanup AUD $49.00",sentAt+100);
+      });
+      const issued=issueServiceOrder({leadId,replyId,experimentId:2,serviceId:"csv-cleanup",input:"city,total\nPerth,10\nSydney,5",
+        approved:true,inputApproved:true});
+      const order=serviceOrders().find(o=>o.reference===issued.reference);
+      if(!order)throw Error("Issued fixture service order is missing.");
+      const date=new Intl.DateTimeFormat("sv-SE",{timeZone:"Australia/Sydney"}).format(order.issuedAt);
+      confirmServicePayment({reference:issued.reference,statementId:"fixture-"+suffix,amountAud:"49.00",date,approved:true});
+      withSales(db=>db.prepare("UPDATE service_orders SET review=1 WHERE reference=?").run(issued.reference));
+      return {reference:issued.reference,token:issued.token,messageId};
+    };
+    const checkManagerQuote=(messageId:string)=>withSales(db=>{
+      const message=db.prepare("SELECT body FROM sales_messages WHERE id=?").get(messageId) as {body:string};
+      return checkServiceQuote(db,{id:messageId,body:message.body},2,"csv-cleanup");
+    });
+    const firstOrder=makePaidReviewOrder("first");
+    expect(checkManagerQuote(firstOrder.messageId)).toBeUndefined();
     runCommercialDecisions(at);
+    expect(()=>checkManagerQuote(firstOrder.messageId)).toThrow(/delivery issue/i);
+    expect(readCommercialDecisions().latest.experiments.find((e:{businessId:string})=>e.businessId==="b1"))
+      .toMatchObject({variable:"pause offer"});
+    resumeServiceOrder(firstOrder.reference,true,"Verified the original output and corrected the recorded delivery review.");
+    expect(fulfilServiceOrders()).toBe(1);
+    const delivery=downloadServiceOrder(firstOrder.token);
+    delivery.complete();
+    runCommercialDecisions(Date.now());
+    expect(checkManagerQuote(firstOrder.messageId)).toBeUndefined();
+
+    const secondOrder=makePaidReviewOrder("second");
+    runCommercialDecisions(Date.now());
+    expect(()=>checkManagerQuote(secondOrder.messageId)).toThrow(/delivery issue/i);
+    reverseServicePayment({reference:secondOrder.reference,approved:true,reason:"Fixture reversal while review remains open"});
+    runCommercialDecisions(Date.now());
+    expect(()=>checkManagerQuote(secondOrder.messageId)).toThrow(/delivery issue/i);
     const experiment=readCommercialDecisions().latest.experiments.find((e:{businessId:string})=>e.businessId==="b1");
     expect(experiment).toMatchObject({variable:"pause offer",test:"Pause new offers for the affected Business while reviewing the failed delivery. Preserve existing obligations."});
     const fullFunnel=readCommercialFunnel(at);
