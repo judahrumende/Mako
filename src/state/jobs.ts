@@ -9,6 +9,7 @@ import { interruptSubagents } from "./subagents.js";
 import { businessStackAssignment } from "../skills/business-stack.js";
 import { resolveJobSkillRole } from "../skills/role-skills.js";
 import { fleetDirectory } from "../fleet-paths.js";
+import { signalDispatchWake } from "../dispatch-wake.js";
 import {
   admitCapabilityJob,
   capabilityScopeDigest,
@@ -196,12 +197,14 @@ export class JobStore {
   }
 
   enqueue(prompt: string, dueAt = Date.now()): string {
-    return this.insert("operator", prompt, dueAt);
+    const id = this.insert("operator", prompt, dueAt);
+    signalDispatchWake(this.db);
+    return id;
   }
 
   enqueueOnce(id: string, prompt: string, verifiedOutput?: string,
     options: { capabilityScope?: CapabilityScope } = {}): string {
-    return this.db.transaction(() => {
+    const result = this.db.transaction(() => {
       const existing = this.get(id);
       if (existing) {
         if (existing.prompt !== prompt ||
@@ -229,6 +232,8 @@ export class JobStore {
       }
       return id;
     }).immediate();
+    signalDispatchWake(this.db);
+    return result;
   }
 
   failBeforeStart(id: string, error: string): void {
@@ -362,7 +367,7 @@ export class JobStore {
   }
 
   message(to: string, content: string, now = Date.now()): string {
-    return this.db.transaction(() => {
+    const id = this.db.transaction(() => {
       const id = randomUUID();
       this.db.prepare(`
         INSERT INTO inbox_messages (id, from_address, to_address, content, received_at, status)
@@ -370,6 +375,8 @@ export class JobStore {
       `).run(id, to, content, new Date(now).toISOString());
       return this.insert("message", content, now, id);
     }).immediate();
+    signalDispatchWake(this.db);
+    return id;
   }
 
   private insert(trigger: Trigger, prompt: string, dueAt: number, inboxId?: string, parentId?: string, id: string = randomUUID()): string {
@@ -413,6 +420,7 @@ export class JobStore {
 
   resume(): void {
     this.db.prepare("DELETE FROM kv WHERE key = ?").run(pauseKey);
+    signalDispatchWake(this.db);
   }
 
   pauseReason(): string | undefined {
@@ -551,7 +559,7 @@ export class JobStore {
   }
 
   retryThrottled(id: string): boolean {
-    return this.db.transaction(() => {
+    const changed = this.db.transaction(() => {
       const job = this.db.prepare(`SELECT 1 FROM agent_jobs WHERE id = ? AND state = 'failed'
         AND effect_started = 0 AND (failure_kind = 'definitive-throttle'
         OR (failure_kind IS NULL AND error LIKE '% returned HTTP 429.'))
@@ -564,6 +572,8 @@ export class JobStore {
       if (changed) this.recordTransition(id, null, "retry", "queued", now);
       return changed;
     }).immediate();
+    if (changed) signalDispatchWake(this.db);
+    return changed;
   }
 
   interrupt(job: Job, failure: JobFailure | string, action: "retry" | "pause" | "fail", maxRetries = 2, recovered = false): JobState {

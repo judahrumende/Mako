@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { agentDirectory, canRunUnattended, fleetDirectory, loadAgent, stateFile } from "./local-config.js";
@@ -11,6 +10,7 @@ import { fleetPaused } from "./state/fleet-state.js";
 import { observeDispatcher } from "./state/dispatcher-observations.js";
 import { approvedModelSpending } from "./inference/approved-model-spending.js";
 import { openAiStatus } from "./inference/openai-session.js";
+import { DispatchWake } from "./dispatch-wake.js";
 
 function dueWork(ids: string[], openAiOnly = false): { ids: string[]; delayMs: number } {
   const now = Date.now();
@@ -107,6 +107,7 @@ export async function supervise(once: boolean): Promise<void> {
       observeDispatcher("supervisor", true);
       const heartbeat = setInterval(() => observeDispatcher("supervisor", true), 5_000);
       heartbeat.unref();
+      const wake = new DispatchWake();
       const active = new Map<string, Promise<void>>();
       let workerError: unknown;
       try {
@@ -114,7 +115,10 @@ export async function supervise(once: boolean): Promise<void> {
       let nextReportCheck = 0;
       let nextAlertCheck = 0;
       do {
+        wake.watchFleetAgentsRoot(directory, () => agentIds().map(id => agentDirectory(id)));
         const ids = agentIds();
+        wake.watchAgentDirectories(ids.map(id => agentDirectory(id)));
+        wake.recheckMarkers(ids.map(id => agentDirectory(id)));
         const split = last === undefined ? 0 : ids.indexOf(last) + 1;
         const alerts = process.env.ARCHIPELAGO_ALERT_URL;
         const alertToken = process.env.ARCHIPELAGO_ALERT_TOKEN;
@@ -152,7 +156,7 @@ export async function supervise(once: boolean): Promise<void> {
           active.set(id, running);
         }
         if (!once && !controller.signal.aborted) {
-          await delay(active.size ? Math.min(next.delayMs, 250) : next.delayMs, undefined, { signal: controller.signal });
+          await wake.wait(active.size ? Math.min(next.delayMs, 250) : next.delayMs, controller.signal);
         }
       } while (!once && !controller.signal.aborted);
       if (once) await Promise.all(active.values());
@@ -160,6 +164,7 @@ export async function supervise(once: boolean): Promise<void> {
       return true;
       } finally {
         await Promise.all(active.values());
+        wake.close();
         clearInterval(heartbeat);
       }
     });
