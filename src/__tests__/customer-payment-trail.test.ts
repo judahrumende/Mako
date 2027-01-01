@@ -285,6 +285,46 @@ it("projects one customer reversal when checkout reconciliation stores the same 
     .toEqual([["customer-reversal", -41_000], ["customer-reversal-correction", 41_000]]);
 });
 
+it("counts each checkout reversal cycle once across repeated reverse and correct observations", () => {
+  disposableHome("customer-payment-checkout-cycles-");
+  const reference = "SYNTH-ORDER-594-CHECKOUT-CYCLES";
+  const paymentId = "pi_checkout_cycles_594";
+  const acceptedAt = Date.UTC(2026, 11, 20, 1);
+  const day = 86_400_000;
+  const amountCents = 42_000;
+  const binding = { reference, business: "Checkout Cycle Fixture", experimentId: 594,
+    seller: { abn: "51824753556" }, amountCents, currency: "AUD", acceptedAt };
+  const bindingJson = JSON.stringify(binding);
+  const bindingHash = createHash("sha256").update(bindingJson).digest("hex");
+  const evidence = (refundedCents: number) => JSON.stringify({ paymentId, balanceId: "bal_checkout_cycles_594", payment: {
+    paidAt: acceptedAt, refundedCents, feeCents: 1_200, settlementAvailable: true,
+    settlementCents: 40_800, settledAt: acceptedAt + day,
+  } });
+  withSales(db => db.exec(`CREATE TABLE customer_checkouts(
+    reference TEXT PRIMARY KEY,binding TEXT NOT NULL,bindingHash TEXT NOT NULL,provider TEXT NOT NULL,
+    mode TEXT NOT NULL,sellerAccount TEXT NOT NULL,state TEXT NOT NULL,paymentId TEXT);
+    CREATE TABLE customer_checkout_observations(
+      id INTEGER PRIMARY KEY,reference TEXT NOT NULL,at INTEGER NOT NULL,state TEXT NOT NULL,evidence TEXT NOT NULL);`));
+  const observations: Array<[number, string]> = [
+    [2, "reversed"], [3, "reversed"], [4, "settled"], [5, "reversed"], [6, "settled"],
+  ];
+  withSales(db => {
+    db.prepare("INSERT INTO customer_checkouts VALUES(?,?,?,?,?,?,?,?)")
+      .run(reference, bindingJson, bindingHash, "stripe", "live", "acct_fixture", "settled", paymentId);
+    for (const [dayOffset, state] of observations) {
+      db.prepare("INSERT INTO customer_checkout_observations(reference,at,state,evidence) VALUES(?,?,?,?)")
+        .run(reference, acceptedAt + dayOffset * day, state, evidence(0));
+    }
+  });
+  const now = acceptedAt + 10 * day;
+  const detail = customerPaymentTrailDetail(customerPaymentTrail(now).payments[0]!.id, now)!;
+  expect(detail.records.filter(record => record.kind.startsWith("customer-reversal")).map(record => [record.kind, record.amountCents]))
+    .toEqual([
+      ["customer-reversal", -42_000], ["customer-reversal-correction", 42_000],
+      ["customer-reversal", -42_000], ["customer-reversal-correction", 42_000],
+    ]);
+});
+
 it("allocates batched bank receipts per active payment and keeps pending settlements out of bank totals", async () => {
   const home = disposableHome("customer-payment-batch-trail-");
   const now = Date.UTC(2026, 11, 31, 1);
@@ -465,4 +505,48 @@ it("keeps conflicting source payloads visible and preserves later correction his
   ]);
   expect(refundRecords[1]?.correctionOf).toBe(refundRecords[0]?.id);
   expect(correction.records.some(record => record.kind === "capture" && record.amountCents === 42_000)).toBe(true);
+});
+
+it("keeps every reversal cycle once and rebuilds it identically from out-of-order replay", async () => {
+  const reference = "SYNTH-ORDER-594-REVERSAL-CYCLES";
+  const paymentId = "pi_reversal_cycles_594";
+  const identity = { reference, paymentId, business: "Cycle Business" };
+  const day = 86_400_000;
+  const base = Date.UTC(2026, 11, 20, 1);
+  const events = [
+    observation({ eventId: "evt_cycle_capture", revision: 1, eventAt: base }, identity),
+    observation({ eventId: "evt_cycle_reverse_1", revision: 2, state: "reversed", reversedCents: 42_000, eventAt: base + day }, identity),
+    observation({ eventId: "evt_cycle_correct_1", revision: 3, state: "settled", reversedCents: 0, eventAt: base + 2 * day }, identity),
+    observation({ eventId: "evt_cycle_reverse_2", revision: 4, state: "reversed", reversedCents: 42_000, eventAt: base + 3 * day }, identity),
+  ];
+  const observedAt = new Map(events.map(event => [event.eventId, base + 5 * day]));
+  const replayNow = base + 10 * day;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(replayNow);
+
+  async function replay(order: VerifiedCustomerObservation[]) {
+    disposableHome("customer-payment-cycles-");
+    for (const event of order) {
+      clock.mockReturnValue(observedAt.get(event.eventId)!);
+      await recordVerifiedCustomerPayment({ provider: "fixture-pay", verify: async () => event }, reference);
+    }
+    clock.mockReturnValue(replayNow);
+    const origin = await startServer();
+    const list = await (await originalFetch(`${origin}/api/customer-payment-trail`)).json() as
+      { payments: Array<{ id: string; netCents: number }> };
+    expect(list.payments).toHaveLength(1);
+    expect(list.payments[0]?.netCents).toBe(0);
+    const trail = await getTrail(origin, list.payments[0]!.id);
+    expect(trail.status).toBe(200);
+    return trail.body.trail as { records: Array<{ kind: string; amountCents: number | null; correctionOf?: string; id: string }> };
+  }
+
+  const inOrder = await replay(events);
+  const outOfOrder = await replay([events[3]!, events[0]!, events[2]!, events[1]!]);
+  expect(outOfOrder).toEqual(inOrder);
+  const cycle = inOrder.records.filter(record => record.kind.startsWith("customer-reversal"));
+  expect(cycle.map(record => [record.kind, record.amountCents])).toEqual([
+    ["customer-reversal", -42_000], ["customer-reversal-correction", 42_000], ["customer-reversal", -42_000],
+  ]);
+  expect(cycle[1]?.correctionOf).toBe(cycle[0]?.id);
+  expect(cycle[2]?.correctionOf).toBe(cycle[1]?.id);
 });

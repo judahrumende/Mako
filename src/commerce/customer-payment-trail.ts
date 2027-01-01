@@ -270,7 +270,8 @@ function buildTrail(payment:CustomerPayment,now:number):CustomerPaymentTrail{
   adapterRecords(payment,source,records);
   checkoutRecords(payment,source,records);
   const bank=bankRecords(payment,now,records);
-  records.sort((a,b)=>(a.effectiveAt??Number.MAX_SAFE_INTEGER)-(b.effectiveAt??Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id));
+  // Stable sort: records with no effective time keep their chronological build order, so corrections follow the entries they correct.
+  records.sort((a,b)=>(a.effectiveAt??a.observedAt??Number.MAX_SAFE_INTEGER)-(b.effectiveAt??b.observedAt??Number.MAX_SAFE_INTEGER));
   const review=readCustomerPaymentLedger(now,payment.reference).review.map(item=>item.reason);
   const status=payment.state==="unverified" && review.length?"Conflict needs review":statusLabel(payment.state);
   return {id,reference:safeReference("ORDER",[payment.provider,payment.reference]),business:payment.business,currency:payment.currency,
