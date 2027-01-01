@@ -254,7 +254,7 @@ it("rejects a checkout-bound effect without a matching checkout, rolls back the 
       db.prepare("UPDATE customer_checkouts SET state=?,balanceId=?,verifiedAt=? WHERE reference=?")
         .run(state, "balance-trust", now, checkoutReference);
       db.prepare("INSERT INTO customer_checkout_observations(reference,at,state,evidence) VALUES(?,?,?,?)")
-        .run(checkoutReference, now, state, JSON.stringify({ requestStartedAt: now - 1, paymentId: paymentOperationId,
+        .run(checkoutReference, now, state, JSON.stringify({ requestStartedAt: now - 1, sessionId: "cs_trust_1", balanceId: "balance-trust", paymentId: paymentOperationId,
           payment: { chargeId: "ch_trust", paidAt: 900, refundedCents: 0, feeCents: 100, settlementAvailable: true } }));
     });
     expect(payment()).toMatchObject({ status: "ledger-record", state });

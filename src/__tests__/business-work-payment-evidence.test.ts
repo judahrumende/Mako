@@ -42,7 +42,7 @@ function seed(state:"settled"|"reversed"|"refunded"|"disputed"|"held"="settled",
     db.prepare("INSERT INTO customer_checkouts VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(reference,bindingJson,bindingHash,
       provider,mode,account,state,"https://checkout.example.invalid", "cs_fixture",operationId,now-100,now-20_000,now+100_000,"balance-1");
     db.prepare("INSERT INTO customer_checkout_observations(reference,at,state,evidence) VALUES(?,?,?,?)").run(reference,now-50,state,
-      JSON.stringify({requestStartedAt:now-60,paymentId:operationId,payment:{chargeId:"ch_fixture",paidAt:now-100,
+      JSON.stringify({requestStartedAt:now-60,sessionId:"cs_fixture",balanceId:"balance-1",paymentId:operationId,payment:{chargeId:"ch_fixture",paidAt:now-100,
         refundedCents:state==="refunded"?700:0,feeCents:100,settlementAvailable:true}}));
     if(conflict){
       db.exec("CREATE TABLE customer_adapter_conflicts(id TEXT PRIMARY KEY,reference TEXT NOT NULL,reason TEXT NOT NULL,observedAt INTEGER NOT NULL,mode TEXT NOT NULL);");
@@ -153,4 +153,38 @@ it("cannot attach a checkout retrospectively to work without a payment link",()=
   seed();
   operationStore(true,db=>db.exec("DELETE FROM business_work_payment_links"));
   expect(readBusinessWorkPaymentEvidence(now,evidenceReference,operation)).toEqual({status:"rejected",reason:"mismatch"});
+});
+
+describe("processing fees on the exact settled checkout", () => {
+  const read = () => readBusinessWorkPaymentEvidence(now, evidenceReference, operation);
+  it.each([0, 100, null])("distinguishes a reported fee of %s from unavailable evidence", fee => {
+    seed();
+    withSales(db => db.prepare("UPDATE customer_checkout_observations SET evidence=json_set(evidence,'$.payment.feeCents',?)").run(fee));
+    expect(read()).toMatchObject({ status: "ledger-record", processingFee: fee === null
+      ? { status: "unknown" } : { status: "reported", currency: "AUD", cents: fee } });
+  });
+
+  it.each(["balanceId", "sessionId", "paymentId"])("rejects a later observation for another %s", field => {
+    seed();
+    withSales(db => db.prepare(`INSERT INTO customer_checkout_observations(reference,at,state,evidence)
+      SELECT reference,?,'settled',json_set(evidence,?,'other') FROM customer_checkout_observations`)
+      .run(now, "$." + field));
+    expect(read()).toEqual({ status: "rejected", reason: "mismatch" });
+  });
+
+  it("ignores a superseded response and withholds the settled fee after a reversal", () => {
+    seed();
+    withSales(db => db.prepare(`INSERT INTO customer_checkout_observations(reference,at,state,evidence)
+      SELECT reference,?,'settled',json_set(evidence,'$.superseded',json('true'),'$.payment.feeCents',999)
+      FROM customer_checkout_observations`).run(now));
+    expect(read()).toMatchObject({ processingFee: { status: "reported", cents: 100 } });
+    seed("reversed");
+    expect(read()).toMatchObject({ state: "reversed", processingFee: { status: "unknown" } });
+  });
+
+  it.each([-1, 0.5, "100"])("rejects malformed fee %s", fee => {
+    seed();
+    withSales(db => db.prepare("UPDATE customer_checkout_observations SET evidence=json_set(evidence,'$.payment.feeCents',?)").run(fee));
+    expect(read()).toEqual({ status: "rejected", reason: "partial" });
+  });
 });

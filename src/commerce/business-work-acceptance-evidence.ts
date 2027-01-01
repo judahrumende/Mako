@@ -146,7 +146,7 @@ function proveBusinessWorkAcceptance(
     operationId: reference.operationId,
     provider: reference.provider,
     account: reference.account,
-    payment: { state: payment.state, amountCents: record.amountCents, currency: record.currency },
+    payment: { state: payment.state, amountCents: record.amountCents, currency: record.currency, processingFee: payment.processingFee },
     deliveredVersion, artifactSha256, deliveredAt, acceptedAt,
   }));
   return {

@@ -1,3 +1,4 @@
+import { readSales } from "../sales-store.js";
 import { businessWorkPaymentIntentHash } from "./business-work-payment-link.js";
 import { createHash } from "node:crypto";
 import { customerCheckout, customerVerificationMaxAge } from "./customer-checkout.js";
@@ -13,9 +14,11 @@ export type BusinessWorkPaymentOperation = {
   account: string;
 };
 
+type ProcessingFee = { status: "unknown" } | { status: "reported"; currency: "AUD" | "USD"; cents: number };
+
 export type BusinessWorkPaymentEvidence =
   | { status: "ledger-record"; state: "settled" | "reversed" | "refunded" | "disputed"; operationId: string;
-      provider: string; account: string; payment: CustomerPayment }
+      provider: string; account: string; payment: CustomerPayment; processingFee: ProcessingFee }
   | { status: "rejected"; reason: "mismatch" | "ambiguous" | "test" | "partial" | "inaccessible" };
 
 const reject=(reason:Extract<BusinessWorkPaymentEvidence,{status:"rejected"}>["reason"]):BusinessWorkPaymentEvidence=>({status:"rejected",reason});
@@ -74,6 +77,31 @@ export function readBusinessWorkPaymentEvidence(
     payment.reversedCents!==0 || payment.netCents!==payment.amountCents))return reject("partial");
   if(payment.state!=="settled" && payment.state!=="reversed" && payment.state!=="refunded" && payment.state!=="disputed")
     return reject("partial");
+  let processingFee: ProcessingFee = { status: "unknown" };
+  if (payment.state === "settled" && checkout.provider === "stripe") {
+    // The ledger can retain an earlier payment when a later observation has a different identity.
+    // Only use the latest non-superseded verification of this exact Stripe balance transaction.
+    try {
+      const row = readSales(db => db.prepare<[string], { state: string; at: number; evidence: string }>(`
+        SELECT state,at,evidence FROM customer_checkout_observations WHERE reference=?
+          AND COALESCE(json_extract(evidence,'$.superseded'),0)=0 ORDER BY id DESC LIMIT 1
+      `).get(reference.reference));
+      if (!row || row.state !== "settled" || !Number.isSafeInteger(row.at) || row.at > now ||
+          checkout.verifiedAt === null || row.at < checkout.verifiedAt) return reject("partial");
+      const observation = JSON.parse(row.evidence);
+      if (!checkout.sessionId || observation.sessionId !== checkout.sessionId ||
+          observation.balanceId !== checkout.balanceId || observation.paymentId !== checkout.paymentId) return reject("mismatch");
+      const detail = observation.payment;
+      if (!detail || detail.settlementAvailable !== true || detail.refundedCents !== 0 ||
+          detail.paidAt !== payment.paidAt || detail.feeCents !== payment.feeCents) return reject("partial");
+      if (detail.feeCents != null) {
+        if (!Number.isSafeInteger(detail.feeCents) || detail.feeCents < 0) return reject("partial");
+        processingFee = { status: "reported", currency: payment.currency, cents: detail.feeCents };
+      }
+    } catch {
+      return reject("inaccessible");
+    }
+  }
   return {status:"ledger-record",state:payment.state,operationId:operation.operationId,provider:operation.provider,
-    account:operation.account,payment};
+    account:operation.account,payment,processingFee};
 }

@@ -60,7 +60,7 @@ function seedCheckout(state: Payment = "settled") {
       provider, "live", account, state, "https://checkout.example.invalid", "cs_fixture", operationId, now - 100,
       now - 20_000, now + 100_000, "balance-1");
     db.prepare("INSERT INTO customer_checkout_observations(reference,at,state,evidence) VALUES(?,?,?,?)").run(reference, now - 50,
-      state, JSON.stringify({ requestStartedAt: now - 60, paymentId: operationId,
+      state, JSON.stringify({ requestStartedAt: now - 60, sessionId: "cs_fixture", balanceId: "balance-1", paymentId: operationId,
         payment: { chargeId: "ch_fixture", paidAt: now - 8_000, refundedCents: state === "refunded" ? 700 : 0,
           feeCents: 100, settlementAvailable: true } }));
   });
@@ -125,6 +125,22 @@ describe("readBusinessWorkAcceptanceEvidence", () => {
     const second = readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin);
     expect(first.status).toBe("accepted");
     expect(second).toEqual(first);
+  });
+
+  it("updates the evidence digest when the same payment gains a fee correction", () => {
+    seedCheckout();
+    seedOrder();
+    acceptVersion(1, acceptedAt);
+    const read = () => readBusinessWorkAcceptanceEvidence(now, evidenceReference.outcomeId, operation, pin);
+    const original = read();
+    withSales(db => db.prepare(`INSERT INTO customer_checkout_observations(reference,at,state,evidence)
+      SELECT reference,?,state,json_set(evidence,'$.payment.feeCents',120,'$.requestStartedAt',?)
+      FROM customer_checkout_observations`).run(now, now - 1));
+    const corrected = read();
+    if (original.status !== "accepted" || corrected.status !== "accepted") throw Error("Expected accepted delivery");
+    expect(corrected.evidenceDigest).not.toBe(original.evidenceDigest);
+    expect(corrected.outcomeQualified).toBe(false);
+    expect(read()).toEqual(corrected);
   });
 
   it("never counts downloads without an explicit acceptance", () => {
