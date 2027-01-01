@@ -51,9 +51,9 @@ vi.mock("../dispatch-scan.js", async importOriginal => {
         const first = post % 4 === 0;
         if (first) harness.passStartedAt.push(Date.now());
         const mode = harness.script(pass);
-        const due = agents.map(agent => ({ id: agent.id, at: 0, order: agent.order }));
+        const due = agents.filter(agent => agent.id === "recover-a").map(agent => ({ id: agent.id, at: 0, order: agent.order }));
         const result = { requestId, result: { due, delayMs: 15_000, failures: [] } };
-        const failing = agents.length === 0 && post % 4 === 1;
+        const failing = post % 4 === 1;
         queueMicrotask(() => {
           if (!failing || mode === "ok") worker.emit("message", result);
           else if (mode === "exit") worker.emit("exit", 1);
@@ -79,7 +79,9 @@ beforeEach(async () => {
   previousHome = process.env.ARCHIPELAGO_HOME;
   home = mkdtempSync(path.join(tmpdir(), "mako-supervisor-recovery-"));
   process.env.ARCHIPELAGO_HOME = home;
-  await createConfiguredAgent({ id: "recover-a", name: "recover-a", instructions: "Fixture recovery.", openRouterKey: "local-fixture" });
+  for (const id of ["recover-a", "recover-idle"]) {
+    await createConfiguredAgent({ id, name: id, instructions: "Fixture recovery.", openRouterKey: "local-fixture" });
+  }
   Object.assign(harness, { script: () => "ok", posts: 0, passStartedAt: [], spawned: [], children: [] });
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});

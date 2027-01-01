@@ -263,6 +263,9 @@ function parseWorkerResponse(value: unknown): DispatchScanWorkerResponse | undef
     : undefined;
 }
 
+/** A scan thread timed out, exited, crashed or broke protocol. The pool replaces it. */
+export class DispatchScanWorkerError extends Error {}
+
 /** Run fleet scans on four reusable threads for large fleets; keep small fleets on the inline path. */
 export class DispatchScanPool {
   private workers: Worker[] = [];
@@ -320,7 +323,7 @@ export class DispatchScanPool {
       worker.on("message", (message: unknown) => {
         const response = parseWorkerResponse(message);
         if (!response) {
-          this.failWorker(worker, new Error("Dispatch scan worker returned an invalid response."));
+          this.failWorker(worker, new DispatchScanWorkerError("Dispatch scan worker returned an invalid response."));
           return;
         }
         const pending = this.pending.get(response.requestId);
@@ -331,8 +334,8 @@ export class DispatchScanPool {
         if ("error" in response) pending.reject(new Error(response.error.message));
         else pending.resolve(response.result);
       });
-      worker.on("error", error => this.failWorker(worker, error));
-      worker.on("exit", code => this.failWorker(worker, new Error(`Dispatch scan worker exited with code ${code}.`)));
+      worker.on("error", error => this.failWorker(worker, new DispatchScanWorkerError(error.message, { cause: error })));
+      worker.on("exit", code => this.failWorker(worker, new DispatchScanWorkerError(`Dispatch scan worker exited with code ${code}.`)));
       this.workers.push(worker);
     }
   }
@@ -341,7 +344,7 @@ export class DispatchScanPool {
     const requestId = ++this.nextRequestId;
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
-        this.failWorker(worker, new Error(`Dispatch scan worker timed out after ${workerRequestTimeoutMs} ms.`));
+        this.failWorker(worker, new DispatchScanWorkerError(`Dispatch scan worker timed out after ${workerRequestTimeoutMs} ms.`));
       }, workerRequestTimeoutMs);
       this.pending.set(requestId, { worker, resolve, reject, timeout });
       worker.ref();

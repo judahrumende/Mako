@@ -7,7 +7,9 @@ import { fleetPaused, emergencyLockdownActive } from "./state/fleet-state.js";
 import { agentIds } from "./fleet-paths.js";
 import { observeDispatcher } from "./state/dispatcher-observations.js";
 import { openAiStatus } from "./inference/openai-session.js";
-import { DispatchScanPool } from "./dispatch-scan.js";
+import { DispatchScanPool, DispatchScanWorkerError } from "./dispatch-scan.js";
+
+const scanRetryDelaysMs = [1_000, 2_000, 4_000];
 
 async function dueWork(ids: string[], openAiOnly: boolean, scanner: DispatchScanPool): Promise<{ ids: string[]; delayMs: number }> {
   const result = await scanner.scan(ids, {
@@ -93,6 +95,7 @@ export async function supervise(once: boolean): Promise<void> {
       let last: string | undefined;
       let nextReportCheck = 0;
       let nextAlertCheck = 0;
+      let scanFailures = 0;
       do {
         const ids = agentIds();
         const split = last === undefined ? 0 : ids.indexOf(last) + 1;
@@ -119,8 +122,18 @@ export async function supervise(once: boolean): Promise<void> {
             console.error(`Report intake for ${reports} is unavailable.`);
           }
         }
-        const next = fleetPaused() || emergencyLockdownActive() ? { ids: [], delayMs: 15_000 } :
-          await dueWork([...ids.slice(split), ...ids.slice(0, split)].filter(id => !active.has(id)), false, scanPool);
+        let next: { ids: string[]; delayMs: number };
+        try {
+          next = fleetPaused() || emergencyLockdownActive() ? { ids: [], delayMs: 15_000 } :
+            await dueWork([...ids.slice(split), ...ids.slice(0, split)].filter(id => !active.has(id)), false, scanPool);
+          scanFailures = 0;
+        } catch (error) {
+          const retryDelay = scanRetryDelaysMs[scanFailures++];
+          if (once || !(error instanceof DispatchScanWorkerError) || retryDelay === undefined) throw error;
+          console.error(`${error.message} Retrying in ${retryDelay} ms.`);
+          await delay(retryDelay, undefined, { signal: controller.signal });
+          continue;
+        }
         for (const id of next.ids) {
           if (!mayStartFleetWorker(active.size, controller.signal.aborted)) break;
           if (!await withWorkerLock(agentDirectory(id), async () => true)) continue;
