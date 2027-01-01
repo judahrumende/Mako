@@ -11,9 +11,7 @@ export function currentUtcMonthWindow(now: Date) {
   const monitoringMonth = currentUtcDate.slice(0, 7);
   const previousMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0));
   const previousMonitoringMonth = previousMonth.toISOString().slice(0, 7);
-  const nextMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
-  const nextMonitoringMonth = nextMonth.toISOString().slice(0, 7);
-  return { currentUtcDate, monitoringMonth, previousMonitoringMonth, nextMonitoringMonth };
+  return { currentUtcDate, monitoringMonth, previousMonitoringMonth };
 }
 
 export async function exerciseCustomerOrders(fixture: BusinessSalesFixture) {
@@ -33,7 +31,9 @@ export async function exerciseCustomerOrders(fixture: BusinessSalesFixture) {
 
 async function exerciseCustomerOrdersAtFixedClock(fixture: BusinessSalesFixture) {
   const { page, key, customer, post, payment, state, acceptance, repeatReplies, home } = fixture;
-  const { currentUtcDate, monitoringMonth, previousMonitoringMonth, nextMonitoringMonth } = currentUtcMonthWindow(new Date());
+  const { currentUtcDate, monitoringMonth, previousMonitoringMonth } = currentUtcMonthWindow(new Date());
+  const nextMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() + 1, 1));
+  const nextMonitoringMonth = nextMonth.toISOString().slice(0, 7);
     fixture.received = true;
     fixture.firstAt = new Date().toISOString();
     expect((await post({ action: "check-replies" })).status).toBe(200);
@@ -126,9 +126,9 @@ async function exerciseCustomerOrdersAtFixedClock(fixture: BusinessSalesFixture)
     expect((await post(monitoring)).status).toBe(400);
     const freshMonitoring = { ...monitoring, before: "sku,unit_price\nABC,12.50", after: "sku,unit_price\nABC,13.50" };
     const acceptedAt = new Date();
-    const nextMonth = Date.UTC(acceptedAt.getUTCFullYear(), acceptedAt.getUTCMonth() + 1, 1);
+    const nextMonthTimestamp = Date.UTC(acceptedAt.getUTCFullYear(), acceptedAt.getUTCMonth() + 1, 1);
     const priorOrders = salesOrderHistory();
-    vi.setSystemTime(nextMonth);
+    vi.setSystemTime(nextMonthTimestamp);
     try {
       expect((await post(freshMonitoring)).status).toBe(400);
       expect(salesOrderHistory()).toEqual(priorOrders);
