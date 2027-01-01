@@ -2,10 +2,34 @@ import {existsSync} from "node:fs";
 import {join} from "node:path";
 import {fleetDirectory} from "../fleet-paths.js";
 import {operationStore} from "./commercial-store.js";
+import type {ServiceStatus} from "./service-orders.js";
 
 const has=(db:import("better-sqlite3").Database,name:string)=>
   !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(name);
 type Experiment={variable:string};
+
+export function synchronizeBusinessOfferHolds(db:import("better-sqlite3").Database,orders:ServiceStatus[],now:number){
+  if(!has(db,"discovery_trial_bindings"))return;
+  const bindings=db.prepare<[],{businessId:string;trialId:number}>(
+    "SELECT businessId,trialId FROM discovery_trial_bindings WHERE enabled=1").all();
+  const bindingByTrial=new Map(bindings.map(binding=>[binding.trialId,binding]));
+  for(const order of orders){
+    const binding=bindingByTrial.get(order.experimentId);
+    if(binding && order.paid && order.review)
+      db.prepare("INSERT OR IGNORE INTO commercial_offer_holds VALUES(?,?,?)")
+        .run(binding.businessId,order.reference,now);
+  }
+  const orderByReference=new Map(orders.map(order=>[order.reference,order]));
+  const holds=db.prepare<[],{businessId:string;reference:string}>(
+    "SELECT businessId,reference FROM commercial_offer_holds").all();
+  for(const hold of holds){
+    const order=orderByReference.get(hold.reference);
+    // A reversal does not resolve a recorded review or delivery obligation.
+    if(order && !order.review && order.deliveryState==="transmitted")
+      db.prepare("DELETE FROM commercial_offer_holds WHERE businessId=? AND reference=?")
+        .run(hold.businessId,hold.reference);
+  }
+}
 
 // Enforce only the scoped safety hold. Accepted orders and fulfilment remain
 // available through their existing authority and settlement checks.

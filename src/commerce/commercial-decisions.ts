@@ -10,6 +10,7 @@ import {readSales} from "../sales-store.js";
 import {serviceOrders} from "./service-orders.js";
 import {readDiscoveryAccess} from "./discovery-access.js";
 import {finderAssignment} from "./customer-finder.js";
+import {synchronizeBusinessOfferHolds} from "./commercial-offer-policy.js";
 
 const HOUR=3600000, DAY=24*HOUR;
 type Cohort=Pick<FunnelCohort,"businessId"|"trialId"|"source"|"stages"|"bottleneck"|"costs">;
@@ -296,30 +297,7 @@ export function runCommercialDecisions(now=Date.now()){
           .run(c.businessId,day,JSON.stringify(experiment));
         experiments.push(experiment);
       }
-      const orders=serviceOrders();
-      if(has(db,"discovery_trial_bindings")){
-        const bindings=db.prepare<[],{businessId:string;trialId:number}>(
-          "SELECT businessId,trialId FROM discovery_trial_bindings WHERE enabled=1").all();
-        const bindingByTrial=new Map(bindings.map(b=>[b.trialId,b]));
-        for(const o of orders){
-          const binding=bindingByTrial.get(o.experimentId);
-          if(binding){
-            if(o.paid && o.review)db.prepare("INSERT OR IGNORE INTO commercial_offer_holds VALUES(?,?,?)")
-              .run(binding.businessId,o.reference,now);
-          }
-        }
-        // A hold ends only after the recorded order has been reviewed and
-        // transmitted, or the payment is reversed. Existing obligations remain.
-        const orderByReference=new Map(orders.map(o=>[o.reference,o]));
-        const holds=db.prepare<[],{businessId:string;reference:string}>(
-          "SELECT businessId,reference FROM commercial_offer_holds").all();
-        for(const hold of holds){
-          const o=orderByReference.get(hold.reference);
-          if(o && (o.reversed || !o.review && o.deliveryState==="transmitted"))
-            db.prepare("DELETE FROM commercial_offer_holds WHERE businessId=? AND reference=?")
-              .run(hold.businessId,hold.reference);
-        }
-      }
+      synchronizeBusinessOfferHolds(db,serviceOrders(),now);
       const previous=db.prepare<[],{report:string}>(
         "SELECT key,report FROM commercial_decisions ORDER BY rowid DESC LIMIT 1").get();
       const priorReport=previous?JSON.parse(previous.report):null;
