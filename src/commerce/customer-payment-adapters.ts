@@ -10,9 +10,10 @@ export type CustomerPaymentTerms={
 export type VerifiedCustomerObservation={
   terms:CustomerPaymentTerms;
   source:Pick<CustomerPaymentTerms,"reference"|"sellerAbn"|"currency"|"amountCents">;
-  paymentId:string;eventId:string;revision:number;paidAt:number;timePrecision?:"instant"|"date";mode:"live"|"test";
+  paymentId:string;eventId:string;revision:number;paidAt:number;eventAt?:number;timePrecision?:"instant"|"date";mode:"live"|"test";
   independent:boolean;state:PaymentState;capturedCents:number;refundedCents:number;
   reversedCents:number;feeCents:number|null;
+  settlement?:{id:string;amountCents:number;effectiveAt:number};
   // Only an authorised city and its public centroid. Never a street address.
   location?:{city:string;latitude:number;longitude:number;authorization:string};
 };
@@ -34,13 +35,16 @@ export async function recordVerifiedCustomerPayment(adapter:CustomerPaymentAdapt
   if(!t || !s || ![t.reference,t.business,t.cohort,t.sellerAbn,o.paymentId,o.eventId].every(id) ||
     !/^\d{11}$/.test(t.sellerAbn) || !["AUD","USD"].includes(t.currency) ||
     !cents(t.amountCents) || !t.amountCents || !cents(o.revision) ||
-    !cents(o.paidAt) || !o.paidAt || o.paidAt>now || (o.timePrecision!==undefined && !["instant","date"].includes(o.timePrecision)) || !["live","test"].includes(o.mode) ||
+    !cents(o.paidAt) || !o.paidAt || o.paidAt>now || (o.eventAt!==undefined && (!cents(o.eventAt) || !o.eventAt || o.eventAt>now)) ||
+    (o.timePrecision!==undefined && !["instant","date"].includes(o.timePrecision)) || !["live","test"].includes(o.mode) ||
     typeof o.independent!=="boolean" || !["settled","held","disputed","refunded","reversed","unverified","partial","test"].includes(o.state) ||
     !cents(o.capturedCents) || o.capturedCents>t.amountCents || !cents(o.refundedCents) ||
     !cents(o.reversedCents) || o.refundedCents+o.reversedCents>o.capturedCents ||
     (o.state==="reversed" && (!o.reversedCents || o.refundedCents+o.reversedCents!==o.capturedCents)) ||
     (o.state==="refunded" && !o.refundedCents) ||
     (o.feeCents!==null && !cents(o.feeCents)) ||
+    (o.settlement!==undefined && (!o.settlement || !id(o.settlement.id) || !cents(o.settlement.amountCents) ||
+      !cents(o.settlement.effectiveAt) || !o.settlement.effectiveAt || o.settlement.effectiveAt>now)) ||
     (o.location && (!id(o.location.city) || !/^[\p{L}\p{M} .'-]{1,100}$/u.test(o.location.city) ||
       !id(o.location.authorization) || !Number.isFinite(o.location.latitude) || Math.abs(o.location.latitude)>90 ||
       !Number.isFinite(o.location.longitude) || Math.abs(o.location.longitude)>180)) || s.reference!==t.reference ||
@@ -49,8 +53,9 @@ export async function recordVerifiedCustomerPayment(adapter:CustomerPaymentAdapt
   // Serialize a fixed field order so equivalent adapter responses replay identically.
   const payload=JSON.stringify({terms:{reference:t.reference,business:t.business,cohort:t.cohort,
     sellerAbn:t.sellerAbn,currency:t.currency,amountCents:t.amountCents},paymentId:o.paymentId,eventId:o.eventId,
-    revision:o.revision,paidAt:o.paidAt,mode:o.mode,independent:o.independent,state:o.state,
+    revision:o.revision,paidAt:o.paidAt,...(o.eventAt===undefined?{}:{eventAt:o.eventAt}),mode:o.mode,independent:o.independent,state:o.state,
     capturedCents:o.capturedCents,refundedCents:o.refundedCents,reversedCents:o.reversedCents,feeCents:o.feeCents,
+    ...(o.settlement?{settlement:{id:o.settlement.id,amountCents:o.settlement.amountCents,effectiveAt:o.settlement.effectiveAt}}:{}),
     location:o.location?{city:o.location.city,latitude:o.location.latitude,longitude:o.location.longitude,authorization:o.location.authorization}:null,...(o.timePrecision==="date"?{timePrecision:"date"}:{})});
   const paymentKey=hash(JSON.stringify([adapter.provider,t.sellerAbn,o.mode,o.paymentId]));
   const eventKey=hash(JSON.stringify([adapter.provider,t.sellerAbn,o.mode,o.eventId]));
@@ -120,7 +125,7 @@ export function readAdapterPayments(now:number,reference?:string):{payments:Cust
     const o=JSON.parse(latest.payload) as VerifiedCustomerObservation,t=o.terms;
     const history:CustomerPayment["history"]=[];
     let revision=-1;
-    for(const e of group){
+    for(const e of [...group].sort((a,b)=>a.revision-b.revision || a.eventKey.localeCompare(b.eventKey))){
       if(e.revision<=revision)continue;
       revision=e.revision;
       const v=JSON.parse(e.payload) as VerifiedCustomerObservation;
