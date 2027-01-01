@@ -325,7 +325,7 @@ function servicePanel(fleetLaunch){
       proposals.lastElementChild.append(disclosure("Draft · "+s.name+" · "+(p?"revision "+p.revision:"Needs review"),
         ...(p?[note("Viable floor "+(p.currency==="USD"?"USD $"+(p.floorCents/100).toFixed(2):amount(p.floorCents))),note(p.body)]:[note("Record capacity, then prepare the proposal.")]),
         currency,price,hours,deliveryBy,stages,approval("I checked these exact terms.","Save revision",()=>({
-          action:"revise",messageId:d.messageId,currency:value(currency),priceCents:Math.round(Number(value(price))*100),
+          action:"revise",messageId:d.messageId,expectedRevision:p?.revision??0,currency:value(currency),priceCents:Math.round(Number(value(price))*100),
           turnaroundHours:Number(value(hours)),approved:true,...(value(deliveryBy)?{deliveryBy:value(deliveryBy)}:{}),
           ...(value(stages).trim()?{milestones:JSON.parse(value(stages))}:{}),
         }))));
@@ -619,7 +619,7 @@ export function operationPanel(){
     const checks=[...s.blockers,...s.channels];
     const current=s.running?(checks.length||r?.error||r?.chief?.status==="blocked"||r?.teams?.blocked?.length?"Needs attention":"Enabled"):s.enabled?"Blocked":s.launch?"Stopped":"Setup";
     const body=stack(status(current,"neutral"),note("The Chief reviews sales and coordinates funded teams while this server runs. Existing model limits and purchase, message and payment approvals apply."));
-    body.append(portfolioScoreboard(),decisionPanel(),servicePanel(s.commercialClock?.launch),subscriptionPanel(),offerValidationPanel(s.offerDecisions),...commercialProofPanels());
+    body.append(portfolioScoreboard(),decisionPanel(),servicePanel(s.commercialClock?.launch),subscriptionPanel(),offerValidationPanel(s.offerDecisions,s.offerComparison),...commercialProofPanels());
     if(s.readiness){
       const labels={seller:"Legal seller",receiving:"Receiving route",delivery:"Delivery",acquisition:"Acquisition authority"};
       const prompts={

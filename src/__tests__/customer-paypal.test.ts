@@ -44,7 +44,8 @@ function order(currency:"AUD"|"USD"="AUD"){
     initializeProposal(db,"draft","buyer",2,"csv-cleanup",expires);
   })());
   if(currency==="USD"){
-    const result=reviseServiceProposal({messageId:"draft",currency:"USD",priceCents:250000,turnaroundHours:48,approved:true});
+    const result=reviseServiceProposal({messageId:"draft",currency:"USD",priceCents:250000,turnaroundHours:48,approved:true,
+      expectedRevision:withSales(db=>latestProposal(db,"draft")!.revision)});
     if(result.blocked)throw Error(result.reason);
   }
   withSales(db=>db.transaction(()=>{

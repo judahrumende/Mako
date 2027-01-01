@@ -22,7 +22,7 @@ type Evidence={
   evidence:string|null;details:string|null;
 };
 export type OfferDecision={
-  experimentId:number;decision:Decision;reason:string;nextStep:string;buyer:string;problem:string;
+  experimentId:number;serviceId:string|null;serviceScope:string|null;decision:Decision;reason:string;nextStep:string;buyer:string;problem:string;
   source:string|null;observedAt:number|null;trigger:string;contact:string;price:string;
   expectedCosts:string;availableSlots:string;sample:string;paymentPath:string;checkedAt:number;
   commitmentAuthorized:false;reviewEvidence?:ReturnType<typeof reviewEvidenceFor>;
@@ -66,7 +66,7 @@ function assess(e:Evidence,now:number,approved:readonly string[],samples:Map<str
   try{details=JSON.parse(e.details??"{}")??{};}catch{}
   const output=samples.get(key)??"";
   const result:OfferDecision={
-    experimentId:e.experimentId,decision:"defer",reason:"No current supported buyer request.",
+    experimentId:e.experimentId,serviceId:id,serviceScope:service?.scope??null,decision:"defer",reason:"No current supported buyer request.",
     nextStep:"Find a dated buyer request and confirm scope, price and permission to reply.",
     buyer:e.market,problem:e.evidence??"Unconfirmed",source:e.source,observedAt:e.observedAt,
     trigger:e.kind==="buyer-request" ? "Recorded buyer request"+(details.deadline?" · deadline "+details.deadline:" · deadline unconfirmed")+" · workaround unconfirmed" : "Unconfirmed",

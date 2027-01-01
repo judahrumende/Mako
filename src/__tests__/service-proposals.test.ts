@@ -30,10 +30,16 @@ it("prices the floor from evidenced delivery time, all-in costs and GST",()=>{
 
 import * as mandate from "../commerce/commercial-mandate.js";
 import {serviceQuoteSchema,serviceQuote} from "../commerce/service-quotes.js";
-import {initializeProposal,latestProposal,reviseServiceProposal,acceptedProposalFor,checkProposal} from "../commerce/service-proposals.js";
+import {initializeProposal,latestProposal,reviseServiceProposal as reviseRaw,acceptedProposalFor,checkProposal} from "../commerce/service-proposals.js";
 import {issueServiceOrder,serviceInvoice} from "../commerce/service-orders.js";
 import {offerReviewContext,recordOfferReviewEvidence} from "../commerce/offer-validation.js";
 import {saveOfferReviewEvidence} from "../commerce/offer-review-evidence.js";
+
+type ObservedRevisionInput=Omit<Parameters<typeof reviseRaw>[0],"expectedRevision"> & {expectedRevision?:number};
+function reviseObserved(input:ObservedRevisionInput){
+  const expectedRevision=input.expectedRevision??withSales(db=>latestProposal(db,input.messageId)?.revision??0);
+  return reviseRaw({...input,expectedRevision});
+}
 
 function observe(id:string,lead:string,at:number){
   withSales(db=>db.prepare(
@@ -55,7 +61,7 @@ it("selects the latest observation for the quoted buyer within the trial",()=>{
   recordOfferReviewEvidence(2,evidence);
   observe("buyer-b","other-buyer",now-2000);
   expect(offerReviewContext(2).observationId).toBe("buyer-b");
-  const revise=()=>reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true});
+  const revise=()=>reviseObserved({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true});
   const first=revise();
   if(first.blocked)throw Error(first.reason);
   expect(first.proposal.quoteEvidence?.offer).toMatchObject({observationId:"buyer-a",reviewEvidence:evidence});
@@ -71,11 +77,22 @@ it("selects the latest observation for the quoted buyer within the trial",()=>{
   expect(future.proposal.quoteEvidence?.offer).toBeNull();
 });
 
+it("rejects missing, unsafe and stale observed revisions without changing the proposal",()=>{
+  draft();
+  const original=withSales(db=>latestProposal(db,"draft"))!;
+  const revise=(expectedRevision:unknown)=>reviseRaw({messageId:"draft",priceCents:3000,turnaroundHours:48,
+    approved:true,expectedRevision} as Parameters<typeof reviseRaw>[0]);
+  expect(()=>revise(undefined)).toThrow(/Proposal changed/);
+  expect(()=>revise(Number.MAX_SAFE_INTEGER+1)).toThrow(/Proposal changed/);
+  expect(()=>revise(original.revision-1)).toThrow(/Proposal changed/);
+  expect(withSales(db=>latestProposal(db,"draft"))).toEqual(original);
+});
+
 it("allows missing buyer evidence without borrowing another buyer's observation",()=>{
   draft();
   otherBuyer();
   observe("other","other-buyer",Date.now()-1000);
-  const result=reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true});
+  const result=reviseObserved({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true});
   if(result.blocked)throw Error(result.reason);
   expect(result.proposal.quoteEvidence?.offer).toBeNull();
 });
@@ -89,7 +106,7 @@ function otherBuyer(){
 it("reports unreadable research instead of treating it as missing",()=>{
   draft();
   withSales(db=>db.exec("ALTER TABLE demand_observations RENAME COLUMN recordedAt TO brokenTime"));
-  expect(reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true}))
+  expect(reviseObserved({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true}))
     .toMatchObject({blocked:true,reason:expect.stringContaining("recordedAt")});
 });
 
@@ -98,7 +115,7 @@ it("preserves the stale status of a buyer's recorded review",()=>{
   const now=Date.now();
   observe("stale","buyer",now-31*86400000);
   saveOfferReviewEvidence(2,review("stale",now-31*86400000));
-  const result=reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true});
+  const result=reviseObserved({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true});
   if(result.blocked)throw Error(result.reason);
   expect(result.proposal.quoteEvidence?.offer?.reviewEvidence).toMatchObject({observationId:"stale",current:false});
 });
@@ -109,7 +126,7 @@ it("keeps the quote-time observation and capacity when research is replaced",()=
   observe("original","buyer",now-2000);
   const evidence=review("original",now-1000);
   recordOfferReviewEvidence(2,evidence);
-  const result=reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true});
+  const result=reviseObserved({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true});
   if(result.blocked)throw Error(result.reason);
   const pinned=result.proposal.quoteEvidence;
   expect(pinned).toMatchObject({offer:{observationId:"original",reviewEvidence:evidence},
@@ -147,9 +164,9 @@ it("revises within the floor, records exceptions and accepts only the exact sent
   const first=withSales(db=>latestProposal(db,"draft")!);
   expect(first.body).toContain("Scope:");
   expect(first.body).toContain("Exclusions:");
-  expect(reviseServiceProposal({messageId:"draft",priceCents:2000,turnaroundHours:48,approved:true})).toMatchObject({blocked:true});
-  expect(reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true,claims:"Guaranteed savings"})).toMatchObject({blocked:true});
-  const result=reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:72,approved:true});
+  expect(reviseObserved({messageId:"draft",priceCents:2000,turnaroundHours:48,approved:true})).toMatchObject({blocked:true});
+  expect(reviseObserved({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true,claims:"Guaranteed savings"})).toMatchObject({blocked:true});
+  const result=reviseObserved({messageId:"draft",priceCents:3000,turnaroundHours:72,approved:true});
   if(result.blocked)throw Error(result.reason);
   const p=result.proposal;
   expect(p.revision).toBe(2);
@@ -170,7 +187,7 @@ it("revises within the floor, records exceptions and accepts only the exact sent
 it("binds an owner-entered delivery date to the exact quote and accepted proposal",()=>{
   draft();
   const deliveryBy=new Date(Date.now()+7*86400000).toISOString().slice(0,10);
-  const result=reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:72,deliveryBy,approved:true});
+  const result=reviseObserved({messageId:"draft",priceCents:3000,turnaroundHours:72,deliveryBy,approved:true});
   if(result.blocked)throw Error(result.reason);
   const p=result.proposal;
   expect(p.deliveryBy).toBe(deliveryBy);
@@ -190,16 +207,16 @@ it("makes a changed delivery date a new acceptance and rejects impossible or exp
   draft();
   const firstDate=new Date(Date.now()+7*86400000).toISOString().slice(0,10);
   const secondDate=new Date(Date.now()+8*86400000).toISOString().slice(0,10);
-  const first=reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:72,deliveryBy:firstDate,approved:true});
-  const second=reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:72,deliveryBy:secondDate,approved:true});
+  const first=reviseObserved({messageId:"draft",priceCents:3000,turnaroundHours:72,deliveryBy:firstDate,approved:true});
+  const second=reviseObserved({messageId:"draft",priceCents:3000,turnaroundHours:72,deliveryBy:secondDate,approved:true});
   if(first.blocked || second.blocked)throw Error("Expected supported dated revisions.");
   expect(second.proposal.revision).toBe(first.proposal.revision+1);
   expect(second.proposal.acceptance).not.toBe(first.proposal.acceptance);
   expect(second.proposal.body).toContain(`Delivery by ${secondDate} (UTC).`);
-  expect(reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:72,deliveryBy:"2027-02-30",approved:true})).toMatchObject({blocked:true});
-  expect(reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:72,
+  expect(reviseObserved({messageId:"draft",priceCents:3000,turnaroundHours:72,deliveryBy:"2027-02-30",approved:true})).toMatchObject({blocked:true});
+  expect(reviseObserved({messageId:"draft",priceCents:3000,turnaroundHours:72,
     deliveryBy:new Date(Date.now()-2*86400000).toISOString().slice(0,10),approved:true})).toMatchObject({blocked:true});
-  expect(reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:72,
+  expect(reviseObserved({messageId:"draft",priceCents:3000,turnaroundHours:72,
     deliveryBy:new Date(Date.now()+2*86400000).toISOString().slice(0,10),approved:true})).toMatchObject({blocked:true});
   withSales(db=>{
     db.prepare("UPDATE sales_messages SET state='sent',sentAt=? WHERE id='draft'").run(Date.now()-3000);
@@ -251,7 +268,7 @@ it("requires a claimed exact proposal and rechecks standing authority before a s
     lawfulBasis:"Fixture jurisdiction and consent",platformBasis:"Fixture mailbox rules",expiresAt,approved:true});
   vi.spyOn(tools,"businessSalesStatus").mockReturnValue({mailboxActive:true,email:"seller@example.invalid",pending:false,
     reservedMills:0,allowanceMills:100,costs:{send:1}} as unknown as ReturnType<typeof tools.businessSalesStatus>);
-  const revision=reviseServiceProposal({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true});
+  const revision=reviseObserved({messageId:"draft",priceCents:3000,turnaroundHours:48,approved:true});
   expect(revision.blocked).toBe(false);
   const effect=queueApprovedProposal("draft","seller@example.invalid")!;
   await withSalesLock(home,async lease=>{
@@ -282,7 +299,7 @@ function business(){
 }
 it("shows a specific out-of-catalogue price for owner review and applies it once",()=>{
   draft(); business();
-  const result=reviseServiceProposal({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
+  const result=reviseObserved({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
   expect(result).toMatchObject({blocked:true});
   const [item]=exceptionInbox();
   expect(item).toMatchObject({messageId:"draft",buyer:"test",recipient:"buyer@example.invalid",
@@ -301,7 +318,7 @@ it("shows a specific out-of-catalogue price for owner review and applies it once
 
 it("rejects stale exception decisions after permission or terms change",()=>{
   draft(); business();
-  reviseServiceProposal({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
+  reviseObserved({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
   const [item]=exceptionInbox();
   withSales(db=>db.prepare("UPDATE sales_leads SET consentAt=NULL WHERE id='buyer'").run());
   expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true})).toThrow();
@@ -310,9 +327,9 @@ it("rejects stale exception decisions after permission or terms change",()=>{
 
 it("holds the old draft while a decision is pending and revises only within the normal limits",()=>{
   draft(); business();
-  reviseServiceProposal({messageId:"draft",priceCents:4900,turnaroundHours:48,approved:true});
+  reviseObserved({messageId:"draft",priceCents:4900,turnaroundHours:48,approved:true});
   const original=withSales(db=>latestProposal(db,"draft")!);
-  reviseServiceProposal({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
+  reviseObserved({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
   const [item]=exceptionInbox();
   expect(()=>withSales(db=>checkProposal(db,"draft",original.body,2,"csv-cleanup"))).toThrow();
   expect(()=>decideDealException({id:item.id,revision:item.revision,decision:"revise",confirmed:true,
@@ -326,7 +343,7 @@ it("holds the old draft while a decision is pending and revises only within the 
 
 it("honours the exact approved exceptional quote on buyer acceptance",()=>{
   draft(); business();
-  reviseServiceProposal({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
+  reviseObserved({messageId:"draft",priceCents:5900,turnaroundHours:48,approved:true});
   const [item]=exceptionInbox();
   decideDealException({id:item.id,revision:item.revision,decision:"approve",confirmed:true});
   const p=withSales(db=>latestProposal(db,"draft")!);

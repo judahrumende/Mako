@@ -60,6 +60,19 @@ it("records a dated offer decision in the commercial review and rejects unsuppor
       .toMatchObject({decision:"test",price:"AUD 49.00"});
     expect(status.offerDecisions.items.find((d:{experimentId:number})=>d.experimentId===45))
       .toMatchObject({decision:"defer",reason:expect.stringMatching(/stale/)});
+    expect(status.offerComparison).toMatchObject({
+      checkedAt:expect.any(Number),
+      authority:"private-research-only",
+      primary:{experimentId:44,responseRoute:"Reply to the request",recipientPermission:expect.stringMatching(/unverified|unknown/i)},
+      fallback:null,
+      liveSelection:"unproven",
+    });
+    expect(status.offerComparison.candidates).toEqual(expect.arrayContaining([
+      expect.objectContaining({experimentId:44,substitute:"Unrecorded",cost:expect.stringMatching(/Cash and labour cost unverified/)}),
+      expect.objectContaining({experimentId:44,source:"https://example.invalid/csv",responseRoute:"Reply to the request",
+        recipientPermission:expect.stringMatching(/unverified|unknown/i)}),
+      expect.objectContaining({experimentId:42,recipientPermission:expect.stringMatching(/unverified|unknown/i)}),
+    ]));
     expect(offerDecisionFor(44)?.decision).toBe("test");
     expect(offerDecisionFor(44,now+31*86400000)).toBeUndefined();
     // Audit evidence must support the selected AUD price and its cost floor.
@@ -84,10 +97,32 @@ it("records a dated offer decision in the commercial review and rejects unsuppor
     expect((await (await fetch(base)).json()).total).toBe(1);
     withSales(db=>db.prepare("INSERT INTO demand_observations(id,experimentId,kind,sourceUrl,evidence,recordedAt,details) VALUES ('withdrawn',44,'loss','https://example.invalid/csv','Buyer withdrew request',?,null)").run(Date.now()));
     expect(offerDecisionFor(44)).toBeUndefined();
+    const afterNewEvidence=await (await fetch("http://127.0.0.1:"+address.port+"/api/commercial-operation")).json();
+    expect(afterNewEvidence.offerComparison.primary).toBeNull();
+    expect(afterNewEvidence.offerComparison.candidates).toEqual(expect.arrayContaining([
+      expect.objectContaining({experimentId:44,decision:null,savedDecision:"test",decisionStatus:"requires-refresh"}),
+    ]));
     await commercialTick();
     const history=await (await fetch(base)).json();
     expect(history.total).toBe(2);
     expect(history.items[0].decision).toBe("defer");
+    const withdrawalExperimentId=withSales(db=>db.prepare("SELECT COALESCE(MAX(id),0)+1 FROM demand_experiments").pluck().get() as number);
+    withSales(db=>{
+      db.prepare("INSERT INTO demand_experiments(id,hypothesis,market,channel,startedAt,timeLimitMinutes,serviceId,automatic) VALUES (?,'CSV cleanup','Operations','buyer-requests',?,60,'csv-cleanup',1)").run(withdrawalExperimentId,Date.now()-1000);
+      db.prepare("INSERT INTO demand_observations(id,experimentId,kind,sourceUrl,evidence,recordedAt,details) VALUES (? ,?,'buyer-request','https://example.invalid/permission','Need CSV cleanup this week',?,?)")
+        .run("csv-approved-"+withdrawalExperimentId,withdrawalExperimentId,Date.now()-500,JSON.stringify({fit:"supported",responseRoute:"Reply to buyer"}));
+    });
+    await commercialTick();
+    const beforeWithdrawal=await (await fetch("http://127.0.0.1:"+address.port+"/api/commercial-operation")).json();
+    expect(beforeWithdrawal.offerComparison.primary.experimentId).toBe(withdrawalExperimentId);
+    selectServices([],1,catalogueRevision,true);
+    expect(offerDecisionFor(withdrawalExperimentId)).toBeUndefined();
+    const afterWithdrawal=await (await fetch("http://127.0.0.1:"+address.port+"/api/commercial-operation")).json();
+    expect(afterWithdrawal.offerComparison.primary).toBeNull();
+    expect(afterWithdrawal.offerComparison.candidates).toEqual(expect.arrayContaining([
+      expect.objectContaining({experimentId:withdrawalExperimentId,decision:null,savedDecision:"test",decisionStatus:"requires-refresh",
+        responseRoute:"Reply to buyer",recipientPermission:expect.stringMatching(/unverified|unknown/i)}),
+    ]));
     for(const engine of [chromium,webkit]){
       const browser=await engine.launch();
       try{
@@ -98,8 +133,13 @@ it("records a dated offer decision in the commercial review and rejects unsuppor
           await page.goto("http://127.0.0.1:"+address.port+"/settings?theme="+theme+"#commercial");
           try{await page.getByText("Offer validation",{exact:true}).click();}
           catch(error){throw Error("Offer panel unavailable: "+(await page.locator("body").innerText()).slice(-2500),{cause:error});}
-          await page.getByText("Experiment 42 · reject",{exact:true}).click();
-          await expect.poll(()=>page.getByText(/Price-list comparison cannot establish savings/).isVisible()).toBe(true);
+          expect(await page.getByText(/Actual permitted reach/).count()).toBe(0);
+          await page.getByText("Private offer comparison",{exact:true}).click();
+          const comparisonPanel=page.locator("details.ar-details").filter({hasText:"Private offer comparison"}).last();
+          await expect.poll(()=>comparisonPanel.innerText()).toContain("Response route ·");
+          await expect.poll(()=>comparisonPanel.innerText()).toContain("Recipient permission ·");
+          await page.getByText("Experiment 42 · reject",{exact:true}).last().click();
+          await expect.poll(()=>page.getByText(/Price-list comparison cannot establish savings/).last().isVisible()).toBe(true);
           expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
           await page.close();
         }

@@ -18,6 +18,7 @@ import { discoveryScheduleStatus } from "../commerce/discovery-scheduler.js";
 import { businessSellerSummary, configureBusinessInbox, recordBusinessSupport } from "../commerce/business-sellers.js";
 import { reconcileCustomerFinders, finderStatus, finderAssignment, managerProspects, managerProspectHistory, managerBuyingRequestHistory, pauseCustomerFinder, replaceCustomerFinder } from "../commerce/customer-finder.js";
 import { approvedServiceIds } from "../commerce/service-mandate.js";
+import { rankServices,serviceSignals } from "../commerce/service-discovery.js";
 import { createHmac,randomBytes } from "node:crypto";
 import { publicOffer } from "../commerce/public-offer.js";
 import { commercialChecks, commercialEnabled, commercialMandate, decideOperation } from "../commerce/commercial-mandate.js";
@@ -32,7 +33,7 @@ import { localReadOrMutation, readJsonBody, sendJson, type RouteHandler } from "
 import { venturePage, ventureSummary } from "../commerce/ventures.js";
 
 import {channelSelectionFor} from "../commerce/channel-selection.js";
-import { offerDecisionPage } from "../commerce/offer-validation.js";
+import { offerDecisionFor, offerDecisionPage } from "../commerce/offer-validation.js";
 import { bindIntroductionSeller, recordIntroductionPermission, revokeIntroductionPermission, introductionReview } from "../commerce/scoped-introductions.js";
 import { withSalesLock } from "../dispatch-lock.js";
 import { fleetDirectory } from "../fleet-paths.js";
@@ -44,6 +45,36 @@ function confirmation(binding:string,revision:number){
 function offerReviewPage(offset=0,experimentId?:number){
   const page=offerDecisionPage(offset,experimentId);
   return {...page,items:page.items.map(d=>({...d,channelSelection:channelSelectionFor(d.experimentId)}))};
+}
+function offerComparison(now=Date.now()){
+  const {items}=offerDecisionPage();
+  const ids=approvedServiceIds();
+  const ranks=new Map(rankServices(ids,serviceSignals(ids,now)).map(r=>[r.serviceId,r]));
+  const candidates=items.map(d=>{
+    const current=offerDecisionFor(d.experimentId,now);
+    return {
+      experimentId:d.experimentId,checkedAt:d.checkedAt,decision:current?.decision??null,savedDecision:d.decision,
+      decisionStatus:current?"current":"requires-refresh",reason:d.reason,nextStep:d.nextStep,
+      buyer:d.buyer,problem:d.problem,source:d.source,observedAt:d.observedAt,
+      recency:d.observedAt===null?"No dated buyer evidence":d.observedAt>now?"Invalid future observation":now-d.observedAt<30*86400000?"Current dated observation":"Stale dated observation",
+      substitute:d.reviewEvidence?.workaround??"Unrecorded",
+      scope:d.serviceId?d.serviceScope:"Supplier price-list comparison; quantities and margin outcome require validation.",
+      existingScore:d.serviceId?ranks.get(d.serviceId)?.score??null:null,
+      existingScoreReason:d.serviceId?ranks.get(d.serviceId)?.reason??"No existing score.":"No matching service score.",
+      responseRoute:d.contact==="Unconfirmed"?null:d.contact,
+      recipientPermission:"Unverified; no exact current recipient-permission evidence is linked.",
+      price:d.price,cost:d.expectedCosts,settlement:d.paymentPath,deliveryCapacity:d.availableSlots,
+      sample:d.sample,
+    };
+  });
+  const preference=(d:typeof candidates[number])=>d.decision==="test"?0:d.decision==="defer"?1:2;
+  const freshness=(d:typeof candidates[number])=>d.observedAt!==null&&d.observedAt<=now&&now-d.observedAt<30*86400000?0:1;
+  const score=(d:typeof candidates[number])=>d.existingScore??Number.NEGATIVE_INFINITY;
+  const ranked=[...candidates].sort((a,b)=>freshness(a)-freshness(b)||score(b)-score(a)||preference(a)-preference(b)||
+    (b.observedAt??0)-(a.observedAt??0)||a.experimentId-b.experimentId);
+  const validated=ranked.filter(d=>d.decisionStatus==="current"&&d.decision==="test"&&freshness(d)===0);
+  return {checkedAt:now,authority:"private-research-only" as const,liveSelection:"unproven" as const,
+    primary:validated[0]??null,fallback:validated[1]??null,candidates};
 }
 
 function status(clockOnly:boolean){
@@ -66,7 +97,7 @@ function status(clockOnly:boolean){
     return {...basic,readiness:{ready:readiness.ready,items:readiness.items.map(({binding:scopeBinding,...item})=>({
       ...item,confirmation:scopeBinding?confirmation(scopeBinding,0):null
     }))},changed,confirmation:confirmation(binding,revision),revision,limits,blockers,channels:channels(),
-      ventures:launch?ventureSummary():undefined,offerDecisions:offerReviewPage(),teams:teamRoster(),lastCheck:mandate?.lastCheck,report:mandate?.report?JSON.parse(mandate.report):null};
+      ventures:launch?ventureSummary():undefined,offerDecisions:offerReviewPage(),offerComparison:offerComparison(now),teams:teamRoster(),lastCheck:mandate?.lastCheck,report:mandate?.report?JSON.parse(mandate.report):null};
   } catch {
     return {...basic,revision,teams:[],channels:[],blockers:["Check sales connections, funded assignments and Finance."]};
   }
@@ -131,7 +162,7 @@ export const commercialRoute:RouteHandler=async({request,response,pathname,searc
     if(offers){
       const offset=Number(searchParams.get("offset")??0);
       const id=searchParams.get("experimentId");
-      return sendJson(response,200,offerReviewPage(offset,id===null?undefined:Number(id)));
+      return sendJson(response,200,{...offerReviewPage(offset,id===null?undefined:Number(id)),comparison:offerComparison()});
     }
     if(finders){
       const businessId=searchParams.get("businessId");

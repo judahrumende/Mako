@@ -557,8 +557,27 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
       consent:"Buyer explicitly requested the quote in the original thread",approved:true});
     const draft=await action("/api/sales",{action:"draft",id:lead.id});
     const deliveryBy=new Date(Date.now()+4*86400000).toISOString().slice(0,10);
-    await action(services,{action:"revise",messageId:draft.id,currency:"USD",priceCents:250000,turnaroundHours:48,
-      deliveryBy,approved:true});
+    const initialStatus=await (await fetch(owner+services)).json();
+    const initialProposal=initialStatus.proposals.drafts.find((item:{messageId:string})=>item.messageId===draft.id).proposal;
+    expect(initialProposal).toMatchObject({revision:1,currency:"AUD",priceCents:4900});
+    const initialSnapshot=JSON.stringify(initialProposal);
+    const attemptedScopeChange=await post(owner,services,{action:"revise",messageId:draft.id,
+      expectedRevision:initialProposal.revision,scope:"Custom CSV enrichment beyond the approved catalogue",currency:"USD",
+      priceCents:250000,turnaroundHours:48,deliveryBy,approved:true});
+    expect(attemptedScopeChange.status).toBe(409);
+    expect((await (await fetch(owner+services)).json()).proposals.drafts
+      .find((item:{messageId:string})=>item.messageId===draft.id).proposal).toEqual(initialProposal);
+    const revisedStatus=await action(services,{action:"revise",messageId:draft.id,expectedRevision:initialProposal.revision,
+      currency:"USD",priceCents:250000,turnaroundHours:48,deliveryBy,approved:true});
+    const revisedProposal=revisedStatus.proposals.drafts.find((item:{messageId:string})=>item.messageId===draft.id).proposal;
+    expect(revisedProposal).toMatchObject({revision:initialProposal.revision+1,currency:"USD",priceCents:250000,deliveryBy});
+    expect(JSON.stringify(initialProposal)).toBe(initialSnapshot);
+    const staleRevision=await post(owner,services,{action:"revise",messageId:draft.id,expectedRevision:initialProposal.revision,
+      currency:"USD",priceCents:240000,turnaroundHours:48,deliveryBy,approved:true});
+    expect(staleRevision.status).toBe(409);
+    const afterStaleRevision=await (await fetch(owner+services)).json();
+    expect(afterStaleRevision.proposals.drafts.find((item:{messageId:string})=>item.messageId===draft.id).proposal)
+      .toEqual(revisedProposal);
     const {salesLead}=await import("../sales.js");
     const quote=salesLead(lead.id).messages[0];
     const line=quote.body.split("\n").find(s=>s.startsWith("I accept csv-cleanup USD"))!;
@@ -581,7 +600,21 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     expect(acceptedContract).toMatchObject({replyId:"accepted-quote",proposal:{messageId:quote.id,revision:2,
       leadId:lead.id,experimentId:1,serviceId:"csv-cleanup",seller:{contact:"seller@example.com"},
       recipient:"buyer@example.net",currency:"USD",priceCents:250000,turnaroundHours:48,deliveryBy}});
+    const acceptedContractSnapshot=JSON.stringify(acceptedContract?.proposal);
     expect(quote.body).toContain(`Delivery by ${deliveryBy} (UTC).`);
+    const acceptedScopeChange=await post(owner,services,{action:"revise",messageId:quote.id,
+      expectedRevision:acceptedContract?.proposal.revision,scope:"Custom CSV enrichment beyond the approved catalogue",
+      currency:"USD",priceCents:240000,turnaroundHours:48,deliveryBy,approved:true});
+    expect(acceptedScopeChange.status).toBe(409);
+    const acceptedRevision=await post(owner,services,{action:"revise",messageId:quote.id,
+      expectedRevision:acceptedContract?.proposal.revision,currency:"USD",priceCents:240000,turnaroundHours:48,deliveryBy,approved:true});
+    expect(acceptedRevision.status).toBe(409);
+    const changedInputReplay=await post(owner,services,{action:"issue",...accepted,input:"city,count\nPerth,2\nSydney,3",
+      approved:true,inputApproved:true});
+    expect(changedInputReplay.status).toBe(409);
+    expect(JSON.stringify(acceptedProposalFor(reference)?.proposal)).toBe(acceptedContractSnapshot);
+    expect((await (await fetch(owner+services)).json()).orders.find((item:{reference:string})=>item.reference===reference).acceptedProposal)
+      .toEqual(acceptedContract?.proposal);
     const replay=await action(services,{action:"issue",...accepted,input:"city,count\nPerth,2\nPerth,2",approved:true,inputApproved:true});
     expect(replay).toMatchObject({reference,token});
     const attribution=()=>{
@@ -650,7 +683,10 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
     // quote and payment. No repeat credit is inferred from the first order.
     recordBusinessInbound("seller@example.com",{...request,id:"repeat-request",receivedAt:Date.now()});
     const repeatDraft=await action("/api/sales",{action:"draft",id:lead.id});
-    await action(services,{action:"revise",messageId:repeatDraft.id,currency:"USD",priceCents:250000,turnaroundHours:48,approved:true});
+    const repeatProposalStatus=await (await fetch(owner+services)).json();
+    const repeatProposal=repeatProposalStatus.proposals.drafts.find((item:{messageId:string})=>item.messageId===repeatDraft.id).proposal;
+    await action(services,{action:"revise",messageId:repeatDraft.id,expectedRevision:repeatProposal?.revision??0,
+      currency:"USD",priceCents:250000,turnaroundHours:48,approved:true});
     const repeatQuote=salesLead(lead.id).messages.find(m=>m.id===repeatDraft.id)!;
     const repeatLine=repeatQuote.body.split("\n").find(s=>s.startsWith("I accept csv-cleanup USD"))!;
     expect(repeatLine).not.toBe(line);
