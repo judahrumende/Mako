@@ -72,6 +72,176 @@ export function mountFinance(main, params = new URLSearchParams(location.search)
     return ledger;
   }
 
+  function paymentMoney(currency, cents) {
+    if (cents === null || !Number.isSafeInteger(cents)) return "Amount unavailable";
+    const symbol = currency === "AUD" ? "A$" : currency === "USD" ? "US$" : `${currency} `;
+    return symbol + new Intl.NumberFormat("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(cents / 100);
+  }
+
+  function paymentTime(at) {
+    if (!Number.isSafeInteger(at)) return "Not recorded";
+    return new Intl.DateTimeFormat(undefined, {
+      year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+    }).format(new Date(at));
+  }
+
+  function paymentTone(text) {
+    if (/conflict|review|unavailable|held|unmatched|not matched|no matching|does not match|reversed/i.test(text)) return "attention";
+    if (/confirmed|matched/i.test(text)) return "success";
+    return "neutral";
+  }
+
+  const paymentKinds = {
+    capture: "Customer capture",
+    "capture-correction": "Capture correction",
+    "provider-fee": "Provider fee",
+    "provider-fee-correction": "Provider fee correction",
+    "provider-settlement": "Provider settlement",
+    "customer-refund": "Customer refund",
+    "customer-refund-correction": "Customer refund correction",
+    "customer-reversal": "Customer reversal",
+    "customer-reversal-correction": "Customer reversal correction",
+    "bank-receipt": "Matching bank receipt",
+    "bank-refund": "Bank refund",
+    "bank-reversal": "Bank reversal",
+    "bank-fee": "Bank fee",
+    conflict: "Conflicting provider evidence",
+  };
+
+  function paymentFact(labelText, value) {
+    return el("div", "ws-payment-evidence-fact", el("dt", "", labelText), el("dd", "", value));
+  }
+
+  function paymentRecord(record) {
+    const amount = record.amountCents === null ? "Amount unavailable" :
+      `${record.amountCents < 0 ? "−" : "+"}${paymentMoney(record.currency, Math.abs(record.amountCents))}`;
+    const effective = el("time", "", paymentTime(record.effectiveAt));
+    const observed = el("time", "", paymentTime(record.observedAt));
+    if (Number.isSafeInteger(record.effectiveAt)) effective.dateTime = new Date(record.effectiveAt).toISOString();
+    if (Number.isSafeInteger(record.observedAt)) observed.dateTime = new Date(record.observedAt).toISOString();
+    return el("li", "ws-payment-evidence-record",
+      el("div", "ws-payment-evidence-record-head",
+        grow(el("h3", "", paymentKinds[record.kind] ?? "Payment evidence"),
+          meta(`${record.source} · ${record.reference}`)), state(record.status, paymentTone(record.status))),
+      el("dl", "ws-payment-evidence-facts",
+        paymentFact("Business", record.business), paymentFact("Currency", record.currency),
+        paymentFact("Amount", amount), paymentFact("Effective", effective), paymentFact("Observed", observed)));
+  }
+
+  function paymentTrail(trail) {
+    const bankMovement = trail.bankNetCents === null ? trail.bankStatus : paymentMoney(trail.currency, trail.bankNetCents);
+    const bankValue = el("span", "ws-payment-evidence-bank-value", bankMovement, state(trail.bankStatus, paymentTone(trail.bankStatus)));
+    return inline(
+      el("dl", "ws-payment-evidence-totals",
+        paymentFact("Net customer receipts", paymentMoney(trail.currency, trail.customerNetCents)),
+        paymentFact("Provider fee", trail.feeCents === null ? "Unavailable" : paymentMoney(trail.currency, trail.feeCents)),
+        paymentFact("Net bank movement", bankValue)),
+      trail.records.length ? el("ol", "ws-payment-evidence-records", ...trail.records.map(paymentRecord)) :
+        el("p", "ws-empty", "No payment source records are available."),
+      trail.review.length ? el("ul", "ws-payment-evidence-review", ...trail.review.map(reason => el("li", "", reason))) : null,
+      meta(trail.ownerPayoutLabel));
+  }
+
+  function customerPaymentEvidence() {
+    const host = el("div", "ws-customer-payment-evidence");
+    const list = el("div", "ws-customer-payment-list");
+    const nodes = new Map();
+    let signature;
+
+    function itemFor(payment) {
+      const summary = el("summary", "ws-customer-payment-summary");
+      const panel = el("div", "ws-customer-payment-detail");
+      const details = el("details", "ar-details", summary, el("div", "ar-stack", panel));
+      details.dataset.paymentId = payment.id;
+      const item = { details, summary, panel, loading: false, loaded: false, signature: "" };
+      details.addEventListener("toggle", () => { if (details.open) void loadDetail(item, true); });
+      return item;
+    }
+
+    async function loadDetail(item, retry = false) {
+      if (item.loading || (item.loaded && !retry)) return;
+      item.loading = true;
+      item.panel.setAttribute("aria-busy", "true");
+      item.panel.replaceChildren(meta("Loading payment evidence…"));
+      try {
+        const { trail } = await get(`/api/customer-payment-trail?id=${encodeURIComponent(item.details.dataset.paymentId)}`);
+        item.panel.replaceChildren(paymentTrail(trail));
+        item.loaded = true;
+      } catch {
+        item.loaded = false;
+        item.panel.replaceChildren(state("Payment evidence is unavailable.", "failed"), action("Try again", () => void loadDetail(item, true)));
+      } finally {
+        item.loading = false;
+        item.panel.removeAttribute("aria-busy");
+      }
+    }
+
+    function render(payments) {
+      const next = JSON.stringify(payments);
+      if (next === signature) return;
+      signature = next;
+      host.setAttribute("aria-busy", "false");
+      let section = host.querySelector(".ws-customer-payment-card");
+      if (!section) {
+        section = card(
+          inline(grow(el("h2", "", "Customer payment evidence"),
+            meta("Customer receipts and bank movement")), meta("Read only")),
+          el("p", "ws-payment-evidence-intro", "Customer receipts, provider settlement, and bank movement are separate records. Owner payout needs its own verified evidence."),
+          list);
+        section.classList.add("ws-customer-payment-card");
+        host.replaceChildren(section);
+      }
+      if (payments.length) list.querySelector(":scope > .ws-empty")?.remove();
+      const keep = new Set();
+      const nextNodes = new Map();
+      payments.forEach((payment, index) => {
+        let item = nodes.get(payment.id);
+        if (!item) item = itemFor(payment);
+        const itemSignature = JSON.stringify(payment);
+        if (item.signature !== itemSignature) {
+          item.summary.replaceChildren(
+            grow(el("strong", "", payment.business), meta(`${payment.reference} · ${payment.currency}`)),
+            grow(el("strong", "", `${paymentMoney(payment.currency, payment.netCents)} net customer receipts`),
+              meta(`Bank evidence · ${payment.bankStatus}`)),
+            state(payment.status, paymentTone(payment.status)));
+          item.signature = itemSignature;
+          if (item.details.open && item.loaded) void loadDetail(item, true);
+        }
+        const at = list.children[index];
+        if (at !== item.details) list.insertBefore(item.details, at ?? null);
+        keep.add(payment.id);
+        nextNodes.set(payment.id, item);
+      });
+      for (const [id, item] of nodes) if (!keep.has(id)) item.details.remove();
+      nodes.clear();
+      for (const [id, item] of nextNodes) nodes.set(id, item);
+      if (!payments.length) list.replaceChildren(el("p", "ws-empty", "No customer payment evidence is recorded."));
+    }
+
+    let loading = false;
+    async function refresh() {
+      if (loading) return;
+      loading = true;
+      host.setAttribute("aria-busy", "true");
+      try {
+        const result = await get("/api/customer-payment-trail");
+        render(Array.isArray(result.payments) ? result.payments : []);
+      } catch {
+        signature = undefined;
+        host.setAttribute("aria-busy", "false");
+        host.replaceChildren(card(
+          el("h2", "", "Customer payment evidence"),
+          state("Customer payment evidence is unavailable.", "failed"),
+          action("Try again", () => void refresh())));
+      } finally {
+        loading = false;
+      }
+    }
+
+    void refresh();
+    return { host, refresh };
+  }
+
   function moneyReceivedTrend() {
     const result = el("div", "");
     result.setAttribute("aria-busy", "true");
@@ -152,14 +322,16 @@ export function mountFinance(main, params = new URLSearchParams(location.search)
           pane.classList.add("ws-finance-overview");
           const amounts = {};
           let ledger = recordedMoney(finances, pending, amounts);
+          const evidence = customerPaymentEvidence();
           const setup = agentSetupEmpty();
           setup.hidden = !!agents.length;
-          pane.replaceChildren(moneyReceivedTrend(), ledger, financeCalendar(main), setup);
+          pane.replaceChildren(moneyReceivedTrend(), ledger, evidence.host, financeCalendar(main), setup);
           let signature = JSON.stringify([finances, pending?.length]);
           watchVisible(async () => {
             try {
               const [next, requests] = await Promise.all([get("/api/agents"), get("/api/purchase-notifications")]);
               setup.hidden = !!next.agents.length;
+              void evidence.refresh();
               const snapshot = JSON.stringify([next.finances, requests.pending.length]);
               if (snapshot !== signature) {
                 const focus = ledger.contains(document.activeElement) ? document.activeElement.href : null;
