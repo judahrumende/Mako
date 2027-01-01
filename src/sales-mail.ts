@@ -619,7 +619,7 @@ async function confirmMail(input: SentMail, saved: Session, ordinaryThread?: { t
   const headers = { Authorization: `Bearer ${saved.accessToken}` };
   const query = new URLSearchParams({ q: `in:sent rfc822msgid:${id.slice(1, -1)}`, maxResults: "2" });
   const result = await requestSalesJson(saved, `${gmail}/messages?${query}`, { headers });
-  if (!Array.isArray(result.messages) || result.messages.length !== 1 || ordinaryThread && result.nextPageToken) return null;
+  if (!Array.isArray(result.messages) || result.messages.length !== 1 || (result.nextPageToken != null && result.nextPageToken !== "")) return null;
   const candidate = object(result.messages[0]);
   if (!gmailId(candidate.id)) return null;
   const response = await requestSalesJson(saved, `${gmail}/messages/${candidate.id}?format=full`, { headers }, 1_000_000);

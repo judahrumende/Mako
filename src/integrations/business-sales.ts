@@ -398,7 +398,8 @@ export async function confirmBusinessMail(lease: SalesLease, input: Outgoing) {
   const result = object(await readTool(lease, "AGENT_MAIL_LIST_MESSAGES", {
     inbox_id: mailbox.id, labels: ["sent", input.messageId], limit: 2,
   }));
-  if (!Array.isArray(result.messages) || result.messages.length !== 1) return null;
+  if (!Array.isArray(result.messages) || result.messages.length !== 1 ||
+      (result.next_page_token != null && result.next_page_token !== "")) return null;
   const id = text(object(result.messages[0]).message_id);
   const item = object(await readTool(lease, "AGENT_MAIL_GET_MESSAGE", { inbox_id: mailbox.id, message_id: id }));
   const normalize = (value: string) => value.replace(/\r\n/g, "\n").trim();
