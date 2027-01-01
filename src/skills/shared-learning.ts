@@ -5,13 +5,9 @@ import path from "node:path";
 import { fleetDirectory } from "../fleet-paths.js";
 import { openWorkspace } from "../agent/workspace.js";
 import { roleForAgent, type Role, type JobSkillSnapshot } from "./role-skills.js";
-import { catalogLearningProcedure, testCatalogRecipe, validatedRoleSource, validatedRoleSources } from "./role-learning.js";
+import { catalogRecipes, testCatalogRecipe, validatedRoleSource, validatedRoleSources } from "./role-learning.js";
 
 const skillName = "catalog-report-correction";
-const recipes = [
-  catalogLearningProcedure,
-  catalogLearningProcedure + " Check every changed, added and removed SKU before marking the report complete.",
-];
 const hash = (value:string) => createHash("sha256").update(value).digest("hex");
 
 function store<T>(write:boolean, fn:(db:Database.Database)=>T): T | undefined {
@@ -84,10 +80,10 @@ export function sharedLearningCommand(actor:string, command:Record<string,unknow
     const source=validatedRoleSource(command.source,command.version);
     if(source.business===target.business || source.role!==target.role) throw Error("Guidance scope does not match.");
     const recipe=command.recipe===undefined ? 0 : command.recipe;
-    if(typeof recipe!=="number" || !Number.isInteger(recipe) || !recipes[recipe]) throw Error("Unsupported recipe.");
+    if(typeof recipe!=="number" || !Number.isInteger(recipe) || !catalogRecipes[recipe]) throw Error("Unsupported recipe.");
     const tests=testCatalogRecipe();
     if(!Object.values(tests).every(Boolean)) throw Error("Guidance failed validation.");
-    const body=recipes[recipe]!;
+    const body=catalogRecipes[recipe]!;
     // A recipe cannot introduce tools, permissions, or arbitrary instructions.
     const origin=hash(JSON.stringify(source));
     return store(true,db=>db.transaction(()=>{
@@ -125,7 +121,7 @@ export function sharedLearningCommand(actor:string, command:Record<string,unknow
           WHERE version=? AND target=? AND business=? AND role=?`).get(previous,target.agent,target.business,target.role);
         if(!prior) break;
         const outcomes=db.prepare("SELECT verified FROM shared_outcomes WHERE version=?").all(prior.version) as {verified:number}[];
-        if(prior.status==="superseded" && recipes[prior.recipe] && hash(recipes[prior.recipe]!)===prior.digest &&
+        if(prior.status==="superseded" && catalogRecipes[prior.recipe] && hash(catalogRecipes[prior.recipe]!)===prior.digest &&
             outcomes.some(o=>o.verified===1) && !outcomes.some(o=>o.verified===0) &&
             Object.values(testCatalogRecipe()).every(Boolean)) {
           restored=prior.version;
@@ -149,7 +145,7 @@ export function activeSharedLearning(role:Role|undefined) {
       WHERE target=? AND business=? AND role=? AND status='active' ORDER BY version DESC LIMIT 1`)
       .get(role.agent,role.business,role.role);
     if(!row) return undefined;
-    const body=recipes[row.recipe];
+    const body=catalogRecipes[row.recipe];
     if(!body || hash(body)!==row.digest || !Object.values(testCatalogRecipe()).every(Boolean)) throw Error("Shared guidance failed verification.");
     return {body,item:{name:skillName,description:"Compare approved supplier catalogs and verify the report",
       requiredTools:["prepare_catalog_report"],files:{"SKILL.md":row.digest},origin:`Chief shared guidance v${row.version}`,

@@ -13,6 +13,15 @@ checks compare known changed, added and removed entries, reject duplicate
 SKUs, and replay reordered inputs. The record includes the source Jobs,
 applicability, confidence, counterexample and check results.
 
+Approved guidance has one vetted revision, the base procedure plus an
+instruction to check every changed, added and removed SKU. It becomes a
+candidate when a Job that read the active version fails verification and a
+later run is verified. Failures by Jobs that never loaded the guidance do
+not count. A body already on record, including a rejected one, is not
+proposed again. The revision needs the same Manager review, changes no
+authority, and can be rolled back to the earlier version. Both bodies are
+fixed in source, so further revisions require a code change.
+
 A Job assigned to the Manager role in the same approved role manifest can
 use `review_role_guidance` to list Business agents, inspect evidence, promote
 or reject a candidate, and restore a previously approved version. Decisions

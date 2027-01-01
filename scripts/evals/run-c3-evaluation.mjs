@@ -20,6 +20,7 @@ const chainFiles = [
   "revenue-reliability-c3-v1.2.json",
   "revenue-reliability-c3-v1.3.json",
   "revenue-reliability-c3-v1.4.json",
+  "revenue-reliability-c3-v1.5.json",
 ];
 
 function loadCorpus() {
