@@ -2,7 +2,7 @@ import type Database from "better-sqlite3";
 import { readFinanceRecords } from "../manual-finance.js";
 import { agentDirectory, agentIds, isAgentId } from "../fleet-paths.js";
 import { canRunUnattended, loadAgent, type NewAgentInput, type ProviderId } from "../local-config.js";
-import { readUsage, usageToReview, type jobAttempts } from "../state/provider-usage.js";
+import { readUsage, usageToReview, ownerProviderUsageDecisions, type jobAttempts, type ProviderUsageOwnerDecision } from "../state/provider-usage.js";
 import { OPENROUTER_MODEL } from "../inference/openrouter.js";
 import { chatGptStatus } from "../inference/chatgpt-session.js";
 import { approvedModelSpending, reviewedJobProvider } from "../inference/approved-model-spending.js";
@@ -62,6 +62,22 @@ export interface FleetOverview {
     todayTokens: number;
     callsThisMonth: number;
   };
+}
+
+export function providerUsageOwnerDecisions() {
+  const checkedAt = Date.now();
+  const items: ProviderUsageOwnerDecision[] = [];
+  const partial: string[] = [];
+  for (const id of agentIds()) {
+    try {
+      items.push(...readAgentSnapshot(id, (db, config) => {
+        const running = new JobStore(db, false).running();
+        const current = running && executionStatus(running, checkedAt) === "fresh" ? running : undefined;
+        return ownerProviderUsageDecisions(db, id, config.name, checkedAt, current);
+      }));
+    } catch { partial.push(id); }
+  }
+  return { items, partial, checkedAt };
 }
 
 interface AgentFinances {

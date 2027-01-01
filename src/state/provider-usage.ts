@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { InferenceStop } from "../inference/client.js";
+import { projectOwnerDecisions, type OwnerDecision } from "../owner-decision-projection.js";
 
 export function initializeUsage(db: Database.Database): void {
   db.exec(`
@@ -24,6 +25,13 @@ export function initializeUsage(db: Database.Database): void {
       attempt_id TEXT PRIMARY KEY REFERENCES provider_usage(attempt_id),
       reconciled_at TEXT NOT NULL,
       cost_nanos INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS owner_usage_reconciliations (
+      agent_id TEXT NOT NULL,
+      attempt_id TEXT NOT NULL,
+      attempted_at INTEGER NOT NULL,
+      outcome TEXT NOT NULL CHECK (outcome IN ('confirmed-charge','confirmed-no-charge','identity-mismatch','inconclusive')),
+      PRIMARY KEY (agent_id, attempt_id)
     );
   `);
   db.transaction(() => {
@@ -97,6 +105,83 @@ export function checkMonthlySpendingReservation(db: Database.Database, budget: M
 
 export type AttemptStatus = "pending" | "actual" | "rejected" | "unresolved";
 
+export type OwnerUsageReconciliationOutcome = "confirmed-charge" | "confirmed-no-charge" | "identity-mismatch" | "inconclusive";
+
+export function recordOwnerUsageReconciliation(db: Database.Database, agentId: string, attemptId: string,
+  outcome: OwnerUsageReconciliationOutcome, attemptedAt = Date.now()): void {
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(agentId) || !/^[A-Za-z0-9_-]{1,128}$/.test(attemptId) ||
+      !Number.isSafeInteger(attemptedAt) || attemptedAt < 0 || attemptedAt > Date.now() ||
+      !["confirmed-charge", "confirmed-no-charge", "identity-mismatch", "inconclusive"].includes(outcome)) {
+    throw new Error("Invalid provider usage reconciliation record.");
+  }
+  db.prepare(`INSERT INTO owner_usage_reconciliations(agent_id,attempt_id,attempted_at,outcome)
+    VALUES (?,?,?,?) ON CONFLICT(agent_id,attempt_id) DO UPDATE SET attempted_at=excluded.attempted_at,outcome=excluded.outcome`)
+    .run(agentId, attemptId, attemptedAt, outcome);
+}
+
+export type ProviderUsageOwnerDecision = OwnerDecision & {
+  agentId: string;
+  agentName: string;
+  attemptId: string;
+  jobId: string | null;
+  provider: string;
+  startedAt: string;
+};
+
+const reconciliationLabel: Record<OwnerUsageReconciliationOutcome, string> = {
+  "confirmed-charge": "confirmed a charge",
+  "confirmed-no-charge": "confirmed no charge",
+  "identity-mismatch": "could not match the exact unresolved attempt",
+  inconclusive: "could not confirm the charge",
+};
+
+export function ownerProviderUsageDecisions(db: Database.Database, agentId: string, agentName: string,
+  checkedAt = Date.now(), current?: { id: string; startedAt: number | null }): ProviderUsageOwnerDecision[] {
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(agentId) || !agentName.trim() ||
+      !Number.isSafeInteger(checkedAt) || checkedAt < 0) return [];
+  const records = usageToReview(db, current).map(attempt => {
+    const reservation = db.prepare<[string], { reservedCostNanos: number | null }>(
+      "SELECT reserved_cost_nanos AS reservedCostNanos FROM provider_usage WHERE attempt_id=?").get(attempt.attemptId);
+    const reconciliation = db.prepare<[string, string], { attemptedAt: number; outcome: OwnerUsageReconciliationOutcome }>(
+      "SELECT attempted_at AS attemptedAt,outcome FROM owner_usage_reconciliations WHERE agent_id=? AND attempt_id=?")
+      .get(agentId, attempt.attemptId);
+    const cause = "provider-usage-unverified";
+    const scope = JSON.stringify([agentId, attempt.attemptId]);
+    const reserved = reservation?.reservedCostNanos;
+    const reservationText = Number.isSafeInteger(reserved) && reserved! >= 0 && reserved! <= 1_000_000_000_000
+      ? `Up to USD ${(reserved! / 1_000_000_000).toFixed(9)} was reserved; the actual charge is unverified.`
+      : "Reservation amount is unavailable in the local usage record.";
+    const reconciliationText = reconciliation
+      ? `Last Owner check: ${reconciliationLabel[reconciliation.outcome]} (${new Date(reconciliation.attemptedAt).toISOString()}).`
+      : "Not yet checked by the Owner.";
+    return {
+      sourceId: `provider-usage:${agentId}:${attempt.attemptId}`, cause, scope, kind: "provider-usage",
+      verifiedAt: checkedAt,
+      affected: [
+        ...(attempt.jobId ? [{ kind: "job", id: attempt.jobId }] : []),
+        { kind: "attempt", id: attempt.attemptId },
+      ],
+      risk: attempt.status === "unresolved" ? "Provider usage is unknown. Do not infer zero cost or successful completion."
+        : attempt.status === "pending" ? "Provider usage is still pending. Do not infer zero cost or successful completion."
+          : "Usage was recorded, but the provider charge is unverified.",
+      reservation: reservationText,
+      authority: "Existing Owner provider usage review only; no new spending or approval authority is granted.",
+      reconciliation: reconciliationText,
+      evidenceNeeded: "Check the provider usage for this exact attempt and enter the confirmed charge. Enter zero only when the provider confirms no charge.",
+      action: { label: `Review usage for ${agentName}`, href: `/agents/${agentId}?tab=jobs#reviews` },
+      agentId, agentName, attemptId: attempt.attemptId, jobId: attempt.jobId, provider: attempt.provider,
+      startedAt: attempt.startedAt,
+    };
+  });
+  const projected = projectOwnerDecisions(records);
+  const bySource = new Map(records.map(record => [record.sourceId, record]));
+  return projected.flatMap(decision => {
+    const source = bySource.get(decision.sourceIds[0] ?? "");
+    return source ? [{ ...decision, agentId, agentName, attemptId: source.attemptId, jobId: source.jobId,
+      provider: source.provider, startedAt: source.startedAt }] : [];
+  });
+}
+
 export interface JobAttempt {
   id: string; provider: string; purpose: string; status: AttemptStatus; startedAt: string;
   requestedModel: string | null; reportedModel: string | null; recordedModel: string;
@@ -155,10 +240,9 @@ export function usageToReview(db: Database.Database, current?: { id: string; sta
   `).all(current?.id ?? "", current?.startedAt != null ? new Date(current.startedAt).toISOString() : "9999");
 }
 
-export function reconcileUsage(db: Database.Database, attempt: string, costNanos: number): void {
-  if (!Number.isSafeInteger(costNanos) || costNanos < 0 || costNanos > 1_000_000_000_000) {
-    throw new Error("Enter the confirmed charge as integer USD nanos.");
-  }
+export function reconcileUsage(db: Database.Database, attempt: string, costNanos: number, ownerAgentId?: string,
+  ownerAttemptedAt = Date.now()): void {
+  validateReconciliationCost(costNanos);
   db.transaction(() => {
     if (db.prepare(`SELECT 1 FROM agent_jobs WHERE state = 'running'`).get()) {
       throw new Error("Wait for the agent worker to stop before reconciling usage.");
@@ -169,7 +253,15 @@ export function reconcileUsage(db: Database.Database, attempt: string, costNanos
     `).run(costNanos, attempt).changes;
     if (changed !== 1) throw new Error("No unresolved usage with that attempt ID.");
     db.prepare("INSERT INTO usage_reconciliations VALUES (?, ?, ?)").run(attempt, new Date().toISOString(), costNanos);
+    if (ownerAgentId) recordOwnerUsageReconciliation(db, ownerAgentId, attempt,
+      costNanos === 0 ? "confirmed-no-charge" : "confirmed-charge", ownerAttemptedAt);
   }).immediate();
+}
+
+export function validateReconciliationCost(costNanos: number): void {
+  if (!Number.isSafeInteger(costNanos) || costNanos < 0 || costNanos > 1_000_000_000_000) {
+    throw new Error("Enter the confirmed charge as integer USD nanos.");
+  }
 }
 
 export function jobChainUsage(db: Database.Database, jobId: string) {

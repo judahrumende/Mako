@@ -308,9 +308,9 @@ export function mountWorkspaceView(root, route, background = false) {
     titleFor("Inbox");
     if (params.get("group") === "funding" && params.has("review")) return fundingReview(params.get("review"), retry);
     const results = await Promise.allSettled([
-      get("/api/agents"), get("/api/purchase-notifications"), get("/api/inbox/proposals"), get("/api/jobs?group=review"), get("/api/sales/attention"), get("/api/inbox/deal-exceptions"), get("/api/inbox/funding"),
+      get("/api/agents"), get("/api/purchase-notifications"), get("/api/inbox/proposals"), get("/api/jobs?group=review"), get("/api/sales/attention"), get("/api/inbox/deal-exceptions"), get("/api/inbox/funding"), get("/api/inbox/provider-usage"),
     ]);
-    const [fleet, purchases, proposals, reviews, sales, exceptions, funding] = results.map(item => item.status === "fulfilled" ? item.value : null);
+    const [fleet, purchases, proposals, reviews, sales, exceptions, funding, providerUsage] = results.map(item => item.status === "fulfilled" ? item.value : null);
     const key = JSON.stringify(results.map(item => item.value), (name, value) => name === "checkedAt" ? undefined : value);
     if (!retry && (key === inboxKey || root.contains(document.activeElement))) return;
     inboxKey = key;
@@ -323,8 +323,20 @@ export function mountWorkspaceView(root, route, background = false) {
     const checkAgents = contains("charges") ? input.filter(agent => agent.usageReviewCount > 0) : [];
     const otherAgents = selected === "all" ? input.filter(agent => !agent.usageReviewCount && !agent.needsReview
       && (agent.attentionCount || agent.state === "unavailable")) : [];
+    const usageRows = contains("charges") ? (providerUsage?.items ?? []).map(item => {
+      const when = value => new Date(value).toLocaleString("en-AU", { dateStyle: "medium", timeStyle: "short", timeZone: "Australia/Perth" }) + " AWST";
+      return row({
+        title: `Provider usage · ${item.agentName} · unverified`,
+        subtitle: el("span", "ws-decision-reason",
+          `Job ${item.jobId ?? "not linked"} · Attempt ${item.attemptId} · ${item.provider} · Started ${when(item.startedAt)}`,
+          el("span", "", item.risk), el("span", "", item.reservation),
+          el("span", "", item.authority), el("span", "", item.reconciliation), el("span", "", item.evidenceNeeded),
+          el("span", "", `Last checked locally ${when(providerUsage.checkedAt)}`)),
+        href: item.action.href, end: badge("Unknown cost", "attention"),
+      });
+    }) : [];
     const groups = [
-      ["Model charges", attentionRows(checkAgents, [])],
+      ["Model charges", usageRows.length ? usageRows : attentionRows(checkAgents, [])],
       ["Jobs to review", contains("jobs") ? (reviews?.jobs ?? []).map(job => withAsk(jobRow(job), askChief("job", job.id, job.agentId))) : []],
       ["Funding", contains("funding") ? (funding?.items ?? []).map(item => row({
         title: item.title, subtitle: item.action, href: item.reviewPath, end: badge("Review", "attention"),
@@ -335,9 +347,10 @@ export function mountWorkspaceView(root, route, background = false) {
       ["Agent proposals", attentionRows([], [], contains("proposals") ? proposals?.proposals ?? [] : [])],
       ["Agent setup", attentionRows(otherAgents, [])],
     ].filter(([, entries]) => entries.length);
-    const sources = ["agent and charge status", "purchase requests", "agent proposals", "job reviews", "sales decisions", "deal exceptions", "funding reviews"];
+    const sources = ["agent and charge status", "purchase requests", "agent proposals", "job reviews", "sales decisions", "deal exceptions", "funding reviews", "provider usage"];
     const unavailable = sources.filter((_, index) => results[index].status === "rejected");
     if (reviews?.partial.length) unavailable.push("reviews for some agents");
+    if (providerUsage?.partial.length) unavailable.push("provider usage for some agents");
     const outcome = unavailable.length ? warning(`Couldn’t check ${unavailable.join(", ")}. Available records are shown below.`) : null;
     if (outcome) {
       outcome.append(" ", action("Retry inbox", async event => {

@@ -7,7 +7,7 @@ import { agentDirectory, loadAgent, stateFile } from "../local-config.js";
 import { createDatabase } from "../state/database.js";
 import { JobStore } from "../state/jobs.js";
 import { checkCredential, keyForTest, probeModel, recordConnectionCheck, replaceCredential } from "../inference/credentials.js";
-import { reconcileUsage } from "../state/provider-usage.js";
+import { reconcileUsage, recordOwnerUsageReconciliation, validateReconciliationCost } from "../state/provider-usage.js";
 import { readCurrentWorkOutput } from "../conversations/delegated-files.js";
 
 function agentWorkspace(id: string) {
@@ -91,7 +91,17 @@ export async function agentOperation(id: string, action: string, payload: unknow
     } else if (action === "review" && typeof data.jobId === "string" && (data.state === "succeeded" || data.state === "failed")) {
       jobs.review(data.jobId, data.state);
     } else if (action === "reconcile" && typeof data.attemptId === "string" && typeof data.costNanos === "number") {
-      reconcileUsage(db.raw, data.attemptId, data.costNanos);
+      validateReconciliationCost(data.costNanos);
+      const attemptedAt = Date.now();
+      try {
+        reconcileUsage(db.raw, data.attemptId, data.costNanos, id, attemptedAt);
+      } catch (error) {
+        const unsettled = db.raw.prepare(`SELECT 1 FROM provider_usage WHERE attempt_id=?
+          AND (status IN ('pending','unresolved') OR (status='actual' AND cost_nanos IS NULL))`).get(data.attemptId);
+        recordOwnerUsageReconciliation(db.raw, id, data.attemptId,
+          unsettled ? "inconclusive" : "identity-mismatch", attemptedAt);
+        throw error;
+      }
     } else if (action === "skill" && typeof data.task === "string" && (data.version === null ||
         typeof data.version === "number" && Number.isSafeInteger(data.version) && data.version > 0)) {
       new LearnedSkills(db.raw, false).select(data.task, data.version);
