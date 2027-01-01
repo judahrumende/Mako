@@ -148,3 +148,25 @@ it("rejects noncanonical scope returned by the injected authority before store a
   expect(response.status).toBe(403);
   expect(readdirSync(home)).toEqual([]);
 });
+
+it("enforces the original expiry: expired plans are marked, accept no new revision or rehearsal, and keep idempotent replays", () => {
+  const home = mkdtempSync(join(tmpdir(),"mako-experiment-expired-")); homes.push(home); vi.stubEnv("ARCHIPELAGO_HOME",home);
+  const shortLived = {...input,requestId:"expiring-plan",expiresAt:1_700_000_000_000};
+  const experiment = createPrivateExperiment(shortLived,1_699_000_000_000);
+  expect(experiment).toMatchObject({expired:false,remainingMs:1_000_000_000});
+  const rehearsal = {workspaceId:"main",businessId:"business-a",experimentId:experiment.experimentId,revision:1,requestId:"expiring-rehearsal",
+    candidateRef:ref("candidate","sha256-candidate"),dependenciesRef:ref("dependencies","deps-v1"),contractRef:ref("contract","sha256-contract"),
+    fixtureRef:ref("fixture","fixture-set-v1"),expectedAnswersRef:ref("expected-answers","expected-v1"),heldReason:"Restricted runtime is unavailable for this host."};
+  const held = recordHeldRehearsal(rehearsal,1_699_000_000_500);
+  // Reads use the wall clock, which is past this fixture expiry.
+  expect(readPrivateExperiment("main","business-a",experiment.experimentId)).toMatchObject({expired:true,remainingMs:0,
+    nextPermittedStep:expect.stringMatching(/expiry has passed/),rehearsal:held});
+  expect(() => revisePrivateExperiment("main","business-a",experiment.experimentId,1,{...shortLived,requestId:"late-revision",hypothesis:"Changed after expiry."},1_700_000_000_500))
+    .toThrow(/expired/i);
+  expect(() => recordHeldRehearsal({...rehearsal,requestId:"late-rehearsal"},1_700_000_000_600)).toThrow(/expired/i);
+  expect(readPrivateExperiment("main","business-a",experiment.experimentId)).toMatchObject({revision:1,hypothesis:input.hypothesis});
+  // Idempotent replays of already-accepted requests return the saved record without new writes.
+  expect(recordHeldRehearsal(rehearsal,1_700_000_000_700)).toEqual(held);
+  expect(createPrivateExperiment(shortLived,1_699_000_000_000)).toMatchObject({experimentId:experiment.experimentId,revision:1});
+  expect(() => createPrivateExperiment({...shortLived,requestId:"already-expired"},1_700_000_000_000)).toThrow(/expiry/i);
+});

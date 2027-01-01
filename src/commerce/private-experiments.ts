@@ -15,7 +15,7 @@ export type PrivateExperimentInput = {
 };
 export type PrivateExperiment = PrivateExperimentInput & {
   experimentId: string; revision: number; createdAt: number; updatedAt: number;
-  remainingMs: number;
+  remainingMs: number; expired: boolean;
   evidenceLevel: ExperimentEvidenceLevel | null; evidenceAvailability: "unavailable" | "available";
   actualCostMinor: number | null; reservedCostMinor: number | null; permissionState: "not-granted";
   decision: "private"; nextPermittedStep: string; rehearsal: PrivateRehearsal | null;
@@ -73,10 +73,11 @@ function canonical(input: PrivateExperimentInput): PrivateExperimentInput {
 }
 function project(snapshot: string, experimentId: string, revision: number, createdAt: number, updatedAt: number, rehearsal: PrivateRehearsal | null, now = Date.now()): PrivateExperiment {
   const input = JSON.parse(snapshot) as PrivateExperimentInput;
-  return { ...input, experimentId, revision, createdAt, updatedAt, remainingMs: Math.max(0,input.expiresAt-now), evidenceLevel: null,
+  const expired = input.expiresAt <= now;
+  return { ...input, experimentId, revision, createdAt, updatedAt, remainingMs: Math.max(0,input.expiresAt-now), expired, evidenceLevel: null,
     evidenceAvailability: "unavailable", actualCostMinor: null,
     reservedCostMinor: null, permissionState: "not-granted", decision: "private",
-    nextPermittedStep: "Inspect the private plan; saving does not start rehearsal or grant permission.", rehearsal };
+    nextPermittedStep: expired ? "The original expiry has passed; no new revision or rehearsal is permitted." : "Inspect the private plan; saving does not start rehearsal or grant permission.", rehearsal };
 }
 function readIn(db: DB, workspaceId: string, businessId: string, experimentId: string, revision?: number, now = Date.now()) {
   const row = db.prepare<[string,string,string,number|null], {snapshot:string;revision:number;createdAt:number;updatedAt:number}>(`
@@ -130,8 +131,9 @@ export function revisePrivateExperiment(workspaceId: string, businessId: string,
       if (existing.experimentId !== experimentId) throw Error("Private experiment request conflict.");
       return existing;
     }
-    const current = readIn(db,workspaceId,businessId,experimentId);
+    const current = readIn(db,workspaceId,businessId,experimentId,undefined,now);
     if (!current || current.revision !== expectedRevision) throw Error("Experiment revision changed.");
+    if (current.expired) throw Error("Private experiment has expired.");
     if (input.expiresAt !== current.expiresAt || input.costCeilingMinor > current.costCeilingMinor || input.currency !== current.currency) {
       throw Error("A revision cannot extend the original expiry or increase its cost ceiling.");
     }
@@ -155,6 +157,7 @@ export function createPrivateExperiment(value: PrivateExperimentInput, now = Dat
       if (!saved) throw Error("Original experiment revision unavailable.");
       return saved;
     }
+    if (input.expiresAt <= now) throw Error("Private experiment expiry has already passed.");
     const experimentId = "ex_" + randomUUID();
     db.prepare(`INSERT INTO private_experiments(workspaceId,businessId,experimentId,currentRevision,createdAt,updatedAt) VALUES(?,?,?,1,?,?)`)
       .run(input.workspaceId,input.businessId,experimentId,now,now);
@@ -180,11 +183,12 @@ export function recordHeldRehearsal(value: HeldRehearsalInput, now = Date.now())
   const intent = hash(checked);
   return operationStore(true, db => db.transaction(() => {
     ensureSchema(db);
-    const experiment = readIn(db,scope.workspaceId,scope.businessId,value.experimentId,value.revision);
+    const experiment = readIn(db,scope.workspaceId,scope.businessId,value.experimentId,value.revision,now);
     if (!experiment) throw Error("Experiment revision unavailable in this Business.");
     const prior = db.prepare<[string,string,string],{intent:string;snapshot:string}>(`SELECT intent,snapshot FROM private_experiment_rehearsals
       WHERE workspaceId=? AND businessId=? AND requestId=?`).get(scope.workspaceId,scope.businessId,checked.requestId);
     if (prior) { if (prior.intent !== intent) throw Error("Rehearsal request conflict."); return JSON.parse(prior.snapshot) as PrivateRehearsal; }
+    if (experiment.expired) throw Error("Private experiment has expired.");
     const rehearsal: PrivateRehearsal = { rehearsalId:"rh_"+randomUUID(), experimentId:value.experimentId, revision:value.revision,
       requestId:checked.requestId, candidateRef:checked.candidateRef, contractRef:checked.contractRef,
       dependenciesRef:checked.dependenciesRef, fixtureRef:checked.fixtureRef, expectedAnswersRef:checked.expectedAnswersRef,
