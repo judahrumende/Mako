@@ -11,6 +11,21 @@ type Team=WorkloadTeam;
 export type WorkloadScope={businessId:string;requesterId:string;role:string};
 export type WorkloadPlan={units:(WorkUnit & {ownerId:string})[];capacity:WorkCapacity[]};
 type JobEvidence={id:string;state:string;started:number|null;finished:number|null;workMs:number;failureKind:string|null};
+function drainingAgents(db:Database.Database,businessId:string){
+  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='managed_drains'").get())return new Set<string>();
+  const rows=db.prepare<[string],{agentId:string;body:string}>(
+    "SELECT agentId,body FROM managed_drains WHERE businessId=?").all(businessId);
+  return new Set(rows.filter(row=>{
+    try{
+      const drain=JSON.parse(row.body) as {businessId?:unknown;agentId?:unknown;state?:unknown};
+      return drain.businessId!==businessId || drain.agentId!==row.agentId || drain.state!=="retained";
+    }catch{return true;}
+  }).map(row=>row.agentId));
+}
+function retainDrainObligations(capacity:WorkCapacity[],draining:Set<string>){
+  // Keep a draining Agent's commitments visible while reserving its whole window from new demand.
+  return capacity.map(c=>draining.has(c.agentId)?{...c,unavailable:[...c.unavailable,{start:c.start,end:c.end}]}:c);
+}
 function init(db:Database.Database){
   db.exec(`CREATE TABLE IF NOT EXISTS workload_plans(
     business TEXT NOT NULL,requester TEXT NOT NULL,role TEXT NOT NULL,body TEXT NOT NULL,
@@ -64,6 +79,7 @@ function queueAssessment(db:Database.Database,team:Team,scope:WorkloadScope,now:
       ON s.businessId=w.businessId AND s.kind=w.kind AND s.subjectId=w.subjectId
     WHERE w.businessId=? ORDER BY w.key`).all(scope.businessId);
   const stores=new Map(team.agentIds.map(id=>[id,jobs(storeFor(team,id))]));
+  const draining=drainingAgents(db,scope.businessId);
   const roleMembers=team.agentIds.filter(id=>team.roles?.[id]===scope.role);
   const observations:Observation[]=[];
   for(const row of rows){
@@ -102,10 +118,11 @@ function queueAssessment(db:Database.Database,team:Team,scope:WorkloadScope,now:
       if(r.kind==="clone-rehearsal")privateReservations.add(interval);
       return interval;
     });
-    return {businessId:scope.businessId,agentId:id,role:scope.role,start:day,end,
+    const current={businessId:scope.businessId,agentId:id,role:scope.role,start:day,end,
       observedAt:store.paused||unknownRunning||fleetPaused()?-1:day,
       source:"Scoped dispatch queue and current Agent availability",kind:"active" as const,
       unavailable:[],commitments};
+    return retainDrainObligations([current],draining)[0];
   });
   // Logical baseline roles may share a physical Manager. Count that store once.
   const seen=new Set<string>();
@@ -172,10 +189,13 @@ export function createWorkloadEvidence(resolveTeams:()=>Team[]=teamRoster, store
       const stores=new Map(team.agentIds.map(id=>[id,jobs(storeFor(team,id))]));
       const records=new Map([...stores].map(([id,store])=>[id,new Map(store.items.map(j=>[j.id,j]))]));
       const paused=fleetPaused();
+      const draining=transaction?drainingAgents(transaction,scope.businessId):
+        operationStore(false,db=>drainingAgents(db,scope.businessId));
       const observations:Observation[]=[],events:{at:number;kind:"arrival"|"completion"}[]=[];
       const additions=(team.approvedCapacity??[]).filter(c=>c.businessId===scope.businessId&&c.role===scope.role&&c.kind==="approved");
-      const capacity=[...plan.capacity,...additions].filter(c=>!paused && !stores.get(c.agentId)?.paused)
-        .map(c=>({...c,commitments:[...c.commitments]}));
+      const capacity=retainDrainObligations([...plan.capacity,...additions]
+        .filter(c=>!paused && !stores.get(c.agentId)?.paused)
+        .map(c=>({...c,commitments:[...c.commitments]})),draining);
       const units:WorkUnit[]=[];
       for(const u of plan.units){
         const job=records.get(u.ownerId)?.get(u.id);
