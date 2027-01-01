@@ -15,6 +15,8 @@ export type ReliabilityIncident = {
   firstObservedAt: number;
   lastConfirmedAt: number;
   observationCount: number;
+  evidenceKind: "observed-incident";
+  reproductionKind?: "fixture";
   reproductionStatus?: "not-created" | "created" | "held";
   reproductionReason?: string | null;
   fixturePath?: string | null;
@@ -100,7 +102,9 @@ function rowToIncident(row: Record<string, unknown>): ReliabilityIncident {
     sourceDigest: String(row.sourceDigest), buildIdentity: String(row.buildIdentity),
     firstObservedAt: Number(row.firstObservedAt), lastConfirmedAt: Number(row.lastConfirmedAt),
     observationCount: Number(row.observationCount),
-    ...(row.reproductionStatus ? { reproductionStatus: row.reproductionStatus as ReliabilityIncident["reproductionStatus"],
+    evidenceKind: "observed-incident",
+    ...(row.reproductionStatus ? { reproductionKind: "fixture" as const,
+      reproductionStatus: row.reproductionStatus as ReliabilityIncident["reproductionStatus"],
       reproductionReason: row.reproductionReason as string | null, fixturePath: row.fixturePath as string | null } : {}),
   };
 }
@@ -117,9 +121,9 @@ export function readReliabilityHistory(): ReliabilityHistory {
     const db = new Database(file, { readonly: true, fileMustExist: true });
     try {
       const rows = db.prepare(`SELECT i.*,
-        (SELECT status FROM reliability_reproductions r WHERE r.incidentId=i.id ORDER BY createdAt DESC LIMIT 1) AS reproductionStatus,
-        (SELECT reason FROM reliability_reproductions r WHERE r.incidentId=i.id ORDER BY createdAt DESC LIMIT 1) AS reproductionReason,
-        (SELECT fixturePath FROM reliability_reproductions r WHERE r.incidentId=i.id ORDER BY createdAt DESC LIMIT 1) AS fixturePath
+        (SELECT status FROM reliability_reproductions r WHERE r.incidentId=i.id ORDER BY createdAt DESC, r.rowid DESC LIMIT 1) AS reproductionStatus,
+        (SELECT reason FROM reliability_reproductions r WHERE r.incidentId=i.id ORDER BY createdAt DESC, r.rowid DESC LIMIT 1) AS reproductionReason,
+        (SELECT fixturePath FROM reliability_reproductions r WHERE r.incidentId=i.id ORDER BY createdAt DESC, r.rowid DESC LIMIT 1) AS fixturePath
         FROM reliability_incidents i ORDER BY lastConfirmedAt DESC, id`).all() as Record<string, unknown>[];
       return { availability: "available", records: rows.map(rowToIncident), ...(identityUnavailable ? { identityAvailability: "unavailable" as const } : {}) };
     } finally { db.close(); }
@@ -275,8 +279,8 @@ export function prepareSyntheticReproduction(input: {
   if (!Number.isSafeInteger(createdAt) || createdAt <= 0 || createdAt > Date.now() + 60_000)
     return { status: "held", reason: "fixture-time-unavailable" };
   const db = openHistory();
-  const incident = db.prepare("SELECT id,sourceDigest FROM reliability_incidents WHERE id=?").get(input.incidentId) as
-    { id: string; sourceDigest: string } | undefined;
+  const incident = db.prepare("SELECT id,sourceDigest,scope FROM reliability_incidents WHERE id=?").get(input.incidentId) as
+    { id: string; sourceDigest: string; scope: IncidentScope } | undefined;
   if (!incident || incident.sourceDigest !== input.sourceDigest) {
     db.close();
     return { status: "held", reason: "incident-identity-unavailable" };
@@ -291,6 +295,7 @@ export function prepareSyntheticReproduction(input: {
   if (classified.status === "held") {
     return hold(classified.reason);
   }
+  if (classified.fields.scope !== incident.scope) return hold("incident-scope-mismatch");
   const expiresAt = createdAt + 7 * 24 * 60 * 60 * 1000;
   const directory = artifactDirectory();
   try {

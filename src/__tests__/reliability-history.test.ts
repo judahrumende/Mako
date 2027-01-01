@@ -215,7 +215,34 @@ describe("Reliability history", () => {
     for (const value of ["synthetic customer text", "synthetic prompt", "synthetic credential", "synthetic account", "synthetic payment", "/synthetic/private/path"])
       expect(stored).not.toContain(value);
     expect(stored).toContain('"scope":"job-runtime"');
-    expect(readReliabilityHistory()).toMatchObject({ records: [{ reproductionStatus: "created", fixturePath: result.artifact.path }] });
+    expect(readReliabilityHistory()).toMatchObject({ records: [{ reproductionStatus: "created", reproductionKind: "fixture",
+      evidenceKind: "observed-incident", fixturePath: result.artifact.path }] });
+  });
+
+  it("does not reuse a fixture for unclassified evidence or a different failure kind", () => {
+    const incident = observeIncident({ scope: "job-runtime", fingerprint: digest("6"), sourceDigest: digest("b"), buildIdentity: "mako@0.2.1" });
+    const first = prepareSyntheticReproduction({ incidentId: incident.id, sourceDigest: digest("b"),
+      evidence: { scope: "job-runtime", failureKind: "internal" }, synthetic: true, now: 5000 });
+    expect(first.status).toBe("created");
+    if (first.status !== "created") throw new Error("Expected the internal fixture.");
+    const wrongScope = prepareSyntheticReproduction({ incidentId: incident.id, sourceDigest: digest("b"),
+      evidence: { scope: "dashboard", failureKind: "internal" }, synthetic: true, now: 5000 });
+    expect(wrongScope).toEqual({ status: "held", reason: "incident-scope-mismatch" });
+    expect(readReliabilityHistory()).toMatchObject({ records: [{ reproductionStatus: "held", fixturePath: null,
+      reproductionReason: "incident-scope-mismatch" }] });
+    const unknown = prepareSyntheticReproduction({ incidentId: incident.id, sourceDigest: digest("b"),
+      evidence: { scope: "job-runtime", failureKind: "internal", mystery: "synthetic unknown" }, synthetic: true, now: 6000 });
+    const changedKind = prepareSyntheticReproduction({ incidentId: incident.id, sourceDigest: digest("b"),
+      evidence: { scope: "job-runtime", failureKind: "timeout" }, synthetic: true, now: 7000 });
+    expect(unknown).toEqual({ status: "held", reason: "unclassified-field" });
+    expect(changedKind.status).toBe("created");
+    if (changedKind.status !== "created") throw new Error("Expected the timeout fixture.");
+    expect(changedKind.artifact.path).not.toBe(first.artifact.path);
+    const firstStored = JSON.parse(fs.readFileSync(path.join(home, first.artifact.path), "utf8"));
+    const changedStored = JSON.parse(fs.readFileSync(path.join(home, changedKind.artifact.path), "utf8"));
+    expect(firstStored.evidence.failureKind).toBe("internal");
+    expect(changedStored.evidence.failureKind).toBe("timeout");
+    expect(fs.readdirSync(path.join(home, "reliability", "artifacts"))).toHaveLength(2);
   });
 
   it("holds artifact creation when the owner-private artifact directory is a symlink", () => {
@@ -263,7 +290,8 @@ describe("Reliability history", () => {
     observeJobFailure("internal", "before-start", () => undefined);
     expect(readReliabilityHistory()).toMatchObject({ availability: "available", identityAvailability: "unavailable" });
     observeJobFailure("internal", "before-start", () => ({ sourceDigest: digest("a"), buildIdentity: "mako@0.2.1" }));
-    expect(readReliabilityHistory()).toMatchObject({ availability: "available", records: [{ sourceDigest: digest("a") }] });
+    expect(readReliabilityHistory()).toMatchObject({ availability: "available", records: [{ sourceDigest: digest("a"), evidenceKind: "observed-incident" }] });
+    expect(readReliabilityHistory().records[0]).not.toHaveProperty("reproductionKind");
     expect(readReliabilityHistory()).not.toHaveProperty("identityAvailability");
   });
 });
