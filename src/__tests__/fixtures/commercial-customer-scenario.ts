@@ -1,18 +1,36 @@
 import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import { withFinance } from "../../manual-finance.js";
 import { salesOrderHistory } from "../../sales.js";
 import type { BusinessSalesFixture } from "./business-sales-fixture.js";
 
+export function currentUtcMonthWindow(now: Date) {
+  const currentUtcDate = now.toISOString().slice(0, 10);
+  const monitoringMonth = currentUtcDate.slice(0, 7);
+  const previousMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0));
+  const previousMonitoringMonth = previousMonth.toISOString().slice(0, 7);
+  return { currentUtcDate, monitoringMonth, previousMonitoringMonth };
+}
+
 export async function exerciseCustomerOrders(fixture: BusinessSalesFixture) {
+  // The journey spans several real minutes. Freeze only Date so its valid
+  // current-month offer cannot age during a UTC month rollover; real timers,
+  // request timeouts and browser polling continue normally.
+  const scenarioNow = new Date();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(scenarioNow);
+  try {
+    return await exerciseCustomerOrdersAtFixedClock(fixture);
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+async function exerciseCustomerOrdersAtFixedClock(fixture: BusinessSalesFixture) {
   const { page, key, customer, post, payment, state, acceptance, repeatReplies, home } = fixture;
-    const now = new Date();
-    const currentUtcDate = now.toISOString().slice(0, 10);
-    const monitoringMonth = currentUtcDate.slice(0, 7);
-    const previousMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0));
-    const previousMonitoringMonth = previousMonth.toISOString().slice(0, 7);
+    const { currentUtcDate, monitoringMonth, previousMonitoringMonth } = currentUtcMonthWindow(new Date());
     fixture.received = true;
     fixture.firstAt = new Date().toISOString();
     expect((await post({ action: "check-replies" })).status).toBe(200);
@@ -78,6 +96,7 @@ export async function exerciseCustomerOrders(fixture: BusinessSalesFixture) {
     expect((await post({ ...initialTerms, after: "sku,unit_price\nABC,13.00" })).status).toBe(400);
     const appendReply = async (id: string, text: string) => {
       await new Promise(resolve => setTimeout(resolve, 10));
+      vi.setSystemTime(Date.now() + 10);
       repeatReplies.push({ ...acceptance(), message_id: id, extracted_text: text, timestamp: new Date().toISOString() });
       const r = await post({ action: "check-replies" });
       expect(r.status, await r.text()).toBe(200);
