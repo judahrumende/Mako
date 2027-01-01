@@ -9,7 +9,8 @@ import {selectServices,catalogueRevision} from "../commerce/service-mandate.js";
 import {recordProposalCapacity,initializeProposal,latestProposal,reviseServiceProposal} from "../commerce/service-proposals.js";
 import {serviceQuoteSchema,serviceQuote} from "../commerce/service-quotes.js";
 import {issueServiceOrder} from "../commerce/service-orders.js";
-import {startCustomerCheckout,reconcileCustomerCheckout,activeCustomerSettlement} from "../commerce/customer-checkout.js";
+import {startCustomerCheckout,reconcileCustomerCheckout,activeCustomerSettlement,cancelCustomerCheckout} from "../commerce/customer-checkout.js";
+import {createDeliveryServer} from "../dashboard/service-delivery.js";
 import * as mandate from "../commerce/commercial-mandate.js";
 
 let home:string;
@@ -58,7 +59,8 @@ function order(currency:"AUD"|"USD"="AUD"){
 
 function stripeFixture(){
   let session:Record<string,any>|undefined, creationCount=0, loseAck=false;
-  let state="open",wrong="",balanceStatus="available",refund=0;
+  let state="open",wrong="",balanceStatus="available",refund=0,expireRace=false;
+  let nextReadGate:Promise<void>|null=null,readStarted:(()=>void)|null=null,releaseRead:(()=>void)|null=null;
   const keys:string[]=[];
   vi.stubGlobal("fetch",vi.fn(async(url:string,options?:RequestInit)=>{
     const path=new URL(url).pathname;
@@ -74,16 +76,25 @@ function stripeFixture(){
           client_reference_id:data.get("client_reference_id"),customer_email:data.get("customer_email"),
           amount_total:Number(data.get("line_items[0][price_data][unit_amount]")),currency:data.get("line_items[0][price_data][currency]"),
           metadata:{reference:data.get("metadata[reference]"),binding:data.get("metadata[binding]")},
-          url:"https://checkout.stripe.com/c/pay/fixture",status:"open",payment_status:"unpaid",payment_intent:null};
+          url:"https://checkout.stripe.com/c/pay/fixture",cancel_url:data.get("cancel_url"),status:"open",payment_status:"unpaid",payment_intent:null};
       }
       if(loseAck){loseAck=false;throw Error("lost acknowledgement");}
       return response(session);
     }
-    if(path.startsWith("/v1/checkout/sessions/"))return response({...session,
+    if(path.endsWith("/expire")&&options?.method==="POST"){
+      if(expireRace)state="captured";else state="expired";
+      return response({...session,status:state==="expired"?"expired":"complete",payment_status:state==="expired"?"unpaid":"paid",
+        payment_intent:state==="expired"?null:"pi_fixture"});
+    }
+    if(path.startsWith("/v1/checkout/sessions/")){
+      const observed={...session,
       ...(wrong==="session"?{id:"cs_live_other"}:{}),
-      ...(wrong==="order"?{client_reference_id:"OTHER"}:{}),status:state==="expired"?"expired":state==="open"?"open":"complete",
-      payment_status:state==="open"||state==="expired"?"unpaid":"paid",
-      payment_intent:state==="open"||state==="expired"?null:"pi_fixture"});
+      ...(wrong==="order"?{client_reference_id:"OTHER"}:{}),status:state==="expired"?"expired":state==="open"?"open":state==="ambiguous"?"complete":"complete",
+      payment_status:state==="open"||state==="expired"||state==="ambiguous"?"unpaid":"paid",
+      payment_intent:state==="open"||state==="expired"||state==="ambiguous"?null:"pi_fixture"};
+      if(nextReadGate){const gate=nextReadGate;nextReadGate=null;readStarted?.();await gate;}
+      return response(observed);
+    }
     if(path==="/v1/payment_intents/pi_fixture")return response({object:"payment_intent",id:"pi_fixture",livemode:live,
       amount:session!.amount_total,amount_received:session!.amount_total,currency:session!.currency,
       metadata:session!.metadata,status:state==="authorised"?"requires_capture":"succeeded",latest_charge:"ch_fixture"});
@@ -101,7 +112,8 @@ function stripeFixture(){
     throw Error("Unexpected fixture request: "+path);
   }));
   return {keys,count:()=>creationCount,loseAck:()=>{loseAck=true;},state:(s:string)=>{state=s;},
-    wrong:(s:string)=>{wrong=s;},balance:(s:string)=>{balanceStatus=s;},refund:(n:number)=>{refund=n;}};
+    wrong:(s:string)=>{wrong=s;},balance:(s:string)=>{balanceStatus=s;},refund:(n:number)=>{refund=n;},expireRace:()=>{expireRace=true;},
+    holdNextRead(){let started!:()=>void,released!:()=>void;const startedPromise=new Promise<void>(r=>started=r);nextReadGate=new Promise<void>(r=>released=r);readStarted=started;releaseRead=released;return {started:startedPromise,release:()=>released()};}};
 }
 
 it("recovers creation with one identity, verifies capture separately and suspends disputed settlement",async()=>{
@@ -139,6 +151,74 @@ it("records provider-confirmed checkout expiry without inventing a receipt or de
   expect(activeCustomerSettlement(reference)).toBeNull();
   expect((await reconcileCustomerCheckout(reference)).state).toBe("expired");
   expect(activeCustomerSettlement(reference)).toBeNull();
+  const create=vi.mocked(fetch).mock.calls.find(([url,init])=>new URL(String(url)).pathname==="/v1/checkout/sessions"&&init?.method==="POST")!;
+  const token=new URL((create[1]!.body as URLSearchParams).get("cancel_url")!).searchParams.get("cancel_token")!;
+  await expect(cancelCustomerCheckout(reference,token)).resolves.toMatchObject({state:"expired",cancelled:false});
+});
+
+it("confirms Buyer cancellation only for the matching unpaid checkout and keeps retries safe",async()=>{
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_KEY","sk_live_fixture");
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_LIVE","1");
+  const f=stripeFixture(),reference=order();
+  await startCustomerCheckout({reference,provider:"stripe",approved:true});
+  const session=(await import("../commerce/customer-checkout.js")).customerCheckout(reference)!;
+  const calls=vi.mocked(fetch).mock.calls;
+  const create= calls.find(([url,init])=>new URL(String(url)).pathname==="/v1/checkout/sessions"&&init?.method==="POST")!;
+  const cancelUrl=new URL((create[1]!.body as URLSearchParams).get("cancel_url")!);
+  const token=cancelUrl.searchParams.get("cancel_token")!;
+  const server=createDeliveryServer("https://buyer.example.invalid");
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  const address=server.address();if(!address||typeof address==="string")throw Error("No buyer listener.");
+  try{
+    const response=await new Promise<{text:string}>((resolve,reject)=>{
+      import("node:http").then(({get})=>get(`http://127.0.0.1:${address.port}/payment-return?reference=${encodeURIComponent(reference)}&cancel_token=${token}`,res=>{
+        let text="";res.setEncoding("utf8");res.on("data",chunk=>text+=chunk);res.on("end",()=>resolve({text}));
+      }).on("error",reject));
+    });
+    expect(response.text).toContain("Your unpaid checkout was cancelled.");
+    expect(await cancelCustomerCheckout(reference,token)).toMatchObject({state:"expired",cancelled:true});
+    const expireCalls=vi.mocked(fetch).mock.calls.filter(([url,init])=>new URL(String(url)).pathname.endsWith("/expire")&&init?.method==="POST");
+    expect(expireCalls).toHaveLength(1);
+    expect(new URL(String(expireCalls[0]![0])).pathname).toBe(`/v1/checkout/sessions/${session.sessionId}/expire`);
+    expect(activeCustomerSettlement(reference)).toBeNull();
+    await expect(cancelCustomerCheckout(reference,"0".repeat(64))).rejects.toThrow();
+  }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
+  expect(session.sessionId).toBeTruthy();
+});
+
+it("does not let a delayed open poll overwrite a confirmed Buyer cancellation",async()=>{
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_KEY","sk_live_fixture");vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_LIVE","1");
+  const f=stripeFixture(),reference=order();await startCustomerCheckout({reference,provider:"stripe",approved:true});
+  const call=vi.mocked(fetch).mock.calls.find(([url,init])=>new URL(String(url)).pathname==="/v1/checkout/sessions"&&init?.method==="POST")!;
+  const token=new URL((call[1]!.body as URLSearchParams).get("cancel_url")!).searchParams.get("cancel_token")!;
+  const gate=f.holdNextRead(),stalePoll=reconcileCustomerCheckout(reference);await gate.started;
+  await expect(cancelCustomerCheckout(reference,token)).resolves.toMatchObject({state:"expired",cancelled:true});
+  gate.release();
+  await expect(stalePoll).resolves.toMatchObject({state:"expired"});
+  expect((await reconcileCustomerCheckout(reference)).state).toBe("expired");
+  expect(activeCustomerSettlement(reference)).toBeNull();
+});
+
+it("does not report cancellation when payment completed or provider status is ambiguous",async()=>{
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_KEY","sk_live_fixture");
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_LIVE","1");
+  const f=stripeFixture(),reference=order();
+  await startCustomerCheckout({reference,provider:"stripe",approved:true});
+  const call=vi.mocked(fetch).mock.calls.find(([url,init])=>new URL(String(url)).pathname==="/v1/checkout/sessions"&&init?.method==="POST")!;
+  const token=new URL((call[1]!.body as URLSearchParams).get("cancel_url")!).searchParams.get("cancel_token")!;
+  f.state("captured");
+  await expect(cancelCustomerCheckout(reference,token)).resolves.toMatchObject({state:"settled",cancelled:false});
+  expect(activeCustomerSettlement(reference)).not.toBeNull();
+});
+
+it("keeps cancellation unconfirmed when payment wins the Stripe expiry race",async()=>{
+  vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_KEY","sk_live_fixture");vi.stubEnv("ARCHIPELAGO_CUSTOMER_STRIPE_LIVE","1");
+  const f=stripeFixture(),reference=order();await startCustomerCheckout({reference,provider:"stripe",approved:true});
+  const call=vi.mocked(fetch).mock.calls.find(([url,init])=>new URL(String(url)).pathname==="/v1/checkout/sessions"&&init?.method==="POST")!;
+  const token=new URL((call[1]!.body as URLSearchParams).get("cancel_url")!).searchParams.get("cancel_token")!;
+  f.expireRace();
+  await expect(cancelCustomerCheckout(reference,token)).resolves.toMatchObject({state:"settled",cancelled:false});
+  expect(activeCustomerSettlement(reference)).not.toBeNull();
 });
 
 it("rejects wrong seller and currency and never treats test capture as live settlement",async()=>{

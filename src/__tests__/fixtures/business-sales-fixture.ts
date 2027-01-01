@@ -92,13 +92,17 @@ export async function createBusinessSalesFixture(options:{commercial?:boolean}={
           client_reference_id:data.get("client_reference_id"),customer_email:data.get("customer_email"),
           amount_total:Number(data.get("line_items[0][price_data][unit_amount]")),currency:data.get("line_items[0][price_data][currency]"),
           metadata:{reference:data.get("metadata[reference]"),binding:data.get("metadata[binding]")},
-          url:"https://checkout.stripe.com/c/pay/fixture",status:"open",payment_status:"unpaid",payment_intent:null};
+          url:"https://checkout.stripe.com/c/pay/fixture",cancel_url:data.get("cancel_url"),status:"open",payment_status:"unpaid",payment_intent:null};
         checkoutSessions.set(String(n),session);return reply(session);
       }
       const n=/([0-9]+)$/.exec(url.pathname)?.[1],session=n?checkoutSessions.get(n):undefined;
       if(!n || !session)throw Error("Unknown isolated checkout");
       const reference=(session.metadata as {reference:string}).reference;
       const {settled,expired,refundCents,paidAt}=checkoutStates.get(reference)??{settled:false,expired:false,refundCents:0,paidAt:0};
+      if(url.pathname.endsWith("/expire")&&init.method==="POST"){
+        checkoutStates.set(reference,{settled:false,expired:true,refundCents:0,paidAt:0});
+        return reply({...session,status:"expired",payment_status:"unpaid",payment_intent:null});
+      }
       if(url.pathname.startsWith("/v1/checkout/sessions/"))return reply({...session,status:settled?"complete":expired?"expired":"open",
         payment_status:settled?"paid":"unpaid",payment_intent:settled?"pi_fixture"+n:null});
       if(url.pathname.startsWith("/v1/payment_intents/"))return reply({object:"payment_intent",id:"pi_fixture"+n,livemode:true,
