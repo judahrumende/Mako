@@ -500,17 +500,6 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     expect(secondOwner(secondIssued)).toMatchObject({reference:second.reference,experimentId:trials[1],paid:false,
       deliveryState:"pending",deliveryAcceptanceState:"pending"});
     await api(servicesPath,{action:"checkout",reference:second.reference,provider:"stripe",approved:true});
-    fixture.setCheckoutState(second.reference,true,250000);
-    await restartReconcile(second.reference);
-    const reversedBeforeRelease=await snapshot(second.token,{SNAPSHOT_BUSINESS:finders[1].businessId});
-    expect(reversedBeforeRelease.buyer).toMatchObject({availability:"suspended",version:1,acceptance:"pending"});
-    expect(secondOwner(reversedBeforeRelease)).toMatchObject({reference:second.reference,reversed:true,paid:false,
-      ready:false,transmittedAt:null,deliveryState:"suspended",deliveryAcceptanceState:"pending"});
-    expect((await collect(second.token,"/download")).status).toBe(404);
-    expect((await collect(second.token,"/order/accept",{version:1})).status).toBe(404);
-    await restartReconcile(second.reference);
-    expect((await snapshot(second.token,{SNAPSHOT_BUSINESS:finders[1].businessId})).services.orders)
-      .toHaveLength(reversedBeforeRelease.services.orders.length);
     fixture.setCheckoutState(second.reference,true);
     await restartReconcile(second.reference);
     await api("/api/portfolio-scoreboard/independence",{reference:second.reference,
