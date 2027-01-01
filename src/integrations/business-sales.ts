@@ -268,9 +268,16 @@ export async function recoverBusinessInbox(lease: SalesLease) {
   }
   const result = object(await readTool(lease, "AGENT_MAIL_LIST_POD_INBOXES", { limit: 100 }));
   if (!Array.isArray(result.inboxes)) throw new Error("Invalid inbox list.");
-  for (const value of result.inboxes) {
-    const candidate = object(value);
-    if (typeof candidate.inbox_id !== "string" || !candidate.inbox_id.startsWith(`${s.mailboxName}@composio.agentmail.to.`)) continue;
+  const incomplete = result.inboxes.length >= 100 ||
+    [result.next_page_token, result.nextPageToken].some(token => token !== undefined && token !== null && token !== "") ||
+    result.has_more === true || result.hasMore === true || result.truncated === true || result.is_truncated === true;
+  const matches = result.inboxes.map(object).filter(candidate => typeof candidate.inbox_id === "string" &&
+    candidate.inbox_id.startsWith(`${s.mailboxName}@composio.agentmail.to.`));
+  if (incomplete || matches.length > 1) {
+    throw new Error("The provider returned multiple matching inboxes or an incomplete list. No inbox was adopted.");
+  }
+  const candidate = matches[0];
+  if (candidate) {
     const mailbox = mailboxValue(candidate);
     if (s.mailbox && (mailbox.id !== s.mailbox.id || mailbox.expiresAt <= s.mailbox.expiresAt)) throw new Error("The provider has not confirmed the requested renewal.");
     save(lease, { ...read(), mailbox, pending: null });
