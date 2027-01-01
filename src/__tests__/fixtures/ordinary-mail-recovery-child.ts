@@ -3,9 +3,10 @@ import Database from "better-sqlite3";
 import { agentDirectory, stateFile } from "../../local-config.js";
 import { sendOrdinaryDraft } from "../../agent/ordinary-mail-send.js";
 import { fileWorkScope } from "../../state/conversation-files.js";
+import { conversationJobPrefix } from "../../state/jobs.js";
 
 type Ledger = { sends: number; raw: string; lookups: number; reads: number; providerId: string; threadId: string };
-const [draftId, ledgerPath, first] = process.argv.slice(2);
+const [draftId, ledgerPath, first, lookupMode, agentId = "chief-of-staff"] = process.argv.slice(2);
 const ledger = (): Ledger | undefined => {
   try { return JSON.parse(fs.readFileSync(ledgerPath, "utf8")) as Ledger; } catch { return; }
 };
@@ -32,6 +33,7 @@ globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => 
   if (url.pathname.endsWith("/messages")) {
     prior.lookups += 1;
     save(prior);
+    if (lookupMode === "incomplete") return Response.json({ messages: [], nextPageToken: "fixture-next-page" });
     const expected = header(prior.raw, "Message-ID").slice(1, -1);
     const query = url.searchParams.get("q") ?? "";
     return Response.json({ messages: query.includes(`rfc822msgid:${expected}`) ? [{ id: prior.providerId }] : [] });
@@ -53,9 +55,9 @@ globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => 
 };
 
 async function main() {
-  const db = new Database(stateFile(agentDirectory("chief-of-staff")), { fileMustExist: true, timeout: 1000 });
+  const db = new Database(stateFile(agentDirectory(agentId)), { fileMustExist: true, timeout: 1000 });
   try {
-    const scope = fileWorkScope(db, `chief-chat-${process.env.ORDINARY_MESSAGE_ID}`);
+    const scope = fileWorkScope(db, `${conversationJobPrefix(agentId)}${process.env.ORDINARY_MESSAGE_ID}`);
     if (!scope) throw new Error("Owner conversation work scope is missing.");
     const result = await sendOrdinaryDraft({ db, scope, beforeEffect() {}, raw: JSON.stringify({ draftId }) });
     process.send?.({ type: "result", result });
