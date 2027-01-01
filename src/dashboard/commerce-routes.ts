@@ -189,6 +189,23 @@ export async function commerceRoutes({ request, response, pathname, searchParams
       return sendJson(response, 503, { error: "Couldn’t load confirmed receipts." });
     }
   }
+  if (pathname === "/api/customer-payment-trail" && request.method === "GET") {
+    if (!localReadOrMutation(request)) return sendJson(response, 403, { error: "Local access only." });
+    const id = searchParams.get("id");
+    if (id !== null && !/^payment-[A-F0-9]{16}$/.test(id)) {
+      return sendJson(response, 400, { error: "Choose a valid customer payment." });
+    }
+    try {
+      const { customerPaymentTrail, customerPaymentTrailDetail } = await import("../commerce/customer-payment-trail.js");
+      if (id !== null) {
+        const trail = customerPaymentTrailDetail(id);
+        return trail ? sendJson(response, 200, { trail }) : sendJson(response, 404, { error: "Customer payment evidence not found." });
+      }
+      return sendJson(response, 200, customerPaymentTrail());
+    } catch {
+      return sendJson(response, 503, { error: "Customer payment evidence is unavailable." });
+    }
+  }
   if (pathname === "/api/finance-calendar" && request.method === "GET") {
     const start = Number(searchParams.get("start"));
     const end = Number(searchParams.get("end"));

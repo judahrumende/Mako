@@ -300,7 +300,11 @@ export async function reconcileCustomerCheckout(reference:string){
               balance.source!==charge.id || balance.amount!==row.binding.amountCents ||
               balance.currency!==row.binding.currency.toLowerCase())throw Error("Settlement currency or amount mismatch.");
             balanceId=balance.id;
-            if(Number.isSafeInteger(balance.fee) && balance.fee>=0)payment.feeCents=balance.fee;
+            if(Number.isSafeInteger(balance.fee) && balance.fee>=0 && balance.fee<=balance.amount){
+              payment.feeCents=balance.fee;
+              payment.settlementCents=balance.amount-balance.fee;
+            }
+            payment.settledAt=Number.isSafeInteger(balance.created) && balance.created>0?balance.created*1000:null;
             payment.settlementAvailable=balance.status==="available" && session.payment_status==="paid" && session.status==="complete";
             if(balance.status==="available" && session.payment_status==="paid" && session.status==="complete")state="settled";
             else state="held";

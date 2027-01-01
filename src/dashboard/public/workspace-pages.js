@@ -370,6 +370,7 @@ export function mountWorkspaceView(root, route, background = false) {
   async function settings() {
     titleFor("Settings");
     const fleet = await get("/api/agents").catch(() => null);
+    const reliability = await get("/api/reliability").catch(() => null);
     const status = el("p", "", "Checking job availability…");
     status.setAttribute("role", "status");
     const check = action("Check again", refresh);
@@ -467,9 +468,44 @@ export function mountWorkspaceView(root, route, background = false) {
       if (!saved) notify({ id: "settings-theme", kind: "error", message: "Couldn’t save theme." });
       return saved;
     });
+    const reliabilityPanel = reliability?.availability !== "available"
+      ? el("p", "ws-meta", "Reliability evidence unavailable. The saved history could not be read.")
+      : reliability.records.length === 0
+        ? el("p", "ws-meta", "No maintenance incident has been recorded yet.")
+        : el("div", "ws-stack-small", ...reliability.records.map(incident => {
+          const heldReason = incident.reproductionReason === "incident-scope-mismatch"
+            ? "The evidence belongs to a different part of Mako."
+            : incident.reproductionReason === "artifact-storage-unavailable"
+              ? "Private storage is unavailable."
+              : incident.reproductionReason === "failure-class-not-reproducible"
+                ? "This failure class has no safe reproduction format."
+                : ["unclassified-evidence", "unclassified-field", "incomplete-safe-fixture"].includes(incident.reproductionReason)
+                  ? "Mako couldn’t confirm that all private details were removed."
+                  : "Mako couldn’t confirm why the fixture was held.";
+          const reproduction = incident.reproductionStatus === "created"
+            ? incident.fixtureAvailability === "available"
+              ? el("p", "ws-meta", "Fixture reproduction created. The private artifact expires within seven days.")
+              : incident.fixtureAvailability === "expired"
+                ? el("p", "ws-meta", "Fixture reproduction expired. The artifact is no longer available.")
+                : incident.fixtureAvailability === "missing"
+                  ? el("p", "ws-meta", "Fixture reproduction unavailable. Its private artifact is missing.")
+                  : incident.fixtureAvailability === "unsafe"
+                    ? el("p", "ws-meta", "Fixture reproduction unavailable. The private artifact did not pass safety checks.")
+                    : el("p", "ws-meta", "Fixture reproduction unavailable. Its private storage could not be checked.")
+            : incident.reproductionStatus === "held"
+              ? el("p", "ws-meta", "Fixture reproduction held. " + heldReason) : null;
+          return card(el("h3", "", `Incident · ${incident.scope}`),
+            el("p", "ws-meta", `Installed build: ${incident.buildIdentity}`),
+            el("p", "ws-meta", `Source digest: ${incident.sourceDigest}`),
+            el("p", "ws-meta", `Last confirmed: ${new Date(incident.lastConfirmedAt).toLocaleString()}`),
+            el("p", "ws-meta", `Observations: ${incident.observationCount}`), reproduction);
+        }));
     const groups = [
       ["appearance", "Appearance", el("p", "", "Applies to this browser only."), themeOptions, themeError],
       ["availability", "Job availability", status, el("div", "ws-actions", link("How to enable jobs", "/help#runtime"), check)],
+      ["reliability", "Reliability", el("p", "ws-meta", "Repeated observations with the same failure class and installed source digest are grouped. Raw Job errors are not stored."),
+        reliability?.identityAvailability === "unavailable" ? el("p", "ws-meta", "Installed source identity was unavailable for a recent failure observation.") : null,
+        reliabilityPanel],
       ["connections", "Agent connections", connections, fleet?.agents.length === 0 ? agentSetupEmpty() : null],
       ["help", "Help", link("Open help", "/help")],
       ["commercial", "Commercial operations", (await import("./commercial-operation.js")).operationPanel()],

@@ -13,6 +13,13 @@ export class InferenceStop extends Error {
 
 export class ProviderUnavailable extends InferenceStop {}
 
+/** An intentional stop requested by the owner, so it is not evidence of a reliability incident. */
+export class OwnerStop extends InferenceStop {
+  constructor(message: string) {
+    super("limit", message);
+  }
+}
+
 export interface ProviderRequestContext {
   db: Database.Database;
   jobId?: string;

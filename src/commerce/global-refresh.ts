@@ -11,7 +11,7 @@ import {fleetDirectory} from "../fleet-paths.js";
 import {commercialEnabled,operationStore} from "./commercial-mandate.js";
 import {finderAssignmentsBatch} from "./customer-finder.js";
 import {globalBindings,resolveProfiles} from "./global-source.js";
-import {backoffFeed,feedsDue,publishPublicFeeds,type Feed} from "./shared-discovery.js";
+import {backoffFeed,feedsDue,maintainPublicSources,publishPublicFeeds,type Feed} from "./shared-discovery.js";
 import {fetchWorldBank} from "./world-bank-feed.js";
 import {fetchEurope} from "./europe-feed.js";
 import {fetchAmericas} from "./americas-feed.js";
@@ -44,6 +44,7 @@ export function procurementResearchActive(){
   }catch{return false;}
 }
 export async function refreshGlobalDiscovery(signal:AbortSignal){
+  maintainPublicSources();
   if(!globalBindings())return;
   await withFleetLock(fleetDirectory(),"global-discovery",async()=>{
     if(!procurementResearchActive())return;
@@ -57,7 +58,9 @@ export async function refreshGlobalDiscovery(signal:AbortSignal){
     if(!signal.aborted && Object.keys(input).length && procurementResearchActive()){
       await publishPublicFeeds(input,signal);
       if(!signal.aborted && procurementResearchActive())for(const [feed,rows] of Object.entries(input)){
-        indexPublicBuyers("procurement:"+feed,rows);
+        // History keeps withdrawn and expired notices. The buyer index only takes live ones.
+        const now=Date.now();
+        indexPublicBuyers("procurement:"+feed,rows.filter(row=>row.status!=="withdrawn"&&row.deadline>now));
       }
     }
   });

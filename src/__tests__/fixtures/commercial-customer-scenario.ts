@@ -1,13 +1,37 @@
 import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import { withFinance } from "../../manual-finance.js";
 import { salesOrderHistory } from "../../sales.js";
 import type { BusinessSalesFixture } from "./business-sales-fixture.js";
 
+export function currentUtcMonthWindow(now: Date) {
+  const currentUtcDate = now.toISOString().slice(0, 10);
+  const monitoringMonth = currentUtcDate.slice(0, 7);
+  const previousMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0));
+  const previousMonitoringMonth = previousMonth.toISOString().slice(0, 7);
+  return { currentUtcDate, monitoringMonth, previousMonitoringMonth };
+}
+
 export async function exerciseCustomerOrders(fixture: BusinessSalesFixture) {
+  // The journey spans several real minutes. Freeze only Date so its valid
+  // current-month offer cannot age during a UTC month rollover; real timers,
+  // request timeouts and browser polling continue normally.
+  // Start on a whole second so reply timestamps stay in the selected UTC month.
+  const scenarioNow = Math.ceil(Date.now() / 1000) * 1000;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(scenarioNow);
+  try {
+    return await exerciseCustomerOrdersAtFixedClock(fixture);
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+async function exerciseCustomerOrdersAtFixedClock(fixture: BusinessSalesFixture) {
   const { page, key, customer, post, payment, state, acceptance, repeatReplies, home } = fixture;
+    const { currentUtcDate, monitoringMonth, previousMonitoringMonth } = currentUtcMonthWindow(new Date());
     fixture.received = true;
     fixture.firstAt = new Date().toISOString();
     expect((await post({ action: "check-replies" })).status).toBe(200);
@@ -51,8 +75,8 @@ export async function exerciseCustomerOrders(fixture: BusinessSalesFixture) {
     const invoiceDraft = (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1);
     expect((await post({ action: "send", id: invoiceDraft.id, approved: true })).status).toBe(200);
     expect((await post({ action: "draft-delivery", id: lead.id })).status).toBe(400);
-    expect((await payment({ action: "confirm", id: invoice.id, statementId: "fixture-bank", amount: "298.00", date: "2026-12-06", confirmed: true })).status).toBe(400);
-    expect((await payment({ action: "confirm", id: invoice.id, statementId: "fixture-bank", amount: "299.00", date: "2026-12-06", confirmed: true })).status).toBe(200);
+    expect((await payment({ action: "confirm", id: invoice.id, statementId: "fixture-bank", amount: "298.00", date: currentUtcDate, confirmed: true })).status).toBe(400);
+    expect((await payment({ action: "confirm", id: invoice.id, statementId: "fixture-bank", amount: "299.00", date: currentUtcDate, confirmed: true })).status).toBe(200);
     const delivery = await (await post({ action: "draft-delivery", id: lead.id })).json();
     expect(delivery.body).toContain("ABC,10.00,12.50");
     expect((await post({ action: "send", id: delivery.id, approved: true })).status).toBe(200);
@@ -72,7 +96,8 @@ export async function exerciseCustomerOrders(fixture: BusinessSalesFixture) {
     expect((await (await post(initialTerms)).json()).id).toBe(invoice.id);
     expect((await post({ ...initialTerms, after: "sku,unit_price\nABC,13.00" })).status).toBe(400);
     const appendReply = async (id: string, text: string) => {
-      await new Promise(resolve => setTimeout(resolve, 10));
+      if (vi.isFakeTimers()) vi.setSystemTime(Date.now() + 10);
+      else await new Promise(resolve => setTimeout(resolve, 10));
       repeatReplies.push({ ...acceptance(), message_id: id, extracted_text: text, timestamp: new Date().toISOString() });
       const r = await post({ action: "check-replies" });
       expect(r.status, await r.text()).toBe(200);
@@ -85,30 +110,40 @@ export async function exerciseCustomerOrders(fixture: BusinessSalesFixture) {
     await card.getByText("Prepare a repeat offer", { exact: true }).click();
     const offerForm = card.locator("form").filter({ has: page.getByRole("button", { name: "Prepare repeat offer draft" }) });
     await offerForm.locator("select[name=offer]").selectOption("monitoring");
-    await offerForm.getByLabel("Monitoring month (UTC)").fill("2026-12");
+    await offerForm.getByLabel("Monitoring month (UTC)").fill(monitoringMonth);
     await offerForm.getByLabel("The buyer requested another offer.").check();
     await offerForm.getByRole("button", { name: "Prepare repeat offer draft" }).click();
     await expect.poll(async () => (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1).repeatOffer).toBeTruthy();
-    const offerDraft = await (await post({ action: "draft-repeat", id: lead.id, offer: "monitoring", period: "2026-12", approved: true })).json();
+    const offerDraft = await (await post({ action: "draft-repeat", id: lead.id, offer: "monitoring", period: monitoringMonth, approved: true })).json();
     expect(offerDraft.body).toContain("249.00");
     expect((await post({ action: "send", id: offerDraft.id, approved: true })).status).toBe(200);
     // A dispatched offer cannot be returned as a new draft on a repeated request.
-    expect((await post({ action: "draft-repeat", id: lead.id, offer: "monitoring", period: "2026-12", approved: true })).status).toBe(400);
-    await appendReply("<repeat-accept@example.net>", "We accept one prepaid December comparison for AUD 249.");
-    const monitoring = { ...initialTerms, offer: "monitoring", period: "2026-12", replyId: "<repeat-accept@example.net>" };
+    expect((await post({ action: "draft-repeat", id: lead.id, offer: "monitoring", period: monitoringMonth, approved: true })).status).toBe(400);
+    await appendReply("<repeat-accept@example.net>", `We accept one prepaid ${monitoringMonth} comparison for AUD 249.`);
+    const monitoring = { ...initialTerms, offer: "monitoring", period: monitoringMonth, replyId: "<repeat-accept@example.net>" };
     expect((await post(monitoring)).status).toBe(400);
     const freshMonitoring = { ...monitoring, before: "sku,unit_price\nABC,12.50", after: "sku,unit_price\nABC,13.50" };
+    const acceptedAt = new Date();
+    const nextMonth = Date.UTC(acceptedAt.getUTCFullYear(), acceptedAt.getUTCMonth() + 1, 1);
+    const priorOrders = salesOrderHistory();
+    vi.setSystemTime(nextMonth);
+    try {
+      expect((await post(freshMonitoring)).status).toBe(400);
+      expect(salesOrderHistory()).toEqual(priorOrders);
+    } finally {
+      vi.setSystemTime(acceptedAt);
+    }
     const second = await (await post(freshMonitoring)).json();
     expect(second).toMatchObject({ amountCents: 24900, state: "awaiting_payment" });
     expect(second.id).not.toBe(invoice.id);
     expect((await (await post(freshMonitoring)).json()).id).toBe(second.id);
-    expect((await post({ ...freshMonitoring, period: "2027-01" })).status).toBe(400);
+    expect((await post({ ...freshMonitoring, period: previousMonitoringMonth })).status).toBe(400);
     expect((await post({ action: "draft-delivery", id: lead.id })).status).toBe(400);
     expect((await post({ action: "draft-delivery", id: lead.id, orderId: second.id })).status).toBe(400);
     const secondInvoiceDraft = (await state()).leads.find((item: { id: string }) => item.id === lead.id).messages.at(-1);
     expect(secondInvoiceDraft.orderId).toBe(second.id);
     expect((await post({ action: "send", id: secondInvoiceDraft.id, approved: true })).status).toBe(200);
-    expect((await payment({ action: "confirm", id: second.id, statementId: "second-bank", amount: "249.00", date: "2026-12-01", confirmed: true })).status).toBe(200);
+    expect((await payment({ action: "confirm", id: second.id, statementId: "second-bank", amount: "249.00", date: currentUtcDate, confirmed: true })).status).toBe(200);
     const secondDelivery = await (await post({ action: "draft-delivery", id: lead.id, orderId: second.id })).json();
     expect(secondDelivery).toMatchObject({ orderId: second.id });
     expect(secondDelivery.body).toContain("ABC,12.50,13.50");
