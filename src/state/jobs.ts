@@ -50,7 +50,7 @@ export interface Job {
 }
 
 type JobFailureKind = InferenceStop["kind"] | "definitive-throttle" | "internal" | "recovery";
-export type JobFailure = { description: string; kind: JobFailureKind };
+export type JobFailure = { description: string; kind: JobFailureKind; ownerStop?: boolean };
 export type ClaimResult =
   | { kind: "fresh"; job: Job }
   | { kind: "replay"; job: Job }
@@ -208,7 +208,8 @@ export class JobStore {
     }).immediate();
   }
 
-  failBeforeStart(id: string, error: string): void {
+  /** An owner stop ends the job the same way but is not recorded as a reliability incident. */
+  failBeforeStart(id: string, error: string, cause: "failure" | "owner-stop" = "failure"): void {
     const failed = this.db.transaction(() => {
       const now = Date.now();
       const changed = this.db.prepare(`UPDATE agent_jobs SET state='failed', error=?, failure_kind='internal', finished_at=?, transition_at=?
@@ -216,7 +217,7 @@ export class JobStore {
       if (changed) this.recordTransition(id, null, "fail", "failed", now);
       return changed === 1;
     }).immediate();
-    if (failed) observeJobFailure("internal", "before-start");
+    if (failed && cause === "failure") observeJobFailure("internal", "before-start");
   }
 
   get(id: string): Job | undefined {
@@ -494,7 +495,7 @@ export class JobStore {
       if (job.inboxId && state === "failed") markInboxFailed(this.db, [job.inboxId]);
       return state;
     }).immediate();
-    if (state === "failed") {
+    if (state === "failed" && !(typeof failure !== "string" && failure.ownerStop)) {
       const observed = ["auth", "budget", "usage", "transport", "limit", "definitive-throttle", "internal", "recovery"]
         .includes(failureKind ?? "internal") ? failureKind as "auth" | "budget" | "usage" | "transport" | "limit" | "definitive-throttle" | "internal" | "recovery"
         : "internal";
