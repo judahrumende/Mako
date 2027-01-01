@@ -46,7 +46,8 @@ const fixture=vi.hoisted(()=>{
   const capacity={deadline:now+30*day,cohorts:[{businessId:"b1",trialId:2,source:"directory",
     evidenceStates:{deliverySlots:"current"},scenario:{evidence:{deliverySlots:{value:2}}}}]};
   const pending=payments.find(p=>p.reference==="pending")!;
-  return {day,now,orders,payments:payments.filter(p=>p!==pending),pending,cohort,capacity,buyerForReference};
+  return {day,now,orders,payments:payments.filter(p=>p!==pending),pending,cohort,capacity,buyerForReference,
+    useAccountingLedger:false};
 });
 vi.mock("../commerce/commercial-funnel.js",()=>({readCommercialFunnel:()=>({availability:"available",cohorts:[fixture.cohort]})}));
 vi.mock("../commerce/customer-payment-ledger.js",()=>({readCustomerPaymentLedger:()=>({payments:fixture.payments,review:[]})}));
@@ -61,14 +62,18 @@ vi.mock("../commerce/introduction-seller.js",()=>({
   sellerFor:()=>({enabled:true,copyId:"copy",offerId:"csv-cleanup"}),
   copyFor:()=>({brand:"North",template:"csv-cleanup"}),
 }));
-vi.mock("../commerce/growth-snapshot.js",()=>({growthSnapshot:()=>({
-  configured:true,reconciled:true,reserveShortfallCents:0,growthAvailableCents:1000,
-  customerCorrections:false,orders:[],pilots:[],
-})}));
+vi.mock("../commerce/growth-snapshot.js",async importOriginal=>{
+  const original=await importOriginal<typeof import("../commerce/growth-snapshot.js")>();
+  return {growthSnapshot:()=>fixture.useAccountingLedger?original.growthSnapshot():({
+    configured:true,reconciled:true,reserveShortfallCents:0,growthAvailableCents:1000,
+    customerCorrections:false,orders:[],pilots:[],
+  })};
+});
 vi.mock("../commerce/commercial-feasibility.js",()=>({readCommercialFeasibility:()=>fixture.capacity}));
 vi.mock("../commerce/subscriptions.js",()=>({subscriptionRetention:()=>({cohorts:[]})}));
 
 import {readCommercialGrowthPlan} from "../commerce/commercial-growth-evidence.js";
+import {growthSnapshot} from "../commerce/growth-snapshot.js";
 import {ownerProgress} from "../commerce/owner-progress.js";
 import {growthAccounting} from "../growth-accounting.js";
 import {growthCostFingerprint} from "../growth-cost-sources.js";
@@ -105,10 +110,6 @@ it("keeps the ten-sale reinvestment signal separate from canonical Owner payable
   vi.stubEnv("ARCHIPELAGO_HOME",dir);
   const launch=fixture.now-60*fixture.day;
   try{
-    const plan=readCommercialGrowthPlan(fixture.now).plans[0].plan;
-    expect(plan.evidence).toMatchObject({deliveredOrders:10,netReceiptsCents:38500});
-    expect(plan.policy.growthAvailableCents).toBe(1000);
-
     withFinanceDatabase((db,finance)=>{
       finance.saveBudget({seedCents:2000,reserveCents:1000,reinvestPercent:25,minimumReturnPercent:200});
       for(const order of fixture.orders.slice(0,10)){
@@ -125,11 +126,17 @@ it("keeps the ten-sale reinvestment signal separate from canonical Owner payable
         sourceFingerprint:growthCostFingerprint()!,usdRateCents:160});
     });
 
+    fixture.useAccountingLedger=true;
+    const plan=readCommercialGrowthPlan(fixture.now).plans[0].plan;
+    expect(plan.evidence).toMatchObject({deliveredOrders:10,netReceiptsCents:38500});
+    const growth=growthSnapshot();
+    expect(growth).toMatchObject({acceptedCents:38500,contributionCents:36500,growthAvailableCents:9125});
+    expect(plan.policy.growthAvailableCents).toBe(growth.growthAvailableCents);
     const owner=ownerProgress(launch,fixture.now);
     expect(owner.available).toBe(true);
     expect(owner).toMatchObject({revenueCents:38500,payableCents:36500});
-    expect(plan.policy.growthAvailableCents).toBe(1000);
   }finally{
+    fixture.useAccountingLedger=false;
     vi.unstubAllEnvs();
     rmSync(dir,{recursive:true,force:true});
   }
