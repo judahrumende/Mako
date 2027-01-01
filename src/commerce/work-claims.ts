@@ -17,7 +17,9 @@ import { capabilityPolicyVersion } from "./capability-authority.js";
 import { jobResolvedByOwner, type JobStore } from "../state/jobs.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { capabilityDispatchAvailable, capabilityEffectAdmissible, capabilityScopeDigest, observeCapabilityScope,
-  type CapabilityScope, type VerifiedCapabilityOutcome } from "./agent-capabilities.js";
+  type CapabilityScope } from "./agent-capabilities.js";
+import { createBusinessWorkEvidenceStore, type BusinessWorkEvidenceReference,
+  type BusinessWorkReceiptBindingInput } from "./business-work-evidence-binding.js";
 import { operationStore } from "./commercial-store.js";
 import { businessWorkMember, businessWorkScope, teamRoster, withCommercialJobs } from "./team-dispatch.js";
 import { fleetDirectory } from "../fleet-paths.js";
@@ -715,51 +717,33 @@ function bindingAuthorityFields(db:Database.Database) {
   return [columns.has("executorId")?"b.executorId":"NULL AS executorId",
     columns.has("intentHash")?"b.intentHash":"NULL AS intentHash"].join(",");
 }
-// A Business effect receipt contributes production evidence only after the
-// exact live Agent Job and scoped Business action have both committed.
-export function verifiedBusinessWorkCapabilityOutcome(agentId:string,jobId:string):VerifiedCapabilityOutcome|undefined {
+// A receipt identifies an operation. It cannot establish payment, acceptance or costs.
+export function recordBusinessWorkEvidenceReference(agentId:string,jobId:string):BusinessWorkEvidenceReference|undefined {
   if(process.env.ARCHIPELAGO_FIXTURE_URL)return;
   const job=withCommercialJobs(agentId,jobs=>jobs.get(jobId),true);
   if(!job || job.state!=="succeeded" || job.executionOrigin!=="live" || !job.output?.trim() || !job.capabilityScopeJson)return;
-  let scope:CapabilityScope;
-  try { scope=JSON.parse(job.capabilityScopeJson) as CapabilityScope; } catch { return; }
-  return read(db=>{
+  return operationStore(true,db=>db.transaction(()=>{
     if(!exists(db))return;
-    const r=db.prepare<[string,string],Row>("SELECT * FROM business_work WHERE claimant=? AND jobId=?").get(agentId,jobId);
-    if(!r || r.state!=="completed" || r.output!==job.output)return;
-    try {
-      if(capabilityScopeDigest(scope)!==capabilityScopeDigest(storedCapabilityScope(db,agentId,r)))return;
-    } catch { return; }
-    const effect=db.prepare<[string],{state:string;receipt:string|null}>(
-      "SELECT state,receipt FROM business_work_effects WHERE effectId=?").get(r.effectId);
+    const rows=db.prepare<[string,string],Row>(
+      "SELECT * FROM business_work WHERE claimant=? AND jobId=? LIMIT 2").all(agentId,jobId);
+    if(rows.length!==1)return;
+    const r=rows[0];
+    if(r.state!=="completed" || r.output!==job.output)return;
+    const effect=db.prepare<[string,string,number],BusinessWorkReceiptBindingInput["effect"]>(
+      "SELECT effectId,generation,state,receipt FROM business_work_effects WHERE effectId=? AND workKey=? AND generation=?")
+      .get(r.effectId,r.key,r.generation);
     if(effect?.state!=="confirmed" || !effect.receipt)return;
-    const binding=db.prepare<[string],{provider:string;account:string;operationId:string;reservationId:string|null;
+    const binding=db.prepare<[string],{effectId:string;provider:string;account:string;operationId:string;reservationId:string|null;
       executorId:string|null;intentHash:string|null}>(
-      `SELECT provider,account,operationId,reservationId,${bindingAuthorityFields(db)}
+      `SELECT effectId,provider,account,operationId,reservationId,${bindingAuthorityFields(db)}
        FROM business_work_effect_bindings b WHERE effectId=?`).get(r.effectId);
     if(!binding || binding.executorId!==agentId || !binding.intentHash)return;
-    let receipt:unknown;
-    try { receipt=JSON.parse(effect.receipt); } catch { return; }
-    if(!receipt || typeof receipt!=="object" || Array.isArray(receipt))return;
-    const data=receipt as Record<string,unknown>;
-    const qualityDigest=createHash("sha256").update(job.output!).digest("hex");
-    if(data.version!==1 || data.agentId!==agentId || data.businessId!==r.businessId || data.workKey!==r.key ||
-       data.effectId!==r.effectId || data.jobId!==jobId || typeof data.reference!=="string" || !data.reference.trim() ||
-       data.operationId!==binding.operationId || data.intentHash!==binding.intentHash ||
-       typeof data.accepted!=="boolean" || typeof data.settled!=="boolean" || typeof data.reversed!=="boolean" ||
-       typeof data.currency!=="string" || !/^[A-Z]{3}$/.test(data.currency) ||
-       typeof data.costCurrency!=="string" || !/^[A-Z]{3}$/.test(data.costCurrency) ||
-       !Number.isSafeInteger(data.revenueNanos) || (data.revenueNanos as number)<0 ||
-       !Number.isSafeInteger(data.costNanos) || (data.costNanos as number)<0 ||
-       typeof data.ownerCorrection!=="boolean" || data.qualityDigest!==qualityDigest)return;
-    if(data.failureSeverity!==undefined && data.failureSeverity!=="critical" && data.failureSeverity!=="noncritical")return;
-    const evidenceDigest=createHash("sha256").update(JSON.stringify({receipt,effectId:r.effectId,binding})).digest("hex");
-    return {scope,outcomeId:`${r.effectId}:${r.generation}`,jobId,reference:data.reference,accepted:data.accepted,
-      settled:data.settled,reversed:data.reversed,currency:data.currency,costCurrency:data.costCurrency,
-      revenueNanos:data.revenueNanos as number,costNanos:data.costNanos as number,
-      ownerCorrection:data.ownerCorrection,qualityDigest,evidenceDigest,
-      ...(data.failureSeverity?{failureSeverity:data.failureSeverity as "critical"|"noncritical"}:{})};
-  });
+    const scope=storedCapabilityScope(db,agentId,r);
+    return createBusinessWorkEvidenceStore(db).record({
+      agentId,claim:{...decode(r),jobId},scope,job,effect,
+      binding:{...binding,executorId:agentId,intentHash:binding.intentHash},
+    });
+  }).immediate());
 }
 function byJob(db:Database.Database,agentId:string,jobId:string):WorkClaim {
   const r=db.prepare<[string,string],Row>("SELECT * FROM business_work WHERE claimant=? AND jobId=?").get(agentId,jobId);
