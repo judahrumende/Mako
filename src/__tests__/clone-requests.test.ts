@@ -70,3 +70,54 @@ it("coalesces real independent shortages and preserves a declined request across
     }finally{db.close();}
   }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
+
+it("keeps a pending request through a temporary pause, blocks approval and provisioning while paused, and resumes it",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"clone-pause-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    for(const id of ["worker","peer"])await createConfiguredAgent({id,name:id,instructions:"Private",openRouterKey:"fixture"});
+    const db=new Database(stateFile(agentDirectory("worker")));
+    try{
+      const jobs=new JobStore(db);
+      const clock=vi.spyOn(Date,"now").mockReturnValue(100);
+      jobs.enqueueOnce("sample","Private order");
+      const claim=jobs.claim(100,5000,false,"sample")!;
+      clock.mockReturnValue(1000);jobs.complete(claim,"Verified");
+      for(let i=0;i<4;i++)jobs.enqueueOnce("order-"+i,"Private order");
+      const roles={worker:"delivery-coordinator",peer:"delivery-coordinator"};
+      const team:{businessId:string;managerId:string;agentIds:string[];memberIds?:string[];generation:number;
+        roles:Record<string,string>;pausedAgentIds?:string[]}={businessId:"b",managerId:"manager",
+        agentIds:["worker","peer"],memberIds:["worker","peer"],generation:1,roles};
+      const evidence=createWorkloadEvidence(()=>[team]);
+      const scope={businessId:"b",requesterId:"worker",role:"delivery-coordinator"};
+      const plan={units:["sample",...Array.from({length:4},(_,i)=>"order-"+i)].map(id=>({id,ownerId:"worker",kind:"order",
+        dueAt:5000,estimateMs:1000,independent:true,blocker:null,arrivedAt:1000})),
+        capacity:[{businessId:"b",agentId:"worker",role:scope.role,start:1000,end:3000,unavailable:[],
+          commitments:[],observedAt:1000,source:"Reviewed shift",kind:"active" as const}]};
+      evidence.recordPlan("manager",scope,plan);
+      evidence.recordPlan("manager",{...scope,requesterId:"peer"},plan);
+      const requests=createCloneRequests(()=>[team],evidence,()=>true);
+      const first=requests.submit("worker",scope,1000)!;
+      expect(first.state).toBe("requested");
+      const approve=()=>requests.decide("manager","b",first.id,1002,"approved",()=>({
+        reason:"Extra capacity",expiresAt:5000,maximumCostNanos:100
+      }));
+
+      // Temporary pause: cloneTeams drops the paused specialist from roles and agentIds.
+      team.agentIds=["peer"];team.memberIds=["peer"];delete team.roles.worker;team.pausedAgentIds=["worker"];
+      expect(()=>approve()).toThrow(/paused/);
+      expect(requests.read("manager","b",first.id)).toMatchObject({state:"requested"});
+
+      // Resume: the same pending request is reused, not superseded or recreated.
+      team.agentIds=["worker","peer"];team.memberIds=["worker","peer"];team.roles.worker="delivery-coordinator";team.pausedAgentIds=[];
+      expect(requests.read("worker","b",first.id).state).toBe("requested");
+      expect(requests.submit("worker",scope,1003)?.id).toBe(first.id);
+      expect(approve()).toMatchObject({id:first.id,state:"approved"});
+
+      // Pausing again after approval blocks provisioning until resume.
+      team.agentIds=["peer"];team.memberIds=["peer"];delete team.roles.worker;team.pausedAgentIds=["worker"];
+      expect(()=>requests.provisioningState("manager","b",first.id,"peer-1",1004,"provisioning","Provisioning.")).toThrow(/paused/);
+      expect(requests.read("manager","b",first.id)).toMatchObject({state:"approved"});
+    }finally{db.close();}
+  }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});

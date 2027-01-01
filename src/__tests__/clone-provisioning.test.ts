@@ -9,7 +9,7 @@ import {withFinanceDatabase} from "../manual-finance.js";
 import {growthAccounting} from "../growth-accounting.js";
 import {growthCostFingerprint} from "../growth-cost-sources.js";
 import {reconcileVentures,venturePage} from "../commerce/ventures.js";
-import {reconcileBaselineTeams} from "../commerce/baseline-roster.js";
+import {reconcileBaselineTeams,setBaselinePaused} from "../commerce/baseline-roster.js";
 import {cloneRequests,cloneWorkload} from "../commerce/clone-requests.js";
 import {cloneDecisions} from "../commerce/clone-decisions.js";
 import {provisionApprovedClone,reconcileCloneProvisioning} from "../commerce/clone-provisioning.js";
@@ -468,4 +468,36 @@ it("keeps a private clone rehearsal out of transferable demand and service sampl
         .toThrow("confirmed clone");
     }
   }finally{vi.restoreAllMocks();vi.unstubAllGlobals();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+},30000);
+
+it("holds a clone request while the real baseline assignment is paused",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"clone-paused-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  vi.stubEnv("ARCHIPELAGO_ALLOW_PAID","1");
+  const now=Date.now();
+  try{
+    const {business,source}=await fleet(now);
+    const scope=workload(business,source,"delivery-coordinator",now);
+    // As a resolved legacy match: the assignment keeps its role identity and links the Agent.
+    operationStore(true,db=>db.prepare("UPDATE baseline_assignments SET linkedAgentId=? WHERE businessId=? AND role=?")
+      .run(source,business,"delivery-coordinator"));
+    const pause=(paused:boolean)=>setBaselinePaused(business,"delivery-coordinator",paused);
+    const request=cloneRequests.submit(source,scope,now)!;
+    const state=()=>cloneRequests.read("retail",business,request.id).state;
+
+    pause(true);
+    expect(()=>cloneRequests.submit(source,scope,now)).toThrow(/paused/);
+    expect(()=>cloneRequests.refreshAuthority("retail",business,request.id,now)).toThrow(/paused/);
+    expect(()=>cloneDecisions.decide("retail",business,request.id,now)).toThrow(/paused/);
+    cloneDecisions.reconcile(now);
+    expect(state()).toBe("requested");
+
+    pause(false);
+    expect(cloneDecisions.decide("retail",business,request.id,now)).toMatchObject({id:request.id,state:"approved"});
+
+    pause(true);
+    expect((await provisionApprovedClone("retail",business,request.id,now)).state).toBe("approved");
+    expect(managed.managedAgent(managed.managedAgentId(request.id))).toBeFalsy();
+    expect(state()).toBe("approved");
+  }finally{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 },30000);

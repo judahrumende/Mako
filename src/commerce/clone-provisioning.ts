@@ -26,6 +26,7 @@ function authorized(r:CloneRequest,now:number) {
     const current=cloneRequests.read(r.managerId,r.businessId,r.id);
     const team=cloneTeams().find(t=>t.businessId===r.businessId);
     if(!team || team.managerId!==r.managerId || team.generation!==r.managerGeneration ||
+      team.pausedAgentIds?.includes(r.requesterId) ||
       team.roles?.[r.requesterId]!==r.role || !["approved","provisioning","blocked"].includes(current.state) ||
       current.revision!==r.revision || current.roleFingerprint!==r.roleFingerprint ||
       current.mandateRevision!==commercialMandate()?.revision ||
@@ -80,6 +81,8 @@ export async function provisionApprovedClone(manager:string,business:string,id:s
         "Expired approval has an unconfirmed publication and requires review.");
     }
   }
+  // A temporary pause leaves the approval untouched until resume or expiry.
+  if(cloneTeams().find(t=>t.businessId===business)?.pausedAgentIds?.includes(r.requesterId))return r;
   const intent=intentFor(r);
   if(!authorized(r,now))
     return cloneRequests.provisioningState(manager,business,id,intent.id,now,"blocked",

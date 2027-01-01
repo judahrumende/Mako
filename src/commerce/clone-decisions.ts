@@ -7,7 +7,7 @@ import {remainingMonthlyAllowance} from "../state/provider-usage.js";
 import {maxConcurrentWorkers} from "../dispatch-lock.js";
 import {businessStackCatalogue} from "../skills/business-stack.js";
 import {commercialMandate} from "./commercial-mandate.js";
-import {recordedCloneNotices} from "./clone-notices.js";
+import {recordCloneDecisionDenial,recordedCloneNotices} from "./clone-notices.js";
 import {operationStore} from "./commercial-store.js";
 import {cloneRequests,cloneTeams,discoverCloneRequests,type CloneRequest,type CloneReview} from "./clone-requests.js";
 import {businessWorkMember,withCommercialJobs} from "./team-dispatch.js";
@@ -94,8 +94,18 @@ function currentAuthority(request:CloneRequest,db:Database.Database,now:number):
 export {currentAuthority as cloneDecisionAuthority};
 
 export function createCloneDecisions(requests:Requests=cloneRequests,authority:Authority=currentAuthority,teams=cloneTeams){
-  function decide(manager:string,business:string,id:string,now:number){
-    const request=requests.read(manager,business,id);
+  function decideRequest(manager:string,business:string,id:string,now:number,recordDeniedAttempt:boolean){
+    const team=requests.teamFor(business);
+    if(manager!==team.managerId)throw Error("Manager required");
+    let request:CloneRequest;
+    try{request=requests.read(manager,business,id);}
+    catch(error){
+      if(error instanceof Error && error.message==="Clone request access denied"){
+        if(recordDeniedAttempt)recordCloneDecisionDenial(business,now);
+        throw Error("Clone request is unavailable in this Business.");
+      }
+      throw error;
+    }
     if(request.state!=="requested")return request;
     try{
       return requests.decide(manager,business,id,now,"automatic",(r,e,db)=>{
@@ -136,6 +146,9 @@ export function createCloneDecisions(requests:Requests=cloneRequests,authority:A
       throw error;
     }
   }
+  function decide(manager:string,business:string,id:string,now:number){
+    return decideRequest(manager,business,id,now,true);
+  }
   function reconcile(now:number){
     if(requests===cloneRequests && teams===cloneTeams)discoverCloneRequests(now);
     requests.reconcile(now);
@@ -172,7 +185,7 @@ export function createCloneDecisions(requests:Requests=cloneRequests,authority:A
         if(request.state==="approved" && (request.decision?.expiresAt??Infinity)<=now){
           try{requests.releaseApproval(team.managerId,team.businessId,request.id,now);}catch{}
         }else if(request.state==="requested"){
-          try{decide(team.managerId,team.businessId,request.id,now);}catch{/* Retry after evidence or authority changes. */}
+          try{decideRequest(team.managerId,team.businessId,request.id,now,false);}catch{/* Retry after evidence or authority changes. */}
         }
       }
     }

@@ -15,7 +15,7 @@ import {releaseUnusedManagedAllocation} from "./managed-budget.js";
 
 export type CloneReview={reassignment:string;rescheduling:string;hiring:string;blocker:string;
   requirement?:{owner:"Owner"|"Manager";reason:string;code?:"funding-reconciliation"};improvement:string;roleFingerprint?:string};
-export type CloneTeam=WorkloadTeam & {generation:number};
+export type CloneTeam=WorkloadTeam & {generation:number;memberIds?:string[];pausedAgentIds?:string[]};
 export type CloneState="requested"|"approved"|"declined"|"provisioning"|"blocked"|"active"|"cancelled"|"withdrawn"|"superseded"|"expired";
 export type CloneRequest={
   id:string;businessId:string;role:string;requesterId:string;originalManagerId:string;managerId:string;
@@ -82,7 +82,16 @@ export function cloneTeams():CloneTeam[]{
           roles[b.agent]=b.role;stores[b.agent]=b.agent;
         }
       }
-      return [{businessId:v.id,managerId:v.managerId,generation:v.generation,
+      // Temporary pauses keep the request pending; only the requester can be paused here.
+      const pausedAgentIds=(has("baseline_assignments")
+        ? db.prepare("SELECT agentId,linkedAgentId FROM baseline_assignments WHERE businessId=? AND managerId=? AND paused=1 AND resolution IS NULL")
+          .all(v.id,v.managerId) as {agentId:string;linkedAgentId:string|null}[] : [])
+        .filter(a=>(!a.linkedAgentId || team.agentIds.includes(a.linkedAgentId)) && a.agentId!==v.managerId && a.agentId!=="chief-of-staff")
+        .flatMap(a=>a.linkedAgentId?[a.agentId,a.linkedAgentId]:[a.agentId]);
+      const memberIds=[...new Set([...team.agentIds,...assignments
+        .filter(a=>a.linkedAgentId===null && a.agentId!==v.managerId && a.agentId!=="chief-of-staff")
+        .map(a=>a.agentId)])];
+      return [{businessId:v.id,managerId:v.managerId,generation:v.generation,memberIds,pausedAgentIds,
         agentIds:Object.keys(roles),roles,stores}];
     });
   });
@@ -109,12 +118,25 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
     const team=access(actor,scope.businessId);
     if(actor!==scope.requesterId || actor===team.managerId || actor==="chief-of-staff" ||
       !team.roles || team.roles[actor]!==scope.role)throw Error("Specialist required");
+    if(team.pausedAgentIds?.includes(actor))throw Error("Requester is paused");
     if(!mayRequest(team))throw Error("Business staffing is paused or unfunded");
     const e=evidence.read(actor,scope,now);
     if(e.recommendation!=="clone" && e.recommendation!=="review-growth")return undefined;
     const key=material(e);
     return operationStore(true,db=>db.transaction(()=>{
       schema(db);
+      const current=teamFor(scope.businessId);
+      if(actor!==scope.requesterId || actor===current.managerId || !current.roles ||
+        !current.agentIds.includes(actor) || current.roles[actor]!==scope.role)
+        throw Error("Specialist required");
+      if(current.managerId!==team.managerId || current.generation!==team.generation)
+        throw Error("Business staffing authority changed");
+      if(current.pausedAgentIds?.includes(actor))throw Error("Requester is paused");
+      if(!mayRequest(current))throw Error("Business staffing is paused or unfunded");
+      const currentEvidence=evidence.read(actor,scope,now,db);
+      if(currentEvidence.revision!==e.revision || material(currentEvidence)!==key ||
+        currentEvidence.recommendation!=="clone" && currentEvidence.recommendation!=="review-growth")
+        throw Error("Workload changed before request admission");
       const all=rows(db,scope.businessId,scope.role);
       const overlaps=(r:CloneRequest)=>r.evidence.independent.some(id=>e.independent.includes(id));
       let prior=all.find(r=>overlaps(r) && ["requested","approved","provisioning","blocked"].includes(r.state));
@@ -201,8 +223,24 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
         r.managerId!==actor||r.managerGeneration!==t.generation)throw Error("Stale Manager");
       if(r.state===outcome || outcome==="automatic" && ["approved","declined"].includes(r.state))return {request:r};
       if(r.state!=="requested")throw Error("Request already decided");
-      const e=evidence.read(actor,{businessId:business,requesterId:r.requesterId,role:r.role},now,db);
       const key=db.prepare("SELECT material FROM clone_requests WHERE id=?").pluck().get(id) as string;
+      if(current.pausedAgentIds?.includes(r.requesterId))throw Error("Requester is paused; request remains pending");
+      const isMember=(current.memberIds??current.agentIds).includes(r.requesterId);
+      const hasRole=current.agentIds.includes(r.requesterId) && current.roles?.[r.requesterId]===r.role;
+      if(!isMember || !hasRole){
+        r.state="superseded";
+        r.reason=!isMember
+          ?"The requester is no longer a member of this Business."
+          :current.agentIds.includes(r.requesterId)
+            ?"The requester no longer holds the requested specialist role."
+            :"The requester is still a member, but the reviewed specialist role binding is missing.";
+        r.alternative="Review current Business membership and the approved role binding before creating a new request.";
+        r.reconsiderWhen="Reconsider after the requester is a current eligible specialist in this Business.";
+        r.updatedAt=now;
+        save(db,r,key);
+        return {error:"Requester authority changed; request superseded"};
+      }
+      const e=evidence.read(actor,{businessId:business,requesterId:r.requesterId,role:r.role},now,db);
       const role=businessStackCatalogue().roles.find(role=>role.role===r.role&&role.status==="approved"&&!role.retired);
       const fingerprint=role?role.revision+":"+role.digest:undefined;
       if(r.roleFingerprint!==fingerprint || r.mandateRevision!==commercialMandate()?.revision || r.revision!==prior.revision||e.revision!==r.revision||
@@ -245,6 +283,7 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
       throw Error("Current funded Manager required");
     const prior=operationStore(false,db=>rows(db,business).find(r=>r.id===id));
     if(!prior||prior.state!=="requested"||t.roles?.[prior.requesterId]!==prior.role)throw Error("Request unavailable for handover");
+    if(t.pausedAgentIds?.includes(prior.requesterId))throw Error("Requester is paused; request remains pending");
     const e=evidence.read(actor,{businessId:business,requesterId:prior.requesterId,role:prior.role},now);
     if(e.recommendation!=="clone"&&e.recommendation!=="review-growth")throw Error("Workload no longer supports a clone");
     return operationStore(true,db=>db.transaction(()=>{
@@ -252,7 +291,8 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
       const r=rows(db,business).find(r=>r.id===id);
       const current=teamFor(business);
       if(!r||r.state!=="requested"||r.revision!==prior.revision||current.managerId!==actor||
-        current.generation!==t.generation||current.roles?.[r.requesterId]!==r.role)throw Error("Stale handover");
+        current.generation!==t.generation||current.roles?.[r.requesterId]!==r.role||
+        current.pausedAgentIds?.includes(r.requesterId))throw Error("Stale handover");
       r.managerId=actor;r.managerGeneration=t.generation;
       const role=businessStackCatalogue().roles.find(role=>role.role===r.role&&role.status==="approved"&&!role.retired);
       r.roleFingerprint=role?role.revision+":"+role.digest:undefined;
@@ -275,7 +315,8 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
         return [...saved,...queue.filter(q=>!saved.some(s=>s.requester===q.requester&&s.role===q.role))];
       });
       for(const s of scopes){
-        if(team.roles?.[s.requester]!==s.role)continue;
+        // A paused requester's request is neither raised nor withdrawn until resume.
+        if(team.roles?.[s.requester]!==s.role || team.pausedAgentIds?.includes(s.requester))continue;
         const scope={businessId:team.businessId,requesterId:s.requester,role:s.role};
         try{
           const e=evidence.read(s.requester,scope,now);
@@ -324,6 +365,7 @@ export function createCloneRequests(resolve:()=>CloneTeam[]=cloneTeams,evidence:
       const r=rows(db,business).find(r=>r.id===id);
       if(!r || !r.decision?.maximumCostNanos || r.peerId && r.peerId!==peerId ||
         !["approved","provisioning","blocked","active"].includes(r.state))throw Error("Invalid clone transition");
+      if(state==="provisioning" && teamFor(business).pausedAgentIds?.includes(r.requesterId))throw Error("Requester is paused; provisioning waits for resume");
       if(r.state==="active" && !(state==="blocked" && invalidateConfirmed))return r;
       if(state==="provisioning" && (r.managerId!==actor||r.managerGeneration!==team.generation))
         throw Error("Stale Manager");
