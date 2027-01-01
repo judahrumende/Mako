@@ -432,13 +432,17 @@ export function verifyCorrectiveBaseline(input:{operations:import("better-sqlite
     SELECT DISTINCT o.buyer FROM acquisition_observations o JOIN portfolio_buyers b ON b.id=o.buyer
     WHERE o.business=? AND o.sourceId=? AND o.at<=? AND o.relevant=1 AND b.owner=?`)
     .all(input.businessId,input.source,input.endsAt,input.businessId).map(row=>row.buyer));
+  const effectColumns=new Set(sales.prepare<[],{name:string}>("PRAGMA table_info(communication_effects)").all().map(row=>row.name));
+  if(!["businessId","recipient","slot","spec","state","claimedAt","receipt","evidence"].every(name=>effectColumns.has(name)))
+    return {verified:false,buyerIds:[],response:0};
+  const effectSeller=effectColumns.has("seller")?"e.seller":"json_extract(e.spec,'$.seller')";
   const rows=sales.prepare<[string,number,number,number],{terms:string;sentAt:number|null;email:string;leadId:string;
     messageId:string;account:string|null;threadId:string|null;effectAt:number|null;effectReceipt:string|null;
     effectSpec:string|null;effectEvidence:string|null;effectSeller:string|null;effectRecipient:string|null;
     messageSubject:string|null;messageBody:string|null}>(`
     SELECT p.terms,m.sentAt,l.email,m.leadId,m.id messageId,m.account,m.threadId,m.subject messageSubject,m.body messageBody,
       e.claimedAt effectAt,e.receipt effectReceipt,
-      e.spec effectSpec,e.evidence effectEvidence,e.seller effectSeller,e.recipient effectRecipient
+      e.spec effectSpec,e.evidence effectEvidence,${effectSeller} effectSeller,e.recipient effectRecipient
     FROM service_proposals p JOIN sales_messages m ON m.id=p.messageId JOIN sales_leads l ON l.id=m.leadId
     LEFT JOIN communication_effects e ON e.slot='proposal:'||m.id AND e.state='sent' AND e.businessId=?
       AND lower(e.recipient)=lower(l.email)
@@ -804,28 +808,7 @@ export function readCommercialDecisions(){
   });
 }
 
-// Managers consume the durable review record for their own Business. This
-// deliberately does not rerun the policy against a newer live projection.
-export function managerCommercialDecisionContext(businessId:string){
-  if(!businessId.trim() || !existsSync(join(fleetDirectory(),"commercial-operation.db")))return "";
-  try{return operationStore(false,db=>{
-    if(!has(db,"commercial_decisions"))return "";
-    const row=db.prepare<[],{report:string}>("SELECT report FROM commercial_decisions ORDER BY rowid DESC LIMIT 1").get();
-    if(!row)return "";
-    const report=JSON.parse(row.report) as {at?:number;deadline?:number;pivots?:Array<Record<string,unknown>&{businessId?:string}>;
-      experiments?:Array<Record<string,unknown>&{businessId?:string}>};
-    const pivots=(report.pivots??[]).filter(p=>p.businessId===businessId);
-    const experiments=(report.experiments??[]).filter(e=>e.businessId===businessId);
-    if(!pivots.length && !experiments.length)return "";
-    return JSON.stringify({at:report.at??null,deadline:report.deadline??null,
-      pivots,experiments:experiments.map(e=>{
-        const corrective=recordValue(e.corrective);
-        return {businessId:e.businessId,test:e.test,variable:e.variable,costCents:e.costCents,costCurrency:e.costCurrency,
-          corrective:corrective?{id:corrective.id,status:corrective.status,result:corrective.result}:null};
-      }),
-      authorizesSpending:false});
-  });}catch{return "";}
-}
+export {managerCommercialDecisionContext} from "./manager-commercial-decision-context.js";
 
 export {assertBusinessOfferReview,commercialDraftVariant} from "./commercial-offer-policy.js";
 

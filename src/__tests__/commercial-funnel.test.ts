@@ -69,7 +69,7 @@ it("measures only buyers with a current explicit permission and does not assign 
   }finally{rmSync(home,{recursive:true,force:true});}
 });
 
-it("returns only current, explicitly permitted, deduplicated buyer exposures from one exact Business cohort",()=>{
+it("preserves sent-time permitted exposures and deduplicates buyers within one exact Business cohort",()=>{
   const {home,now}=seed();
   try{
     operationStore(true,db=>{
@@ -156,12 +156,13 @@ it("returns only current, explicitly permitted, deduplicated buyer exposures fro
       db.prepare("UPDATE portfolio_buyers SET suppressed=1 WHERE id='buyer3'").run();
     });
     expect(readScopedCommercialBuyerExposureEvidence({businessId:"b1",trialId:41,source:"requests"},now))
-      .toMatchObject({complete:true,count:1,buyerIds:["buyer1"]});
+      .toMatchObject({complete:true,count:2,buyerIds:["buyer1","buyer3"]});
     operationStore(true,db=>db.prepare("INSERT INTO introduction_permissions VALUES(3,'b1','buyer1',?)")
       .run(JSON.stringify({businessId:"b1",buyerId:"buyer1",offerId:"csv-cleanup",recipient:"alias@example.org",
         evidence:"Owner recorded recipient permission",expiresAt:now-1,revision:2,enabled:1,sellerRevision:1})));
     expect(readScopedCommercialBuyerExposureEvidence({businessId:"b1",trialId:41,source:"requests"},now))
-      .toMatchObject({complete:true,count:0,buyerIds:[]});
+      .toMatchObject({complete:true,count:2,buyerIds:["buyer1","buyer3"]});
+    expect(managerCommercialFunnel("b1","m1",now)[0].stages.find(stage=>stage.name==="permission")?.count).toBe(0);
     operationStore(true,db=>{
       db.prepare("INSERT INTO introduction_sellers VALUES(3,'b1',?)")
         .run(JSON.stringify({businessId:"b1",copyId:"copy1",seller:"seller1@example.org",offerId:"csv-cleanup",enabled:1,revision:2}));

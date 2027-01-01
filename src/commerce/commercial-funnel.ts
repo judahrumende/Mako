@@ -199,11 +199,13 @@ function snapshot(db:DB,scope:Scope,now:number,read:FunnelRead,selected?:readonl
   const keyLookup=has(db,"portfolio_buyer_keys") && has(db,"portfolio_buyers")?db.prepare<[string,string],{
     buyer:string;owner:string|null;review:number;suppressed:number}>(`SELECT k.buyer,b.owner,b.review,b.suppressed
       FROM portfolio_buyer_keys k JOIN portfolio_buyers b ON b.id=k.buyer WHERE k.key IN (?,?)`):null;
-  const buyerFor=(email:string)=>{
+  const buyerFor=(email:string,requireCurrentPermission=false)=>{
     const normalized="email:"+email.trim().toLowerCase();
-    const match=keyLookup?.all(emailKey(email),createHash("sha256").update("email:"+normalized).digest("hex"))??[];
-    const buyer=match[0];
-    return match.length===1 && buyer.review===0 && !buyer.suppressed && buyer.owner===scope.businessId?buyer.buyer:undefined;
+    const matches=keyLookup?.all(emailKey(email),createHash("sha256").update("email:"+normalized).digest("hex"))??[];
+    const distinct=new Map(matches.map(row=>[row.buyer,row]));
+    const buyer=distinct.size===1?[...distinct.values()][0]:undefined;
+    return buyer && buyer.owner===scope.businessId && (!requireCurrentPermission || (buyer.review===0 && !buyer.suppressed))
+      ?buyer.buyer:undefined;
   };
   const costs=read.costs();
   const ledger=ev.orders.length?read.ledger(now):{payments:[],review:[]};
@@ -236,18 +238,25 @@ function snapshot(db:DB,scope:Scope,now:number,read:FunnelRead,selected?:readonl
     // public research and qualification never establish it.
     const seller=sellerFor(scope.businessId);
     const grants=has(db,"introduction_permissions")?db.prepare<[string],{buyerId:string;body:string}>(`
-      SELECT p.buyerId,p.body FROM introduction_permissions p WHERE p.businessId=?
-      AND p.seq=(SELECT max(x.seq) FROM introduction_permissions x
-        WHERE x.businessId=p.businessId AND x.buyerId=p.buyerId)`).all(scope.businessId):[];
-    const permitted=new Map<string,{recipient:string;revision:number;expiresAt:number;sellerRevision:number}>();
+      SELECT buyerId,body FROM introduction_permissions WHERE businessId=? ORDER BY seq`).all(scope.businessId):[];
+    type PermissionGrant={businessId:string;buyerId:string;offerId:string;recipient:string;evidence:string;
+      expiresAt:number;revision:number;enabled:number;sellerRevision:number};
+    const latestGrant=new Map<string,PermissionGrant>();
+    const grantHistory=new Map<string,Map<number,PermissionGrant>>();
     for(const row of grants){
-      const p=JSON.parse(row.body) as {businessId:string;buyerId:string;offerId:string;recipient:string;
-        evidence:string;expiresAt:number;revision:number;enabled:number;sellerRevision:number};
-      if(seller?.enabled && p.enabled && p.businessId===scope.businessId && p.buyerId===row.buyerId &&
+      const p=JSON.parse(row.body) as PermissionGrant;
+      latestGrant.set(row.buyerId,p);
+      const history=grantHistory.get(row.buyerId)??new Map<number,PermissionGrant>();
+      history.set(p.revision,p);
+      grantHistory.set(row.buyerId,history);
+    }
+    const permitted=new Map<string,{recipient:string;revision:number;expiresAt:number;sellerRevision:number}>();
+    for(const [buyerId,p] of latestGrant){
+      if(seller?.enabled && p.enabled && p.businessId===scope.businessId && p.buyerId===buyerId &&
         p.offerId===seller.offerId && p.sellerRevision===seller.revision && p.expiresAt>now &&
         p.evidence && qualifiedBuyers.has(p.buyerId) && !buyers.get(p.buyerId)?.suppressed &&
         (JSON.parse(buyers.get(p.buyerId)?.evidence??"{}") as ProspectEvidence).offerId===p.offerId &&
-        buyerFor(p.recipient)===p.buyerId)permitted.set(p.buyerId,{recipient:p.recipient.toLowerCase(),revision:p.revision,
+        buyerFor(p.recipient,true)===p.buyerId)permitted.set(p.buyerId,{recipient:p.recipient.toLowerCase(),revision:p.revision,
           expiresAt:p.expiresAt,sellerRevision:p.sellerRevision});
     }
     counts.permission=permitted.size;
@@ -281,12 +290,13 @@ function snapshot(db:DB,scope:Scope,now:number,read:FunnelRead,selected?:readonl
         effectsUnknown=true;continue;
       }
       const buyer=buyerFor(e.recipient);
-      const permission=buyer?permitted.get(buyer):undefined;
+      const permission=buyer?grantHistory.get(buyer)?.get(Number(introduction.permissionRevision)):undefined;
       if(spec.recipient!==e.recipient || !buyer || !buyers.has(buyer) || !permission ||
-         permission.recipient!==e.recipient.toLowerCase() || introduction.buyerId!==buyer ||
-         introduction.permissionRevision!==permission.revision ||
-         introduction.permissionExpiresAt!==permission.expiresAt || permission.expiresAt<=now ||
-         introduction.sellerBindingRevision!==seller.revision || permission.sellerRevision!==seller.revision)continue;
+         permission.enabled!==1 || permission.businessId!==scope.businessId || permission.buyerId!==buyer ||
+         permission.recipient.toLowerCase()!==e.recipient.toLowerCase() || permission.offerId!==spec.offerId ||
+         permission.expiresAt!==introduction.permissionExpiresAt || permission.expiresAt<=e.claimedAt ||
+         permission.sellerRevision!==introduction.sellerBindingRevision ||
+         introduction.buyerId!==buyer || introduction.sellerBindingRevision!==seller.revision)continue;
       const prospect=buyers.get(buyer)?.evidence;
       if(!prospect || (JSON.parse(prospect) as ProspectEvidence).offerId!==spec.offerId)continue;
       exposed.add(buyer);

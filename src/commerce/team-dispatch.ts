@@ -8,7 +8,7 @@ import {managerCommercialFunnelContext} from "./commercial-funnel.js";
 import { managerAcquisitionContext } from "./acquisition-measures.js";
 import { managerDiscoveryContext } from "./discovery-scheduler.js";
 import { managerFinderContext } from "./customer-finder.js";
-import { managerCommercialDecisionContext } from "./commercial-decisions.js";
+import { managerCommercialDecisionContext } from "./manager-commercial-decision-context.js";
 // A Manager is a coordination duty, never a new credential or a second allowance.
 // Every member works exclusively on its own approved and funded assignment.
 import { createHash } from "node:crypto";
