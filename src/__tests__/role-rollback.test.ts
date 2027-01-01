@@ -26,8 +26,8 @@ afterEach(() => {
 
 const statuses = () => roleLearningList("manager", "alpha").map(item => [item.version, item.status]);
 
-// The product records at most one reviewable version per role, so the second
-// approved version is seeded to give rollback something to restore.
+// Rows are seeded to isolate rollback. role-revision.test.ts earns the second
+// version through real Jobs.
 async function twoCandidates() {
   const agents: Record<string, string> = {};
   for (const id of ["alpha", "manager", "outsider"]) {
