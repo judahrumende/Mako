@@ -480,8 +480,8 @@ it("funds eligible commercial roles from actual accepted orders and paid product
     const first=await issue("scoped-accept-0",await quote(true),"city,count\nPerth,2");
     await settle(first,"Perth");
     // Drive the second Business through its own trial, buyer reply and order.
-    // The fixture ledger is keyed by order reference, so a full reversal of
-    // this order cannot borrow the first Business's independent receipt.
+    // It settles once with distinct buyer evidence; first-Business repeat
+    // orders below exercise partial and full refunds without reopening them.
     const secondProblem="Please quote CSV cleanup for the second Business.";
     await receiveFor(1,"scoped-request-1",secondProblem);
     const secondSalesState=await (await actualFetch(origin+"/api/sales")).json();
