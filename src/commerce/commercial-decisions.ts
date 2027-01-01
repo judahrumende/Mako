@@ -6,7 +6,7 @@ import {commercialLaunchClock,commercialTargets} from "./commercial-launch-clock
 import {commercialEnabled, operationStore} from "./commercial-mandate.js";
 import {readCommercialProofProjection} from "./commercial-proof-projection.js";
 import {readCommercialFunnel,readScopedCommercialBuyerExposureEvidence,type FunnelCohort} from "./commercial-funnel.js";
-import {assessCorrectiveExperiment,selectCorrectiveExperiment,shareCorrectiveExperiment,
+import {assessCorrectiveExperiment,correctiveReviewRemainsCurrent,selectCorrectiveExperiment,shareCorrectiveExperiment,
   type CorrectiveExperiment,type CorrectiveObservation} from "./commercial-corrective-experiment.js";
 import {readCustomerPaymentLedger} from "./customer-payment-ledger.js";
 import {readSales} from "../sales-store.js";
@@ -16,7 +16,8 @@ import {finderAssignment} from "./customer-finder.js";
 
 const HOUR=3600000, DAY=24*HOUR;
 type Cohort=Pick<FunnelCohort,"businessId"|"trialId"|"source"|"stages"|"bottleneck"|"costs">&{
-  buyerIds?:string[];market?:string;channel?:string;offerVersion?:string;costCapMills?:number;costCapCents?:number|null;timeLimitMinutes?:number};
+  buyerIds?:string[];market?:string;channel?:string;offerVersion?:string;costCapMills?:number|null;costCapCents?:number|null;
+  timeLimitMinutes?:number;usdRateCents?:number|null;fxEvidence?:string|null};
 type Input={
   launch:number;now:number;netCents:number|null;refundCents:number|null;reversedCents:number|null;
   bank:{balanceCents:number|null;at:number|null;requiresReview:boolean}|null;
@@ -155,10 +156,211 @@ function schema(db:import("better-sqlite3").Database){
       businessId TEXT NOT NULL,day TEXT NOT NULL,sourceId TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(businessId,day));
     CREATE TABLE IF NOT EXISTS commercial_offer_holds(
       businessId TEXT NOT NULL,reference TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(businessId,reference));
+    CREATE TABLE IF NOT EXISTS commercial_corrective_evidence(
+      sourceId TEXT PRIMARY KEY,businessId TEXT NOT NULL,trialId INTEGER NOT NULL,correctionId TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('cost','effort')),occurredAt INTEGER NOT NULL,
+      amountMinor INTEGER,currency TEXT,minutes INTEGER,evidence TEXT NOT NULL,complete INTEGER NOT NULL CHECK(complete IN (0,1)),
+      recordedAt INTEGER NOT NULL,
+      CHECK((kind='cost' AND amountMinor IS NOT NULL AND currency IS NOT NULL AND minutes IS NULL) OR
+        (kind='effort' AND amountMinor IS NULL AND currency IS NULL AND minutes IS NOT NULL)));
+    CREATE TABLE IF NOT EXISTS commercial_corrective_attestations(
+      businessId TEXT NOT NULL,trialId INTEGER NOT NULL,correctionId TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('cost','effort')),complete INTEGER NOT NULL CHECK(complete IN (0,1)),
+      recordedAt INTEGER NOT NULL);
     CREATE TRIGGER IF NOT EXISTS decision_immutable_update BEFORE UPDATE ON commercial_decisions
       BEGIN SELECT RAISE(ABORT,'Decision history is immutable'); END;
     CREATE TRIGGER IF NOT EXISTS decision_immutable_delete BEFORE DELETE ON commercial_decisions
       BEGIN SELECT RAISE(ABORT,'Decision history is immutable'); END;`);
+}
+
+type CorrectiveEvidenceSummary={costCents:number|null;effortMinutes:number|null;costComplete:boolean;effortComplete:boolean;
+  costRecords:number;effortRecords:number};
+type CorrectiveEvidenceScope={businessId:string;trialId:number;correctionId:string};
+const emptyCorrectiveEvidence=():CorrectiveEvidenceSummary=>({costCents:null,effortMinutes:null,costComplete:false,
+  effortComplete:false,costRecords:0,effortRecords:0});
+function recordValue(value:unknown):Record<string,unknown>|null{
+  return typeof value==="object" && value!==null && !Array.isArray(value)?value as Record<string,unknown>:null;
+}
+function persistedCorrection(value:unknown):{businessId:string;corrective:CorrectiveExperiment}|null{
+  const experiment=recordValue(value),candidate=recordValue(experiment?.corrective);
+  if(!experiment || typeof experiment.businessId!=="string" || !candidate ||
+    typeof candidate.id!=="string" || typeof candidate.businessId!=="string" ||
+    !Number.isSafeInteger(candidate.trialId) ||
+    !(candidate.status==="selected" || candidate.status==="held" || candidate.status==="failed" || candidate.status==="inconclusive") ||
+    !(candidate.variable===null || candidate.variable==="message" || candidate.variable==="next step") ||
+    typeof candidate.source!=="string" || !Number.isSafeInteger(candidate.costCapCents) ||
+    !Number.isSafeInteger(candidate.timeLimitMinutes) || !Number.isSafeInteger(candidate.targetExposures) ||
+    !Number.isSafeInteger(candidate.baselineExposure) || !Number.isSafeInteger(candidate.baselineResponse) ||
+    !Array.isArray(candidate.baselineBuyerIds) || !candidate.baselineBuyerIds.every(id=>typeof id==="string") ||
+    typeof candidate.baselineWindowVerified!=="boolean" ||
+    !(candidate.actualCostCents===undefined || candidate.actualCostCents===null ||
+      Number.isSafeInteger(candidate.actualCostCents) && Number(candidate.actualCostCents)>=0) ||
+    !(candidate.actualEffortMinutes===undefined || candidate.actualEffortMinutes===null ||
+      Number.isSafeInteger(candidate.actualEffortMinutes) && Number(candidate.actualEffortMinutes)>=0) ||
+    !Number.isSafeInteger(candidate.startedAt) || !Number.isSafeInteger(candidate.endsAt) ||
+    !Number.isSafeInteger(candidate.feedbackWindowMs) || Number(candidate.feedbackWindowMs)<1 ||
+    !(candidate.feedbackEndsAt===undefined || Number.isSafeInteger(candidate.feedbackEndsAt)) ||
+    !(candidate.evidenceRecoveryEndsAt===undefined || Number.isSafeInteger(candidate.evidenceRecoveryEndsAt)) ||
+    !(candidate.usdRateCents===undefined || candidate.usdRateCents===null ||
+      Number.isSafeInteger(candidate.usdRateCents) && Number(candidate.usdRateCents)>0) ||
+    !(candidate.fxEvidence===undefined || candidate.fxEvidence===null || typeof candidate.fxEvidence==="string") ||
+    !(candidate.costEvidenceComplete===undefined || typeof candidate.costEvidenceComplete==="boolean") ||
+    !(candidate.effortEvidenceComplete===undefined || typeof candidate.effortEvidenceComplete==="boolean"))return null;
+  const feedbackEndsAt=Number.isSafeInteger(candidate.feedbackEndsAt)
+    ?Number(candidate.feedbackEndsAt):Number(candidate.endsAt)+Number(candidate.feedbackWindowMs);
+  const evidenceRecoveryEndsAt=Number.isSafeInteger(candidate.evidenceRecoveryEndsAt)
+    ?Number(candidate.evidenceRecoveryEndsAt):feedbackEndsAt+7*24*60*60_000;
+  if(feedbackEndsAt<Number(candidate.endsAt) || evidenceRecoveryEndsAt<feedbackEndsAt ||
+    candidate.usdRateCents!==undefined && candidate.usdRateCents!==null && !candidate.fxEvidence?.trim())return null;
+  const corrective={...candidate,feedbackEndsAt,evidenceRecoveryEndsAt,
+    usdRateCents:candidate.usdRateCents??null,fxEvidence:candidate.fxEvidence??null,
+    actualCostCents:candidate.actualCostCents??null,actualEffortMinutes:candidate.actualEffortMinutes??null,
+    costEvidenceComplete:candidate.costEvidenceComplete===true,effortEvidenceComplete:candidate.effortEvidenceComplete===true};
+  return {businessId:experiment.businessId,corrective:corrective as unknown as CorrectiveExperiment};
+}
+function correctionForEvidence(db:import("better-sqlite3").Database,scope:CorrectiveEvidenceScope):CorrectiveExperiment|null{
+  if(!has(db,"commercial_experiments"))return null;
+  const rows=db.prepare<[string],{body:string}>("SELECT body FROM commercial_experiments WHERE businessId=? ORDER BY day DESC")
+    .all(scope.businessId);
+  for(const row of rows){
+    let value:unknown;
+    try{value=JSON.parse(row.body) as unknown;}catch{continue;}
+    const persisted=persistedCorrection(value);
+    if(persisted?.corrective.id!==scope.correctionId)continue;
+    const corrective=persisted.corrective;
+    if(persisted.businessId!==scope.businessId || corrective.businessId!==scope.businessId || corrective.trialId!==scope.trialId)
+      throw Error("Evidence must match the exact selected correction, Business and trial.");
+    if(corrective.status==="held" || corrective.variable===null)return null;
+    return corrective;
+  }
+  return null;
+}
+function convertedCorrectiveCost(amountMinor:number,currency:string,correction:CorrectiveExperiment):number|null{
+  if(currency==="AUD")return amountMinor;
+  if(currency!=="USD" || correction.usdRateCents===null || !correction.fxEvidence)return null;
+  const cents=(BigInt(amountMinor)*BigInt(correction.usdRateCents)+99n)/100n;
+  return cents<=BigInt(Number.MAX_SAFE_INTEGER)?Number(cents):null;
+}
+function correctiveEvidenceInDatabase(db:import("better-sqlite3").Database,scope:CorrectiveEvidenceScope):CorrectiveEvidenceSummary{
+  if(!has(db,"commercial_corrective_evidence"))return emptyCorrectiveEvidence();
+  const correction=correctionForEvidence(db,scope);
+  if(!correction)return emptyCorrectiveEvidence();
+  const rows=db.prepare<[string,number,string],{seq:number;kind:string;amountMinor:number|null;currency:string|null;minutes:number|null;
+    recordedAt:number;complete:number}>(`SELECT rowid seq,kind,amountMinor,currency,minutes,recordedAt,complete
+    FROM commercial_corrective_evidence WHERE businessId=? AND trialId=? AND correctionId=? ORDER BY recordedAt,rowid`)
+    .all(scope.businessId,scope.trialId,scope.correctionId);
+  const attestations=has(db,"commercial_corrective_attestations")?db.prepare<[string,number,string],{kind:string;complete:number}>(
+    `SELECT kind,complete FROM commercial_corrective_attestations
+      WHERE businessId=? AND trialId=? AND correctionId=? ORDER BY rowid`).all(scope.businessId,scope.trialId,scope.correctionId):[];
+  const summarize=(kind:"cost"|"effort")=>{
+    const relevant=rows.filter(row=>row.kind===kind);
+    const attestation=attestations.filter(row=>row.kind===kind).at(-1);
+    const legacyLatest=relevant.filter(row=>row.complete===1).at(-1);
+    const legacyComplete=!!legacyLatest && !relevant.some(row=>row.recordedAt>legacyLatest.recordedAt ||
+      row.recordedAt===legacyLatest.recordedAt && row.seq>legacyLatest.seq);
+    const complete=attestation?attestation.complete===1:legacyComplete;
+    if(!complete || !attestation && !legacyLatest)return {complete:false,value:null as number|null,count:relevant.length};
+    const included=attestation?relevant:relevant.filter(row=>row.recordedAt<legacyLatest!.recordedAt ||
+      row.recordedAt===legacyLatest!.recordedAt && row.seq<=legacyLatest!.seq);
+    if(kind==="effort"){
+      if(included.some(row=>row.minutes===null))return {complete:true,value:null,count:relevant.length};
+      const total=included.reduce((sum,row)=>sum+(row.minutes??0),0);
+      return {complete:true,value:Number.isSafeInteger(total)?total:null,count:relevant.length};
+    }
+    const converted=included.map(row=>row.amountMinor===null || row.currency===null?null:
+      convertedCorrectiveCost(row.amountMinor,row.currency,correction));
+    if(converted.some(value=>value===null))return {complete:true,value:null,count:relevant.length};
+    const total=converted.reduce<number>((sum,value)=>sum+(value??0),0);
+    return {complete:true,value:Number.isSafeInteger(total)?total:null,count:relevant.length};
+  };
+  const cost=summarize("cost"),effort=summarize("effort");
+  return {costCents:cost.value,effortMinutes:effort.value,costComplete:cost.complete,effortComplete:effort.complete,
+    costRecords:cost.count,effortRecords:effort.count};
+}
+function validEvidenceText(value:unknown,label:string,max:number):string{
+  if(typeof value!=="string" || !value.trim() || value.length>max || value.includes("\0"))throw Error(`Enter ${label} using up to ${max} characters.`);
+  return value.trim();
+}
+export function readCorrectiveEvidence(scope:CorrectiveEvidenceScope):CorrectiveEvidenceSummary{
+  if(!Number.isSafeInteger(scope.trialId)||scope.trialId<1)return emptyCorrectiveEvidence();
+  if(!existsSync(join(fleetDirectory(),"commercial-operation.db")))return emptyCorrectiveEvidence();
+  return operationStore(false,db=>correctiveEvidenceInDatabase(db,scope));
+}
+export function recordCorrectiveEvidence(input:Record<string,unknown>,recordedAt=Date.now()):CorrectiveEvidenceSummary{
+  const businessId=validEvidenceText(input.businessId,"Business ID",160);
+  const trialId=input.trialId;
+  const correctionId=validEvidenceText(input.correctionId,"correction ID",80);
+  const sourceId=validEvidenceText(input.sourceId,"source reference",160);
+  const evidence=validEvidenceText(input.evidence,"dated cost or time evidence",1200);
+  if(!Number.isSafeInteger(trialId)||Number(trialId)<1||!Number.isSafeInteger(recordedAt)||recordedAt<1)
+    throw Error("Choose a valid trial and record time.");
+  if(input.kind!=="cost" && input.kind!=="effort")throw Error("Choose cost or effort evidence.");
+  if(!Number.isSafeInteger(input.occurredAt)||Number(input.occurredAt)<1||Number(input.occurredAt)>recordedAt)
+    throw Error("Choose when this cost or effort actually occurred.");
+  const kind=input.kind;
+  let amountMinor:number|null=null,currency:string|null=null,minutes:number|null=null;
+  if(kind==="cost"){
+    if(!Number.isSafeInteger(input.amountMinor)||Number(input.amountMinor)<0||Number(input.amountMinor)>1_000_000_000_000)
+      throw Error("Enter the actual cost in the source currency's minor units.");
+    if(typeof input.currency!=="string"||!/^[A-Z]{3}$/.test(input.currency))throw Error("Enter the source currency code.");
+    amountMinor=Number(input.amountMinor);currency=input.currency;
+  }else{
+    if(!Number.isSafeInteger(input.minutes)||Number(input.minutes)<0||Number(input.minutes)>1440)
+      throw Error("Enter actual Owner minutes.");
+    minutes=Number(input.minutes);
+  }
+  const scope={businessId,trialId:Number(trialId),correctionId};
+  return operationStore(true,db=>{
+    schema(db);
+    return db.transaction(()=>{
+      const existing=db.prepare<[string],{businessId:string;trialId:number;correctionId:string;kind:string;occurredAt:number;
+        amountMinor:number|null;currency:string|null;minutes:number|null;evidence:string;complete:number}>(
+        "SELECT businessId,trialId,correctionId,kind,occurredAt,amountMinor,currency,minutes,evidence,complete FROM commercial_corrective_evidence WHERE sourceId=?")
+        .get(sourceId);
+      if(existing){
+        const same=existing.businessId===businessId && existing.trialId===trialId && existing.correctionId===correctionId &&
+          existing.kind===kind && existing.occurredAt===input.occurredAt && existing.amountMinor===amountMinor &&
+          existing.currency===currency && existing.minutes===minutes && existing.evidence===evidence;
+        if(!same)throw Error("This source reference already has different evidence or correction scope.");
+        return correctiveEvidenceInDatabase(db,scope);
+      }
+      const correction=correctionForEvidence(db,scope);
+      if(!correction)throw Error("Choose the exact selected correction recorded for this Business and trial.");
+      const feedbackEndsAt=Number.isSafeInteger(correction.feedbackEndsAt)
+        ?correction.feedbackEndsAt:correction.endsAt+correction.feedbackWindowMs;
+      if(Number(input.occurredAt)<correction.startedAt || Number(input.occurredAt)>feedbackEndsAt)
+        throw Error("Evidence must fall inside the frozen correction window.");
+      db.prepare(`INSERT INTO commercial_corrective_evidence
+        (sourceId,businessId,trialId,correctionId,kind,occurredAt,amountMinor,currency,minutes,evidence,complete,recordedAt)
+        VALUES(?,?,?,?,?,?,?,?,?,?,0,?)`).run(sourceId,businessId,trialId,correctionId,kind,input.occurredAt,amountMinor,currency,
+          minutes,evidence,recordedAt);
+      db.prepare(`INSERT INTO commercial_corrective_attestations
+        (businessId,trialId,correctionId,kind,complete,recordedAt) VALUES(?,?,?,?,0,?)`)
+        .run(businessId,trialId,correctionId,kind,recordedAt);
+      return correctiveEvidenceInDatabase(db,scope);
+    }).immediate();
+  });
+}
+export function attestCorrectiveEvidence(input:Record<string,unknown>,recordedAt=Date.now()):CorrectiveEvidenceSummary{
+  const businessId=validEvidenceText(input.businessId,"Business ID",160);
+  const trialId=input.trialId;
+  const correctionId=validEvidenceText(input.correctionId,"correction ID",80);
+  if(!Number.isSafeInteger(trialId)||Number(trialId)<1||!Number.isSafeInteger(recordedAt)||recordedAt<1)
+    throw Error("Choose a valid trial and record time.");
+  if(input.kind!=="cost" && input.kind!=="effort")throw Error("Choose cost or effort evidence.");
+  if(typeof input.complete!=="boolean")throw Error("Confirm whether the complete source set has been recorded.");
+  const scope={businessId,trialId:Number(trialId),correctionId};
+  return operationStore(true,db=>{
+    schema(db);
+    return db.transaction(()=>{
+      const correction=correctionForEvidence(db,scope);
+      if(!correction)throw Error("Choose the exact selected correction recorded for this Business and trial.");
+      db.prepare(`INSERT INTO commercial_corrective_attestations
+        (businessId,trialId,correctionId,kind,complete,recordedAt) VALUES(?,?,?,?,?,?)`)
+        .run(businessId,trialId,correctionId,input.kind,Number(input.complete),recordedAt);
+      return correctiveEvidenceInDatabase(db,scope);
+    }).immediate();
+  });
 }
 function metrics(c:Cohort){return Object.fromEntries(c.stages.map(s=>[s.name,s.count]));}
 const emailHash=(email:string,legacy=false)=>{
@@ -166,10 +368,10 @@ const emailHash=(email:string,legacy=false)=>{
   return createHash("sha256").update(legacy?"email:"+key:key).digest("hex");
 };
 export function correctiveReplyOutcome(sales:import("better-sqlite3").Database,input:{leadId:string;messageId:string;
-  email:string;account:string|null;threadId:string|null;sentAt:number;endsAt:number;feedbackWindowMs:number;variable:string}){
+  email:string;account:string|null;threadId:string|null;sentAt:number;endsAt:number;feedbackWindowMs:number;variable:string;now?:number}){
   if(!input.account || !input.threadId || !has(sales,"sales_reply_lineage") || !has(sales,"sales_replies"))
     return {response:false,acceptedQuote:false};
-  const cutoff=Math.min(input.endsAt,input.sentAt+input.feedbackWindowMs);
+  const cutoff=Math.min(input.now??Number.MAX_SAFE_INTEGER,input.sentAt+input.feedbackWindowMs);
   const reply=!!sales.prepare<[string,string,string,string,number,number],unknown>(`
     SELECT 1 FROM sales_replies r JOIN sales_reply_lineage i ON i.replyId=r.id
     WHERE r.leadId=? AND lower(trim(r."from"))=lower(trim(?)) AND i.account=? AND i.threadId=?
@@ -184,7 +386,7 @@ export function correctiveReplyOutcome(sales:import("better-sqlite3").Database,i
   return {response:reply,acceptedQuote};
 }
 
-function correctiveObservations(db:import("better-sqlite3").Database,experiment:CorrectiveExperiment):CorrectiveObservation[]{
+function correctiveObservations(db:import("better-sqlite3").Database,experiment:CorrectiveExperiment,now:number):CorrectiveObservation[]{
   return readSales(sales=>{
     if(!sales || !has(sales,"service_proposals") || !has(sales,"sales_messages") || !has(sales,"sales_leads") ||
       !has(db,"portfolio_buyer_keys") || !has(db,"portfolio_buyers"))return [];
@@ -205,7 +407,7 @@ function correctiveObservations(db:import("better-sqlite3").Database,experiment:
       if(buyer.length!==1)return [];
       const outcome=correctiveReplyOutcome(sales,{leadId:row.leadId,messageId:row.messageId,email:row.email,
         account:row.account,threadId:row.threadId,sentAt:row.sentAt,endsAt:experiment.endsAt,
-        feedbackWindowMs:experiment.feedbackWindowMs,variable:experiment.variable??""});
+        feedbackWindowMs:experiment.feedbackWindowMs,variable:experiment.variable??"",now});
       const value=experiment.changedValue && typeof p.body==="string" && p.body.includes(experiment.changedValue)
         ?experiment.changedValue:"";
       return [{buyerId:buyer[0].id,at:row.sentAt,variable:p.experimentVariant??"",value,sent:true,...outcome}];
@@ -270,13 +472,16 @@ function readInputs(launch:number,now:number):Input{
     const trial=c.trialId===null?undefined:readSales(db=>{
       if(!has(db,"demand_experiments"))return;
       const columns=new Set(db.prepare<[],{name:string}>("PRAGMA table_info(demand_experiments)").all().map(r=>r.name));
-      if(!["market","channel","offerVersion","businessCeilingMills","timeLimitMinutes","usdRateCents"].every(name=>columns.has(name)))return;
-      return db.prepare<[number],{market:string;channel:string;offerVersion:string;businessCeilingMills:number;timeLimitMinutes:number;usdRateCents:number|null}>(
-        "SELECT market,channel,offerVersion,businessCeilingMills,timeLimitMinutes,usdRateCents FROM demand_experiments WHERE id=?").get(c.trialId!);
+      if(!["market","channel","offerVersion","businessCeilingMills","timeLimitMinutes","usdRateCents","fxEvidence"].every(name=>columns.has(name)))return;
+      return db.prepare<[number],{market:string;channel:string;offerVersion:string;businessCeilingMills:number;
+        timeLimitMinutes:number;usdRateCents:number|null;fxEvidence:string|null}>(
+        "SELECT market,channel,offerVersion,businessCeilingMills,timeLimitMinutes,usdRateCents,fxEvidence FROM demand_experiments WHERE id=?")
+        .get(c.trialId!);
     });
     const costCapCents=trial?.usdRateCents===null||trial?.usdRateCents===undefined?null:
       Number(BigInt(trial.businessCeilingMills)*BigInt(trial.usdRateCents)/1000n);
-    return {...c,buyerIds:buyerEvidence?.complete?buyerEvidence.buyerIds:[],...trial,costCapCents};
+    return {...c,buyerIds:buyerEvidence?.complete?buyerEvidence.buyerIds:[],...trial,
+      costCapMills:trial?.businessCeilingMills??null,costCapCents};
   });
   // A quote is a credible near-term commitment only when its accepted
   // revision matches an actual open order. Keep AUD commitments separate.
@@ -344,8 +549,14 @@ export function runCommercialDecisions(now=Date.now()){
       for(const c of input.cohorts){
         const pivot=pivotByBusiness.get(c.businessId)!;
         const previous=priorByBusiness.get(c.businessId);
-        const latestCorrection=previous?.corrective
-          ?assessCorrectiveExperiment(previous.corrective,now,correctiveObservations(db,previous.corrective)):undefined;
+        const latestCorrection=previous?.corrective?(()=>{
+          const corrective=previous.corrective!;
+          const evidence=correctiveEvidenceInDatabase(db,{businessId:corrective.businessId,trialId:corrective.trialId,
+            correctionId:corrective.id});
+          return assessCorrectiveExperiment({...corrective,actualCostCents:evidence.costCents,
+            actualEffortMinutes:evidence.effortMinutes,costEvidenceComplete:evidence.costComplete,
+            effortEvidenceComplete:evidence.effortComplete},now,correctiveObservations(db,corrective,now));
+        })():undefined;
         if(previous?.day===day){
           const counts=metrics(c);
           const obligationFailure=(counts.refunds??0)>(previous.baseline.refunds??0) ||
@@ -364,7 +575,7 @@ export function runCommercialDecisions(now=Date.now()){
             .run(JSON.stringify(current),current.businessId,current.day);
           experiments.push(current);continue;
         }
-        if(previous?.corrective?.status==="selected" && now<previous.corrective.endsAt){
+        if(previous?.corrective && latestCorrection && correctiveReviewRemainsCurrent(previous.corrective,now,latestCorrection)){
           const current={...previous,corrective:latestCorrection??previous.corrective};
           db.prepare("UPDATE commercial_experiments SET body=? WHERE businessId=? AND day=?")
             .run(JSON.stringify(current),current.businessId,current.day);
@@ -385,7 +596,8 @@ export function runCommercialDecisions(now=Date.now()){
           variable:pivot.action.variable,baselineExposure:c.buyerIds?.length??0,
           baselineResponse:c.buyerIds?.length? (pivot.action.variable==="next step"?baseline["accepted quote"]:baseline.engagement)??0:0,
           baselineBuyerIds:c.buyerIds??[],baselineStartedAt:now-48*HOUR,baselineEndsAt:now,
-          baselineWindowVerified:false,actualEffortMinutes:null,at:now,feedbackWindowMs:48*HOUR});
+          baselineWindowVerified:false,actualEffortMinutes:null,at:now,feedbackWindowMs:48*HOUR,
+          usdRateCents:c.usdRateCents??null,fxEvidence:c.fxEvidence??null});
         if(!report.missed.length){
           corrective.status="held";
           corrective.result="No immutable milestone has been missed; no corrective copy change is selected.";
@@ -471,7 +683,15 @@ export function readCommercialDecisions(){
         FROM commercial_decisions ORDER BY rowid DESC LIMIT 60`).all();
     const latestReport=latest?JSON.parse(latest.report):null;
     const shared=(report:Record<string,unknown>|null)=>report?{...report,experiments:
-      ((report.experiments as Experiment[]|undefined)??[]).map(e=>({...e,corrective:e.corrective?shareCorrectiveExperiment(e.corrective):undefined}))}:null;
+      ((report.experiments as Experiment[]|undefined)??[]).map(e=>{
+        if(!e.corrective)return e;
+        const evidence=has(db,"commercial_corrective_evidence")?
+          correctiveEvidenceInDatabase(db,{businessId:e.corrective.businessId,trialId:e.corrective.trialId,correctionId:e.corrective.id}):null;
+        const corrective=evidence?{...e.corrective,actualCostCents:evidence.costCents,actualEffortMinutes:evidence.effortMinutes,
+          costEvidenceComplete:evidence.costComplete,effortEvidenceComplete:evidence.effortComplete}:
+          e.corrective;
+        return {...e,corrective:shareCorrectiveExperiment(corrective)};
+      })}:null;
     return {latest:latestReport && latest?{...shared(latestReport),...(projectRecordedCheckpoint(latest.key)??{})}:null,
       channelTrials:has(db,"commercial_channel_trials")?db.prepare(
         "SELECT businessId,day,sourceId,at FROM commercial_channel_trials ORDER BY at DESC LIMIT 100").all():[],

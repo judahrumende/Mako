@@ -1,8 +1,16 @@
 import {expect,it} from "vitest";
-import {decisionSchedule, evaluateDecision,commercialAccessForCohorts,chooseCohorts,correctiveReplyOutcome} from "../commerce/commercial-decisions.js";
+import {decisionSchedule, evaluateDecision,commercialAccessForCohorts,chooseCohorts,correctiveReplyOutcome,
+  recordCorrectiveEvidence,attestCorrectiveEvidence,readCorrectiveEvidence} from "../commerce/commercial-decisions.js";
+import {selectCorrectiveExperiment,assessCorrectiveExperiment,correctiveReviewRemainsCurrent}
+  from "../commerce/commercial-corrective-experiment.js";
 import Database from "better-sqlite3";
 
 const hour=3600000;
+function recordWithOptionalLegacyAttestation(input:Record<string,unknown>,recordedAt:number){
+  const {complete,...source}=input;
+  const summary=recordCorrectiveEvidence(source,recordedAt);
+  return complete===true?attestCorrectiveEvidence({...source,complete:true},recordedAt+1):summary;
+}
 it("keeps the launch deadline and warns before day three when recorded capacity is insufficient",()=>{
   const launch=1_700_000_000_000;
   expect(decisionSchedule(launch,launch+12*hour)).toEqual(["access-6","access-12","daily-0"]);
@@ -52,6 +60,148 @@ it("counts a generic corrective reply only on the exact proposal thread",()=>{
     db.prepare(`INSERT INTO sales_reply_lineage VALUES('reply-match','seller@example.invalid','thread-proposal')`).run();
     expect(correctiveReplyOutcome(db,input)).toEqual({response:true,acceptedQuote:false});
   }finally{db.close();}
+});
+
+it("gives a send at the end of exposure its full feedback window",()=>{
+  const db=new Database(":memory:");
+  try{
+    db.exec(`CREATE TABLE sales_replies(id TEXT,leadId TEXT,"from" TEXT,receivedAt INTEGER);
+      CREATE TABLE sales_reply_lineage(replyId TEXT,account TEXT,threadId TEXT);`);
+    const input={leadId:"lead-1",messageId:"proposal",email:"buyer@example.invalid",account:"seller@example.invalid",
+      threadId:"thread-proposal",sentAt:200,endsAt:200,feedbackWindowMs:100,variable:"message"};
+    db.prepare(`INSERT INTO sales_replies VALUES('reply-in-window','lead-1','buyer@example.invalid',250)` ).run();
+    db.prepare(`INSERT INTO sales_reply_lineage VALUES('reply-in-window','seller@example.invalid','thread-proposal')`).run();
+    expect(correctiveReplyOutcome(db,input)).toEqual({response:true,acceptedQuote:false});
+    expect(correctiveReplyOutcome(db,{...input,now:225})).toEqual({response:false,acceptedQuote:false});
+    db.prepare(`INSERT INTO sales_replies VALUES('reply-after-window','lead-2','buyer@example.invalid',301)` ).run();
+    db.prepare(`INSERT INTO sales_reply_lineage VALUES('reply-after-window','seller@example.invalid','thread-proposal')`).run();
+    expect(correctiveReplyOutcome(db,{...input,leadId:"lead-2"})).toEqual({response:false,acceptedQuote:false});
+  }finally{db.close();}
+});
+
+it("records correction cost and effort only for the exact frozen trial, source and window",()=>{
+  const home=mkdtempSync(join(tmpdir(),"decision-corrective-evidence-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const correction=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"message",
+      market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
+      baselineExposure:10,baselineResponse:1,baselineBuyerIds:Array.from({length:10},(_,i)=>"buyer-"+i),
+      actualCostCents:null,costCapCents:150,baselineStartedAt:800,baselineEndsAt:1000,baselineWindowVerified:true,
+      actualEffortMinutes:null,at:1000,feedbackWindowMs:100});
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT,PRIMARY KEY(businessId,day))");
+      db.prepare("INSERT INTO commercial_experiments VALUES(?,?,?)").run("b1","2026-12-31",JSON.stringify({businessId:"b1",corrective:correction}));
+    });
+    const cost={businessId:"b1",trialId:41,correctionId:correction.id,kind:"cost" as const,sourceId:"fixture-invoice-1",
+      occurredAt:1050,amountMinor:151,currency:"AUD",evidence:"Owner checked the dated source invoice.",complete:true};
+    expect(recordWithOptionalLegacyAttestation(cost,1100)).toMatchObject({costCents:151,costComplete:true});
+    expect(recordWithOptionalLegacyAttestation(cost,1150)).toMatchObject({costCents:151,costComplete:true});
+    expect(()=>recordWithOptionalLegacyAttestation({...cost,amountMinor:152},1150)).toThrow("different evidence");
+    expect(()=>recordWithOptionalLegacyAttestation({...cost,trialId:42,sourceId:"fixture-wrong-trial"},1150))
+      .toThrow("exact selected correction");
+    expect(()=>recordWithOptionalLegacyAttestation({...cost,sourceId:"fixture-outside-window",occurredAt:1201},1250))
+      .toThrow("frozen correction window");
+    expect(recordWithOptionalLegacyAttestation({...cost,sourceId:"fixture-unfinished-cost",amountMinor:0,complete:false},1150))
+      .toMatchObject({costCents:null,costComplete:false});
+    expect(recordWithOptionalLegacyAttestation({...cost,sourceId:"fixture-cost-completeness",amountMinor:0,complete:true},1150))
+      .toMatchObject({costCents:151,costComplete:true});
+    const effort={businessId:"b1",trialId:41,correctionId:correction.id,kind:"effort" as const,sourceId:"fixture-owner-work-1",
+      occurredAt:1060,minutes:17,evidence:"Owner reviewed the saved preparation notes.",complete:true};
+    expect(recordWithOptionalLegacyAttestation(effort,1150)).toMatchObject({effortMinutes:17,effortComplete:true});
+    expect(readCorrectiveEvidence({businessId:"b1",trialId:41,correctionId:correction.id}))
+      .toMatchObject({costCents:151,effortMinutes:17,costComplete:true,effortComplete:true});
+    operationStore(true,db=>db.prepare("INSERT INTO commercial_decisions VALUES(?,?,?)")
+      .run("fixture-report",1150,JSON.stringify({at:1150,experiments:[{businessId:"b1",corrective:correction}]})));
+    const projected=readCommercialDecisions().latest as {experiments:Array<{corrective:{actualCostCents:number|null;actualEffortMinutes:number|null;baselineBuyerIds?:string[]}}>}|null;
+    expect(projected?.experiments[0].corrective).toMatchObject({actualCostCents:151,actualEffortMinutes:17});
+    expect(projected?.experiments[0].corrective).not.toHaveProperty("baselineBuyerIds");
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("keeps completed non-AUD costs unknown when the correction has no frozen conversion",()=>{
+  const home=mkdtempSync(join(tmpdir(),"decision-corrective-unconverted-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const correction=selectCorrectiveExperiment({businessId:"b1",trialId:42,source:"requests",variable:"message",
+      market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:0,timeLimitMinutes:60,attributableCostCents:0,
+      baselineExposure:10,baselineResponse:1,baselineBuyerIds:Array.from({length:10},(_,i)=>"buyer-"+i),
+      actualCostCents:null,costCapCents:0,baselineStartedAt:800,baselineEndsAt:1000,baselineWindowVerified:true,
+      actualEffortMinutes:null,at:1000,feedbackWindowMs:100});
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT,PRIMARY KEY(businessId,day))");
+      db.prepare("INSERT INTO commercial_experiments VALUES(?,?,?)").run("b1","2026-12-31",JSON.stringify({businessId:"b1",corrective:correction}));
+    });
+    expect(recordWithOptionalLegacyAttestation({businessId:"b1",trialId:42,correctionId:correction.id,kind:"cost",
+      sourceId:"fixture-cad-invoice",occurredAt:1050,amountMinor:100,currency:"CAD",
+      evidence:"Owner checked foreign currency invoice; no frozen CAD rate exists.",complete:true},1100))
+      .toMatchObject({costComplete:true,costCents:null});
+    const summary=recordWithOptionalLegacyAttestation({businessId:"b1",trialId:42,correctionId:correction.id,kind:"effort",
+      sourceId:"fixture-cad-effort",occurredAt:1050,minutes:0,evidence:"Owner confirmed no time was spent.",complete:true},1100);
+    const latest=assessCorrectiveExperiment({...correction,actualCostCents:summary.costCents,actualEffortMinutes:summary.effortMinutes,
+      costEvidenceComplete:summary.costComplete,effortEvidenceComplete:summary.effortComplete},1200,[]);
+    expect(latest.status).toBe("inconclusive");
+    expect(correctiveReviewRemainsCurrent(correction,1200,latest)).toBe(false);
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("keeps scoped cost and effort evidence while the baseline is still unverified",()=>{
+  const home=mkdtempSync(join(tmpdir(),"decision-corrective-baseline-pending-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const correction=selectCorrectiveExperiment({businessId:"b1",trialId:43,source:"requests",variable:"message",
+      market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
+      baselineExposure:10,baselineResponse:1,baselineBuyerIds:Array.from({length:10},(_,i)=>"buyer-"+i),
+      actualCostCents:null,costCapCents:150,baselineStartedAt:800,baselineEndsAt:1000,baselineWindowVerified:false,
+      actualEffortMinutes:null,at:1000,feedbackWindowMs:100});
+    expect(correction.status).toBe("inconclusive");
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT,PRIMARY KEY(businessId,day))");
+      db.prepare("INSERT INTO commercial_experiments VALUES(?,?,?)").run("b1","2026-12-31",JSON.stringify({businessId:"b1",corrective:correction}));
+    });
+    const cost={businessId:"b1",trialId:43,correctionId:correction.id,kind:"cost" as const,
+      sourceId:"fixture-pending-baseline-cost",occurredAt:1050,amountMinor:40,currency:"AUD",
+      evidence:"Owner checked the correction cost source."};
+    expect(recordCorrectiveEvidence(cost,1100))
+      .toMatchObject({costCents:null,costComplete:false});
+    expect(attestCorrectiveEvidence({...cost,complete:true},1101))
+      .toMatchObject({costCents:40,costComplete:true});
+    expect(recordCorrectiveEvidence(cost,1102))
+      .toMatchObject({costCents:40,costComplete:true});
+    const added={...cost,sourceId:"fixture-pending-baseline-cost-2",amountMinor:5};
+    expect(recordCorrectiveEvidence(added,1103))
+      .toMatchObject({costCents:null,costComplete:false});
+    expect(attestCorrectiveEvidence({...cost,complete:true},1104))
+      .toMatchObject({costCents:45,costComplete:true});
+    const saved=readCorrectiveEvidence({businessId:"b1",trialId:43,correctionId:correction.id});
+    const observations=Array.from({length:10},(_,i)=>({buyerId:"buyer-"+i,at:1001+i,variable:"message",
+      value:correction.changedValue!,sent:true,response:true,acceptedQuote:false}));
+    expect(assessCorrectiveExperiment({...correction,actualCostCents:saved.costCents,actualEffortMinutes:0},1200,observations).status)
+      .toBe("inconclusive");
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
+
+it("converts USD correction costs only with the frozen FX evidence and rounds against the cap",()=>{
+  const home=mkdtempSync(join(tmpdir(),"decision-corrective-fx-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    const correction=selectCorrectiveExperiment({businessId:"b1",trialId:41,source:"requests",variable:"message",
+      market:"AU",channel:"buyer-requests",offerVersion:"standard",costCapMills:1000,timeLimitMinutes:60,attributableCostCents:500,
+      baselineExposure:10,baselineResponse:1,baselineBuyerIds:Array.from({length:10},(_,i)=>"buyer-"+i),
+      actualCostCents:null,costCapCents:150,baselineStartedAt:800,baselineEndsAt:1000,baselineWindowVerified:true,
+      actualEffortMinutes:null,at:1000,feedbackWindowMs:100,usdRateCents:150,fxEvidence:"Frozen USD 1 to AUD 1.50"});
+    operationStore(true,db=>{
+      db.exec("CREATE TABLE commercial_experiments(businessId TEXT,day TEXT,body TEXT,PRIMARY KEY(businessId,day))");
+      db.prepare("INSERT INTO commercial_experiments VALUES(?,?,?)").run("b1","2026-12-31",JSON.stringify({businessId:"b1",corrective:correction}));
+    });
+    const cost={businessId:"b1",trialId:41,correctionId:correction.id,kind:"cost" as const,sourceId:"fixture-usd-invoice",
+      occurredAt:1050,amountMinor:101,currency:"USD",evidence:"Owner checked USD source invoice against frozen FX evidence.",complete:true};
+    expect(recordWithOptionalLegacyAttestation(cost,1100)).toMatchObject({costCents:152,costComplete:true});
+    const observations=Array.from({length:10},(_,i)=>({buyerId:"buyer-"+i,at:1001+i,variable:"message",
+      value:correction.changedValue!,sent:true,response:i<2,acceptedQuote:false}));
+    const evidence=readCorrectiveEvidence({businessId:"b1",trialId:41,correctionId:correction.id});
+    expect(assessCorrectiveExperiment({...correction,actualCostCents:evidence.costCents,actualEffortMinutes:30},1200,observations))
+      .toMatchObject({status:"failed",result:expect.stringContaining("cost cap")});
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
 
 it("simulates days four to seven, a missed deadline and recovery without resetting launch",()=>{

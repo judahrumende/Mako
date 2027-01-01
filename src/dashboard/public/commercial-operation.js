@@ -587,11 +587,74 @@ function servicePanel(fleetLaunch){
 }
 
 function decisionPanel(){
-  const content=stack(note("Open to load the latest dated decision report."));
-  const panel=disclosure("Chief decision reports",content);
+  const content=stack(note("Open to load the latest dated decision report.")),message=note("");
+  message.setAttribute("role","status");
+  const panel=disclosure("Chief decision reports",content,message);
   const usd=n=>n==null?"Unknown":"US$"+(n/100).toLocaleString("en-US",{minimumFractionDigits:2});
   const date=n=>n==null?"Unknown":new Date(n).toLocaleString();
   let loading=false;
+  function correctionEvidenceForm(corrective,kind){
+    const form=document.createElement("form");
+    const source=field(kind==="cost"?"Cost source reference":"Owner work log reference"),
+      occurred=field("When this occurred (local time)",{type:"datetime-local",
+        value:new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,16)}),
+      evidence=field(kind==="cost"?"What the source confirms":"What work the time covers",{type:"textarea"});
+    const sourceInput=source.querySelector("input"),occurredInput=occurred.querySelector("input"),evidenceInput=evidence.querySelector("textarea");
+    sourceInput.required=true;sourceInput.maxLength=160;
+    evidenceInput.required=true;evidenceInput.maxLength=1200;
+    const amount=kind==="cost"?field("Actual amount in source currency minor units",{type:"number",value:"0"}):
+      field("Actual Owner minutes",{type:"number",value:"0"});
+    const amountInput=amount.querySelector("input");
+    amountInput.min="0";amountInput.max=kind==="cost"?"1000000000000":"1440";amountInput.step="1";amountInput.required=true;
+    const currency=kind==="cost"?field("Source currency (ISO 4217)",{value:"AUD",
+      hint:"USD is converted only with the saved trial rate. Other currencies stay unconverted."}):null;
+    if(currency){const input=currency.querySelector("input");input.required=true;input.maxLength=3;}
+    const submit=document.createElement("button");
+    submit.type="submit";submit.className=primary;
+    submit.textContent=kind==="cost"?"Record actual cost":"Record actual Owner time";
+    form.append(source,occurred,amount,...(currency?[currency]:[]),evidence,submit);
+    form.addEventListener("submit",async event=>{
+      event.preventDefault();
+      const occurredAt=new Date(occurredInput.value).getTime();
+      const value={businessId:corrective.businessId,trialId:corrective.trialId,correctionId:corrective.id,kind,
+        sourceId:sourceInput.value.trim(),occurredAt,evidence:evidenceInput.value.trim(),
+        ...(kind==="cost"?{amountMinor:Number(amountInput.value),currency:currency.querySelector("input").value.trim().toUpperCase()}
+          :{minutes:Number(amountInput.value)})};
+      submit.disabled=true;
+      try{
+        await get(api+"/corrective-evidence",{method:"POST",mode:"cors",referrerPolicy:"same-origin",
+          headers:{"Content-Type":"application/json"},body:JSON.stringify(value)});
+        message.textContent="Source record saved. Its completeness status is now pending a separate Owner attestation.";
+        await load();
+      }catch(error){message.textContent=error.message||"Correction evidence could not be saved.";}
+      finally{submit.disabled=false;}
+    });
+    return form;
+  }
+  function correctionAttestationForm(corrective,kind){
+    const form=document.createElement("form"),status=document.createElement("input");
+    status.type="checkbox";
+    const label=document.createElement("label");
+    label.className="ar-row ar-choice";
+    label.append(status,document.createTextNode(kind==="cost"
+      ?"I checked every actual cost source for this correction."
+      :"I recorded all Owner effort spent on this correction."));
+    const submit=document.createElement("button");
+    submit.type="submit";submit.className=primary;submit.textContent="Save completeness status";
+    form.append(label,submit);
+    form.addEventListener("submit",async event=>{
+      event.preventDefault();submit.disabled=true;
+      try{
+        await get(api+"/corrective-evidence",{method:"POST",mode:"cors",referrerPolicy:"same-origin",
+          headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"attest",businessId:corrective.businessId,
+            trialId:corrective.trialId,correctionId:corrective.id,kind,complete:status.checked})});
+        message.textContent=status.checked?"Owner completeness attestation saved.":"Owner completeness attestation cleared.";
+        await load();
+      }catch(error){message.textContent=error.message||"Completeness status could not be saved.";}
+      finally{submit.disabled=false;}
+    });
+    return form;
+  }
   async function load(){
     if(loading)return;
     loading=true;
@@ -614,8 +677,35 @@ function decisionPanel(){
         ...r.missed.map(m=>note("Outstanding missed target · "+usd(m.targetCents)+" · "+date(m.deadline)+" · Current gap · "+usd(m.gapCents))),
         note("Strongest pivot · "+(r.strongestPivot?.action.test??"No attributed evidence")),
         note("Next Owner decision · "+(r.ownerDecision??"None recorded")),
-        ...r.experiments.map(e=>disclosure(e.businessId+" · "+e.variable,note(e.test),
-          note("Stop · "+e.stop),note("Prior outcome · "+(e.outcome?e.outcome.result:"Awaiting comparison")))),
+        ...r.experiments.map(e=>{
+          const corrective=e.corrective;
+          const details=[note(e.test),note("Stop · "+e.stop),note("Prior outcome · "+(e.outcome?e.outcome.result:"Awaiting comparison"))];
+          if(corrective){
+            details.push(note("Correction · "+corrective.status+" · "+corrective.result),
+              note("Exposure window · "+date(corrective.startedAt)+" to "+date(corrective.endsAt)),
+              note("Full feedback window through · "+date(corrective.feedbackEndsAt)),
+              note("Owner evidence recovery through · "+date(corrective.evidenceRecoveryEndsAt)),
+              note("Cost source set · "+(corrective.costEvidenceComplete?"Owner attested complete":"Incomplete or awaiting attestation")),
+              note("Owner effort source set · "+(corrective.effortEvidenceComplete?"Owner attested complete":"Incomplete or awaiting attestation")),
+              note("Actual attributable cost · "+(corrective.actualCostCents===null
+                ?corrective.costEvidenceComplete?"Unknown · source currency has no frozen conversion":"Unknown · Owner source records incomplete"
+                :"A$"+(corrective.actualCostCents/100).toFixed(2))),
+              note("Actual Owner effort · "+(corrective.actualEffortMinutes===null
+                ?corrective.effortEvidenceComplete?"Unknown · complete evidence could not be totalled":"Unknown · Owner time records incomplete"
+                :corrective.actualEffortMinutes+" minutes")),
+              ...(corrective.usdRateCents===null?[]:[note("Frozen FX · AUD "+(corrective.usdRateCents/100).toFixed(2)+" per USD 1 · "+corrective.fxEvidence)]));
+            if(!corrective.baselineWindowVerified)
+              details.push(note("Actual cost and Owner time can be recorded now; this decision stays inconclusive until its equal-duration baseline is verified."));
+            if(corrective.variable && corrective.status!=="held"){
+              details.push(note("Source rows are immutable. Adding a source clears that kind’s completeness attestation until you save it again."),
+                disclosure("Record correction cost",correctionEvidenceForm(corrective,"cost")),
+                disclosure("Attest cost source set",correctionAttestationForm(corrective,"cost")),
+                disclosure("Record Owner effort",correctionEvidenceForm(corrective,"effort")),
+                disclosure("Attest Owner effort",correctionAttestationForm(corrective,"effort")));
+            }
+          }
+          return disclosure(e.businessId+" · "+e.variable,...details);
+        }),
         ...channelTrials.slice(0,10).map(t=>note("Channel test · "+t.businessId+" · "+t.sourceId+" · "+date(t.at))),
         disclosure("Report history",...history.map(h=>note(date(h.at)+" · "+(h.warnings.join(" ")||"Scheduled review")))),
         button("Refresh decision reports",load));
