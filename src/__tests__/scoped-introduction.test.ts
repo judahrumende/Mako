@@ -456,7 +456,7 @@ it("runs a scoped enquiry through owner review, exact USD quote, settlement and 
         client_reference_id:d.get("client_reference_id"),customer_email:d.get("customer_email"),
         amount_total:Number(d.get("line_items[0][price_data][unit_amount]")),currency:d.get("line_items[0][price_data][currency]"),
         metadata:{reference:d.get("metadata[reference]"),binding:d.get("metadata[binding]")},
-        url:"https://checkout.stripe.com/c/pay/fixture",status:"open",payment_status:"unpaid",payment_intent:null};
+        url:"https://checkout.stripe.com/c/pay/fixture",cancel_url:d.get("cancel_url"),status:"open",payment_status:"unpaid",payment_intent:null};
       sessions.set(String(n),session);
       return reply(session);
     }
