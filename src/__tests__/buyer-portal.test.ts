@@ -103,6 +103,28 @@ it("keeps buyer status private and permits safe retrieval after settlement",asyn
   }finally{await stop(server);}
 });
 
+it("accepts buyer delivery only after the settled file is transmitted",async()=>{
+  const {reference,token}=issueServiceOrder(request);
+  const server=createDeliveryServer("https://buyer.example.invalid");
+  const base=await listen(server);
+  const post=(path:string,body:object)=>fetch(base+path,{
+    method:"POST",headers:{"content-type":"application/json",origin:"https://buyer.example.invalid"},
+    body:JSON.stringify({token,...body})
+  });
+  try{
+    expect((await post("/order/accept",{version:1})).status).toBe(404);
+    expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:null,accepted:false});
+
+    confirmServicePayment(settle(reference)); fulfilServiceOrders();
+    expect((await post("/order/accept",{version:1})).status).toBe(404);
+    expect(serviceOrders()[0]).toMatchObject({buyerAcceptance:null,accepted:false});
+
+    expect((await post("/download",{})).status).toBe(200);
+    expect((await post("/order/accept",{version:1})).status).toBe(200);
+    expect((await (await post("/order/status",{})).json()).acceptance).toBe("accepted");
+  }finally{await stop(server);}
+});
+
 it("records explicit buyer acceptance once and retains it as historical evidence after reversal",()=>{
   const {reference,token}=issueServiceOrder(request);
   confirmServicePayment(settle(reference)); fulfilServiceOrders();
