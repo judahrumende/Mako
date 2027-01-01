@@ -19,25 +19,37 @@ function bodyMatchesScope(value: unknown, scope: VerifiedPrivateExperimentScope)
     (value as Record<string,unknown>).businessId === scope.businessId;
 }
 
+export async function verifiedExperimentScope(request: IncomingMessage, resolveScope?: PrivateExperimentScopeResolver) {
+  const forwarded = Object.keys(request.headers).some(key => key === "forwarded" || key === "x-mako-forwarded" || key.startsWith("x-forwarded-"));
+  if (forwarded || !localReadOrMutation(request) || !resolveScope) return null;
+  try {
+    const scope = await resolveScope(request);
+    return validScope(scope) ? scope : null;
+  } catch { return null; }
+}
+
 export function privateExperimentRoute(resolveScope?: PrivateExperimentScopeResolver): RouteHandler {
   return async ({ request, response, pathname, searchParams }) => {
     if (pathname !== "/api/private-experiments" && pathname !== "/api/private-experiments/rehearsal" && pathname !== "/api/private-experiments/revision") return false;
-    const forwarded = Object.keys(request.headers).some(key => key === "forwarded" || key === "x-mako-forwarded" || key.startsWith("x-forwarded-"));
-    if (forwarded || !localReadOrMutation(request) || !resolveScope) return sendJson(response, 403, { error: "Verified Owner and Business scope required." });
-    let scope: VerifiedPrivateExperimentScope | null;
-    try { scope = await resolveScope(request); } catch { scope = null; }
-    if (!validScope(scope)) return sendJson(response, 403, { error: "Verified Owner and Business scope required." });
+    const scope = await verifiedExperimentScope(request, resolveScope);
+    if (!scope) return sendJson(response, 403, { error: "Verified Owner and Business scope required." });
+    const stillAuthorized = async () => {
+      const current = await verifiedExperimentScope(request, resolveScope);
+      return current && current.ownerId === scope.ownerId && current.workspaceId === scope.workspaceId &&
+        current.businessId === scope.businessId && current.businessReference === scope.businessReference &&
+        current.authorizationRevision === scope.authorizationRevision;
+    };
     try {
     if (pathname.endsWith("/rehearsal")) {
       if (request.method !== "POST") return sendJson(response, 405, { error: "Use POST to record a held rehearsal." });
       const body = await readJsonBody(request, 16_384);
-      if (!bodyMatchesScope(body,scope)) return sendJson(response,403,{error:"Verified Business scope mismatch."});
+      if (!bodyMatchesScope(body,scope) || !await stillAuthorized()) return sendJson(response,403,{error:"Verified Business scope mismatch."});
       return sendJson(response, 201, recordHeldRehearsal(body as Parameters<typeof recordHeldRehearsal>[0]));
     }
     if (pathname.endsWith("/revision")) {
       if (request.method !== "POST") return sendJson(response, 405, { error: "Use POST to save a new plan revision." });
       const rawBody = await readJsonBody(request, 16_384);
-      if (!bodyMatchesScope(rawBody,scope)) return sendJson(response,403,{error:"Verified Business scope mismatch."});
+      if (!bodyMatchesScope(rawBody,scope) || !await stillAuthorized()) return sendJson(response,403,{error:"Verified Business scope mismatch."});
       const body = rawBody as unknown as {
         workspaceId: string; businessId: string; experimentId: string; expectedRevision: number;
         revision: Parameters<typeof revisePrivateExperiment>[4];
@@ -58,7 +70,7 @@ export function privateExperimentRoute(resolveScope?: PrivateExperimentScopeReso
     }
     if (request.method === "POST") {
       const body = await readJsonBody(request, 16_384);
-      if (!bodyMatchesScope(body,scope)) return sendJson(response,403,{error:"Verified Business scope mismatch."});
+      if (!bodyMatchesScope(body,scope) || !await stillAuthorized()) return sendJson(response,403,{error:"Verified Business scope mismatch."});
       return sendJson(response, 201, createPrivateExperiment(body as Parameters<typeof createPrivateExperiment>[0]));
     }
     return sendJson(response, 405, { error: "Method not supported." });

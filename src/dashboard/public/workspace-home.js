@@ -373,6 +373,7 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
     expandable("Cost details", costs,
       meta("Receipts exclude reversals. USD costs are separate. Totals don’t represent your bank balance.")));
   const orders=orderDashboard();
+  const privateExperiments=privateExperimentPanel();
   trend.node.classList.add("coast-revenue");
   trend.heading.replaceChildren(link("Revenue · AUD", "/finance"));
   const dashboard = el("div", "home-overview", decisions.node, trend.node, financialOverview);
@@ -545,7 +546,7 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
     header.classList.toggle("home-setup-only", onlySetup);
     operating.hidden = onlySetup;
     orders.recent.hidden = onlySetup || (!stale("orders") && value("orders")?.orders?.length === 0);
-    decisions.node.hidden = businesses.node.hidden = financialOverview.hidden = dashboard.hidden = onlySetup;
+    decisions.node.hidden = businesses.node.hidden = privateExperiments.node.hidden = financialOverview.hidden = dashboard.hidden = onlySetup;
     scope.hidden = !["fleet", "overview", "purchases", "growth", "readiness"].some(stale) && !partial && !fleetPartial;
     const notice = "Some workspace activity is unavailable. Checking again automatically.";
     if (scope.textContent !== notice) scope.textContent = notice;
@@ -676,7 +677,7 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
       }));
       reads.push(update("growth", () => get("/api/growth")));
       const mount = () => {
-        root.append(scope, setup, dashboard, recent.node, portfolio, businesses.node, orders.recent, more);
+        root.append(scope, setup, dashboard, recent.node, portfolio, privateExperiments.node, businesses.node, orders.recent, more);
         root.removeAttribute("data-screen-starting");
       };
       if (!dashboard.isConnected) {
@@ -717,4 +718,251 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
     scheduleFreshness();
   });
   await refresh(true);
+}
+
+// Read-only summary and detail for private experiments (#623). The server
+// validates every scope itself; this page only displays what a verified read
+// returns. Without a verified scope on the page, nothing is requested.
+const privateEvidenceLabels = {
+  synthetic: "Synthetic evidence",
+  hypothetical: "Hypothetical evidence",
+  estimated: "Estimated evidence",
+  observed: "Observed evidence",
+};
+const privateUnverified = "Private experiments need a verified Business scope. This dashboard has none, so no experiment records are shown.";
+const privateChecking = "Checking private experiments…";
+const privateLoadFailed = "Private experiments couldn’t be checked. Retrying automatically.";
+
+function privateScopeFromPage(root = document) {
+  const content = root.querySelector('meta[name="archipelago-private-experiment-scope"]')?.content;
+  if (!content) return null;
+  try {
+    const scope = JSON.parse(content);
+    return typeof scope?.workspaceId === "string" && scope.workspaceId &&
+      typeof scope?.businessId === "string" && scope.businessId ? scope : null;
+  } catch {
+    return null;
+  }
+}
+
+function privateMoney(minor, currency) {
+  if (!Number.isSafeInteger(minor) || !/^[A-Z]{3}$/.test(currency ?? "")) return null;
+  const format = new Intl.NumberFormat(undefined, { style: "currency", currency, currencyDisplay: "code" });
+  return format.format(minor / 10 ** format.resolvedOptions().maximumFractionDigits);
+}
+
+function privateCostLine(label, minor, currency) {
+  const amount = privateMoney(minor, currency);
+  return amount ? `${label} ${amount}` : `${label} unavailable`;
+}
+
+function privateTimeLeft(ms) {
+  if (!Number.isFinite(ms)) return "Remaining time unavailable";
+  if (ms <= 0) return "Expired";
+  const hours = Math.floor(ms / 3_600_000);
+  if (hours < 1) return "Under 1 hour left";
+  return hours >= 48 ? `${Math.floor(hours / 24)} days left` : `${hours} hours left`;
+}
+
+function privateEvidenceLabel(level) {
+  return privateEvidenceLabels[level] ?? "Evidence unavailable";
+}
+
+function privateListItem(label, value) {
+  return el("div", "private-experiment-fact", el("dt", "", label), el("dd", "", value));
+}
+
+function privateDetailFor(experiment) {
+  const heading = el("h3", "private-experiment-detail-title", experiment.hypothesis);
+  heading.tabIndex = -1;
+  const exclusions = experiment.exclusions?.length
+    ? el("ul", "private-experiment-list", ...experiment.exclusions.map(item => el("li", "", item)))
+    : el("p", "", "No excluded effects recorded.");
+  const refs = experiment.evidenceRefs?.length
+    ? el("ul", "private-experiment-list", ...experiment.evidenceRefs.map(item =>
+        el("li", "", `${item.kind} · ${item.id} · revision ${item.revision}`)))
+    : el("p", "", "No evidence linked yet.");
+  const rehearsal = experiment.rehearsal
+    ? el("p", "", `Rehearsal ${experiment.rehearsal.status}: ${experiment.rehearsal.reason}`)
+    : el("p", "", "No rehearsal recorded.");
+  const remaining = privateListItem("Remaining time", privateTimeLeft(experiment.remainingMs));
+  remaining.querySelector("dd").dataset.privateFor = experiment.experimentId;
+  remaining.querySelector("dd").dataset.privateField = "remaining";
+  const facts = el("dl", "private-experiment-facts",
+    privateListItem("Revision", String(experiment.revision)),
+    privateListItem("Cost ceiling", privateCostLine("", experiment.costCeilingMinor, experiment.currency).trim()),
+    privateListItem("Actual cost", privateCostLine("", experiment.actualCostMinor, experiment.currency).trim()),
+    privateListItem("Reserved cost", privateCostLine("", experiment.reservedCostMinor, experiment.currency).trim()),
+    privateListItem("Evidence", privateEvidenceLabel(experiment.evidenceLevel)),
+    remaining,
+    privateListItem("Permission", experiment.permissionState === "not-granted" ? "Not granted" : "Unavailable"),
+    privateListItem("Decision", experiment.decision === "private" ? "Private" : "Unavailable"),
+    privateListItem("Next permitted step", experiment.nextPermittedStep),
+  );
+  return el("section", "private-experiment-detail", heading,
+    el("h4", "", "Success measure"), el("p", "", experiment.successMeasure),
+    el("h4", "", "Stop condition"), el("p", "", experiment.stopCondition),
+    el("h4", "", "Excluded effects"), exclusions,
+    el("h4", "", "Evidence"), refs,
+    el("h4", "", "Rehearsal"), rehearsal,
+    facts);
+}
+
+function privateScopeKey(scope) {
+  return scope ? `${scope.workspaceId}\u0000${scope.businessId}` : null;
+}
+
+function privateSummaryTime(experiment) {
+  return `${privateEvidenceLabel(experiment.evidenceLevel)} · ${privateTimeLeft(experiment.remainingMs)}`;
+}
+
+function privateExperimentPanel({ scope = () => privateScopeFromPage(), read = get } = {}) {
+  const heading = el("h2", "", "Private experiments");
+  heading.tabIndex = -1;
+  const body = el("div", "private-experiment-body", meta(privateChecking));
+  body.setAttribute("aria-live", "polite");
+  const node = card(heading, body);
+  node.classList.add("private-experiments");
+  node.id = "private-experiments";
+  let snapshot;          // structural signature of the rows on screen, or a status marker
+  let selectedId = null; // experiment whose plan detail is open; cleared on every scope change
+  let latest = new Map();
+  let scopeKey = null;   // scope the body currently belongs to
+  let generation = 0;    // bumps on every scope change so older responses are dropped
+  let inFlight = null;   // token of the read awaiting a response
+
+  function show(...children) {
+    body.replaceChildren(...children);
+  }
+
+  // Compares the page scope with the one on screen. A change or loss discards the
+  // rows, the open plan detail and any pending read immediately.
+  function syncScope(current) {
+    const key = privateScopeKey(current);
+    if (key === scopeKey) return;
+    scopeKey = key;
+    generation += 1;
+    latest.clear();
+    selectedId = null;
+    snapshot = undefined;
+    inFlight = null;
+    show(meta(current ? privateChecking : privateUnverified));
+  }
+
+  // Refreshes only the time labels, so polling never rebuilds the list or moves focus.
+  function updateRemaining() {
+    for (const target of body.querySelectorAll("[data-private-for]")) {
+      const experiment = latest.get(target.dataset.privateFor);
+      if (!experiment) continue;
+      const label = target.dataset.privateField === "summary"
+        ? privateSummaryTime(experiment)
+        : privateTimeLeft(experiment.remainingMs);
+      if (target.textContent !== label) target.textContent = label;
+    }
+  }
+
+  function openDetail(experiment, open, buttons, list) {
+    selectedId = experiment.experimentId;
+    for (const other of buttons) other.setAttribute("aria-expanded", String(other === open));
+    const detail = privateDetailFor(experiment);
+    const existing = body.querySelector(".private-experiment-detail");
+    existing ? existing.replaceWith(detail) : list.after(detail);
+    detail.querySelector("h3").focus({ preventScroll: true });
+    detail.scrollIntoView({ block: "nearest" });
+  }
+
+  function renderList(experiments) {
+    const focused = body.contains(document.activeElement) ? document.activeElement : null;
+    const focusedId = focused?.dataset?.experimentId ?? null;
+    const focusedInDetail = !!focused?.closest?.(".private-experiment-detail");
+    if (!experiments.length) {
+      selectedId = null;
+      show(meta("No private experiments yet. Saving one creates a private plan only."));
+      return;
+    }
+    const buttons = [];
+    const list = el("ul", "private-experiment-list-items", ...experiments.map(experiment => {
+      const open = el("button", "button button-quiet private-experiment-open", "View plan");
+      open.type = "button";
+      open.setAttribute("aria-expanded", String(selectedId === experiment.experimentId));
+      open.setAttribute("aria-label", `View plan: ${experiment.hypothesis}`);
+      open.dataset.experimentId = experiment.experimentId;
+      buttons.push(open);
+      open.onclick = () => openDetail(latest.get(experiment.experimentId), open, buttons, list);
+      const summary = el("div", "private-experiment-summary",
+        el("strong", "", experiment.hypothesis),
+        el("span", "", privateSummaryTime(experiment)),
+        el("span", "", `${privateCostLine("Actual", experiment.actualCostMinor, experiment.currency)} · ${privateCostLine("Reserved", experiment.reservedCostMinor, experiment.currency)}`),
+        el("span", "", `Permission not granted · Decision private · Next: ${experiment.nextPermittedStep}`));
+      summary.querySelector("span").dataset.privateFor = experiment.experimentId;
+      summary.querySelector("span").dataset.privateField = "summary";
+      return el("li", "private-experiment-item", summary, open);
+    }));
+    const retained = selectedId ? experiments.find(item => item.experimentId === selectedId) ?? null : null;
+    if (!retained) selectedId = null;
+    show(list, ...(retained ? [privateDetailFor(retained)] : []));
+    // Keep keyboard focus on the same control after a structural change.
+    if (focusedId) buttons.find(button => button.dataset.experimentId === focusedId)?.focus({ preventScroll: true });
+    else if (focusedInDetail) body.querySelector(".private-experiment-detail-title")?.focus({ preventScroll: true });
+  }
+
+  async function refresh(initial = false) {
+    if (initial !== true && !node.isConnected) return;
+    const current = scope();
+    syncScope(current);
+    if (document.hidden) return;
+    if (!current) {
+      if (snapshot !== "privateUnverified") {
+        snapshot = "privateUnverified";
+        show(meta(privateUnverified));
+      }
+      return;
+    }
+    const key = scopeKey;
+    if (inFlight?.key === key) return;
+    const gen = generation;
+    const token = { key };
+    inFlight = token;
+    try {
+      const params = new URLSearchParams({ workspaceId: current.workspaceId, businessId: current.businessId });
+      const data = await read(`/api/private-experiments?${params}`);
+      // Drop responses for a superseded or lost scope, including ones that arrive late.
+      if (gen !== generation || privateScopeKey(scope()) !== key) return;
+      // Fail closed: a row from another Business or workspace rejects the whole response.
+      if (data?.availability !== "available" || !Array.isArray(data.experiments) ||
+        data.experiments.some(item => item?.workspaceId !== current.workspaceId || item?.businessId !== current.businessId)) {
+        snapshot = "unavailable";
+        selectedId = null;
+        show(meta("Private experiment records are unavailable for this Business."));
+        return;
+      }
+      latest = new Map(data.experiments.map(item => [item.experimentId, item]));
+      const signature = JSON.stringify(data.experiments.map(({ remainingMs, ...stable }) => stable));
+      if (signature === snapshot) {
+        updateRemaining();
+        return;
+      }
+      snapshot = signature;
+      renderList(data.experiments);
+    } catch (error) {
+      if (gen !== generation) return;
+      snapshot = undefined;
+      show(meta(error?.status === 403 || error?.status === 400
+        ? "Private experiment records are unavailable for this Business."
+        : privateLoadFailed));
+    } finally {
+      if (inFlight === token) inFlight = null;
+    }
+  }
+
+  void refresh(true);
+  document.addEventListener("visibilitychange", () => refresh());
+  // Re-check immediately when the page scope changes or is removed, not only on the next poll.
+  if (document.head && typeof MutationObserver === "function") {
+    new MutationObserver(() => refresh()).observe(document.head, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ["content"],
+    });
+  }
+  setInterval(() => refresh(), liveInterval);
+  return { node, refresh };
 }

@@ -1,3 +1,4 @@
+import { verifiedExperimentScope, type PrivateExperimentScopeResolver } from "./private-experiment-route.js";
 import { localCommandsEnabled } from "../conversations/command-records.js";
 import { readFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
@@ -217,7 +218,7 @@ for (const name of ["islands", "clouds", "market-stall", "print-shop", "storefro
   assets.set(`/${file}`, { file, type: "image/webp" });
 }
 
-export async function pageRoutes({ request, response, pathname, searchParams }: RouteContext): Promise<void> {
+export async function pageRoutes({ request, response, pathname, searchParams }: RouteContext, resolveScope?: PrivateExperimentScopeResolver): Promise<void> {
   if (request.method !== "GET") {
     response.setHeader("Allow", ["/api/agents", "/api/revenue-goals"].includes(pathname) ? "GET, POST" : "GET");
     send(response, 405, "Method not allowed");
@@ -259,7 +260,15 @@ export async function pageRoutes({ request, response, pathname, searchParams }: 
       const document = page.module
         ? workspacePage(page.section, html, page.module, guided)
         : existingWorkspacePage(page.section, html, guided);
-      const markup = localCommandsEnabled() ? document.replace("</head>", '<meta name="chief-local-commands"></head>') : document;
+      let markup = localCommandsEnabled() ? document.replace("</head>", '<meta name="chief-local-commands"></head>') : document;
+      if (page.section === "Home" && searchParams.get("business") === "1" && resolveScope) {
+        const scope = await verifiedExperimentScope(request, resolveScope);
+        if (scope) {
+          const content = JSON.stringify({ workspaceId: scope.workspaceId, businessId: scope.businessId })
+            .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+          markup = markup.replace("</head>", () => `<meta name="archipelago-private-experiment-scope" content="${content}"></head>`);
+        }
+      }
       return send(response, 200, markup.replace("<main ", `<main nonce="${nonce}" `), "text/html; charset=utf-8", nonce);
     } catch {
       return send(response, 500, "Dashboard assets are unavailable. Run this command from the project root.");

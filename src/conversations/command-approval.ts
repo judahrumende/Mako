@@ -41,6 +41,11 @@ function owner({ request, authority }: AllocationContext) {
   return access;
 }
 
+export function localOwnerSession(context: AllocationContext) {
+  const { ownerRef, authorityRevision, lockdownClear } = owner(context);
+  return { ownerRef, authorityRevision, lockdownClear };
+}
+
 export function allocationOwner(context: AllocationContext) {
   return owner(context).ownerRef;
 }
