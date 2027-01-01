@@ -198,7 +198,11 @@ it("suspends Stripe access when the matching bank receipt is reversed",async()=>
 it("keeps the seller rehearsal sample outside receipts and accepts only one exact fixture settlement",()=>{
   const sample=serviceInput("csv-cleanup");
   const artifact=fulfilService("csv-cleanup",sample);
-  expect(artifact.content).toContain('"sku","price"');
+  expect(artifact).toMatchObject({
+    filename:"cleaned.csv",
+    mime:"text/csv",
+    content:'"sku","price"\r\n"A","10"\r\n"B","20"\r\n',
+  });
   expect(serviceOrders()).toEqual([]);
   expect(withFinance(finance=>finance.budget().revenueCents)).toBe(0);
 
