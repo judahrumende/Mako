@@ -31,7 +31,7 @@ export function assessWorkload(input:WorkloadInput){
   const capacity=input.capacity.filter(c=>c.businessId===businessId && c.role===role)
     .sort((a,b)=>a.agentId.localeCompare(b.agentId));
   if(new Set(capacity.map(c=>c.agentId)).size!==capacity.length) throw Error("Duplicate capacity");
-  const current=(at:number)=>at<=now && now-at<=workloadEvidenceAgeMs;
+  const current=(at:number)=>at>=0 && at<=now && now-at<=workloadEvidenceAgeMs;
   const observations=input.observations.filter(o=>current(o.finishedAt)&&o.durationMs>0);
   const missing=new Set<string>(input.uncertainty??[]);
   const demand=units.filter(u=>u.independent&&!u.blocker);

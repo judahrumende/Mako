@@ -9,6 +9,8 @@ import { pauseFleet } from "../state/fleet-state.js";
 import { commercialJobAllowed, dispatchTeams, teamRoster } from "../commerce/team-dispatch.js";
 import { work } from "../agent/worker.js";
 import { JobStore } from "../state/jobs.js";
+import { operationStore } from "../commerce/commercial-store.js";
+import { assessWorkload } from "../commerce/workload-assessment.js";
 
 const gate=vi.hoisted(()=>({enabled:false,funded:true}));
 vi.mock("../commerce/commercial-mandate.js",async orig=>({
@@ -49,11 +51,36 @@ it("coordinates real queues once and keeps private agent content scoped across r
     expect(teamRoster()).toEqual([{businessId:"method-9-plan-1-v1",managerId:"mira",agentIds:["lee"]}]);
     expect(tick().queued).toEqual([]);
     gate.enabled=true;
+    const evidence=assessWorkload({businessId:"scope-a",requesterId:"lee",role:"delivery",now:1000,
+      units:[{id:"work-a",kind:"order",dueAt:5000,estimateMs:1000,independent:true,blocker:null,arrivedAt:900}],
+      capacity:[{businessId:"scope-a",agentId:"lee",role:"delivery",start:1000,end:5000,unavailable:[],commitments:[],
+        observedAt:1000,source:"Scoped queue",kind:"active"}],observations:[{kind:"order",durationMs:1000,finishedAt:950}]});
+    operationStore(true,db=>{
+      db.exec(`CREATE TABLE ventures(id TEXT PRIMARY KEY,key TEXT,managerId TEXT,state TEXT);
+        CREATE TABLE clone_requests(id TEXT PRIMARY KEY,business TEXT,role TEXT,material TEXT,state TEXT,body TEXT);
+        CREATE TABLE clone_request_events(seq INTEGER PRIMARY KEY,request TEXT,at INTEGER,state TEXT,body TEXT);`);
+      db.prepare("INSERT INTO ventures VALUES('scope-a','method-9-plan-1-v1','mira','active'),('scope-b','foreign-key','other','active')").run();
+      const add=(id:string,businessId:string,managerId:string)=>{
+        const row={id,businessId,role:"delivery",requesterId:"lee",originalManagerId:managerId,managerId,
+          revision:evidence.revision,evidence,contributors:["lee"],state:"requested",createdAt:900,updatedAt:900,
+          reviewAt:5000,expectedGain:{milliseconds:1,units:1},maximumCostNanos:null,costUncertainty:null,reason:evidence.reason};
+        db.prepare("INSERT INTO clone_requests VALUES(?,?,?,?,?,?)").run(id,businessId,"delivery","r1","requested",JSON.stringify(row));
+        db.prepare("INSERT INTO clone_request_events(request,at,state,body) VALUES(?,?,?,?)").run(id,900,"requested",JSON.stringify(row));
+      };
+      add("visible","scope-a","mira");
+      add("foreign-business","scope-b","other");
+      add("foreign-manager","scope-a","other");
+    });
     pauseFleet(true);
     expect(tick().queued).toEqual([]);
     pauseFleet(false);
     const [manager]=tick().queued;
     expect(manager).toMatch(/^commercial-team-/);
+    const managerPrompt=use("mira",jobs=>jobs.get(manager)?.prompt??"");
+    expect(managerPrompt).toContain('"businessId":"scope-a"');
+    expect(managerPrompt).toContain('"independent":["work-a"]');
+    expect(managerPrompt).not.toContain("foreign-business");
+    expect(managerPrompt).not.toContain("foreign-manager");
     expect(tick().queued).toEqual([]);
     expect(commercialJobAllowed("mira",manager)).toBe(true);
     expect(commercialJobAllowed("lee",manager)).toBe(false);
