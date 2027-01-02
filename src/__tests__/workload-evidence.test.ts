@@ -178,6 +178,13 @@ it("uses observed queue durations and keeps funding and provider throttling as b
       const unknown=evidence.read("manager",{businessId:"b",requesterId:"worker",role:"delivery"},3000);
       expect(unknown.windows[0]).toMatchObject({unknown:true,gapMs:0});
       expect(unknown.recommendation).toBe("observe");
+      store.prepare("UPDATE agent_jobs SET work_ms=1000 WHERE id=?").run(completed);
+      const busyId=jobs.enqueueOnce("busy-untracked","Unattributed running work");
+      jobs.claim(3000,9000,false,"busy-untracked");
+      const busy=evidence.read("manager",{businessId:"b",requesterId:"worker",role:"delivery"},3000);
+      expect(busy.missing).toContain("Current compatible capacity");
+      expect(busy.recommendation).toBe("observe");
+      expect(jobs.get(busyId)?.state).toBe("running");
     }finally{store.close();vi.restoreAllMocks();}
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
