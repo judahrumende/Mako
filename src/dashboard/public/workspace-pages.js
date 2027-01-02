@@ -458,6 +458,91 @@ export function mountWorkspaceView(root, route, background = false) {
       check.removeAttribute("aria-disabled");
     }
 
+    const runtimeStatus = el("p", "ws-meta", "Checking runtime heartbeat…");
+    runtimeStatus.setAttribute("role", "status");
+    const runtimeFields = new Map();
+    const runtimeFact = (name, key) => {
+      const value = el("dd", "", "Checking…");
+      runtimeFields.set(key, value);
+      return el("div", "ws-runtime-fact", el("dt", "", name), value);
+    };
+    const runtimeDetails = el("dl", "ws-runtime-facts",
+      runtimeFact("Evidence source", "source"),
+      runtimeFact("Current runtime", "state"),
+      runtimeFact("Current activity", "activity"),
+      runtimeFact("Host identity", "host"),
+      runtimeFact("Runtime instance", "runtimeId"),
+      runtimeFact("Writer generation reported", "generation"),
+      runtimeFact("Last heartbeat", "heartbeat"),
+      runtimeFact("Last confirmed Job", "action"));
+    let runtimeReadBusy = false;
+    let runtimeFreshnessTimer;
+    let lastRuntimeRead;
+    function setRuntimeFact(key, content) {
+      const target = runtimeFields.get(key);
+      target.replaceChildren(content instanceof Node ? content : document.createTextNode(content));
+    }
+    async function refreshRuntime() {
+      if (runtimeReadBusy || document.hidden || root.getRootNode() !== document) return;
+      runtimeReadBusy = true;
+      try {
+        const data = await get("/api/runtime/status");
+        lastRuntimeRead = data;
+        clearTimeout(runtimeFreshnessTimer);
+        const observation = data.observation;
+        const age = Number.isSafeInteger(observation?.observedAt) ? Date.now() - observation.observedAt : null;
+        const fresh = data.state === "fresh" && age !== null && age >= 0 && age < 60_000;
+        const stale = data.state === "stale" || age !== null && age >= 60_000;
+        const fixture = observation?.source === "fixture";
+        runtimeStatus.textContent = fresh
+          ? fixture ? "Fixture observation. This is not live host proof."
+            : "Dashboard process responding. Heartbeat is checked every 15 seconds and becomes stale after 60 seconds."
+          : stale ? "Heartbeat stale. Current activity is unknown."
+            : data.reason ?? "Runtime observation unavailable.";
+        setRuntimeFact("source", fixture ? "Fixture evidence · not live host proof"
+          : observation?.source === "process" ? "Local process observation" : "Unavailable");
+        setRuntimeFact("state", fresh ? "Responding" : stale ? "Stale" : "Unavailable");
+        setRuntimeFact("activity", fresh ? fixture ? "Reported by fixture" : "Reported by the local process" : "Unknown");
+        setRuntimeFact("host", observation?.hostIdentity ?? "Unavailable");
+        setRuntimeFact("runtimeId", observation?.runtimeId ?? "Unavailable");
+        setRuntimeFact("generation", observation?.writerGeneration ?? "Not reported");
+        setRuntimeFact("heartbeat", Number.isSafeInteger(observation?.observedAt)
+          ? new Date(observation.observedAt).toLocaleString() : "Unavailable");
+        const action = observation?.lastConfirmedAction;
+        setRuntimeFact("action", action
+          ? link(`${action.jobId} · ${new Date(action.confirmedAt).toLocaleString()}`, `/jobs/${encodeURIComponent(action.agentId)}/${encodeURIComponent(action.jobId)}`)
+          : observation?.lastActionState === "unavailable" ? "Latest Job record unavailable" : "No completed Job result recorded");
+        if (observation?.lastActionState === "unavailable" && action) {
+          runtimeStatus.textContent += " Latest Job record check is unavailable; the previous confirmed result is retained.";
+        }
+        if (fresh && observation?.observedAt) {
+          const remaining = observation.observedAt + 60_000 - Date.now();
+          if (remaining > 0) runtimeFreshnessTimer = setTimeout(() => {
+            runtimeStatus.textContent = "Heartbeat stale. Current activity is unknown.";
+            setRuntimeFact("state", "Stale");
+            setRuntimeFact("activity", "Unknown");
+          }, remaining);
+        }
+      } catch {
+        clearTimeout(runtimeFreshnessTimer);
+        runtimeStatus.textContent = "Couldn’t refresh runtime status. Showing the last received observation.";
+        setRuntimeFact("state", "Unavailable");
+        setRuntimeFact("activity", "Unknown");
+        if (!lastRuntimeRead) {
+          for (const key of runtimeFields.keys()) setRuntimeFact(key, "Unavailable");
+        }
+      } finally {
+        runtimeReadBusy = false;
+      }
+    }
+    const runtimePoll = setInterval(refreshRuntime, 15_000);
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) clearTimeout(runtimeFreshnessTimer);
+      else void refreshRuntime();
+    });
+    root.closest("main")?.addEventListener("workspace:activate", refreshRuntime);
+    addEventListener("pagehide", () => clearInterval(runtimePoll), { once: true });
+
     const themeOptions = el("div", "ws-theme-picker");
     const themeError = el("p", "ws-meta", "Allow browser storage to save your theme.");
     themeError.hidden = true;
@@ -469,6 +554,8 @@ export function mountWorkspaceView(root, route, background = false) {
     });
     const groups = [
       ["appearance", "Appearance", el("p", "", "Applies to this browser only."), themeOptions, themeError],
+      ["runtime", "Runtime", runtimeStatus, runtimeDetails,
+        el("p", "ws-meta", "This reports the local dashboard process and saved Job results. It does not verify a hosted cutover, single-writer enforcement, fencing, or takeover. Worker signals and signed host probes use separate observations.")],
       ["availability", "Job availability", status, el("div", "ws-actions", link("How to enable jobs", "/help#runtime"), check)],
       ["connections", "Agent connections", connections, fleet?.agents.length === 0 ? agentSetupEmpty() : null],
       ["help", "Help", link("Open help", "/help")],
@@ -486,6 +573,8 @@ export function mountWorkspaceView(root, route, background = false) {
       return group;
     }));
     show(heading("Settings"), el("div", "ws-settings-layout", settingsNav, content), link("Private storefront design previews", "/storefront-designs"));
+    if (location.hash === "#runtime") requestAnimationFrame(() => document.getElementById("runtime")?.scrollIntoView());
+    void refreshRuntime();
     await refresh();
     watchVisible(() => { if (!checking && !apiSave.disabled && !chatConnect.disabled) return refreshConnections(); });
   }

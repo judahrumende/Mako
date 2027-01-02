@@ -1,6 +1,7 @@
 // Etsy Open API v3 https://www.etsy.com/openapi/generated/oas/3.0.0.json
 // Caller owns approval, spending reservations and durable single-attempt dispatch.
 // OAuth scopes: shops_r, listings_r, listings_w. No implicit token refresh.
+import { hostEffectDigest, runRuntimeHostEffect } from "../continuity/host-coordinator.js";
 export interface EtsyCredentials {
   keystring: string;
   sharedSecret: string;
@@ -62,7 +63,7 @@ function draftFields(listing: EtsyListing) {
   });
 }
 
-export function etsyApi(credentials: EtsyCredentials, fetchImpl: typeof fetch = fetch) {
+export function etsyApi(credentials: EtsyCredentials, fetchImpl: typeof fetch = fetch, effectScope = `shop:${credentials.shopId}:${credentials.userId}`) {
   const { shopId, userId, accessToken, keystring, sharedSecret } = credentials;
   const shop = `/shops/${id(shopId)}`;
   const listings = shop + "/listings";
@@ -73,12 +74,18 @@ export function etsyApi(credentials: EtsyCredentials, fetchImpl: typeof fetch = 
 
   async function request(path: string, method = "GET", body?: URLSearchParams | FormData) {
     try {
-      const response = await fetchImpl("https://api.etsy.com/v3/application" + path, {
-        method, body, redirect: "error", signal: AbortSignal.timeout(30_000),
-        headers: { "x-api-key": keystring + ":" + sharedSecret, Authorization: "Bearer " + accessToken },
-      });
-      if (!response.ok) throw new Error();
-      return row(await response.json());
+      const perform = async () => {
+        const response = await fetchImpl("https://api.etsy.com/v3/application" + path, {
+          method, body, redirect: "error", signal: AbortSignal.timeout(30_000),
+          headers: { "x-api-key": keystring + ":" + sharedSecret, Authorization: "Bearer " + accessToken },
+        });
+        if (!response.ok) throw new Error();
+        return row(await response.json());
+      };
+      if (method === "GET") return await perform();
+      const payload = body instanceof URLSearchParams ? body.toString() : body ? "multipart" : null;
+      const digest = hostEffectDigest({ scope: effectScope, method, path, payload });
+      return await runRuntimeHostEffect(`etsy:${digest}`, digest, perform);
     } catch {
       // Neither provider response bodies nor transport errors are safe to display.
       throw new Error(method === "GET" ? "Etsy verification unavailable." : "Etsy write unconfirmed. Check Etsy before proceeding.");

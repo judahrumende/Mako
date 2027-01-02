@@ -2,6 +2,7 @@
 // The local ledger never treats capture as bank settlement.
 import { randomUUID } from "node:crypto";
 import { audCents, readFinanceDatabase, withFinanceDatabase } from "../manual-finance.js";
+import { hostEffectDigest, runRuntimeHostEffect } from "../continuity/host-coordinator.js";
 
 let launcherKey: string | undefined;
 
@@ -46,13 +47,19 @@ export function hostedStatus() {
 }
 
 async function stripe(key:string, path:string, data?: Record<string,string>, id?:string) {
-  const response = await fetch("https://api.stripe.com/v1/" + path, {
-    method: data ? "POST" : "GET", redirect:"error", signal:AbortSignal.timeout(12000),
-    headers: { Authorization:"Bearer " + key, ...(id ? {"Idempotency-Key":id} : {}) },
-    body: data ? new URLSearchParams(data) : undefined,
-  });
-  if (!response.ok) throw new Error("Check the Stripe connection and retry.");
-  return response.json();
+  const perform = async () => {
+    const response = await fetch("https://api.stripe.com/v1/" + path, {
+      method: data ? "POST" : "GET", redirect:"error", signal:AbortSignal.timeout(12000),
+      headers: { Authorization:"Bearer " + key, ...(id ? {"Idempotency-Key":id} : {}) },
+      body: data ? new URLSearchParams(data) : undefined,
+    });
+    if (!response.ok) throw new Error("Check the Stripe connection and retry.");
+    return response.json();
+  };
+  if (!data) return perform();
+  if (!id) throw new Error("Stripe write requires a stable idempotency key.");
+  const digest = hostEffectDigest({ path, id, data });
+  return runRuntimeHostEffect(`stripe-pay-hosted:${hostEffectDigest(id)}`, digest, perform);
 }
 
 export async function checkout(body:Record<string,unknown>, origin:string) {

@@ -2,6 +2,7 @@ import { claimBuyerContact } from "./portfolio-buyers.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
+import { admitRuntimeHostEffect, assertRuntimeHostPermitCurrent, hostEffectDigest, type HostEffectPermit } from "../continuity/host-coordinator.js";
 import { withSales, readSales, salesEmail, salesText } from "../sales-store.js";
 import {
   communicationEligibility, communicationMandate, type CommunicationClass, type CommunicationEvidence,
@@ -20,28 +21,37 @@ export type EffectEvidence = Omit<CommunicationEvidence, "recipientCount" | "win
 // a request, a model, or a saved evidence snapshot.
 export type ResolveEffect = (db: Database.Database, spec: EffectSpec) => EffectEvidence;
 export type EffectReceipt = { id: string; threadId: string };
+export type HostEffectFence = (operationId: string, digest: string) => Promise<HostEffectPermit | undefined>;
 type State = "queued" | "sending" | "unconfirmed" | "sent" | "superseded" | "blocked";
 export type CommunicationEffect = {
   id: string; spec: EffectSpec; revision: number; evidence: CommunicationEvidence;
-  state: State; createdAt: number; claimedAt: number | null; receipt: EffectReceipt | null;
+  state: State; createdAt: number; claimedAt: number | null; hostId: string | null;
+  hostBootId: string | null; hostEpoch: number | null; receipt: EffectReceipt | null;
   reasons: string[];
 };
 type Row = {
   id: string; spec: string; revision: number; evidence: string; state: State;
-  createdAt: number; claimedAt: number | null; receipt: string | null; reasons: string;
+  createdAt: number; claimedAt: number | null; hostId: string | null; hostBootId: string | null;
+  hostEpoch: number | null; receipt: string | null; reasons: string;
 };
 
 function schema(db: Database.Database) {
   db.exec(`CREATE TABLE IF NOT EXISTS communication_effects (
     id TEXT PRIMARY KEY, businessId TEXT NOT NULL, seller TEXT NOT NULL, recipient TEXT NOT NULL,
     slot TEXT NOT NULL, spec TEXT NOT NULL, revision INTEGER NOT NULL, evidence TEXT NOT NULL,
-    state TEXT NOT NULL, createdAt INTEGER NOT NULL, claimedAt INTEGER, receipt TEXT, reasons TEXT NOT NULL);
+    state TEXT NOT NULL, createdAt INTEGER NOT NULL, claimedAt INTEGER,
+    hostId TEXT, hostBootId TEXT, hostEpoch INTEGER, receipt TEXT, reasons TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS communication_slot ON communication_effects(businessId,seller,slot);
     CREATE INDEX IF NOT EXISTS communication_counts ON communication_effects(businessId,seller,claimedAt);`);
+  const columns = db.prepare("PRAGMA table_info(communication_effects)").all() as Array<{ name: string }>;
+  if (!columns.some(column => column.name === "hostId")) db.exec("ALTER TABLE communication_effects ADD COLUMN hostId TEXT");
+  if (!columns.some(column => column.name === "hostBootId")) db.exec("ALTER TABLE communication_effects ADD COLUMN hostBootId TEXT");
+  if (!columns.some(column => column.name === "hostEpoch")) db.exec("ALTER TABLE communication_effects ADD COLUMN hostEpoch INTEGER");
 }
 function view(row: Row): CommunicationEffect {
   return { id: row.id, spec: JSON.parse(row.spec), revision: row.revision, evidence: JSON.parse(row.evidence),
     state: row.state, createdAt: row.createdAt, claimedAt: row.claimedAt,
+    hostId: row.hostId, hostBootId: row.hostBootId, hostEpoch: row.hostEpoch,
     receipt: row.receipt ? JSON.parse(row.receipt) : null, reasons: JSON.parse(row.reasons) };
 }
 function find(db: Database.Database, id: string) {
@@ -155,7 +165,8 @@ export function queueCommunicationEffect(input: EffectSpec, resolve: ResolveEffe
 
 export async function dispatchCommunicationEffect(
   lease: SalesLease, id: string, resolve: ResolveEffect,
-  send: (spec: EffectSpec, effectId: string) => Promise<EffectReceipt>,
+  send: (spec: EffectSpec, effectId: string, hostPermit?: HostEffectPermit) => Promise<EffectReceipt>,
+  hostFence?: HostEffectFence,
 ) {
   assertSalesLease(lease);
   const claim = withSales(db => db.transaction(() => {
@@ -184,17 +195,32 @@ export async function dispatchCommunicationEffect(
         .run(JSON.stringify([reason]),id);
       return {denied:reason} as const;
     }
-    db.prepare("UPDATE communication_effects SET state='sending',claimedAt=?,evidence=? WHERE id=?")
+    db.prepare("UPDATE communication_effects SET state='sending',claimedAt=?,evidence=?,hostId=NULL,hostBootId=NULL,hostEpoch=NULL WHERE id=?")
       .run(now,JSON.stringify(evidence),id);
     return { effect:find(db,id) } as const;
   }).immediate());
   if ("denied" in claim) throw Error(claim.denied);
   const effect = claim.effect;
   try {
+    const digest = hostEffectDigest({ effectId: id, revision: effect.revision, spec: effect.spec });
+    const permit = await (hostFence ?? admitRuntimeHostEffect)(id, digest);
+    if (permit && (permit.operationId !== id || permit.digest !== digest || !permit.hostId || !permit.bootId ||
+        !Number.isSafeInteger(permit.epoch) || permit.epoch < 1)) {
+      throw new Error("The coordinator returned a mismatched host effect permit.");
+    }
+    if (permit) {
+      withSales(db => {
+        schema(db);
+        const result = db.prepare("UPDATE communication_effects SET hostId=?,hostBootId=?,hostEpoch=? WHERE id=? AND state='sending'")
+          .run(permit.hostId,permit.bootId,permit.epoch,id);
+        if (result.changes !== 1) throw Error("The original host effect could not be recorded.");
+      });
+    }
     assertSalesLease(lease);
-    const receipt = await send(effect.spec, id);
+    const receipt = permit ? await send(effect.spec, id, permit) : await send(effect.spec, id);
     validateReceipt(receipt,effect.spec);
-    return finish(id,receipt);
+    if (permit && !hostFence) await assertRuntimeHostPermitCurrent(permit);
+    return finish(id,receipt,permit);
   } catch (error) {
     // A crash after the durable claim has the same recovery path as a
     // provider timeout. Never resend an effect in either state.
@@ -207,13 +233,20 @@ function validateReceipt(receipt: EffectReceipt, spec: EffectSpec) {
   if (!receipt || typeof receipt.id !== "string" || !receipt.id || typeof receipt.threadId !== "string" ||
       !receipt.threadId || spec.threadId && receipt.threadId !== spec.threadId) throw Error("Provider receipt is unconfirmed.");
 }
-function finish(id: string, receipt: EffectReceipt) {
+function finish(id: string, receipt: EffectReceipt, permit?: HostEffectPermit) {
   return withSales(db => db.transaction(() => {
     const effect = find(db,id);
     if (!["sending","unconfirmed"].includes(effect.state)) throw Error("Effect is not awaiting reconciliation.");
+    if (permit && (effect.state !== "sending" || effect.hostId !== permit.hostId ||
+        effect.hostBootId !== permit.bootId || effect.hostEpoch !== permit.epoch)) {
+      throw Error("The original host effect can only record evidence for its admitted epoch.");
+    }
     validateReceipt(receipt,effect.spec);
-    db.prepare("UPDATE communication_effects SET state='sent',receipt=?,reasons='[]' WHERE id=?")
-      .run(JSON.stringify(receipt),id);
+    const changed = db.prepare(`UPDATE communication_effects SET state='sent',receipt=?,reasons='[]'
+      WHERE id=? AND state=?${permit ? " AND hostId=? AND hostBootId=? AND hostEpoch=?" : ""}`)
+      .run(JSON.stringify(receipt),id,permit ? "sending" : effect.state,
+        ...(permit ? [permit.hostId,permit.bootId,permit.epoch] : []));
+    if (changed.changes !== 1) throw Error("The original host effect was superseded before its receipt was recorded.");
     return find(db,id);
   }).immediate());
 }
@@ -236,6 +269,7 @@ export async function reconcileCommunicationEffect(
 export function communicationEffects() {
   return readSales(db => {
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='communication_effects'").get()) return [];
+    schema(db);
     return db.prepare<[],Row>("SELECT * FROM communication_effects ORDER BY rowid DESC").all().map(view);
   }) ?? [];
 }

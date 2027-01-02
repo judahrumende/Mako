@@ -29,7 +29,7 @@ export function ownerCapability(sales, bank) {
       if (!business.enabled) blockers.push("Managed business discovery is not enabled.");
       const ceiling = Math.min(business.allowanceMills, demand?.businessCeilingMills ?? business.allowanceMills);
       if (ceiling - business.reservedMills < business.costs.search) blockers.push("An approved business search allowance is needed.");
-      if (business.pending || business.mailboxPending) blockers.push("A business tool operation needs review.");
+      if (business.pending || business.mailboxReadPending || business.mailboxPending) blockers.push("A business tool operation needs review.");
       if (!business.mailboxActive) blockers.push("A confirmed active business inbox is needed.");
       if (business.pollError) blockers.push("The last business inbox check failed.");
       if (business.allowanceMills - business.reservedMills < business.costs.send) blockers.push("An approved email allowance is needed.");
@@ -169,6 +169,9 @@ export function ownerTools(container, { onUpdate, onBusy, saveDraft, gmailNotice
       action("Check enquiries and replies", [], () => ({ action: "check-replies" })));
     panel.append(inbox);
     if (business.pending) panel.append(el("p", "ws-form-error", `${business.pending.operation} is unresolved. Reserved costs remain allocated. Review the provider's usage before approving further spending.`));
+    if (business.mailboxReadPending) panel.append(el("p", "ws-form-error",
+      `Mailbox read ${business.mailboxReadPending.operationId} is unresolved. It will not be repeated automatically; review its charge in Sales.`),
+      link("Review mailbox read", "/work?view=sales"));
     return panel;
   }
 

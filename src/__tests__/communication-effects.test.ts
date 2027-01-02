@@ -62,6 +62,39 @@ it("reconciles an uncertain send by the original identity without resending",asy
   expect(send).toHaveBeenCalledTimes(1);
 });
 
+it("records and forwards the coordinator epoch at the external send boundary",async()=>{
+  const {home,spec,resolve}=setup();
+  const effect=queueCommunicationEffect(spec,resolve);
+  const hostFence=vi.fn(async(operationId:string,digest:string)=>({
+    hostId:"mako-primary",bootId:"boot-a",epoch:42,operationId,digest,
+  }));
+  const permit={hostId:"mako-primary",bootId:"boot-a",epoch:42,operationId:effect.id,digest:"0".repeat(64)};
+  hostFence.mockImplementationOnce(async(operationId,digest)=>({...permit,operationId,digest}));
+  const send=vi.fn(async()=>({id:"sent",threadId:"thread"}));
+  await withSalesLock(home,async lease=>{
+    await dispatchCommunicationEffect(lease,effect.id,resolve,send,hostFence);
+  });
+  expect(hostFence).toHaveBeenCalledWith(effect.id,expect.stringMatching(/^[a-f0-9]{64}$/));
+  const sentPermit=send.mock.calls[0]?.[2];
+  expect(sentPermit).toMatchObject({hostId:permit.hostId,bootId:permit.bootId,epoch:permit.epoch,operationId:effect.id,
+    digest:expect.stringMatching(/^[a-f0-9]{64}$/)});
+  expect(communicationEffects()[0]).toMatchObject({hostId:"mako-primary",hostBootId:"boot-a",hostEpoch:42});
+});
+
+it("does not send when the coordinator cannot admit the host epoch",async()=>{
+  const {home,spec,resolve}=setup();
+  const effect=queueCommunicationEffect(spec,resolve);
+  const hostFence=vi.fn(async()=>{throw new Error("coordinator partition");});
+  const send=vi.fn(async()=>({id:"sent",threadId:"thread"}));
+  await withSalesLock(home,async lease=>{
+    await expect(dispatchCommunicationEffect(lease,effect.id,resolve,send,hostFence)).rejects.toThrow("coordinator partition");
+    await expect(dispatchCommunicationEffect(lease,effect.id,resolve,send,hostFence)).rejects.toThrow(/cannot be dispatched/i);
+  });
+  expect(hostFence).toHaveBeenCalledTimes(1);
+  expect(send).not.toHaveBeenCalled();
+  expect(communicationEffects()[0]).toMatchObject({id:effect.id,state:"unconfirmed",hostId:null,hostBootId:null,hostEpoch:null});
+});
+
 it("counts in-flight and uncertain effects against the window",async()=>{
   const {home,spec,resolve}=setup();
   const a=queueCommunicationEffect(spec,resolve);

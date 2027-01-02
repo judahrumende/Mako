@@ -2,21 +2,27 @@ import { randomUUID } from "node:crypto";
 import { privateRead, privateWrite } from "../inference/chatgpt-session.js";
 import { businessMcpCall, businessMcpConnected, connectBusinessMcp, type BusinessMcpTool } from "./business-mcp.js";
 import { assertSalesLease, type SalesLease } from "../dispatch-lock.js";
+import { admitRuntimeHostEffect, assertRuntimeHostPermitCurrent, hostEffectDigest, type HostEffectPermit } from "../continuity/host-coordinator.js";
 
 const storage = "business-sales.json";
 const costs = { search: 8, inbox: 2000, send: 2 };
+const mailboxReadTools = new Set<BusinessMcpTool>([
+  "AGENT_MAIL_LIST_POD_INBOXES", "AGENT_MAIL_GET_THREAD", "AGENT_MAIL_LIST_MESSAGES", "AGENT_MAIL_GET_MESSAGE",
+]);
 type Mailbox = { id: string; email: string; expiresAt: number };
 type Pending = { mills: number } & (
   | { kind: "create"; name: string }
   | { kind: "renew"; inboxId: string }
   | { kind: "search"; query: string | null }
   | { kind: "send"; messageId: string }
-  | { kind: "read-charge" }
+  | { kind: "read-charge"; operationId?: string }
 );
+type MailboxRead = { operationId: string; digest: string; tool: BusinessMcpTool; startedAt: number; heldMills: number; state: "dispatched" | "uncertain" };
 type Settings = {
   market: string; enabled: boolean; allowanceMills: number; reservedMills: number;
   reportedMills?: number; unreportedCalls?: number;
   unreportedReadCalls?: number;
+  mailboxRead?: MailboxRead | null;
   pending: Pending | null; mailbox: Mailbox | null; mailboxName: string | null;
   lastPoll: number; cursor: { after: string; before: string; pageToken?: string } | null;
   receivedThrough: string;
@@ -80,9 +86,24 @@ function parsePending(value: unknown, mailbox: Mailbox | null, mailboxName: stri
       if (mailbox && mills === costs.send) return { kind: "send", messageId: text(
         legacy && typeof p.operation === "string" ? p.operation.slice("Send email ".length) : p.messageId), mills };
       break;
-    case "read-charge": return { kind: "read-charge", mills };
+    case "read-charge": return { kind: "read-charge", mills,
+      ...(p.operationId === undefined ? {} : { operationId: text(p.operationId, 300) }) };
   }
   throw new Error("Review invalid saved business tool operation before continuing.");
+}
+
+function parseMailboxRead(value: unknown): MailboxRead | null {
+  if (value === undefined || value === null) return null;
+  const saved = object(value);
+  const operationId = text(saved.operationId, 300);
+  if (!operationId.startsWith("business-mail-read:") || typeof saved.tool !== "string" ||
+      !mailboxReadTools.has(saved.tool as BusinessMcpTool) || typeof saved.digest !== "string" ||
+      !/^[a-f0-9]{64}$/.test(saved.digest) || !nonnegative(saved.startedAt) || !nonnegative(saved.heldMills) ||
+      !["dispatched", "uncertain"].includes(String(saved.state))) {
+    throw new Error("Review the unresolved mailbox read identity.");
+  }
+  return { operationId, digest: saved.digest, tool: saved.tool as BusinessMcpTool, startedAt: saved.startedAt,
+    heldMills: saved.heldMills, state: saved.state as MailboxRead["state"] };
 }
 
 function read(): Settings {
@@ -115,12 +136,17 @@ function read(): Settings {
     })();
     const pending = parsePending(s.pending, mailbox, mailboxName);
     if (pending && pending.mills > s.reservedMills) throw new Error("Review the unresolved business tool reservation.");
+    const mailboxRead = parseMailboxRead(s.mailboxRead);
+    if (mailboxRead && (mailboxRead.heldMills > s.reservedMills ||
+        pending && pending.kind !== "create" && pending.kind !== "renew")) {
+      throw new Error("Review the unresolved mailbox read reservation.");
+    }
     return { market: s.market, enabled: s.enabled, allowanceMills: s.allowanceMills, reservedMills: s.reservedMills,
       reportedMills: s.reportedMills, unreportedCalls: s.unreportedCalls, unreportedReadCalls: s.unreportedReadCalls,
-      pending, mailbox, mailboxName, lastPoll: s.lastPoll, cursor, receivedThrough: s.receivedThrough, pollError: s.pollError };
+      mailboxRead, pending, mailbox, mailboxName, lastPoll: s.lastPoll, cursor, receivedThrough: s.receivedThrough, pollError: s.pollError };
   }
   return { market: "Worldwide", enabled: false, allowanceMills: 0, reservedMills: 0, pending: null,
-    mailbox: null, mailboxName: null, lastPoll: 0, cursor: null, receivedThrough: new Date(Date.now() - 1000).toISOString() };
+    mailbox: null, mailboxName: null, mailboxRead: null, lastPoll: 0, cursor: null, receivedThrough: new Date(Date.now() - 1000).toISOString() };
 }
 
 function save(lease: SalesLease, settings: Settings) {
@@ -134,7 +160,10 @@ export function businessSalesStatus() {
   const active = !!s.mailbox && s.mailbox.expiresAt > Date.now();
   return { connected, enabled: s.enabled, market: s.market, allowanceMills: s.allowanceMills,
     reservedMills: s.reservedMills, reportedMills: s.reportedMills ?? 0, unreportedCalls: s.unreportedCalls ?? 0,
-    pending: s.pending ? { operation: pendingLabel(s.pending), mills: s.pending.mills } : null,
+    pending: s.pending ? { operation: pendingLabel(s.pending), mills: s.pending.mills,
+      ...(s.pending.kind === "read-charge" && s.pending.operationId ? { operationId: s.pending.operationId } : {}) } : null,
+    mailboxReadPending: s.mailboxRead ? { operationId: s.mailboxRead.operationId, tool: s.mailboxRead.tool,
+      startedAt: s.mailboxRead.startedAt, heldMills: s.mailboxRead.heldMills, state: s.mailboxRead.state } : null,
     unreportedReadCalls: s.unreportedReadCalls ?? 0, email: s.mailbox?.email ?? null,
     expiresAt: s.mailbox?.expiresAt ?? null, mailboxActive: connected && active, mailboxPending: !!s.mailboxName && !s.mailbox,
     costs, lastPoll: s.lastPoll, pollError: s.pollError ?? false,
@@ -157,14 +186,20 @@ export function configureBusinessSales(lease: SalesLease, input: { market: unkno
 }
 
 async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>, pending: Pending,
-  confirm: (data: unknown) => T, mailboxUpdate?: (result: T) => Mailbox) {
+  confirm: (data: unknown) => T, mailboxUpdate?: (result: T) => Mailbox, hostPermit?: HostEffectPermit) {
   const s = read();
   const mills = pending.mills;
-  if (s.pending) throw new Error("Review the unresolved business tool operation before spending again.");
+  if (s.pending || s.mailboxRead) throw new Error("Review the unresolved business tool operation before spending again.");
   if (s.reservedMills + mills > s.allowanceMills) throw new Error("The approved business tool allowance is exhausted.");
   save(lease, { ...s, reservedMills: s.reservedMills + mills, pending,
     mailboxName: pending.kind === "create" ? pending.name : s.mailboxName });
+  const window = pending.kind === "search" ? new Date().toISOString().slice(0, 10) : pending;
+  const operationId = `business-tool:${hostEffectDigest({ tool, pending: window })}`;
+  const digest = hostEffectDigest({ kind: "business-tool", tool, args, pending });
+  const permit = hostPermit ?? await admitRuntimeHostEffect(operationId, digest);
+  if (permit) await assertRuntimeHostPermitCurrent(permit);
   const { data, chargeMills } = await businessMcpCall(tool, args);
+  if (permit) await assertRuntimeHostPermitCurrent(permit);
   const latest = read();
   const overrun = Math.max(0, (chargeMills ?? mills) - mills);
   save(lease, { ...latest, reservedMills: latest.reservedMills + overrun,
@@ -178,33 +213,101 @@ async function paid<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<st
   return result;
 }
 
-function accountReadCharge(lease: SalesLease, chargeMills: number | null) {
+function accountReadCharge(lease: SalesLease, chargeMills: number | null, operationId?: string) {
   const s = read();
+  const operation = operationId ? s.mailboxRead : null;
+  if (operationId && operation?.operationId !== operationId) throw new Error("The original mailbox read identity is unavailable for charge accounting.");
+  const heldMills = operation?.heldMills ?? 0;
+  const baseReservedMills = s.reservedMills - heldMills;
+  if (baseReservedMills < 0) throw new Error("The original mailbox read reservation is invalid.");
   if (chargeMills === null) {
-    save(lease, { ...s, unreportedReadCalls: (s.unreportedReadCalls ?? 0) + 1 });
+    save(lease, { ...s, reservedMills: baseReservedMills, mailboxRead: operation ? null : s.mailboxRead,
+      unreportedReadCalls: (s.unreportedReadCalls ?? 0) + 1 });
     return;
   }
-  if (!chargeMills) return;
-  save(lease, { ...s, enabled: false, reservedMills: s.reservedMills + chargeMills,
+  if (!chargeMills) {
+    if (operation) save(lease, { ...s, reservedMills: baseReservedMills, mailboxRead: null });
+    return;
+  }
+  const overrun = Math.max(0, chargeMills - heldMills);
+  save(lease, { ...s, enabled: overrun ? false : s.enabled, reservedMills: baseReservedMills + chargeMills,
     reportedMills: (s.reportedMills ?? 0) + chargeMills,
-    pending: s.pending ?? { kind: "read-charge", mills: chargeMills } });
+    mailboxRead: null,
+    pending: s.pending ?? { kind: "read-charge", mills: chargeMills, ...(operation ? { operationId: operation.operationId } : {}) } });
   throw new Error("The provider charged for an inbox read. Review business tool costs.");
 }
 
-async function readTool(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>) {
+function beginMailboxRead(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>): MailboxRead {
   assertSalesLease(lease);
-  if (read().pending?.kind === "read-charge") throw new Error("Review the unexpected inbox charge first.");
-  const { data, chargeMills } = await businessMcpCall(tool, args);
-  accountReadCharge(lease, chargeMills);
-  return data;
+  if (!mailboxReadTools.has(tool)) throw new Error("This Composio operation is not a permitted mailbox read.");
+  const s = read();
+  if (s.pending && !(tool === "AGENT_MAIL_LIST_POD_INBOXES" && (s.pending.kind === "create" || s.pending.kind === "renew"))) {
+    throw new Error("Review the unresolved business tool operation before reading the mailbox.");
+  }
+  if (s.mailboxRead) throw new Error("The previous mailbox read outcome needs reconciliation before another read.");
+  const heldMills = s.allowanceMills - s.reservedMills;
+  if (heldMills <= 0) throw new Error("The approved business tool allowance has no available amount to reserve for a mailbox read.");
+  const operation: MailboxRead = { operationId: `business-mail-read:${randomUUID()}`,
+    digest: hostEffectDigest({ kind: "business-mailbox-read", tool, args }), tool,
+    startedAt: Date.now(), heldMills, state: "dispatched" };
+  save(lease, { ...s, reservedMills: s.reservedMills + heldMills, mailboxRead: operation });
+  return operation;
+}
+
+async function withMailboxRead<T>(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>,
+  run: (operation: MailboxRead) => Promise<T>): Promise<T> {
+  const operation = beginMailboxRead(lease, tool, args);
+  try {
+    const permit = await admitRuntimeHostEffect(operation.operationId, operation.digest);
+    if (permit) await assertRuntimeHostPermitCurrent(permit);
+    const result = await run(operation);
+    if (permit) await assertRuntimeHostPermitCurrent(permit);
+    return result;
+  } catch (error) {
+    const latest = read();
+    if (latest.mailboxRead?.operationId === operation.operationId) {
+      save(lease, { ...latest, mailboxRead: { ...latest.mailboxRead, state: "uncertain" } });
+    }
+    throw error;
+  }
+}
+
+async function readTool(lease: SalesLease, tool: BusinessMcpTool, args: Record<string, unknown>) {
+  return withMailboxRead(lease, tool, args, async operation => {
+    const { data, chargeMills } = await businessMcpCall(tool, args);
+    accountReadCharge(lease, chargeMills, operation.operationId);
+    return data;
+  });
 }
 
 export async function connectBusinessSales(lease: SalesLease, key: string) {
   assertSalesLease(lease);
   const s = read();
-  if (s.pending?.kind === "read-charge") throw new Error("Review the unexpected inbox charge first.");
+  if (s.pending?.kind === "read-charge" || s.mailboxRead) throw new Error("Review the unresolved business tool operation first.");
   const expectedInbox = s.mailbox?.id ?? s.mailboxName;
-  await connectBusinessMcp(key, expectedInbox ? { expectedInbox, accountRead: charge => accountReadCharge(lease, charge) } : undefined);
+  if (expectedInbox) {
+    await withMailboxRead(lease, "AGENT_MAIL_LIST_POD_INBOXES", { expectedInbox }, operation =>
+      connectBusinessMcp(key, { expectedInbox, accountRead: charge => accountReadCharge(lease, charge, operation.operationId) }));
+  } else {
+    await connectBusinessMcp(key);
+  }
+  return businessSalesStatus();
+}
+
+export function reconcileBusinessMailRead(lease: SalesLease, operationId: unknown, chargeMills: unknown, approved: unknown) {
+  const s = read();
+  if (approved !== true) throw new Error("Confirm you checked the provider's usage records before reconciling the mailbox read.");
+  const operation = s.mailboxRead;
+  if (!operation || typeof operationId !== "string" || operation.operationId !== operationId) {
+    throw new Error("The unresolved mailbox read identity does not match.");
+  }
+  if (!nonnegative(chargeMills) || chargeMills > 1_000_000_000) throw new Error("Enter the confirmed USD charge in mills.");
+  const reservedMills = s.reservedMills - operation.heldMills + chargeMills;
+  if (reservedMills < 0) throw new Error("The mailbox read reservation is invalid.");
+  const overrun = chargeMills > operation.heldMills;
+  save(lease, { ...s, enabled: overrun ? false : s.enabled, reservedMills,
+    reportedMills: (s.reportedMills ?? 0) + chargeMills, mailboxRead: null });
+  if (overrun) throw new Error("The confirmed mailbox read charge exceeded its reservation. The business tools are paused for review.");
   return businessSalesStatus();
 }
 
@@ -245,7 +348,7 @@ export async function provisionBusinessInbox(lease: SalesLease, approved: unknow
   if (approved !== true) throw new Error("Approve the USD $2 one-month inbox charge.");
   const s = read();
   if (s.mailbox) throw new Error("Use the existing business inbox or renew it.");
-  if (s.mailboxName || s.pending) throw new Error("Check the previous business tool operation first.");
+  if (s.mailboxName || s.pending || s.mailboxRead) throw new Error("Check the previous business tool operation first.");
   if (!businessMcpConnected() || s.reservedMills + costs.inbox > s.allowanceMills) throw new Error("Connect business tools and approve at least USD $2.");
   const name = `archipelago-${randomUUID().replaceAll("-", "").slice(0, 16)}`;
   await paid(lease, "AGENT_MAIL_CREATE_INBOX", {
@@ -308,11 +411,16 @@ export async function searchBusiness(lease: SalesLease, query: string) {
 export function requireBusinessSendBudget() {
   const s = read();
   activeMailbox();
-  if (s.pending || s.reservedMills + costs.send > s.allowanceMills) throw new Error("Review the business tool allowance before sending.");
+  if (s.pending || s.mailboxRead || s.reservedMills + costs.send > s.allowanceMills) throw new Error("Review the business tool allowance before sending.");
 }
 
-export async function sendBusinessMail(lease: SalesLease, input: Outgoing) {
+export async function sendBusinessMail(lease: SalesLease, input: Outgoing, hostPermit?: HostEffectPermit) {
   const mailbox = activeMailbox();
+  requireBusinessSendBudget();
+  const operationId = `business-mail:${hostEffectDigest(input.messageId)}`;
+  const digest = hostEffectDigest({ kind: "business-mail-send", ...input });
+  const permit = hostPermit ?? await admitRuntimeHostEffect(operationId, digest);
+  if (permit) await assertRuntimeHostPermitCurrent(permit);
   const common = { inbox_id: mailbox.id, text: input.body, labels: [input.messageId],
     headers: { "X-Archipelago-Message-ID": input.messageId } };
   return paid(lease, input.replyId ? "AGENT_MAIL_REPLY_TO_MESSAGE" : "AGENT_MAIL_SEND_MESSAGE", input.replyId ? {
@@ -324,7 +432,7 @@ export async function sendBusinessMail(lease: SalesLease, input: Outgoing) {
     const receipt = { id: text(response.message_id), threadId: text(response.thread_id) };
     if (input.threadId && receipt.threadId !== input.threadId) throw new Error("The sent conversation identity is unconfirmed.");
     return receipt;
-  });
+  }, undefined, permit);
 }
 
 export async function readBusinessThread(lease: SalesLease, threadId: string, record: (message: BusinessInbound) => void, requireComplete = false) {

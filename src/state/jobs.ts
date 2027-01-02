@@ -57,7 +57,10 @@ export type ClaimResult =
 
 const fields = `id, trigger, prompt, due_at AS dueAt, state, attempts, claim,
   lease_until AS leaseUntil, effect_started AS effectStarted, inbox_id AS inboxId, output, error`;
+const outputTrimCharacters = [9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198,
+  8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279].map(codepoint => `char(${codepoint})`).join(" || ");
 export const executionFreshMs = 20_000;
+export const jobWorkerHeartbeatMs = 5_000;
 const operatorResolution = "Resolved by operator.";
 
 export function jobResolvedByOwner(job: Pick<Job, "state" | "error" | "failureKind" | "resolution">): boolean {
@@ -323,6 +326,15 @@ export class JobStore {
 
   recent(): Job[] {
     return this.db.prepare(`SELECT ${this.fields} FROM agent_jobs ORDER BY rowid DESC LIMIT 20`).all() as Job[];
+  }
+
+  latestSuccessfulCompletion(): Pick<Job, "id" | "finishedAt"> | undefined {
+    const columns = new Set(this.db.prepare<[], { name: string }>("PRAGMA table_info(agent_jobs)").all().map(column => column.name));
+    if (!columns.has("finished_at")) return undefined;
+    return this.db.prepare(`SELECT id, finished_at AS finishedAt FROM agent_jobs
+      WHERE state = 'succeeded' AND output IS NOT NULL AND length(trim(output, ${outputTrimCharacters})) > 0
+        AND typeof(finished_at) = 'integer'
+      ORDER BY finished_at DESC, rowid DESC LIMIT 1`).get() as Pick<Job, "id" | "finishedAt"> | undefined;
   }
 
   reviews(): Job[] {

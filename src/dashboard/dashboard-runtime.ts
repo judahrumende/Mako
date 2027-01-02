@@ -25,8 +25,10 @@ import { reconcileWorkerCreations } from "../worker-approval.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { fleetPaused } from "../state/fleet-state.js";
 import { commercialEnabled } from "../commerce/commercial-mandate.js";
+import { startRuntimeObservation } from "./runtime-observation.js";
 
 export function startDashboardRuntime(server: Server, pendingUpgrades: string[], onStartupReviewComplete?:(errors:unknown[])=>void, reviewAuthority?: ReviewAuthority) {
+  startRuntimeObservation(server);
   startDeliveryServer(server);
   let checkingOnlinePay = false;
   const onlinePayTimer = setInterval(async () => {

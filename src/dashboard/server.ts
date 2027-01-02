@@ -28,12 +28,15 @@ import { commerceRoutes } from "./commerce-routes.js";
 import { agentRoutes } from "./agent-routes.js";
 import { pageRoutes } from "./page-routes.js";
 import { notificationRoutes } from "./workspace-notifications.js";
+import { runtimeObservationRoute } from "./runtime-observation.js";
 import { startDashboardRuntime } from "./dashboard-runtime.js";
-import { sendJson, type RouteContext, type RouteHandler } from "./dashboard-http.js";
+import { bindDashboardWriteGuard, sendJson, type RouteContext, type RouteHandler } from "./dashboard-http.js";
 import { upgradeExistingAgents } from "../state/agent-snapshot.js";
 import { upgradeFinanceHistory } from "../manual-finance.js";
+import { runtimeHostSession, type HostLeaseSession } from "../continuity/host-coordinator.js";
 
-export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthority; allocationAuthority?: AllocationAuthority; onStartupReviewComplete?:(errors:unknown[])=>void}) {
+export function createDashboardServer(options?: { reviewAuthority?: ReviewAuthority; allocationAuthority?: AllocationAuthority;
+  onStartupReviewComplete?: (errors: unknown[]) => void; hostSession?: () => Promise<HostLeaseSession | undefined> }) {
   try { upgradeFinanceHistory(); } catch { console.warn("Finance history unavailable. Check the local finance database."); }
   const pendingUpgrades = upgradeExistingAgents();
   const sandbox = checkoutSandbox();
@@ -42,6 +45,19 @@ export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthorit
   async function handleRequest(context: RouteContext) {
     if (restrictForwardedChief(context.pathname, context.request.headers))
       return sendJson(context.response, 403, { error: "Review on your Mac. Use your paired device for Chief chat." });
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(context.request.method ?? "")) {
+      try {
+        const hostSession = await (options?.hostSession ?? runtimeHostSession)();
+        hostSession?.assertCurrent();
+        if (hostSession) bindDashboardWriteGuard(context.request, () => hostSession.assertCurrent());
+      } catch {
+        if (!context.response.headersSent) {
+          context.response.writeHead(503, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        }
+        context.response.end(JSON.stringify({ error: "The coordinator cannot confirm this host epoch. New writes are paused." }));
+        return;
+      }
+    }
     for (const route of routes) if (await route(context) !== false) return;
     await pageRoutes(context);
   }
@@ -50,7 +66,7 @@ export function createDashboardServer(options?:{reviewAuthority?: ReviewAuthorit
     void handleRequest({ request, response, pathname, searchParams, reviewAuthority: options?.reviewAuthority,
       decisionOwner: () => fundingDecisionOwner({ request, authority: options?.allocationAuthority }) });
   });
-  routes.unshift(commandSourceRoute, commercialProofRoute, subscriptionRoute, dealExceptionRoutes, scoreboardRoute, makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
+  routes.unshift(commandSourceRoute, runtimeObservationRoute, commercialProofRoute, subscriptionRoute, dealExceptionRoutes, scoreboardRoute, makoLiveRoutes, businessRoutes(server, import.meta.url), portfolioRoutes(server), serviceRoute, commercialRoute);
   server.once("close", sandbox.close);
   startDashboardRuntime(server, pendingUpgrades,options?.onStartupReviewComplete, options?.reviewAuthority);
   return server;

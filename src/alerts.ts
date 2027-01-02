@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import { agentDirectory, stateFile } from "./local-config.js";
+import { admitRuntimeHostEffect, assertRuntimeHostPermitCurrent, hostEffectDigest, type HostEffectPermit } from "./continuity/host-coordinator.js";
 
 export async function notifyPendingReview(id: string, endpoint: string, token: string, signal: AbortSignal): Promise<boolean> {
   const url = new URL(endpoint);
@@ -13,7 +14,12 @@ export async function notifyPendingReview(id: string, endpoint: string, token: s
       WHERE sent = 0 AND checks < 8 AND next_check <= ? ORDER BY next_check, rowid LIMIT 1`).get(Date.now()) as
       { jobId: string; kind: "needs_review" | "paused"; checks: number } | undefined;
     if (!alert) return false;
+    const operationId = `alert:${hostEffectDigest({ id, jobId: alert.jobId, kind: alert.kind })}`;
+    const digest = hostEffectDigest({ agentId: id, jobId: alert.jobId, kind: alert.kind, endpoint: url.origin + url.pathname });
+    let permit: HostEffectPermit | undefined;
     try {
+      permit = await admitRuntimeHostEffect(operationId, digest);
+      if (permit) await assertRuntimeHostPermitCurrent(permit);
       const response = await fetch(url, {
         method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(4_000)]),
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json",
@@ -22,9 +28,14 @@ export async function notifyPendingReview(id: string, endpoint: string, token: s
       });
       await response.body?.cancel();
       if (!response.ok) throw new Error("Alert was not accepted.");
+      if (permit) await assertRuntimeHostPermitCurrent(permit);
       db.prepare("UPDATE agent_alerts SET sent = 1 WHERE job_id = ? AND kind = ?").run(alert.jobId, alert.kind);
     } catch {
       if (!signal.aborted) {
+        if (permit) {
+          try { await assertRuntimeHostPermitCurrent(permit); }
+          catch { return true; }
+        }
         const checks = alert.checks + 1;
         db.prepare("UPDATE agent_alerts SET checks = ?, next_check = ? WHERE job_id = ? AND kind = ?")
           .run(checks, Date.now() + Math.min(900_000, 15_000 * 2 ** checks), alert.jobId, alert.kind);

@@ -312,6 +312,8 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
   let pauseRevision = 0;
   let refreshing = false;
   let freshnessTimer;
+  let runtimeFreshnessTimer;
+  let runtimeRefreshing = false;
 
   let trendRevision = 0;
   let selectedPeriod = "7";
@@ -363,6 +365,8 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
   const decisions = panel("Owner decisions", allDecisions);
   decisions.node.id = "owner-decisions";
   const recent = panel("Recent results");
+  const runtime = panel("Runtime", link("Details", "/settings#runtime"));
+  runtime.node.id = "runtime-status";
   const host = el("footer", "owner-home-host",
     meta("Work can continue with this tab closed while the server runs and your Mac stays awake and connected."));
   const scope = el("p", "ws-warning owner-home-notice");
@@ -551,10 +555,48 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
     if (scope.textContent !== notice) scope.textContent = notice;
   }
 
+  function renderRuntime() {
+    clearTimeout(runtimeFreshnessTimer);
+    const saved = value("runtime");
+    const observation = saved?.observation;
+    const ageMs = Number.isSafeInteger(observation?.observedAt) ? Date.now() - observation.observedAt : null;
+    const fresh = !stale("runtime") && saved?.state === "fresh" && ageMs !== null && ageMs >= 0 && ageMs < 60_000;
+    const heartbeat = observation?.observedAt;
+    const lastAction = observation?.lastConfirmedAction;
+    const expired = saved?.state === "stale" || ageMs !== null && ageMs >= 60_000;
+    const fixture = observation?.source === "fixture";
+    const state = fresh ? status(fixture ? "Fixture observation · not live host proof" : "Dashboard process responding", "done", "ph ph-check-circle")
+      : expired || stale("runtime")
+        ? status(expired ? "Heartbeat stale · current activity unknown" : "Heartbeat status unknown · current activity unknown", "attention", "ph ph-warning")
+        : status("Runtime status unavailable", "unavailable", "ph ph-clock");
+    const details = heartbeat ? meta(`${fixture ? "Fixture heartbeat" : fresh ? "Last heartbeat" : "Last confirmed heartbeat"} · ${recordedTime(heartbeat)}`)
+      : meta(saved?.reason ?? "No runtime heartbeat has been recorded.");
+    const last = lastAction
+      ? row({ title: "Last confirmed Job", subtitle: recordedTime(lastAction.confirmedAt),
+        href: jobPath(lastAction.agentId, lastAction.jobId), end: status("Recorded", "done", "ph ph-check-circle") })
+      : meta(observation?.lastActionState === "unavailable"
+        ? "The latest Job record could not be checked."
+        : "No completed Job result recorded.");
+    const readIssue = stale("runtime") ? meta("The latest heartbeat check failed. Showing the last recorded observation.") : null;
+    replaceRegion(runtime, [state, details, readIssue, last]);
+    if (fresh && Number.isFinite(heartbeat)) {
+      const remaining = heartbeat + 60_000 - Date.now();
+      if (remaining > 0) runtimeFreshnessTimer = setTimeout(renderRuntime, remaining);
+    }
+  }
+
+  async function refreshRuntime() {
+    if (runtimeRefreshing || document.hidden || root.getRootNode() !== document) return;
+    runtimeRefreshing = true;
+    try { await update("runtime", () => get("/api/runtime/status")); }
+    finally { runtimeRefreshing = false; renderRuntime(); }
+  }
+
   function render() {
     renderHeader();
     renderFinance();
     renderActivity();
+    renderRuntime();
     scheduleFreshness();
   }
 
@@ -676,7 +718,7 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
       }));
       reads.push(update("growth", () => get("/api/growth")));
       const mount = () => {
-        root.append(scope, setup, dashboard, recent.node, portfolio, businesses.node, orders.recent, more);
+        root.append(scope, setup, runtime.node, dashboard, recent.node, portfolio, businesses.node, orders.recent, more);
         root.removeAttribute("data-screen-starting");
       };
       if (!dashboard.isConnected) {
@@ -695,14 +737,20 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
   }
   setInterval(refresh, liveInterval);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) clearTimeout(freshnessTimer);
+    if (document.hidden) {
+      clearTimeout(freshnessTimer);
+      clearTimeout(runtimeFreshnessTimer);
+    }
     else {
       renderHeader();
       renderActivity();
+      void refreshRuntime();
       scheduleFreshness();
       void refresh();
     }
   });
+  root.closest("main")?.addEventListener("workspace:activate", refreshRuntime);
+  setInterval(refreshRuntime, 15_000);
   root.closest("main")?.addEventListener("workspace:activate", refresh);
   window.addEventListener("focus", refresh);
   observeWorking((agents, data) => {
@@ -716,5 +764,5 @@ export async function mountHome(root, params = new URLSearchParams(location.sear
     renderActivity();
     scheduleFreshness();
   });
-  await refresh(true);
+  await Promise.all([refresh(true), refreshRuntime()]);
 }

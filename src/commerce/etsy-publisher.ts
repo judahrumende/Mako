@@ -191,7 +191,7 @@ export async function etsyTick(transport=fetch,active=()=>true){
           store(j);
         }
         return transport(url,init);
-      });
+      },`campaign:${j.purchase}:${j.pdf}:${j.image}:${digest(JSON.stringify(j.listing))}`);
       if(j.phase!=="monitor"){
         const {pdf,image,source}=files(j);
         if(source!==j.source || digest(pdf)!==j.pdf || digest(image)!==j.image)throw Error("Package changed.");

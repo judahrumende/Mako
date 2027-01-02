@@ -10,6 +10,7 @@ import { withFleetLock } from "../dispatch-lock.js";
 import { bankPayment, orderOperations } from "../order-operations.js";
 import type { ReportOrder } from "../orders.js";
 import type { CardAllocation, CardAdjustment } from "../card-settlement.js";
+import { hostEffectDigest, runRuntimeHostEffect } from "../continuity/host-coordinator.js";
 
 type Mode = "test" | "live";
 type Credentials = { mode: Mode; userId: string; apiKey: string; entityId: string; contractId: string; threeDsId: string };
@@ -158,19 +159,24 @@ class OnlinePayHttpError extends Error {
 }
 
 async function request(credentials: Credentials, endpoint: string, body?: object): Promise<unknown> {
-  const response = await fetch(endpoints[credentials.mode] + endpoint, {
-    method: body ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(10_000),
-    headers: {
-      Authorization: `Basic ${Buffer.from(`${credentials.userId}:${credentials.apiKey}`).toString("base64")}`,
-      Accept: "application/json", "Content-Type": "application/json",
-    },
-    ...(body && { body: JSON.stringify(body) }),
-  });
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new OnlinePayHttpError(response.status);
-  }
-  return response.json();
+  const perform = async () => {
+    const response = await fetch(endpoints[credentials.mode] + endpoint, {
+      method: body ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(10_000),
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${credentials.userId}:${credentials.apiKey}`).toString("base64")}`,
+        Accept: "application/json", "Content-Type": "application/json",
+      },
+      ...(body && { body: JSON.stringify(body) }),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new OnlinePayHttpError(response.status);
+    }
+    return response.json();
+  };
+  if (!body) return perform();
+  const digest = hostEffectDigest({ mode: credentials.mode, endpoint, body });
+  return runRuntimeHostEffect(`onlinepay:${digest}`, digest, perform);
 }
 
 function lookupPath(entityId: string, reference: string) {

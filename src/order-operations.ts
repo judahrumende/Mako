@@ -10,6 +10,7 @@ import { audCents, readFinancePayments } from "./manual-finance.js";
 import { createOrderStore, readOrderStore, type ReportDelivery, type ReportOrderInput } from "./orders.js";
 import { catalogInputs } from "./skills/catalog-report.js";
 import { openWorkspace } from "./agent/workspace.js";
+import { hostEffectDigest, runRuntimeHostEffect } from "./continuity/host-coordinator.js";
 
 export const ordersUsage = "orders AGENT accept ORDER | issue FILE | invoice ORDER | confirm-payment ORDER STATEMENT_ID AUD YYYY-MM-DD | " +
   "list | show ORDER | reverse-payment ORDER REASON | prepare-delivery ORDER | record-delivery ORDER RECEIPT | retry ORDER | tick";
@@ -33,21 +34,25 @@ function connector(): ReportDelivery | undefined {
     mode: "idempotent",
     async deliver(input) {
       if (input.recipient !== recipient) throw new Error("Report recipient does not match the approved destination.");
-      const response = await fetch(url, {
-        method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000),
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "Idempotency-Key": input.idempotencyKey },
-        body: JSON.stringify({ recipient: input.recipient, artifact: input.artifact }),
+      const digest = hostEffectDigest({ connector: identity, recipient: input.recipient, artifact: input.artifact,
+        idempotencyKey: input.idempotencyKey });
+      return runRuntimeHostEffect(`report-delivery:${hostEffectDigest(input.idempotencyKey)}`, digest, async () => {
+        const response = await fetch(url, {
+          method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000),
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "Idempotency-Key": input.idempotencyKey },
+          body: JSON.stringify({ recipient: input.recipient, artifact: input.artifact }),
+        });
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new Error(`Report connector returned HTTP ${response.status}.`);
+        }
+        const result: unknown = await response.json();
+        if (!result || typeof result !== "object" || !("receipt" in result) ||
+            typeof result.receipt !== "string" || !result.receipt.trim() || result.receipt.length > 512) {
+          throw new Error("Report connector did not return a valid receipt.");
+        }
+        return { receipt: result.receipt };
       });
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new Error(`Report connector returned HTTP ${response.status}.`);
-      }
-      const result: unknown = await response.json();
-      if (!result || typeof result !== "object" || !("receipt" in result) ||
-          typeof result.receipt !== "string" || !result.receipt.trim() || result.receipt.length > 512) {
-        throw new Error("Report connector did not return a valid receipt.");
-      }
-      return { receipt: result.receipt };
     },
   };
 }
