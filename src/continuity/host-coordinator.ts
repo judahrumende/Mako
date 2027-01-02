@@ -34,6 +34,7 @@ export type HostProbeAck = HostIdentity & HostCoordinatorHealth & {
 };
 export type HostLeaseProof = HostIdentity & HostCoordinatorHealth & {
   kind: "lease";
+  requestId: string;
   epoch: number;
   expiresAtMs: number;
   previousHost: { leaseExpired: boolean; consecutiveMisses: number } | null;
@@ -59,8 +60,8 @@ export type HostEffectPermit = HostIdentity & {
 
 export type HostCoordinator = {
   submitProbe(probe: HostProbe): Promise<HostCoordinatorProof<HostProbeAck>>;
-  acquireLease(request: { identity: HostIdentity; lastEpoch: number | null }): Promise<HostCoordinatorProof<HostLeaseProof>>;
-  renewLease(request: { identity: HostIdentity; epoch: number }): Promise<HostCoordinatorProof<HostLeaseProof>>;
+  acquireLease(request: { identity: HostIdentity; lastEpoch: number | null; requestId: string }): Promise<HostCoordinatorProof<HostLeaseProof>>;
+  renewLease(request: { identity: HostIdentity; epoch: number; requestId: string }): Promise<HostCoordinatorProof<HostLeaseProof>>;
   admitEffect(request: HostEffectRequest): Promise<HostCoordinatorProof<HostEffectDecision>>;
 };
 
@@ -165,12 +166,13 @@ export class HostLeaseSession {
     try {
       await this.probe();
       const requestStartedAt = { monotonicMs: this.clock.monotonicMs(), wallMs: this.clock.wallMs() };
+      const requestId = randomUUID();
       const payload = verifyCoordinatorProof(
-        await this.options.coordinator.acquireLease({ identity: this.identity, lastEpoch: this.highestEpoch }),
+        await this.options.coordinator.acquireLease({ identity: this.identity, lastEpoch: this.highestEpoch, requestId }),
         this.verificationKey,
       );
       healthyProof(payload);
-      this.acceptLease(payload, false, requestStartedAt);
+      this.acceptLease(payload, false, requestId, requestStartedAt);
       return payload.epoch;
     } catch (error) {
       this.coordinatorReachable = false;
@@ -182,16 +184,17 @@ export class HostLeaseSession {
   async renew(): Promise<number> {
     const lease = this.requireLease(false);
     const requestStartedAt = { monotonicMs: this.clock.monotonicMs(), wallMs: this.clock.wallMs() };
+    const requestId = randomUUID();
     try {
       const payload = verifyCoordinatorProof(
-        await this.options.coordinator.renewLease({ identity: this.identity, epoch: lease.epoch }),
+        await this.options.coordinator.renewLease({ identity: this.identity, epoch: lease.epoch, requestId }),
         this.verificationKey,
       );
       healthyProof(payload);
       if (payload.hostId !== this.identity.hostId || payload.bootId !== this.identity.bootId || payload.epoch !== lease.epoch) {
         throw new HostCoordinationError("stale-epoch", "The coordinator returned a different host epoch during renewal.");
       }
-      this.acceptLease(payload, true, requestStartedAt);
+      this.acceptLease(payload, true, requestId, requestStartedAt);
       return payload.epoch;
     } catch (error) {
       this.coordinatorReachable = false;
@@ -298,8 +301,9 @@ export class HostLeaseSession {
     }
   }
 
-  private acceptLease(payload: HostLeaseProof, renewal: boolean, requestStartedAt: LeaseRequestStartedAt): void {
+  private acceptLease(payload: HostLeaseProof, renewal: boolean, requestId: string, requestStartedAt: LeaseRequestStartedAt): void {
     if (payload.kind !== "lease" || payload.hostId !== this.identity.hostId || payload.bootId !== this.identity.bootId ||
+        payload.requestId !== requestId ||
         !Number.isSafeInteger(payload.epoch) || payload.epoch < 1 ||
         !Number.isSafeInteger(payload.expiresAtMs) || payload.expiresAtMs <= payload.serverNowMs ||
         payload.expiresAtMs - payload.serverNowMs > HOST_COORDINATOR_TIMING.leaseMs) {
@@ -358,21 +362,21 @@ export class HttpHostCoordinator implements HostCoordinator {
     return this.request<HostProbeAck>("probe", { probe });
   }
 
-  acquireLease(request: { identity: HostIdentity; lastEpoch: number | null }) {
-    return this.request<HostLeaseProof>("acquire-lease", request);
+  acquireLease(request: { identity: HostIdentity; lastEpoch: number | null; requestId: string }) {
+    return this.request<HostLeaseProof>("acquire-lease", request, request.requestId);
   }
 
-  renewLease(request: { identity: HostIdentity; epoch: number }) {
-    return this.request<HostLeaseProof>("renew-lease", request);
+  renewLease(request: { identity: HostIdentity; epoch: number; requestId: string }) {
+    return this.request<HostLeaseProof>("renew-lease", request, request.requestId);
   }
 
   admitEffect(request: HostEffectRequest) {
     return this.request<HostEffectDecision>("admit-effect", request);
   }
 
-  private async request<T>(operation: CoordinatorOperation, body: unknown): Promise<HostCoordinatorProof<T>> {
+  private async request<T>(operation: CoordinatorOperation, body: unknown, requestId: string = randomUUID()): Promise<HostCoordinatorProof<T>> {
     const unsigned: CoordinatorRequest = {
-      version: 1, operation, requestId: randomUUID(), identity: this.identity, body,
+      version: 1, operation, requestId, identity: this.identity, body,
     };
     const request = { ...unsigned, signature: sign(null, Buffer.from(canonical(unsigned)), this.signingKey).toString("base64") };
     let response: Response;

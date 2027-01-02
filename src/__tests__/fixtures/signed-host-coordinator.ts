@@ -26,7 +26,7 @@ export class SignedFixtureCoordinator implements HostCoordinator {
       clockHealthy: true, serverNowMs: this.now() }, this.key) as HostCoordinatorProof<HostProbeAck>;
   }
 
-  async acquireLease(request: { identity: HostIdentity; lastEpoch: number | null }): Promise<HostCoordinatorProof<HostLeaseProof>> {
+  async acquireLease(request: { identity: HostIdentity; lastEpoch: number | null; requestId: string }): Promise<HostCoordinatorProof<HostLeaseProof>> {
     this.requireAvailable();
     let previousHost: HostLeaseProof["previousHost"] = null;
     if (this.current) {
@@ -43,16 +43,16 @@ export class SignedFixtureCoordinator implements HostCoordinator {
     this.epoch += 1;
     this.current = { identity: request.identity, epoch: this.epoch,
       expiresAtMs: this.now() + HOST_COORDINATOR_TIMING.leaseMs };
-    return signCoordinatorProof({ kind: "lease", ...request.identity, epoch: this.epoch,
+    return signCoordinatorProof({ kind: "lease", ...request.identity, requestId: request.requestId, epoch: this.epoch,
       serverNowMs: this.now(), expiresAtMs: this.current.expiresAtMs, previousHost,
       linearizable: true, coordinatorHealthy: true, clockHealthy: true }, this.key) as HostCoordinatorProof<HostLeaseProof>;
   }
 
-  async renewLease(request: { identity: HostIdentity; epoch: number }): Promise<HostCoordinatorProof<HostLeaseProof>> {
+  async renewLease(request: { identity: HostIdentity; epoch: number; requestId: string }): Promise<HostCoordinatorProof<HostLeaseProof>> {
     this.requireAvailable();
     if (!this.current || this.current.epoch !== request.epoch || this.now() >= this.current.expiresAtMs) throw new Error("Expired lease.");
     this.current.expiresAtMs = this.now() + HOST_COORDINATOR_TIMING.leaseMs;
-    return signCoordinatorProof({ kind: "lease", ...request.identity, epoch: this.current.epoch,
+    return signCoordinatorProof({ kind: "lease", ...request.identity, requestId: request.requestId, epoch: this.current.epoch,
       serverNowMs: this.now(), expiresAtMs: this.current.expiresAtMs, previousHost: null,
       linearizable: true, coordinatorHealthy: true, clockHealthy: true }, this.key) as HostCoordinatorProof<HostLeaseProof>;
   }

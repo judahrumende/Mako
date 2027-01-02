@@ -27,6 +27,10 @@ class FixtureCoordinator implements HostCoordinator {
   renewalResponseGate?: Promise<void>;
   acquireResponseGate?: Promise<void>;
   onAcquireRequest?: () => void;
+  lastAcquireProof?: HostCoordinatorProof<HostLeaseProof>;
+  replayAcquireProof?: HostCoordinatorProof<HostLeaseProof>;
+  lastRenewProof?: HostCoordinatorProof<HostLeaseProof>;
+  replayRenewProof?: HostCoordinatorProof<HostLeaseProof>;
 
   constructor(
     private readonly now: () => number,
@@ -55,7 +59,8 @@ class FixtureCoordinator implements HostCoordinator {
     }, this.coordinatorPrivateKey) as HostCoordinatorProof<HostProbeAck>;
   }
 
-  async acquireLease(request: { identity: HostIdentity; lastEpoch: number | null }): Promise<HostCoordinatorProof<HostLeaseProof>> {
+  async acquireLease(request: { identity: HostIdentity; lastEpoch: number | null; requestId: string }): Promise<HostCoordinatorProof<HostLeaseProof>> {
+    if (this.replayAcquireProof) return this.replayAcquireProof;
     this.requireAvailable();
     const prior = this.current;
     let previousHost: HostLeaseProof["previousHost"] = null;
@@ -76,26 +81,29 @@ class FixtureCoordinator implements HostCoordinator {
       expiresAtMs: this.now() + HOST_COORDINATOR_TIMING.leaseMs,
     };
     const proof = signCoordinatorProof({
-      kind: "lease", ...request.identity, epoch: this.epoch,
+      kind: "lease", ...request.identity, requestId: request.requestId, epoch: this.epoch,
       serverNowMs: this.now(), expiresAtMs: this.current.expiresAtMs,
       previousHost, linearizable: true, coordinatorHealthy: true, clockHealthy: true,
     }, this.coordinatorPrivateKey) as HostCoordinatorProof<HostLeaseProof>;
+    this.lastAcquireProof = proof;
     this.onAcquireRequest?.();
     await this.acquireResponseGate;
     return proof;
   }
 
-  async renewLease(request: { identity: HostIdentity; epoch: number }): Promise<HostCoordinatorProof<HostLeaseProof>> {
+  async renewLease(request: { identity: HostIdentity; epoch: number; requestId: string }): Promise<HostCoordinatorProof<HostLeaseProof>> {
+    if (this.replayRenewProof) return this.replayRenewProof;
     this.requireAvailable();
     if (!this.current || this.current.epoch !== request.epoch ||
         this.current.identity.hostId !== request.identity.hostId || this.current.identity.bootId !== request.identity.bootId ||
         this.now() >= this.current.expiresAtMs) throw new Error("Lease is no longer current.");
     this.current.expiresAtMs = this.now() + HOST_COORDINATOR_TIMING.leaseMs;
     const proof = signCoordinatorProof({
-      kind: "lease", ...request.identity, epoch: this.current.epoch,
+      kind: "lease", ...request.identity, requestId: request.requestId, epoch: this.current.epoch,
       serverNowMs: this.now(), expiresAtMs: this.current.expiresAtMs,
       previousHost: null, linearizable: true, coordinatorHealthy: true, clockHealthy: true,
     }, this.coordinatorPrivateKey) as HostCoordinatorProof<HostLeaseProof>;
+    this.lastRenewProof = proof;
     await this.renewalResponseGate;
     return proof;
   }
@@ -158,6 +166,33 @@ it("rejects a delayed write after the lease expires without admitting another ef
   advance(HOST_COORDINATOR_TIMING.leaseMs + 1);
 
   await expect(session.admitEffect("job-17:tool-2", "a".repeat(64))).rejects.toThrow(/lease/i);
+  expect(coordinator.effectIds).toEqual([]);
+});
+
+it("rejects a captured acquire proof after its original lease expires", async () => {
+  const { session, coordinator, advance } = setup();
+  await session.acquire();
+  const oldProof = coordinator.lastAcquireProof!;
+  advance(HOST_COORDINATOR_TIMING.leaseMs + 1);
+  coordinator.replayAcquireProof = oldProof;
+
+  await expect(session.acquire()).rejects.toThrow(/lease proof|expired/i);
+  await expect(session.admitEffect("job-replay:acquire", "d".repeat(64))).rejects.toThrow(/lease/i);
+  expect(coordinator.effectIds).toEqual([]);
+});
+
+it("rejects a prior renewal proof instead of extending the current epoch from a stale response", async () => {
+  const { session, coordinator, advance } = setup();
+  await session.acquire();
+  advance(HOST_COORDINATOR_TIMING.renewMs);
+  await expect(session.renew()).resolves.toBe(1);
+  const oldProof = coordinator.lastRenewProof!;
+  advance(10_000);
+  coordinator.replayRenewProof = oldProof;
+
+  await expect(session.renew()).rejects.toThrow(/lease proof|expired/i);
+  advance(HOST_COORDINATOR_TIMING.leaseMs - 10_000 + 1);
+  expect(() => session.assertCurrent()).toThrow(/lease/i);
   expect(coordinator.effectIds).toEqual([]);
 });
 

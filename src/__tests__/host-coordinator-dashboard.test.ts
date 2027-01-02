@@ -42,15 +42,15 @@ const coordinator: HostCoordinator = {
       sequence: probe.sequence, accepted: true, serverNowMs: wall,
       linearizable: true, coordinatorHealthy: true, clockHealthy: true }, coordinatorKeys.privateKey);
   },
-  async acquireLease(request: { identity: HostIdentity; lastEpoch: number | null }): Promise<HostCoordinatorProof<HostLeaseProof>> {
+  async acquireLease(request: { identity: HostIdentity; lastEpoch: number | null; requestId: string }): Promise<HostCoordinatorProof<HostLeaseProof>> {
     expiresAt = wall + HOST_COORDINATOR_TIMING.leaseMs;
     epoch += 1;
-    return signCoordinatorProof({ kind: "lease", ...request.identity, epoch, serverNowMs: wall, expiresAtMs: expiresAt,
+    return signCoordinatorProof({ kind: "lease", ...request.identity, requestId: request.requestId, epoch, serverNowMs: wall, expiresAtMs: expiresAt,
       previousHost: null, linearizable: true, coordinatorHealthy: true, clockHealthy: true }, coordinatorKeys.privateKey);
   },
-  async renewLease(request: { identity: HostIdentity; epoch: number }): Promise<HostCoordinatorProof<HostLeaseProof>> {
+  async renewLease(request: { identity: HostIdentity; epoch: number; requestId: string }): Promise<HostCoordinatorProof<HostLeaseProof>> {
     expiresAt = wall + HOST_COORDINATOR_TIMING.leaseMs;
-    return signCoordinatorProof({ kind: "lease", ...request.identity, epoch: request.epoch, serverNowMs: wall,
+    return signCoordinatorProof({ kind: "lease", ...request.identity, requestId: request.requestId, epoch: request.epoch, serverNowMs: wall,
       expiresAtMs: expiresAt, previousHost: null, linearizable: true, coordinatorHealthy: true, clockHealthy: true }, coordinatorKeys.privateKey);
   },
   async admitEffect(request: HostEffectRequest): Promise<HostCoordinatorProof<HostEffectDecision>> {
