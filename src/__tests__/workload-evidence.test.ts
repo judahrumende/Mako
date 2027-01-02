@@ -145,8 +145,10 @@ it("uses observed queue durations and keeps funding and provider throttling as b
       jobs.complete(claimed!,"Order done");
       const funding=jobs.enqueueOnce("funding-order","Blocked funding order");
       const throttle=jobs.enqueueOnce("throttle-order","Blocked throttle order");
-      store.prepare("UPDATE agent_jobs SET state='failed',failure_kind='budget' WHERE id=?").run(funding);
-      store.prepare("UPDATE agent_jobs SET state='failed',failure_kind='definitive-throttle' WHERE id=?").run(throttle);
+      const fundingClaim=jobs.claim(2000,5000,false,"funding-order");
+      jobs.interrupt(fundingClaim!,{kind:"budget",description:"Approved spending limit reached."},"fail");
+      const throttleClaim=jobs.claim(2000,5000,false,"throttle-order");
+      jobs.interrupt(throttleClaim!,{kind:"definitive-throttle",description:"Provider rejected the request with HTTP 429."},"fail");
       operationStore(true,db=>{
         db.exec(`CREATE TABLE business_work_subjects(businessId TEXT,kind TEXT,subjectId TEXT,ownerId TEXT,
           PRIMARY KEY(businessId,kind,subjectId));
@@ -174,6 +176,11 @@ it("uses observed queue durations and keeps funding and provider throttling as b
       expect(result.blockers).toEqual([
         {id:"funding",reason:"funding"},{id:"throttle",reason:"provider throttling"}
       ]);
+      jobs.pause("Owner paused this Agent");
+      const paused=evidence.read("manager",{businessId:"b",requesterId:"worker",role:"delivery"},3000);
+      expect(paused.missing).toContain("Current compatible capacity");
+      expect(paused.recommendation).toBe("observe");
+      jobs.resume();
       store.prepare("UPDATE agent_jobs SET work_ms=0 WHERE id=?").run(completed);
       const unknown=evidence.read("manager",{businessId:"b",requesterId:"worker",role:"delivery"},3000);
       expect(unknown.windows[0]).toMatchObject({unknown:true,gapMs:0});
