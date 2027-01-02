@@ -451,13 +451,15 @@ it("keeps a private clone rehearsal out of transferable demand and service sampl
     expect(realShortage.recommendation).toBe("clone");
     expect(realShortage.provenWindows?.[0]).toMatchObject({units:60,gapUnits:11});
     for(const item of extra)withdrawBusinessWork("retail",item,"Remove test demand",now);
-    clock.mockReturnValue(now+1);
+    // Make a leaked private rehearsal sample visibly longer than the shared
+    // 10-second sample, so counting it would change the upper median.
+    clock.mockReturnValue(now+15000);
     withCommercialJobs(peer,j=>j.complete(rehearsalJob,"Private exercise"));
-    completeBusinessWork(rehearsal,"Private exercise",now+1);
-    const finished=cloneWorkload.read(source,scope,now+1);
+    completeBusinessWork(rehearsal,"Private exercise",now+15000);
+    const finished=cloneWorkload.read(source,scope,now+15000);
     expect(finished.windows[0].requiredMs).toBe(before.windows[0].requiredMs-10000);
     expect(finished.independent).toHaveLength(39);
-    const shared=dispatchBusinessWork(business,peer,now+1)!;
+    const shared=dispatchBusinessWork(business,peer,now+15000)!;
     expect(shared.subject.kind).toBe("review");
     expect(shared.subject.id).not.toBe(ordinary.subject.id);
     expect(()=>offerBusinessWork("retail",{businessId:business,subject:{kind:"clone-rehearsal",id:request.id},
