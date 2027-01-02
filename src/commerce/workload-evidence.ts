@@ -131,10 +131,21 @@ function queueAssessment(db:Database.Database,team:Team,scope:WorkloadScope,now:
     if(seen.has(physical))return false;
     seen.add(physical);return true;
   });
-  const units=rows.filter(r=>r.kind!=="clone-rehearsal" && r.state==="ready" && (JSON.parse(r.eligible) as string[]).includes(scope.requesterId))
-    .map(r=>({id:r.key,kind:r.action,dueAt:r.dueAt===noWorkDeadline?null:r.dueAt,estimateMs:null,arrivedAt:day,
-      independent:!r.ownerId && !["order","thread"].includes(r.kind),
-      blocker:r.ownerId || ["order","thread"].includes(r.kind)?"serial review" as const:null}));
+  const units=rows.filter(r=>r.kind!=="clone-rehearsal" && ["ready","blocked"].includes(r.state) &&
+      (JSON.parse(r.eligible) as string[]).includes(scope.requesterId))
+    .map(r=>{
+      const samples=observations.filter(o=>o.kind===r.action).map(o=>o.durationMs).sort((a,b)=>a-b);
+      const job=r.jobId?[...stores.values()].flatMap(s=>s.items).find(j=>j.id===r.jobId):undefined;
+      const blocked=r.state==="blocked";
+      const blocker=r.ownerId || ["order","thread"].includes(r.kind)?"serial review" as const:
+        job?.failureKind==="budget"?"funding" as const:
+        job?.failureKind==="definitive-throttle"?"provider throttling" as const:
+        job?.state==="needs_review"?"other" as const:
+        blocked?"other" as const:null;
+      return {id:r.key,kind:r.action,dueAt:r.dueAt===noWorkDeadline?null:r.dueAt,
+        estimateMs:samples.length?samples[Math.floor(samples.length/2)]:null,arrivedAt:arrivals.get(r.key)??day,
+        independent:!r.ownerId && !["order","thread"].includes(r.kind),blocker};
+    });
   // The exercise has no transferable duration estimate. Keep its claimant
   // occupied, and require a shortage even if that capacity becomes free now.
   const privateInFlight=rows.some(r=>r.kind==="clone-rehearsal" && r.claimant &&

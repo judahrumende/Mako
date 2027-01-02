@@ -14,10 +14,13 @@ export function recordedCloneNotices(actor:string,manager:string,business:string
       ORDER BY e.seq`).all(business);
     const seen=new Set<string>();
     return events.map(e=>JSON.parse(e.body) as CloneRequest).filter(r=>{
-      if((actor!==manager&&!r.contributors.includes(actor))||seen.has(r.id))return false;
+      if(r.managerId!==manager || (actor!==manager&&!r.contributors.includes(actor))||seen.has(r.id))return false;
       seen.add(r.id);return true;
-    }).map(r=>({id:"clone-notice-"+r.id,requestId:r.id,revision:r.revision,state:r.state,
-      reason:r.reason,alternative:r.alternative,reconsiderWhen:r.reconsiderWhen,decision:r.decision}));
+    }).map(r=>({id:"clone-notice-"+r.id,requestId:r.id,businessId:r.businessId,revision:r.revision,state:r.state,
+      reason:r.reason,alternative:r.alternative,reconsiderWhen:r.reconsiderWhen,decision:r.decision,
+      workload:{recommendation:r.evidence.recommendation,reason:r.evidence.reason,independent:r.evidence.independent,
+        blockers:r.evidence.blockers,windows:r.evidence.windows,commitments:r.evidence.commitments,
+        missing:r.evidence.missing,confidence:r.evidence.confidence}}));
   });
 }
 export function staffingContext(member:string,manager:string,key:string){
