@@ -129,3 +129,55 @@ it("keeps a draining peer's assigned work attributed while excluding its capacit
     }finally{workerDb.close();peerDb.close();vi.restoreAllMocks();}
   }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 });
+
+it("uses observed queue durations and keeps funding and provider throttling as blockers",async()=>{
+  const home=mkdtempSync(join(tmpdir(),"workload-queue-evidence-"));
+  vi.stubEnv("ARCHIPELAGO_HOME",home);
+  try{
+    await createConfiguredAgent({id:"worker",name:"worker",instructions:"Private",openRouterKey:"fixture"});
+    const store=new Database(stateFile(agentDirectory("worker")));
+    const clock=vi.spyOn(Date,"now").mockReturnValue(1000);
+    try{
+      const jobs=new JobStore(store);
+      const completed=jobs.enqueueOnce("completed-order","Observed order");
+      const claimed=jobs.claim(1000,5000,false,"completed-order");
+      clock.mockReturnValue(2000);
+      jobs.complete(claimed!,"Order done");
+      const funding=jobs.enqueueOnce("funding-order","Blocked funding order");
+      const throttle=jobs.enqueueOnce("throttle-order","Blocked throttle order");
+      store.prepare("UPDATE agent_jobs SET state='failed',failure_kind='budget' WHERE id=?").run(funding);
+      store.prepare("UPDATE agent_jobs SET state='failed',failure_kind='definitive-throttle' WHERE id=?").run(throttle);
+      operationStore(true,db=>{
+        db.exec(`CREATE TABLE business_work_subjects(businessId TEXT,kind TEXT,subjectId TEXT,ownerId TEXT,
+          PRIMARY KEY(businessId,kind,subjectId));
+          CREATE TABLE business_work(key TEXT PRIMARY KEY,businessId TEXT,kind TEXT,subjectId TEXT,action TEXT,revision TEXT,
+            eligible TEXT,prompt TEXT,dueAt INTEGER,claimant TEXT,generation INTEGER,expiresAt INTEGER,state TEXT,
+            jobId TEXT UNIQUE,effectId TEXT UNIQUE,progress TEXT,output TEXT);
+          CREATE TABLE business_work_events(sequence INTEGER PRIMARY KEY,workKey TEXT,generation INTEGER,at INTEGER,event TEXT,evidence TEXT);`);
+        const insert=db.prepare(`INSERT INTO business_work VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+        const add=(key:string,state:string,claimant:string|null,job:string|null)=>{
+          db.prepare("INSERT INTO business_work_subjects VALUES('b','service',?,NULL)").run(key);
+          insert.run(key,"b","service",key,"order","r1",JSON.stringify(["worker"]),"Fixture order",28000,
+            claimant,1,10000,state,job,"effect-"+key,"Recorded",null);
+        };
+        add("completed","completed","worker",completed);
+        add("funding","blocked","worker",funding);
+        add("throttle","blocked","worker",throttle);
+        for(let i=0;i<40;i++)add("ready-"+i,"ready",null,null);
+      });
+      const evidence=createWorkloadEvidence(()=>[{businessId:"b",managerId:"manager",agentIds:["worker","alias"],
+        roles:{worker:"delivery",alias:"delivery"}}],(_,id)=>id==="alias"?"worker":id);
+      const result=evidence.read("manager",{businessId:"b",requesterId:"worker",role:"delivery"},3000);
+      expect(result.windows[0]).toMatchObject({units:40,requiredMs:40000,gapMs:15000,unknown:false});
+      expect(result.missing).not.toContain("Observed duration for order");
+      expect(result.recommendation).toBe("clone");
+      expect(result.blockers).toEqual([
+        {id:"funding",reason:"funding"},{id:"throttle",reason:"provider throttling"}
+      ]);
+      store.prepare("UPDATE agent_jobs SET work_ms=0 WHERE id=?").run(completed);
+      const unknown=evidence.read("manager",{businessId:"b",requesterId:"worker",role:"delivery"},3000);
+      expect(unknown.windows[0]).toMatchObject({unknown:true,gapMs:0});
+      expect(unknown.recommendation).toBe("observe");
+    }finally{store.close();vi.restoreAllMocks();}
+  }finally{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
+});
